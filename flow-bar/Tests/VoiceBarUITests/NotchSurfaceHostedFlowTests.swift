@@ -1057,20 +1057,22 @@ extension NotchSurfaceHostedFlowTests {
     }
 
     func testDragBarRendersInHistoryAndFollowsTheSameTravelOnAllSurfaces() throws {
-        let reader = makeHarness()
-        reader.state.handleEvent(["type": "state", "state": "speaking",
-            "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
-        reader.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
-        resize(reader)
-        drain(0.8)
+        for name in ["reader", "History", "Settings"] {
+            let harness = makeHarness()
+            defer { harness.panel.orderOut(nil) }
+            switch name {
+            case "reader":
+                harness.state.handleEvent(["type": "state", "state": "speaking",
+                    "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
+                harness.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
+                resize(harness)
+                drain(0.8)
+            case "History":
+                try openHistory(harness)
+            default:
+                _ = try openSettingsFromHistory(harness)
+            }
 
-        let history = makeHarness()
-        try openHistory(history)
-
-        let settings = makeHarness()
-        _ = try openSettingsFromHistory(settings)
-
-        for (name, harness) in [("reader", reader), ("History", history), ("Settings", settings)] {
             guard let rect = dragBarRect(in: harness) else {
                 XCTFail("\(name) must mount the visible shared resize control")
                 continue
@@ -1079,10 +1081,13 @@ extension NotchSurfaceHostedFlowTests {
             XCTAssertEqual(rect.height, 18, accuracy: 0.5, name)
             let start = center(rect)
             try send(.leftMouseDown, at: start, to: harness.panel)
+            drain(0.15)
             for distance: CGFloat in [12, 36] {
                 try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - distance), to: harness.panel)
                 drain(0.15)
             }
+            XCTAssertTrue(harness.model.isPointerHeldByPull, "\(name) owns the drag")
+            XCTAssertFalse(harness.panel.isKeyWindow, "\(name) does not take keyboard focus")
             let drawn = try XCTUnwrap(dragBarRect(in: harness))
             XCTAssertEqual(rect.midY - drawn.midY, 36, accuracy: 1, "\(name) live edge travel")
             try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y - 36), to: harness.panel)

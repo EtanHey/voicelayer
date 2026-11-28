@@ -146,6 +146,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
     private let morphVariant: VoiceBarNotchMorphVariant
     private let canvasGeometry: VoiceBarNotchGeometry?
     private let historyMorph: VoiceBarNotchHistoryMorphInput?
+    private let followsReaderDrag: Bool
     private let trailingWingLayoutState: VoiceBarNotchVisualState?
     @State private var renderedGeometry: VoiceBarNotchGeometry
     @State private var renderedOuterCornerRadius: CGFloat
@@ -167,6 +168,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
         morphVariant: VoiceBarNotchMorphVariant = .p1Matched,
         canvasGeometry: VoiceBarNotchGeometry? = nil,
         historyMorph: VoiceBarNotchHistoryMorphInput? = nil,
+        followsReaderDrag: Bool = false,
         trailingWingLayoutState: VoiceBarNotchVisualState? = nil,
         onHoverChanged: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder leadingContent: () -> LeadingContent,
@@ -178,6 +180,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
         self.morphVariant = morphVariant
         self.canvasGeometry = canvasGeometry
         self.historyMorph = historyMorph
+        self.followsReaderDrag = followsReaderDrag
         self.trailingWingLayoutState = trailingWingLayoutState
         _renderedGeometry = State(initialValue: presentation.geometry)
         _renderedOuterCornerRadius = State(
@@ -240,7 +243,8 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
             renderedVisualState = presentation.visualState
             // Owner r2: closing to hidden keeps the band it closes from in the wings, riding inward with the glass.
             let closingSerial = beginClosing(from: wasHistory, settled: renderedGeometry)
-            if historyOwnsMorph, Self.isHistoryPair(wasHistory, presentation.visualState) {
+            let readerOwnsHeight = followsReaderDrag && presentation.visualState == .teleprompter
+            if readerOwnsHeight || (historyOwnsMorph && Self.isHistoryPair(wasHistory, presentation.visualState)) {
                 var snap = Transaction()
                 snap.disablesAnimations = true
                 withTransaction(snap) {

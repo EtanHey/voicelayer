@@ -22,7 +22,7 @@ struct NotchHistoryExtendAccessibility: NSViewRepresentable {
     }
 }
 
-private final class NotchHistoryExtendAXView: NSView {
+final class NotchHistoryExtendAXView: NSView {
     var rows = NotchHistoryMorph.visibleRows
     var maximumRows = NotchHistoryMorph.visibleRows
     var onAdjust: (Int) -> Void = { _ in }

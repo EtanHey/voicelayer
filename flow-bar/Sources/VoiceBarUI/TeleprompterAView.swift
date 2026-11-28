@@ -360,13 +360,13 @@ public struct TeleprompterAHeightHandle: View {
         }
     }
 
-    private func drag(_ value: DragGesture.Value) {
+    private func drag(_ sample: NotchDragBarSample) {
         let start = dragStartLines ?? visibleLines
         if dragStartLines == nil {
             dragStartLines = start
             onHandleDrag?(true)
         }
-        dragTranslation = value.translation.height
+        dragTranslation = sample.translation
         let minimum = TeleprompterA.bodyHeight(lines: TeleprompterA.lineRange.lowerBound)
         let maximum = TeleprompterA.bodyHeight(lines: TeleprompterA.lineRange.upperBound)
         var follow = Transaction()

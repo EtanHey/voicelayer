@@ -320,31 +320,18 @@ struct VoiceBarPillControlButton: View {
 // `.help` does not show in the non-activating notch panel (NotchIconButtonTooltipTests).
 struct PillControlTooltip: NSViewRepresentable {
     let text: String?
-    var cursor: NSCursor? = nil
 
     func makeNSView(context: Context) -> TooltipView {
         let view = TooltipView()
         view.toolTip = text
-        view.cursor = cursor
         return view
     }
 
     func updateNSView(_ view: TooltipView, context: Context) {
         if view.toolTip != text { view.toolTip = text }
-        if view.cursor !== cursor {
-            view.cursor = cursor
-            view.window?.invalidateCursorRects(for: view)
-        }
     }
 
     final class TooltipView: NSView {
-        var cursor: NSCursor?
-
-        override func resetCursorRects() {
-            super.resetCursorRects()
-            if let cursor { addCursorRect(visibleRect, cursor: cursor) }
-        }
-
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }
@@ -588,6 +575,7 @@ public struct BarView: View {
             morphVariant: morphSelection?.variant ?? .p1Matched,
             canvasGeometry: includesPanelOutsets ? canvas.canvasGeometry : nil,
             historyMorph: historyMorphInput,
+            followsReaderDrag: teleprompterDragBodyHeight != nil,
             // Transcribing mounts the same navigation row as the launcher, with its exact slot insets.
             trailingWingLayoutState: state.mode == .transcribing ? .hoverLauncher : nil,
             onHoverChanged: { hovering in
@@ -866,13 +854,13 @@ public struct BarView: View {
                         panelHeight: openHeight, progress: historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())
                     ) {
                         drawerPullDismissalGeneration = surface.dismissalGeneration
-                        historyRowsPull.press(y: value.startLocation.y, progress: renderedHistoryRows(at: time), time: time)
+                        historyRowsPull.press(y: 0, progress: renderedHistoryRows(at: time), time: time)
                     } else {
                         return
                     }
                 }
                 if historyRowsPull.phase != .idle {
-                    dragHistoryRows(to: value.location.y, time: time)
+                    dragHistoryRows(translation: value.translation.height, time: time)
                     return
                 }
                 historyPressTravel = max(historyPressTravel, abs(value.translation.width), abs(value.translation.height))
@@ -968,23 +956,24 @@ public struct BarView: View {
 
     /// The shared drag bar takes events inside the glass host. A canvas press at
     /// the same footer can also reach the row tracker via `historyPullGesture`.
-    private func dragDrawerGrip(_ value: DragGesture.Value) {
+    private func dragDrawerGrip(_ sample: NotchDragBarSample) {
         guard !isDismissedDrawerGesture else { return }
-        let time = value.time.timeIntervalSinceReferenceDate
+        let time = sample.time
         if case .idle = historyRowsPull.phase {
             guard case .idle = historyPull.phase, !isDrawerBodyDragActive, isHistoryPresented,
                   (historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())) > 0.98
             else { return }
             drawerPullDismissalGeneration = surface.dismissalGeneration
-            historyRowsPull.press(y: value.startLocation.y, progress: renderedHistoryRows(at: time), time: time)
+            historyRowsPull.press(y: 0, progress: renderedHistoryRows(at: time), time: time)
         }
-        dragHistoryRows(to: value.location.y, time: time)
+        dragHistoryRows(translation: sample.translation, time: time)
     }
 
-    private func dragHistoryRows(to y: CGFloat, time: TimeInterval) {
+    private func dragHistoryRows(translation: CGFloat, time: TimeInterval) {
         guard admitsCurrentDrawerGesture() else { return }
+        // Both input routes report travel from the press, regardless of their coordinate spaces.
         guard historyRowsPull.move(
-            y: y, time: time, range: NotchHistoryMorph.rowHeight, band: { $0 }, slop: 0
+            y: translation, time: time, range: NotchHistoryMorph.rowHeight, band: { $0 }, slop: 0
         ) != nil else { return }
         let range = drawerRowRange
         let rowHeight = NotchHistoryMorph.rowHeight

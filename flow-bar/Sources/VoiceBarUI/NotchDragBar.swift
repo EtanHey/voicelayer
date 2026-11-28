@@ -1,50 +1,34 @@
 import AppKit
 import SwiftUI
 
-/// The same bottom-edge control in the reader and both drawers. Surface adapters
-/// own their content bounds and commit the nearest valid line or row on release.
-struct NotchDragBar<Accessibility: View>: View {
-    static var size: CGSize { NotchDragBarMetrics.size }
+struct NotchDragBarSample {
+    let translation: CGFloat
+    let time: TimeInterval
+}
 
+/// Surface adapters own their content bounds and settle to a line or row on release.
+struct NotchDragBar<Accessibility: View>: View {
     let tooltip: String
-    let onDrag: (DragGesture.Value) -> Void
+    let onDrag: (NotchDragBarSample) -> Void
     let onEnd: (Bool) -> Void
     @ViewBuilder var accessibility: () -> Accessibility
 
     @Environment(\.voiceBarNotchAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @GestureState private var isGestureActive = false
     @State private var isHovered = false
-    @State private var lastTranslation: CGSize?
 
     var body: some View {
         ZStack {
             Capsule()
                 .fill(Self.ink(appearance: appearance, hovered: isHovered))
-                .frame(width: Self.size.width, height: Self.size.height)
+                .frame(width: NotchDragBarMetrics.size.width, height: NotchDragBarMetrics.size.height)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
                 .accessibilityHidden(true)
             accessibility()
         }
         .frame(width: NotchDragBarMetrics.hitWidth, height: NotchDragBarMetrics.bandHeight)
-        .contentShape(Rectangle())
-        .background(PillControlTooltip(text: tooltip, cursor: .resizeUpDown))
-        .onHover { isHovered = $0 }
-        // Global coordinates keep the origin stationary while the footer moves.
-        .gesture(DragGesture(minimumDistance: NotchDragBarMetrics.minimumTravel, coordinateSpace: .global)
-            .updating($isGestureActive) { _, active, _ in active = true }
-            .onChanged { value in
-                lastTranslation = value.translation
-                onDrag(value)
-            }
-            .onEnded { value in
-                if let lastTranslation, lastTranslation != value.translation { onDrag(value) }
-                finish(cancelled: false)
-            })
-        .onChange(of: isGestureActive) { _, active in if !active { finish(cancelled: true) } }
-        .onDisappear {
-            isHovered = false
-            finish(cancelled: true)
+        .overlay {
+            NotchDragBarPointer(tooltip: tooltip, onHover: { isHovered = $0 }, onDrag: onDrag, onEnd: onEnd)
         }
     }
 
@@ -52,11 +36,110 @@ struct NotchDragBar<Accessibility: View>: View {
         let palette = VoiceBarNotchContrastPalette.resolve(for: appearance)
         return hovered ? palette.primary.color : palette.tertiary.color
     }
+}
 
-    private func finish(cancelled: Bool) {
-        guard lastTranslation != nil else { return }
-        lastTranslation = nil
-        onEnd(cancelled)
+/// The native hit view takes a first press in the non-key glass panel without
+/// competing with SwiftUI focus or with the drawer's canvas gesture.
+private struct NotchDragBarPointer: NSViewRepresentable {
+    let tooltip: String
+    let onHover: (Bool) -> Void
+    let onDrag: (NotchDragBarSample) -> Void
+    let onEnd: (Bool) -> Void
+
+    func makeNSView(context: Context) -> HitView { HitView() }
+
+    func updateNSView(_ view: HitView, context: Context) {
+        if view.toolTip != tooltip { view.toolTip = tooltip }
+        view.onHover = onHover
+        view.onDrag = onDrag
+        view.onEnd = onEnd
+    }
+
+    final class HitView: NSView {
+        var onHover: (Bool) -> Void = { _ in }
+        var onDrag: (NotchDragBarSample) -> Void = { _ in }
+        var onEnd: (Bool) -> Void = { _ in }
+        private var tracking: NSTrackingArea?
+        private var previousCursor: NSCursor?
+        private var startY: CGFloat?
+        private var lastY: CGFloat?
+
+        override var needsPanelToBecomeKey: Bool { false }
+        override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let tracking { removeTrackingArea(tracking) }
+            let area = NSTrackingArea(rect: .zero,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+                owner: self, userInfo: nil)
+            addTrackingArea(area)
+            tracking = area
+        }
+
+        override func mouseEntered(with event: NSEvent) { updateHover(event) }
+        override func mouseMoved(with event: NSEvent) { updateHover(event) }
+        override func mouseExited(with event: NSEvent) { updateHover(event) }
+
+        override func mouseDown(with event: NSEvent) {
+            finish(cancelled: true)
+            startY = screenY(event)
+        }
+
+        override func mouseDragged(with event: NSEvent) { sample(event) }
+
+        override func mouseUp(with event: NSEvent) {
+            sample(event)
+            finish(cancelled: false)
+            updateHover(event)
+        }
+
+        override func cancelOperation(_ sender: Any?) { finish(cancelled: true) }
+
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            if newWindow !== window {
+                finish(cancelled: true)
+                clearHover()
+            }
+            super.viewWillMove(toWindow: newWindow)
+        }
+
+        private func updateHover(_ event: NSEvent) {
+            guard visibleRect.contains(convert(event.locationInWindow, from: nil)) else {
+                clearHover()
+                return
+            }
+            if previousCursor == nil {
+                previousCursor = NSCursor.current
+                onHover(true)
+            }
+            NSCursor.resizeUpDown.set()
+        }
+
+        private func clearHover() {
+            guard let previousCursor else { return }
+            self.previousCursor = nil
+            if NSCursor.current === NSCursor.resizeUpDown { previousCursor.set() }
+            onHover(false)
+        }
+
+        private func screenY(_ event: NSEvent) -> CGFloat? {
+            window.map { -$0.convertPoint(toScreen: event.locationInWindow).y }
+        }
+
+        private func sample(_ event: NSEvent) {
+            guard let startY, let y = screenY(event), y != lastY else { return }
+            guard lastY != nil || abs(y - startY) >= NotchDragBarMetrics.minimumTravel else { return }
+            lastY = y
+            onDrag(NotchDragBarSample(translation: y - startY, time: event.timestamp))
+        }
+
+        private func finish(cancelled: Bool) {
+            startY = nil
+            guard lastY != nil else { return }
+            lastY = nil
+            onEnd(cancelled)
+        }
     }
 }
 
