@@ -1,9 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// The notch Settings drawer's tabs, in on-screen order (GO-1126 W1): Dictation · Narration · Dictionary ·
-/// Transcription · General. The case names predate the rename (`.history` is the Dictation tab, the notch's History
-/// list; `.speech` is Narration) and stay so deep links, requests and stores keep their identity.
+/// The Settings tabs in on-screen order. The `.speech` case keeps its original identity for Narration.
 public enum SettingsTab: Hashable, CaseIterable, Identifiable {
     case history
     case speech
@@ -17,7 +15,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .history: "Dictation"
+        case .history: "History"
         case .speech: "Narration"
         case .dictionary: "Dictionary"
         case .transcription: "Transcription"
@@ -26,7 +24,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
     }
 
     /// Case-insensitive `voicebar://settings/<tab>` routing by title. Permanent aliases: `models` (Transcription),
-    /// `speech` (Narration) and `history` (Dictation), so links written before a rename keep opening their tab.
+    /// `speech` (Narration) and `dictation` (History), so links written before a rename keep opening their tab.
     public init?(urlComponent: String) {
         let component = urlComponent.lowercased()
         if let alias = Self.urlAliases[component] {
@@ -37,7 +35,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
         self = tab
     }
 
-    static let urlAliases: [String: SettingsTab] = ["models": .transcription, "speech": .speech, "history": .history]
+    static let urlAliases: [String: SettingsTab] = ["models": .transcription, "speech": .speech, "dictation": .history]
 
     public var systemImage: String {
         switch self {
