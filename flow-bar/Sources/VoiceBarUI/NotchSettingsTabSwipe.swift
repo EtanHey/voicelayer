@@ -12,7 +12,7 @@ import SwiftUI
 /// - The tab then changes through the same `onSelectTab` a tab click uses: the pane swaps with the drawer's own tab
 ///   crossfade, so the swipe has no slide of its own and Reduce Motion keeps working as before.
 ///
-/// Precedence: the Dictation tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
+/// Precedence: the History tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
 /// gesture that begins over the tab bar swipes tabs. A gesture that begins over a text field or over something that
 /// scrolls sideways itself belongs to that view for its whole length.
 enum NotchSettingsTabSwipe {
