@@ -26,8 +26,9 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a click from rest). Changed only by agreement of both leads, from measurements.
 - Pill: both apps use a SwiftUI `GlassEffectContainer` and a tinted `.regular` glass capsule on macOS 26 and later.
-  VoiceBar tints it with the notch's foreground at 14% opacity. Older macOS versions and offscreen captures that
-  explicitly set `glassTabSolidPill` use the tinted solid capsule.
+  VoiceBar matches BrainBar's dark appearance with a white tint at 26% and a white 0.5 pt rim at 22%. In light
+  appearance the tint is white and the rim is black at 10%. Older macOS versions and captures that explicitly set
+  `glassTabSolidPill` use the notch's original solid fill.
 
 ## Acceptance (both apps, on mains and on battery)
 

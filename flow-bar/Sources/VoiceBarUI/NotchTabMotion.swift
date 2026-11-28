@@ -197,10 +197,20 @@ struct NotchGlassTabBar: View {
 }
 
 extension GlassTabColors {
-    /// The notch's own contrast palette: the old selection thumb's fill (primary at 14 %) tints the pill, no track.
+    /// BrainBar's tint and rim keep the glass capsule visible on the dark notch. Offscreen renders and older
+    /// macOS use the original solid selection fill.
     static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabColors {
-        GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color, track: .clear,
-                       pill: palette.primary.color.opacity(0.14), pillRim: .clear, pillShadow: .clear,
-                       countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color)
+        let tint = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.26) : .white
+        }
+        let rim = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+                ? NSColor(white: 1, alpha: 0.22)
+                : NSColor(white: 0, alpha: 0.10)
+        }
+        return GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color, track: .clear,
+                              pill: palette.primary.color.opacity(0.14), pillRim: .clear, pillShadow: .clear,
+                              countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color,
+                              glassTint: Color(nsColor: tint), glassRim: Color(nsColor: rim))
     }
 }

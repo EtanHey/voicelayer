@@ -398,8 +398,7 @@ struct GlassTabColors {
     var text: Color = .secondary
     var selectedText: Color = .primary
     var track: Color = Color.primary.opacity(0.06)
-    /// The pill's fill: the solid pill before macOS 26, and the tint inside the glass on 26 (so the selection reads
-    /// clearly in dark and light, not only as refraction).
+    /// The pill's fill before macOS 26 and in offscreen tests.
     var pill: Color = Color(nsColor: .controlBackgroundColor)
     /// A hairline around the pill, so its edge holds against the track in both appearances.
     var pillRim: Color = Color.primary.opacity(0.12)
@@ -407,6 +406,9 @@ struct GlassTabColors {
     var pillShadow: Color = .black.opacity(0.12)
     var countFill: Color = Color.primary.opacity(0.12)
     var countText: Color = .primary
+    /// The notch can tune the tint and rim independently of the solid render.
+    var glassTint: Color? = nil
+    var glassRim: Color? = nil
 }
 
 /// The bar: fixed slots, a glass pill overlay at the pager's progress, and the selected colour drawn only inside the
@@ -490,9 +492,10 @@ struct GlassTabBar: View {
                     GlassEffectContainer {
                         shape.fill(.clear)
                             .frame(width: pill.width, height: pill.height)
-                            .glassEffect(.regular.tint(colors.pill), in: .capsule)
+                            .glassEffect(.regular.tint(colors.glassTint ?? colors.pill), in: .capsule)
                     }
-                    shape.strokeBorder(colors.pillRim, lineWidth: 0.5).frame(width: pill.width, height: pill.height)
+                    shape.strokeBorder(colors.glassRim ?? colors.pillRim, lineWidth: 0.5)
+                        .frame(width: pill.width, height: pill.height)
                 }
             } else {
                 ZStack {
