@@ -94,8 +94,9 @@ final class VoiceBarAppPresenceTests: XCTestCase {
         XCTAssertNil((app as NSApplicationDelegate).applicationDockMenu?(NSApplication.shared))
         app.appliedActivationPolicy = .regular
         let menu = (app as NSApplicationDelegate).applicationDockMenu?(NSApplication.shared)
-        XCTAssertEqual(menu?.items.map(\.title), ["Copy last transcript", "Paste last transcript", "", "Settings…",
-                                                    "Hide notch for 1 hour"])
+        let pillItems = app.pillContextMenuControllerForTesting.makeMenu().items.dropLast()
+        XCTAssertEqual(menu?.items.map(\.title), pillItems.map(\.title))
+        XCTAssertEqual(menu?.items.map(\.keyEquivalent), pillItems.map(\.keyEquivalent))
     }
 
     func testAppMenuCarriesVersionHideNotchAndHide() throws {

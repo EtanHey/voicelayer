@@ -66,9 +66,7 @@ public final class PillContextMenuController: NSObject {
     public var onPasteTranscript: (String) -> Void = { _ in }
     /// 2.3 U2: the microphones the notch picker lists, in priority order (connected and visible only).
     public var microphonePickerRowsProvider: () -> [MicrophonePickerRow] = { [] }
-    /// Etan's approved spec §3 (p03-design-spec-approval/spec.md), item for item: Settings… · Hide for 1 hour ·
-    /// — · Recent Transcriptions › · Paste/Copy Last Transcript · Re-transcribe latest · — · Microphone › · — · Quit
-    /// VoiceBar.
+    /// Shared pill, notch and Dock commands in the approved spec §3 order.
     public func makeMenu() -> NSMenu {
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -76,7 +74,7 @@ public final class PillContextMenuController: NSObject {
         let settingsItem = NSMenuItem(
             title: "Settings…",
             action: #selector(handleOpenSettings),
-            keyEquivalent: ""
+            keyEquivalent: ","
         )
         settingsItem.keyEquivalentModifierMask = .command
         settingsItem.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
@@ -156,9 +154,8 @@ public final class PillContextMenuController: NSObject {
 
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "Quit VoiceBar", action: #selector(handleQuit), keyEquivalent: "")
-        quitItem.target = self
-        menu.addItem(quitItem)
+        menu.addItem(Self.versionItem(Self.versionLine(version: versionProvider(), updateStatus: updateStatusProvider())))
+        menu.addItem(item("Quit VoiceBar", #selector(handleQuit), key: "q"))
 
         return menu
     }
@@ -186,23 +183,9 @@ public final class PillContextMenuController: NSObject {
     }
 
     public func makeDockMenu() -> NSMenu {
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-        for (title, action, enabled) in [
-            ("Copy last transcript", #selector(handleCopyLastTranscript), Self.isPasteEnabled(transcript: transcriptProvider())),
-            ("Paste last transcript", #selector(handlePasteLastTranscript), Self.isPasteEnabled(transcript: transcriptProvider())),
-            ("Settings…", #selector(handleOpenSettings), true),
-            (isSnoozedProvider() ? "Show VoiceBar" : "Hide notch for 1 hour",
-             isSnoozedProvider() ? #selector(handleUnsnooze) : #selector(handleSnooze),
-             isSnoozedProvider() || hideDisabledReasonProvider() == nil),
-        ] {
-            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
-            item.target = self
-            item.isEnabled = enabled
-            if action == #selector(handleSnooze) { item.toolTip = hideDisabledReasonProvider() }
-        }
-        // macOS appends its own Quit; adding another would duplicate the Dock command.
-        menu.insertItem(.separator(), at: 2)
+        let menu = makeMenu()
+        // macOS appends its own Quit command.
+        menu.removeItem(at: menu.items.count - 1)
         return menu
     }
 
@@ -211,22 +194,7 @@ public final class PillContextMenuController: NSObject {
     }
 
     public func makeNotchMenu() -> NSMenu {
-        let menu = makeDockMenu()
-        let again = NSMenuItem(title: "Transcribe latest again", action: #selector(handleRetranscribeLatest), keyEquivalent: "")
-        again.target = self
-        again.isEnabled = canRetranscribeLatestProvider()
-        again.toolTip = retranscribeLatestDisabledReasonProvider()
-        again.setAccessibilityHelp(retranscribeLatestDisabledReasonProvider())
-        menu.insertItem(again, at: 2)
-        menu.item(withTitle: "Settings…")?.keyEquivalent = ","
-        menu.item(withTitle: "Hide notch for 1 hour")?.title = "Hide for 1 hour"
-        menu.insertItem(.separator(), at: 6)
-        let version = Self.versionItem(Self.versionLine(version: versionProvider(), updateStatus: updateStatusProvider()))
-        menu.insertItem(version, at: 7)
-        let quit = NSMenuItem(title: "Quit VoiceBar", action: #selector(handleQuit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
-        return menu
+        makeMenu()
     }
 
     /// The notch History list holds 20 (2.4 Lane A); the right-click submenu stays the eight it always showed.

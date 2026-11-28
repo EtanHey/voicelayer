@@ -14,13 +14,16 @@ public struct VoiceBarGitDescribe: Equatable, Sendable {
     public let releaseVersion: String
     /// Commits on top of that tag; 0 for a build of the tag itself.
     public let commitsAhead: Int
-    /// Only an exact, clean release tag may hide candidate identity.
+    /// Whether the build was made at the exact, clean release tag.
     public let isTaggedRelease: Bool
 
-    public init(releaseVersion: String, commitsAhead: Int, isTaggedRelease: Bool? = nil) {
+    public let isDirty: Bool
+
+    public init(releaseVersion: String, commitsAhead: Int, isTaggedRelease: Bool? = nil, isDirty: Bool = false) {
         self.releaseVersion = releaseVersion
         self.commitsAhead = commitsAhead
-        self.isTaggedRelease = isTaggedRelease ?? (commitsAhead == 0)
+        self.isTaggedRelease = !isDirty && (isTaggedRelease ?? (commitsAhead == 0))
+        self.isDirty = isDirty
     }
 
     /// Accepts `v2.2.61`, `v2.2.61-14-gabc1234`, and either with `-dirty`. Anything else is nil (fail closed: a
@@ -33,10 +36,10 @@ public struct VoiceBarGitDescribe: Equatable, Sendable {
         if dirty { value.removeLast("-dirty".count) }
         let parts = value.dropFirst().split(separator: "-", omittingEmptySubsequences: false)
         guard let tag = parts.first, VoiceBarReleaseVersion.components(String(tag)) != nil else { return nil }
-        if parts.count == 1 { return VoiceBarGitDescribe(releaseVersion: String(tag), commitsAhead: 0, isTaggedRelease: !dirty) }
+        if parts.count == 1 { return VoiceBarGitDescribe(releaseVersion: String(tag), commitsAhead: 0, isDirty: dirty) }
         guard parts.count == 3, let ahead = Int(parts[1]), ahead >= 0, parts[2].hasPrefix("g"),
               parts[2].count > 1, parts[2].dropFirst().allSatisfy(\.isHexDigit) else { return nil }
-        return VoiceBarGitDescribe(releaseVersion: String(tag), commitsAhead: ahead, isTaggedRelease: false)
+        return VoiceBarGitDescribe(releaseVersion: String(tag), commitsAhead: ahead, isTaggedRelease: false, isDirty: dirty)
     }
 
     public static func current(bundle: Bundle = .main) -> VoiceBarGitDescribe? {
@@ -46,9 +49,19 @@ public struct VoiceBarGitDescribe: Equatable, Sendable {
 
 /// The one build line, untruncated everywhere it shows: "2.3.0 · a1b2c3d · ahead of release by 14 commits".
 public enum VoiceBarBuildLine {
+    static func isRelease(installed: VoiceBarInstalledVersion, describe: VoiceBarGitDescribe?) -> Bool {
+        guard let describe, !describe.isDirty else { return false }
+        if describe.isTaggedRelease { return true }
+        // The bundle is built at the version bump, before the tag lands on its proof-only descendant.
+        guard let version = installed.version.flatMap(VoiceBarReleaseVersion.components),
+              let tag = VoiceBarReleaseVersion.components(describe.releaseVersion) else { return false }
+        return VoiceBarReleaseVersion.compare(version, tag) == .orderedDescending
+    }
+
     /// The status part alone ("ahead of release by 14 commits", "up to date", "update available: 2.3.1").
     public static func status(_ status: VoiceBarVersionStatus?, describe: VoiceBarGitDescribe?) -> String? {
-        if let ahead = describe?.commitsAhead, ahead > 0, status != nil, !status.isAvailable {
+        if let describe, describe.commitsAhead > 0 || describe.isDirty, status != nil, !status.isAvailable {
+            let ahead = describe.commitsAhead
             return "ahead of release by \(ahead) \(ahead == 1 ? "commit" : "commits")"
         }
         switch status {
@@ -74,14 +87,17 @@ public enum VoiceBarBuildLine {
     /// Release displays stay plain; unknown metadata retains every available identity fact.
     public static func displayText(installed: VoiceBarInstalledVersion, describe: VoiceBarGitDescribe?,
                                    status: VoiceBarVersionStatus?) -> String {
-        describe?.isTaggedRelease == true ? installed.version ?? "Unknown version"
+        isRelease(installed: installed, describe: describe) ? installed.version ?? "Unknown version"
             : text(installed: installed, describe: describe, status: status)
     }
 
     /// The pill supplies the version separately; candidate metadata uses the same restored formatter.
     public static func menuStatus(installed: VoiceBarInstalledVersion, describe: VoiceBarGitDescribe?,
                                   status: VoiceBarVersionStatus) -> String? {
-        guard describe?.isTaggedRelease != true else { return self.status(status, describe: nil) ?? status.menuMessage }
+        if isRelease(installed: installed, describe: describe) {
+            if describe?.isTaggedRelease == false, case .ahead = status { return "no newer release" }
+            return self.status(status, describe: nil) ?? status.menuMessage
+        }
         return [installed.shortCommit, self.status(status, describe: describe) ?? status.menuMessage]
             .compactMap { $0 }.joined(separator: " · ")
     }

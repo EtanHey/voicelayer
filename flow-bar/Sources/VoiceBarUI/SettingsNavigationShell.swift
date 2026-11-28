@@ -157,13 +157,14 @@ struct SettingsVersionFooter: View {
     static func line(installed: VoiceBarInstalledVersion, status: VoiceBarVersionStatus?,
                      describe: VoiceBarGitDescribe? = nil) -> String {
         let version = "VoiceBar \(installed.version ?? "Unknown")"
-        guard let text = statusText(status, describe: describe) else { return version }
+        let build = VoiceBarBuildLine.isRelease(installed: installed, describe: describe) ? nil : describe
+        guard let text = statusText(status, describe: build) else { return version }
         return "\(version) · \(text)"
     }
 
     /// Sentence case for the sidebar: "Up to date", "Ahead of release by 14 commits", "Update available".
     static func statusText(_ status: VoiceBarVersionStatus?, describe: VoiceBarGitDescribe?) -> String? {
-        if let ahead = describe?.commitsAhead, ahead > 0, let status, !status.isUpdateAvailable,
+        if let describe, describe.commitsAhead > 0 || describe.isDirty, let status, !status.isUpdateAvailable,
            let text = VoiceBarBuildLine.status(status, describe: describe) {
             return text.prefix(1).uppercased() + text.dropFirst()
         }
@@ -171,11 +172,12 @@ struct SettingsVersionFooter: View {
     }
 
     var body: some View {
+        let isRelease = VoiceBarBuildLine.isRelease(installed: installed, describe: describe)
         VStack(alignment: .leading, spacing: 1) {
             Text(Self.identity(installed: installed, describe: describe))
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-            if let status, let text = Self.statusText(status, describe: describe) {
+            if let status, let text = Self.statusText(status, describe: isRelease ? nil : describe) {
                 Text(text)
                     .foregroundStyle(tint(status))
                     .fixedSize(horizontal: false, vertical: true)
@@ -183,16 +185,17 @@ struct SettingsVersionFooter: View {
         }
         .font(.system(size: 10))
         .foregroundStyle(.secondary)
-        .help(describe?.isTaggedRelease == true ? "\(Self.identity(installed: installed, describe: describe)). \(status?.message ?? "")"
+        .help(isRelease ? "\(Self.identity(installed: installed, describe: describe)). \(status?.message ?? "")"
             : "VoiceBar \(installed.label). \(status?.message ?? "")")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(describe?.isTaggedRelease == true ? Self.identity(installed: installed, describe: describe)
+        .accessibilityLabel(isRelease ? Self.identity(installed: installed, describe: describe)
             : "VoiceBar \(installed.label)")
         .accessibilityValue(status?.message ?? "")
     }
 
     static func identity(installed: VoiceBarInstalledVersion, describe: VoiceBarGitDescribe?) -> String {
-        ["VoiceBar \(installed.version ?? "Unknown")", describe?.isTaggedRelease == true ? nil : installed.shortCommit]
+        let commit = VoiceBarBuildLine.isRelease(installed: installed, describe: describe) ? nil : installed.shortCommit
+        return ["VoiceBar \(installed.version ?? "Unknown")", commit]
             .compactMap { $0 }.joined(separator: " · ")
     }
 
