@@ -1830,6 +1830,10 @@ public struct BarView: View {
                     .padding(.trailing, NotchHistoryMorph.listHorizontalInset + 10)
             }
         }
+        // The list stays put during the pull, but the footer follows the glass edge.
+        .offset(y: historyMorphInput.map {
+            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
+        } ?? 0)
     }
 
     private var settingsHintProgress: CGFloat {

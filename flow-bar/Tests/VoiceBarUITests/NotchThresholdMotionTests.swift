@@ -378,6 +378,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         let harness = makeHarness()
         openDrawer(harness, .openHistory)
         let hint = NotchHistoryPresentation.settingsPullHintIdentifier
+        let gripLabel = NotchHistoryPresentation.extendHandleLabel
+        let restingGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
 
         // Press History's body and pull past open until the hint arms (window space is unflipped).
         let start = bodyPoint(harness, fromTop: 120)
@@ -393,6 +395,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
         XCTAssertTrue(visible(harness).contains("notch-history-extend-handle"), "the grip remains mounted")
         drain(0.4)
+        let armedGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
+        XCTAssertEqual(restingGrip.y - armedGrip.y, 16, accuracy: 1, "the grip follows the stretched edge")
 
         // Back above the threshold: the hint fades out rather than vanishing in the next frame.
         harness.frames.reset()
