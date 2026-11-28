@@ -20,7 +20,7 @@ public struct NotchSettingsDrawerContext {
 
 /// Copy and metrics for the drawer (unit-tested; no em dashes or double hyphens in anything user-visible).
 public enum NotchSettingsDrawerPresentation {
-    public static let tabBarHeight: CGFloat = 46
+    public static let tabBarHeight = NotchTabLayout.rowHeight
     public static let horizontalInset: CGFloat = 8
     /// The grouped Form's own side inset (macOS draws its cards this far inside the scroll view). The drawer cancels
     /// it so a section card's edges are the tab bar's edges.
@@ -123,10 +123,6 @@ struct NotchSettingsDrawer: View {
     @State private var gesture = NotchTabGesture()
     @State private var swipeFence = NotchTabSwipeFence()
 
-    /// Room between neighbouring panes while they slide: a grouped Form is laid out `groupedFormInset` wider on each
-    /// side, so this keeps one pane's overhang from ever showing over the next.
-    static let pageGap: CGFloat = 2 * NotchSettingsDrawerPresentation.groupedFormInset
-
     init(selectedTab: SettingsTab, appearance: VoiceBarNotchAppearance, context: NotchSettingsDrawerContext,
          request: SettingsTabRequest? = nil, history: @escaping () -> AnyView = { AnyView(EmptyView()) },
          pager: GlassTabPager? = nil, onSelectTab: @escaping (SettingsTab) -> Void) {
@@ -145,7 +141,7 @@ struct NotchSettingsDrawer: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let stride = width + Self.pageGap
+            let stride = NotchTabLayout.pageStride(width: width)
             VStack(spacing: 0) {
                 tabBar(width: width)
                 // Always fills below the tabs, even for a pane that draws nothing, so the tabs never re-centre (N3).
@@ -216,17 +212,6 @@ struct NotchSettingsDrawer: View {
 
     // MARK: Tabs
 
-    static func tabMetrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = GlassTabMetrics()
-        metrics.fontSize = 10
-        metrics.symbolSize = NotchSettingsDrawerPresentation.tabGlyphSize
-        metrics.symbolGap = 3
-        metrics.height = NotchSettingsDrawerPresentation.tabBarHeight - 8
-        metrics.fill = width
-        metrics.inset = 0 // the pill fills its slot, as the old selected tab's fill did
-        return metrics
-    }
-
     static var glassTabs: [GlassTab] {
         SettingsTab.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title, symbol: $0.systemImage) }
     }
@@ -234,7 +219,7 @@ struct NotchSettingsDrawer: View {
     private func tabBar(width: CGFloat) -> some View {
         NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
-            metrics: Self.tabMetrics(width: width), colors: .notch(palette),
+            metrics: NotchTabLayout.metrics(width: width), colors: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
         .frame(width: width, height: NotchSettingsDrawerPresentation.tabBarHeight)

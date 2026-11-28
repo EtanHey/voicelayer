@@ -18,7 +18,7 @@ import SwiftUI
 // VoiceBar copy: ported from brainlayer main d7f08eff (brain-bar/Sources/BrainBar/NewDesign/GlassTabPager.swift, PR
 // #1896). The spring and the clock are shared. VoiceBar's changes (see docs/tab-swipe.md):
 // - `GlassTab.symbol`: the notch Settings tabs draw a glyph above the title.
-// - `GlassTabMetrics.fill`: VoiceBar's tab rows span their drawer, so every slot is the fill width over the count
+// - `GlassTabMetrics.fixedSlotWidth`: the notch uses the same width per slot for both rows
 //   (equal slots, as the notch selectors already were). Still never a function of the selection.
 // - `GlassTabMetrics.titleWeight` and `symbolSize`/`symbolGap`: the notch's own type sizes.
 // - `GlassTabBar.handlesKeyboard`: VoiceBar's Left/Right come from its own focus-gated monitor, and SwiftUI
@@ -325,9 +325,8 @@ struct GlassTabMetrics: Equatable {
     /// The pill's inset from the track.
     var inset: CGFloat = 2
     var countGap: CGFloat = 6
-    /// VoiceBar: the bar's width when it spans its container; every slot is then `fill / count`. nil: each slot is its
-    /// label plus padding (BrainBar).
-    var fill: CGFloat? = nil
+    /// VoiceBar's common slot width. BrainBar uses each label's width plus padding.
+    var fixedSlotWidth: CGFloat? = nil
     var titleWeight: NSFont.Weight = .medium
     var symbolSize: CGFloat = 13
     var symbolGap: CGFloat = 3
@@ -349,7 +348,7 @@ struct GlassTabMetrics: Equatable {
     }
 
     func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
-        if let fill, !tabs.isEmpty { return tabs.map { _ in fill / CGFloat(tabs.count) } }
+        if let fixedSlotWidth { return tabs.map { _ in fixedSlotWidth } }
         return tabs.map { labelWidth($0) + 2 * padding }
     }
 

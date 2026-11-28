@@ -90,6 +90,7 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
         let framed = view.frame(width: size.width, height: size.height)
             .background(Color(white: 0.16))
             .environment(\.colorScheme, .dark)
+            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         host.appearance = NSAppearance(named: .darkAqua)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,

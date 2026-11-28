@@ -25,8 +25,9 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a click from rest). Changed only by agreement of both leads, from measurements.
-- BrainBar pill: SwiftUI `GlassEffectContainer` + `.glassEffect` on an overlay view (macOS 26), a solid capsule before
-  that. VoiceBar's notch uses the solid capsule by default (see below).
+- Pill: both apps use a SwiftUI `GlassEffectContainer` and a tinted `.regular` glass capsule on macOS 26 and later.
+  VoiceBar tints it with the notch's foreground at 14% opacity. Older macOS versions and offscreen captures that
+  explicitly set `glassTabSolidPill` use the tinted solid capsule.
 
 ## Acceptance (both apps, on mains and on battery)
 
@@ -68,13 +69,13 @@ History drawer and on the Settings drawer's Dictation tab) and the Settings draw
 - Every Settings pane stays built and laid out side by side; panes slide with the pill. The Dictation pane's History
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
-- The pill is the bar's solid capsule, tinted like the old selection fill (`NotchGlassTabBar.usesGlassPill` is false).
-  The notch is already an AppKit glass surface. A SwiftUI glass pill inside it made every offscreen capture of the
-  drawer lose its backdrop. Glass is behind that flag pending the owner's choice. Offscreen callers can force a solid
-  capsule with `glassTabSolidPill` even when the flag is on.
-- Slots are equal across the drawer's width (`GlassTabMetrics.fill`), one weight for every label; the selected
-  colour is drawn only inside the pill. Each slot is exposed to VoiceOver as a button with its own identifier and
-  tooltip (`NotchTabSlots`).
+- Both notch rows use `NotchGlassTabBar` and the same pill metrics, page stride and motion. Five Settings slots fill
+  the drawer width. History centers three slots of the same width. Only labels and icons differ. At a given drawer
+  width, equal sideways travel moves both pages and pills by the same distance. Each slot is a VoiceOver button with
+  its own tooltip.
+- Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the
+  Settings History tab, only the top row can start a Settings swipe. The inner selector or list starts a category
+  swipe. A vertical gesture stays with the list or form.
 - Reduce Motion: the pages stay in place and cross-fade by the same progress; no velocity is carried in.
 
 The VoiceBar copy's changes to BrainBar's file are listed at the top of `GlassTabPager.swift`. The spring is shared.

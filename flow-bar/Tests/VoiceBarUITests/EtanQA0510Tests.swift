@@ -338,7 +338,8 @@ final class EtanQA0510Tests: XCTestCase {
             })
             let drawer = NotchSettingsDrawer(selectedTab: .general, appearance: .dark, context: context,
                                              request: request, onSelectTab: { _ in })
-            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black))
+            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black)
+                .environment(\.glassTabSolidPill, true))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 394), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -441,6 +442,7 @@ final class EtanQA0510Tests: XCTestCase {
             let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
                 context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
             let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
+                .environment(\.glassTabSolidPill, true)
                 .environment(\.controlActiveState, controlState))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
                                   styleMask: .borderless, backing: .buffered, defer: false)

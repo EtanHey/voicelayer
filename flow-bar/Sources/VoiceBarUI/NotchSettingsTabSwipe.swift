@@ -103,7 +103,7 @@ struct NotchSettingsTabSwipeMonitor: NSViewRepresentable {
                 isSideways = false
                 let point = convert(location, from: nil)
                 isTracking = bounds.contains(point) && handlers.tracks(point.y)
-                    && !Self.beginsOverOwnHorizontalScroller(in: window, at: location)
+                    && !NotchTabGesture.beginsOverOwnHorizontalScroller(in: window, at: location)
                 if isTracking { handlers.onBegin() }
             }
             guard isTracking else { return false }
@@ -123,19 +123,6 @@ struct NotchSettingsTabSwipeMonitor: NSViewRepresentable {
             isSideways = handlers.onMove(event.scrollingDeltaX, event.scrollingDeltaY,
                                          NotchHistorySwipeMonitor.Probe.time(of: event))
             return isSideways
-        }
-
-        /// A text field, or a scroll view whose content is wider than it, keeps its own sideways scrolling.
-        static func beginsOverOwnHorizontalScroller(in window: NSWindow, at location: NSPoint) -> Bool {
-            guard let content = window.contentView else { return false }
-            var view = content.hitTest(content.convert(location, from: nil))
-            while let current = view {
-                if current is NSTextView || current is NSTextField { return true }
-                if let scroll = current as? NSScrollView, let document = scroll.documentView,
-                   document.frame.width > scroll.contentView.bounds.width + 1 { return true }
-                view = current.superview
-            }
-            return false
         }
     }
 }

@@ -29,8 +29,8 @@ struct NotchHistoryCategoryPanel: View {
     /// archive and takes no gestures or keys.
     @Environment(\.notchHistorySurfacePresented) private var isPresented
 
-    /// Each list's scroll indicator sits just outside its right edge, so neighbouring lists keep this gap.
-    static let pageGap: CGFloat = 12
+    /// The list's overlay scroll indicator sits just outside the visible list.
+    private static let scrollIndicatorInset: CGFloat = 6
     private static let bottomFade: CGFloat = 12
     private static let scopes = SettingsHistoryScope.allCases
 
@@ -56,10 +56,10 @@ struct NotchHistoryCategoryPanel: View {
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
-            let stride = width + Self.pageGap
+            let stride = NotchTabLayout.pageStride(width: width)
             VStack(spacing: NotchHistoryPresentation.categorySelectorGap) {
                 selector(width: width)
-                pages(width: width)
+                pages(width: width, stride: stride)
             }
             .background(NotchHistorySwipeMonitor(
                 onBegin: { gesture.begin(at: CACurrentMediaTime()) },
@@ -96,14 +96,9 @@ struct NotchHistoryCategoryPanel: View {
 
     private func selector(width: CGFloat) -> some View {
         let tabs = Self.scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        var metrics = GlassTabMetrics()
-        metrics.fontSize = NotchHistoryPresentation.categorySelectorFontSize
-        metrics.height = NotchHistoryPresentation.categorySelectorHeight
-        metrics.fill = width
-        metrics.inset = 0 // the pill fills its slot, as the old selection did
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
-            metrics: metrics, colors: .notch(palette),
+            metrics: NotchTabLayout.metrics(width: width), colors: .notch(palette),
             identifier: { NotchHistoryPresentation.categoryIdentifier(Self.scopes[$0]) },
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )
@@ -113,15 +108,14 @@ struct NotchHistoryCategoryPanel: View {
 
     // MARK: Lists
 
-    private func pages(width: CGFloat) -> some View {
-        let stride = width + Self.pageGap
-        return ZStack(alignment: .topLeading) {
+    private func pages(width: CGFloat, stride: CGFloat) -> some View {
+        ZStack(alignment: .topLeading) {
             ForEach(Array(Self.scopes.enumerated()), id: \.element) { index, scope in
                 NotchTabPage(pager: tabs, index: index, stride: stride, content: list(scope).frame(width: width))
             }
         }
         .frame(width: width, height: listHeight, alignment: .topLeading)
-        .padding(.horizontal, Self.pageGap / 2)
+        .padding(.horizontal, Self.scrollIndicatorInset)
         .clipped()
         // The selector's height leaves a part row at the bottom: it fades out instead of being cut mid-letter.
         .mask {
@@ -131,7 +125,7 @@ struct NotchHistoryCategoryPanel: View {
                     .frame(height: Self.bottomFade)
             }
         }
-        .padding(.horizontal, -Self.pageGap / 2)
+        .padding(.horizontal, -Self.scrollIndicatorInset)
         .simultaneousGesture(
             DragGesture(minimumDistance: NotchHistoryCategoryPager.slop)
                 .onChanged { value in
@@ -361,6 +355,7 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
                 swallowsMomentum = false
                 isSideways = false
                 isTracking = bounds.contains(convert(location, from: nil))
+                    && !NotchTabGesture.beginsOverOwnHorizontalScroller(in: window, at: location)
                 if isTracking { handlers.onBegin() }
             }
             guard isTracking else { return false }
