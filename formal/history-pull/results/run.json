@@ -3,7 +3,7 @@
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
     "formal/history-pull/HistoryPull.tla": "e7505d42ae1573db7deaea42bee15e6fe64414b83aa3f7c1665a0095b35f555f",
-    "formal/history-pull/checks.json": "811f6e66e4e311d83f0c96ee4c4d383fe79424e7fda8d0f486c1fccc5b312fbe",
+    "formal/history-pull/checks.json": "420d55516e994341d13a191df8e0f6ea69731179a57e7333c7f94fc23abf4b78",
     "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/history-pull/MutantNoSnap.cfg": "e048491826c6b2a32f5c98b56d47fab1d041c7a95f6aa04e28cddfa99ace3a69",
@@ -16,8 +16,9 @@
     "formal/history-pull/MutantWholeRow.cfg": "6544ab0197d83ed41e5656ed651b684a93e1ab7a365c01e437301f1ceb7d351f",
     "formal/history-pull/MutantNoCancel.cfg": "357b152262aea12ebf2f57e912ae60887da0f0b557985172a8ef0d77b50e4314",
     "formal/history-pull/Fixed.cfg": "c6b2a0faf9545471c78f1e04cc2c7a9c126dc3397b13927903a16c43cce8b7e7",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "33c37da28fecc5384159f69d4a7cceab2363c18d088a9f41d40750215bb371d1",
-    "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "d0c7aad6b4340861287b73e0edadab0346536042cf37012286ade2a252a8eba1",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "a472a3140428adf088729d4caefd00d8984e3a69e5072d52587368b0f0e614ca",
+    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "0b697f9360973a796b7ca120ad970e9e8052f3a83656a89371cc08752ac506aa",
+    "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "36621eeb1645a8d07051e1771dd5438dbaa641ada2dfd97e8f9a5b96c8b431b1",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

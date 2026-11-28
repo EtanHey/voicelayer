@@ -3,7 +3,7 @@
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
     "formal/teleprompter-a-handle/TeleprompterAHandle.tla": "94ea89d6737892866b2c01d664688f7d955a1082cf8a60390a9cdb524baa2785",
-    "formal/teleprompter-a-handle/checks.json": "f93904d624467dc30c520b6ee3feea268218de33dd8ba231147ea3d8357d047e",
+    "formal/teleprompter-a-handle/checks.json": "8c4cf617695c93de6ad193b79f47554d6571100eda44b3fd287b131e070ae322",
     "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/teleprompter-a-handle/ShrinkReleaseMutant.cfg": "1791cb30ab0b2f853459a62be79a803f1a66c66bcf50ac4ed1849343f03950c9",
@@ -11,9 +11,10 @@
     "formal/teleprompter-a-handle/CancelLeakMutant.cfg": "ccfc8339c139f5ef7e5c50e447d7744d31844728408550fa2a18482583016e72",
     "formal/teleprompter-a-handle/SharedHoldMutant.cfg": "0df4e5079fac548275daac98617538f9af9918c8d48e1c3a5e217fa231d7a608",
     "formal/teleprompter-a-handle/Fixed.cfg": "345e0359af8c9fd7590f585ac5d34a10b4756e97913448c95d52afee7dbf2f2e",
-    "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "90b2b0370ac6e4438a2de53117581a0759f26ae44a3dd2d1179582e049c3149f",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "33c37da28fecc5384159f69d4a7cceab2363c18d088a9f41d40750215bb371d1",
-    "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "755f93b34fb4d6abc567e617f410a9b621aa09902663e5ef8d25590bd8e3bd20",
+    "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "3a33949a7845ca5291b4ef0aa1490062f5b2d86a19a91b324cff896924fd29ae",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "a472a3140428adf088729d4caefd00d8984e3a69e5072d52587368b0f0e614ca",
+    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "0b697f9360973a796b7ca120ad970e9e8052f3a83656a89371cc08752ac506aa",
+    "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "50401b325d8e12dc2509dad28b29925506ed055a59ecd02f7054f42c0254f0b5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift": "bd89c862237fabb4ae42d9ae460175d188f30737b50767f62ef4ff593ff73199",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "13f3378de50d65ef58f62ad61cff3e25f636130492cbdf61082fc642c42e500c",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
