@@ -13,6 +13,7 @@ public struct TeleprompterAView: View {
     /// Reported 2026-11-09: omit visible reading-status prose; retain dictation-pause words for VoiceOver.
     public var footerState = TeleprompterA.footerState(isPaused: false, isPausedForDictation: false)
     public var visibleLines = 3
+    var dragBodyHeight: CGFloat?
     public var columnWidth = TeleprompterA.columnWidth
     public let playbackElapsedMilliseconds: () -> Int
     public var onSpeechSeek: ((String, Int) -> Void)?
@@ -36,7 +37,7 @@ public struct TeleprompterAView: View {
                 playbackElapsedMilliseconds: @escaping () -> Int,
                 onSpeechSeek: ((String, Int) -> Void)? = nil, onSeek: ((Int) -> Void)? = nil,
                 onTextLinesChange: ((Int) -> Void)? = nil, narrationOrigin: String? = nil,
-                allowsBrowsing: Bool = true, readIdentity: String? = nil, pendingSeekToken: Int? = nil) {
+                allowsBrowsing: Bool = true, readIdentity: String? = nil, pendingSeekToken: Int? = nil, dragBodyHeight: CGFloat? = nil) {
         self.text = text
         self.wordBoundaries = wordBoundaries
         self.displayBlocks = displayBlocks
@@ -54,6 +55,7 @@ public struct TeleprompterAView: View {
         self.allowsBrowsing = allowsBrowsing
         self.readIdentity = readIdentity
         self.pendingSeekToken = pendingSeekToken
+        self.dragBodyHeight = dragBodyHeight
     }
 
     @State private var cache = TeleprompterAModelCache()
@@ -71,7 +73,8 @@ public struct TeleprompterAView: View {
             TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isPaused)) { _ in
                 column(model, focus: model.focusWord(table: speechWords, clock: playbackElapsedMilliseconds()))
             }
-            .frame(width: columnWidth, height: CGFloat(visibleLines) * TeleprompterA.lineHeight, alignment: .topLeading)
+            .frame(width: columnWidth, height: dragBodyHeight ?? TeleprompterA.bodyHeight(lines: visibleLines),
+                   alignment: .topLeading)
             .clipped()
             .overlay(alignment: .bottomLeading) { narrationOriginProbe }
             .overlay(alignment: .bottomTrailing) {
@@ -323,85 +326,67 @@ public struct TeleprompterAHeightHandle: View {
     public var onVisibleLinesChange: (Int) -> Void
     /// True while the handle owns the pointer (the panel must keep its mouse events), false on release.
     public var onHandleDrag: ((Bool) -> Void)?
+    var onDragBodyHeightChange: ((CGFloat?) -> Void)?
 
-    public init(visibleLines: Int, onVisibleLinesChange: @escaping (Int) -> Void, onHandleDrag: ((Bool) -> Void)? = nil) {
+    public init(visibleLines: Int, onVisibleLinesChange: @escaping (Int) -> Void, onHandleDrag: ((Bool) -> Void)? = nil,
+                onDragBodyHeightChange: ((CGFloat?) -> Void)? = nil) {
         self.visibleLines = TeleprompterA.clamp(visibleLines)
         self.onVisibleLinesChange = onVisibleLinesChange
         self.onHandleDrag = onHandleDrag
+        self.onDragBodyHeightChange = onDragBodyHeightChange
     }
 
     @State private var dragStartLines: Int?
-    @State private var handleOvershoot: CGFloat = 0
-    /// True only between this handle's own `onHandleDrag(true)` and its one matching `false`.
-    @State private var ownsPointer = false
-    /// Resets to false however the gesture ends: release, cancellation, or the handle going away.
-    @GestureState private var isHandleGestureActive = false
+    @State private var dragTranslation: CGFloat = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.voiceBarNotchAppearance) private var notchAppearance
-
-    private var palette: VoiceBarNotchContrastPalette { .resolve(for: notchAppearance) }
 
     public var body: some View {
-        Capsule()
-            .fill(palette.tertiary.color)
-            .frame(width: TeleprompterA.handleSize.width, height: TeleprompterA.handleSize.height)
-            .frame(width: 64, height: TeleprompterA.handleBandHeight)
-            .contentShape(Rectangle())
-            // Icon-only control: the notch's native tooltip, like every wing button.
-            .background(PillControlTooltip(text: "Drag to show more or fewer lines"))
-            .offset(y: handleOvershoot)
-            // Whole lines follow the pointer (the shell settles each with `pull`); past 3 or 8 only the handle
-            // stretches. The window already holds eight lines, so nothing resizes under the pointer.
-            .gesture(DragGesture(minimumDistance: 1)
-                .updating($isHandleGestureActive) { _, active, _ in active = true }
-                .onChanged { value in
-                    if !ownsPointer {
-                        ownsPointer = true
-                        onHandleDrag?(true)
-                    }
-                    let start = dragStartLines ?? visibleLines
-                    dragStartLines = start
-                    var follow = Transaction()
-                    follow.disablesAnimations = true
-                    withTransaction(follow) {
-                        handleOvershoot = TeleprompterA.handleOvershoot(startLines: start, translation: value.translation.height)
-                    }
-                    let lines = TeleprompterA.snappedLines(startLines: start, translation: value.translation.height)
-                    if lines != visibleLines {
-                        withAnimation(reduceMotion ? nil : TeleprompterA.pull) { onVisibleLinesChange(lines) }
-                    }
-                }
-                .onEnded { value in
-                    let lines = TeleprompterA.snappedLines(startLines: dragStartLines ?? visibleLines,
-                                                           translation: value.translation.height)
-                    withAnimation(reduceMotion ? nil : TeleprompterA.pull) {
-                        handleOvershoot = 0
-                        onVisibleLinesChange(lines)
-                    }
-                    releasePointer()
-                })
-            // A cancelled gesture or an unmounted handle never delivers onEnded (formal/teleprompter-a-handle Cancel):
-            // release on the gesture state's reset and on disappearance too. Idempotent.
-            .onChange(of: isHandleGestureActive) { _, active in if !active { releasePointer() } }
-            .onDisappear { releasePointer() }
-            // Keyboard navigation only: a click must not make the non-activating panel key (R0856-10).
-            .focusable(interactions: .activate)
-            .onKeyPress(.upArrow) { step(-1) }
-            .onKeyPress(.downArrow) { step(1) }
-            .accessibilityElement()
-            .accessibilityLabel("Teleprompter height")
-            .accessibilityValue("\(visibleLines) lines")
-            .accessibilityAdjustableAction { direction in
-                _ = step(direction == .increment ? 1 : -1)
+        NotchDragBar(tooltip: "Drag to show more or fewer lines", onDrag: drag, onEnd: release) {
+            EmptyView()
+        }
+        // Keyboard navigation only: a click must not make the non-activating panel key (R0856-10).
+        .focusable(interactions: .activate)
+        .onKeyPress(.upArrow) { step(-1) }
+        .onKeyPress(.downArrow) { step(1) }
+        .accessibilityElement()
+        .accessibilityLabel("Teleprompter height")
+        .accessibilityValue("\(visibleLines) lines")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: _ = step(1)
+            case .decrement: _ = step(-1)
+            @unknown default: break
             }
+        }
     }
 
-    /// Lets go of this handle's pointer hold, at most once per drag; clears the drag seed and the stretch.
-    private func releasePointer() {
+    private func drag(_ value: DragGesture.Value) {
+        let start = dragStartLines ?? visibleLines
+        if dragStartLines == nil {
+            dragStartLines = start
+            onHandleDrag?(true)
+        }
+        dragTranslation = value.translation.height
+        let minimum = TeleprompterA.bodyHeight(lines: TeleprompterA.lineRange.lowerBound)
+        let maximum = TeleprompterA.bodyHeight(lines: TeleprompterA.lineRange.upperBound)
+        var follow = Transaction()
+        follow.disablesAnimations = true
+        withTransaction(follow) {
+            onDragBodyHeightChange?(NotchDragBarMetrics.height(
+                start: TeleprompterA.bodyHeight(lines: start), translation: dragTranslation, limits: minimum ... maximum))
+        }
+    }
+
+    private func release(cancelled: Bool) {
+        guard let start = dragStartLines else { return }
         dragStartLines = nil
-        handleOvershoot = 0
-        guard ownsPointer else { return }
-        ownsPointer = false
+        // Publish the resting hit region before giving up the pointer hold.
+        withAnimation(reduceMotion ? nil : TeleprompterA.pull) {
+            if !cancelled {
+                onVisibleLinesChange(TeleprompterA.snappedLines(startLines: start, translation: dragTranslation))
+            }
+            onDragBodyHeightChange?(nil)
+        }
         onHandleDrag?(false)
     }
 

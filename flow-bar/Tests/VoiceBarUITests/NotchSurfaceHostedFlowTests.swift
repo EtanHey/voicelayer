@@ -1045,3 +1045,49 @@ extension NotchSurfaceHostedFlowTests {
     }
 }
 
+
+extension NotchSurfaceHostedFlowTests {
+    private func dragBarRect(in harness: Harness) -> CGRect? {
+        func find(_ view: NSView) -> NSView? {
+            if let tip = view.toolTip, ["Drag to resize", "Drag to show more or fewer lines"].contains(tip) { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        harness.host.layoutSubtreeIfNeeded()
+        return find(harness.host).map { $0.convert($0.bounds, to: nil) }
+    }
+
+    func testDragBarRendersInHistoryAndFollowsTheSameTravelOnAllSurfaces() throws {
+        let reader = makeHarness()
+        reader.state.handleEvent(["type": "state", "state": "speaking",
+            "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
+        reader.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
+        resize(reader)
+        drain(0.8)
+
+        let history = makeHarness()
+        try openHistory(history)
+
+        let settings = makeHarness()
+        _ = try openSettingsFromHistory(settings)
+
+        for (name, harness) in [("reader", reader), ("History", history), ("Settings", settings)] {
+            guard let rect = dragBarRect(in: harness) else {
+                XCTFail("\(name) must mount the visible shared resize control")
+                continue
+            }
+            XCTAssertEqual(rect.width, 88, accuracy: 0.5, name)
+            XCTAssertEqual(rect.height, 18, accuracy: 0.5, name)
+            let start = center(rect)
+            try send(.leftMouseDown, at: start, to: harness.panel)
+            for distance: CGFloat in [12, 36] {
+                try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - distance), to: harness.panel)
+                drain(0.15)
+            }
+            let drawn = try XCTUnwrap(dragBarRect(in: harness))
+            XCTAssertEqual(rect.midY - drawn.midY, 36, accuracy: 1, "\(name) live edge travel")
+            try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y - 36), to: harness.panel)
+            drain(0.8)
+            XCTAssertFalse(harness.model.isPointerHeldByPull, "\(name) releases its pointer hold")
+        }
+    }
+}

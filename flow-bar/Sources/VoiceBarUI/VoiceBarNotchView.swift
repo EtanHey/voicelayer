@@ -87,8 +87,8 @@ public struct VoiceBarNotchHistoryMorphInput: Equatable {
     public func geometry(at p: CGFloat) -> VoiceBarNotchGeometry {
         let geometry = NotchHistoryMorph.geometry(progress: p, closed: closed, open: flushTop)
         guard p > 1 else { return geometry }
-        // The release hint needs 8 pt above and below its 18 pt capsule. Keep the list fixed;
-        // further pointer travel still arms Settings, while the visible footer stays compact.
+        // Give the pull a visible overshoot without moving the list. The release hint
+        // shares the footer alongside the resize bar; the whole footer follows the edge.
         // The room stops at the drawer's window: a drawer that already fills it (eight rows and a two-line note)
         // gets no extra footer, so the window never cuts the shell's lower edge off.
         let overshoot = min(16, (p - 1) * 16 / (NotchHistoryMorph.rubberBand(NotchHistoryMorph.settingsPullThreshold) - 1))
