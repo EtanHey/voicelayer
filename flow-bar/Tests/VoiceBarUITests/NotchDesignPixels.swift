@@ -7,14 +7,16 @@ import Vision
 import XCTest
 
 @MainActor enum NotchDesignPixels {
-    static func render(_ view: some View, size: CGSize) throws -> NSBitmapImageRep {
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+    static func render(_ view: some View, size: CGSize, scale: CGFloat = 2) throws -> NSBitmapImageRep {
+        // AppKit's offscreen bitmap capture cannot composite the SwiftUI glass material.
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+            .environment(\.glassTabSolidPill, true))
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; VLOrderTestWindow(window)
         defer { window.contentView = nil; window.close() }
         host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        return try EtanQA0510Tests.fixedScaleBitmap(host)
+        return try EtanQA0510Tests.fixedScaleBitmap(host, scale: scale)
     }
     static func inkBounds(_ bitmap: NSBitmapImageRep, rect: CGRect) -> CGRect? {
         var bounds: CGRect?

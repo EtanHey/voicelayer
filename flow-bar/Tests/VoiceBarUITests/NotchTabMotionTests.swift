@@ -530,6 +530,25 @@ final class NotchTabMotionTests: XCTestCase {
         }
     }
 
+    func testRasterFallbackDoesNotChangeDrawerWindowGlass() throws {
+        guard #available(macOS 26.0, *) else {
+            throw XCTSkip("testing glass requires macOS 26 or newer")
+        }
+        let size = NSSize(width: 420, height: 120)
+        var rendersGlass: Bool?
+        let drawer = NotchSettingsDrawer(
+            selectedTab: .general, appearance: .dark, context: NotchSettingsDrawerContext(updates: nil),
+            onSelectTab: { _ in }
+        )
+        .environment(\.glassTabPillStyleObserver, { rendersGlass = $0 })
+
+        _ = try NotchDesignPixels.render(drawer, size: size)
+        XCTAssertEqual(rendersGlass, false, "the bitmap renderer uses the solid fallback")
+        rendersGlass = nil
+        _ = hostView(drawer, size: size)
+        XCTAssertEqual(rendersGlass, true, "the same drawer uses glass when hosted in a window without raster capture")
+    }
+
     func testNotchTabBarHonorsCallersSolidPillOverride() throws {
         guard #available(macOS 26.0, *) else {
             throw XCTSkip("testing the override requires a system that supports the glass pill")
