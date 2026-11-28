@@ -74,7 +74,7 @@ public enum NotchSettingsDrawerPresentation {
     /// A tab's tooltip. Never painted in the drawer (0510 N2: no explanatory prose rows).
     public static func tabDescription(_ tab: SettingsTab) -> String {
         switch tab {
-        case .history: "Your recent dictations, asks and narrations."
+        case .history: "Your history of dictations, asks and narrations."
         case .speech: "Narration voices, reading speed and the long-text threshold."
         case .dictionary: "Words VoiceBar should spell your way."
         case .transcription: "The local recognizer, its model and the processing options."

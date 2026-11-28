@@ -9,7 +9,7 @@ import XCTest
 @MainActor
 final class SettingsSidebarAccessibilityTests: XCTestCase {
     private final class SelectionBox {
-        /// GO-1126 W1: starts on the first tab (Dictation) and walks the ruled order.
+        /// GO-1126 W1: starts on the first tab (History) and walks the ruled order.
         var tab: SettingsTab = SettingsTab.allCases[0]
     }
 
