@@ -64,11 +64,11 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         XCTAssertNil(NotchSettingsTabSwipe.settle(&first, from: .history, width: 404), "before History stays")
     }
 
-    func testDictationListKeepsItsOwnCategorySwipe() {
+    func testHistoryListKeepsItsOwnCategorySwipe() {
         let tabBarBottom = NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight
         XCTAssertTrue(NotchSettingsTabSwipe.swipesTabs(on: .history, fromTop: tabBarBottom - 4), "tab bar swipes tabs")
         XCTAssertFalse(NotchSettingsTabSwipe.swipesTabs(on: .history, fromTop: tabBarBottom + 40),
-                       "over the Dictation list the Dictations / Ask / Narration pager owns the gesture")
+                       "over the History list the Dictations / Ask / Narration pager owns the gesture")
         for tab in SettingsTab.allCases where tab != .history {
             XCTAssertTrue(NotchSettingsTabSwipe.swipesTabs(on: tab, fromTop: tabBarBottom + 120), "\(tab.title) pane")
         }

@@ -173,7 +173,7 @@ final class LaneANotchSurfaceNativeTests: XCTestCase {
         XCTAssertTrue(waitForReceipt("-> settings(general) (open settings general)", after: before))
         XCTAssertTrue(settingsTabs.waitForExistence(timeout: 3))
         for title in ["History", "Narration", "Dictionary", "Transcription", "General"] {
-            XCTAssertTrue(pill.buttons[title].exists, "\(title) tab")
+            XCTAssertTrue(settingsTabs.buttons[title].exists, "\(title) tab in the drawer's tab group")
         }
         before = events().count
         try anchored(pill.buttons["Transcription"]).click()
