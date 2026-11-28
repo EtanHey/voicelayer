@@ -67,7 +67,7 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
   VoiceOver go through `GlassTabPager.select`, the same spring. A click during a swipe ends that swipe.
 - The selection reaches the app (`archive.selectedScope`, `onSelectTab`) only at rest.
-- Every Settings pane stays built and laid out side by side; panes slide with the pill. The Dictation pane's History
+- Every Settings pane stays built and laid out side by side; panes slide with the pill. The History pane's archive
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
 - Both notch rows use `NotchGlassTabBar` and the same pill metrics, page stride and motion. Five Settings slots fill
