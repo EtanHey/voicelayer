@@ -89,7 +89,7 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
     func testSectionCardsLineUpWithTheTabBarEdges() async throws {
         let updates = await SettingsDrawerLaneSSnapshotTests.updates()
         // The tab bar spans the drawer minus its inset; the first tab's selected fill starts there (GO-1126 W1:
-        // Dictation is the first tab, so the fixture selects it to show that edge).
+        // History is the first tab, so the fixture selects it to show that edge).
         let tabEdge = NotchSettingsDrawerPresentation.horizontalInset
         let tabs = try SettingsDrawerLaneSSnapshotTests.render(
             SettingsDrawerLaneSSnapshotTests.drawer(.history, updates: nil), height: 470, name: "gutter-scratch-tabs")

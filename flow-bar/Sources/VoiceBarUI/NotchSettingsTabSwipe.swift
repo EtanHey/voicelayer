@@ -12,7 +12,7 @@ import SwiftUI
 ///   gesture. The ends stop (rubber band). A gesture the system cancels settles back on the tab it started from.
 /// - The tab reaches `onSelectTab` when the motion comes to rest, the same path a click takes.
 ///
-/// Precedence: the Dictation tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
+/// Precedence: the History tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
 /// gesture that begins over the tab bar swipes tabs. A gesture that begins over a text field or over something that
 /// scrolls sideways itself belongs to that view for its whole length.
 enum NotchSettingsTabSwipe {

@@ -4,7 +4,7 @@ import SwiftUI
 @testable import VoiceBarUI
 import XCTest
 
-/// GO-1126 W1: swiping sideways across the notch Settings tabs (Dictation · Narration · Dictionary · Transcription ·
+/// GO-1126 W1: swiping sideways across the notch Settings tabs (History · Narration · Dictionary · Transcription ·
 /// General), with BrainBar's page-swipe rules.
 @MainActor
 final class NotchSettingsTabSwipeTests: XCTestCase {
@@ -19,11 +19,11 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     // MARK: Pure rules
 
     func testTabsAreInTheRuledOrder() {
-        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["Dictation", "Narration", "Dictionary", "Transcription", "General"])
+        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["History", "Narration", "Dictionary", "Transcription", "General"])
     }
 
     func testStepClampsAtBothEnds() {
-        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .history, step: -1), .history, "no wrap before Dictation")
+        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .history, step: -1), .history, "no wrap before History")
         XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .general, step: 1), .general, "no wrap past General")
         XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .speech, step: 1), .dictionary)
         XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .dictionary, step: -1), .speech)
@@ -66,18 +66,18 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
     func testTheEndsStop() {
         XCTAssertEqual(settle(from: .general, dx: -10, steps: 40), .general, "past General stays")
-        XCTAssertEqual(settle(from: .history, dx: 10, steps: 40), .history, "before Dictation stays")
+        XCTAssertEqual(settle(from: .history, dx: 10, steps: 40), .history, "before History stays")
     }
 
     func testACancelSettlesBackOnTheTabItBeganOn() {
         XCTAssertEqual(settle(from: .dictionary, dx: -10, steps: 40, cancel: true), .dictionary)
     }
 
-    func testDictationListKeepsItsOwnCategorySwipe() {
+    func testHistoryListKeepsItsOwnCategorySwipe() {
         let tabBarBottom = NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight
         XCTAssertTrue(NotchSettingsTabSwipe.swipesTabs(on: .history, fromTop: tabBarBottom - 4), "tab bar swipes tabs")
         XCTAssertFalse(NotchSettingsTabSwipe.swipesTabs(on: .history, fromTop: tabBarBottom + 40),
-                       "over the Dictation list the Dictations / Ask / Narration pager owns the gesture")
+                       "over the History list the Dictations / Ask / Narration pager owns the gesture")
         for tab in SettingsTab.allCases where tab != .history {
             XCTAssertTrue(NotchSettingsTabSwipe.swipesTabs(on: tab, fromTop: tabBarBottom + 120), "\(tab.title) pane")
         }

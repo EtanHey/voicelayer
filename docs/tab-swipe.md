@@ -52,7 +52,7 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 ## In VoiceBar
 
 Both notch tab rows use it: the History categories (Dictations / Ask / Narration, `NotchHistoryCategoryPanel`, in the
-History drawer and on the Settings drawer's Dictation tab) and the Settings drawer's tabs (`NotchSettingsDrawer`).
+History drawer and on the Settings drawer's History tab) and the Settings drawer's tabs (`NotchSettingsDrawer`).
 
 - `GlassTabPager` holds the presented progress, the velocity and the spring. Each view keeps it in `@State` without
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
