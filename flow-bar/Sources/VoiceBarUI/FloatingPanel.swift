@@ -161,11 +161,14 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
     public func handlePointerMovement(at point: NSPoint) {
         onPointerMoved?(point)
         updateHover(at: point)
+        (window as? FloatingPillPanel)?.updateDragBarHover(at: point)
     }
 
     override public func mouseExited(with event: NSEvent) {
         // A tracking area can exit while the pointer is still on the painted shell.
-        updateHover(at: window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow)
+        let point = window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow
+        updateHover(at: point)
+        (window as? FloatingPillPanel)?.updateDragBarHover(at: point)
     }
 
     public func updateHover(at point: NSPoint) {
@@ -237,6 +240,7 @@ public final class FloatingPillPanel: NSPanel {
     var drawnDrawerHitTestProvider: ((NSPoint) -> Bool?)?
     public var isPillDragEnabled = true
     private var dragStartWasInVisiblePill = false
+    private weak var hoveredDragBar: NotchDragBarPointer.HitView?
     /// Set once the panel is configured as a notch surface (C6 L2, Q-F02). A notch never moves its window: every
     /// drag on it belongs to the notch's own gestures (the History/Settings pull, the grips). Later writes to
     /// `isPillDragEnabled` or `isMovableByWindowBackground` (the app's mode-change handler wrote the anchor's
@@ -324,6 +328,22 @@ public final class FloatingPillPanel: NSPanel {
         }
 
         super.sendEvent(event)
+
+        if event.type == .mouseMoved || event.type == .leftMouseDown || event.type == .leftMouseUp {
+            updateDragBarHover(at: event.locationInWindow)
+        }
+    }
+
+    /// The grip is hit-testable even when AppKit does not forward movement to the nested glass content.
+    /// Use the same painted-surface hit test as a press, after the host has synchronized click-through.
+    func updateDragBarHover(at point: NSPoint) {
+        let grip = ignoresMouseEvents ? nil : contentView?.hitTest(point) as? NotchDragBarPointer.HitView
+        if hoveredDragBar !== grip {
+            guard hoveredDragBar?.isPressed != true else { return }
+            hoveredDragBar?.updateHover(isInside: false)
+            hoveredDragBar = grip
+        }
+        grip?.updateHover(isInside: true)
     }
 
     override public var canBecomeMain: Bool {
