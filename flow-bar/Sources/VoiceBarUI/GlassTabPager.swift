@@ -700,11 +700,12 @@ struct GlassTabPagerClock: NSViewRepresentable {
     static func dismantleNSView(_ view: ClockView, coordinator: ()) { view.stop() }
 
     final class ClockView: NSView {
-        // The four-slot settle reaches its snap tolerances within 500 ms at normal frame rates.
+        // A settle can take about 0.55 s with regular frame delivery. Frame gaps over 100 ms
+        // are clamped by tick(at:), so the deadline can finish a spring that has received some frames.
         private static let settleLimit: TimeInterval = 0.65
         private weak var pager: GlassTabPager?
         private var link: CADisplayLink?
-        private var settleDeadline: Timer?
+        private(set) var settleDeadline: Timer?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 

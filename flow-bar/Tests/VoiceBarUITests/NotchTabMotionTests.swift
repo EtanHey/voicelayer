@@ -150,13 +150,8 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     func testAReleasedSwipeCommitsEvenWithoutDisplayFrames() {
-        let pager = GlassTabPager(count: 3)
-        let clock = GlassTabPagerClock.ClockView()
+        let (pager, clock) = stalledDisplayPager()
         defer { clock.stop() }
-        clock.attach(pager)
-        // Simulate a window that was visible at release but never delivers a display frame.
-        XCTAssertNil(clock.window)
-        pager.isLive = { true }
         var committed: [Int] = []
         pager.onSelect = { committed.append($0) }
 
@@ -175,6 +170,67 @@ final class NotchTabMotionTests: XCTestCase {
         XCTAssertEqual(pager.progress, 1)
         XCTAssertEqual(pager.velocity, 0)
         XCTAssertEqual(committed, [1])
+    }
+
+    func testRetargetingAStalledSettleRestartsItsDeadline() throws {
+        let (pager, clock) = stalledDisplayPager()
+        defer { clock.stop() }
+        var committed: [Int] = []
+        pager.onSelect = { committed.append($0) }
+
+        pager.select(1, at: CACurrentMediaTime())
+        let original = try XCTUnwrap(clock.settleDeadline)
+        XCTAssertTrue(original.isValid)
+        pager.select(2, at: CACurrentMediaTime())
+        let replacement = try XCTUnwrap(clock.settleDeadline)
+        guard replacement !== original else {
+            return XCTFail("Retargeting must arm a new deadline")
+        }
+
+        // Fire the real timers in order without depending on wall-clock scheduling.
+        XCTAssertFalse(original.isValid)
+        original.fire()
+        XCTAssertEqual(pager.phase, .settling)
+        XCTAssertEqual(committed, [])
+        XCTAssertTrue(replacement.isValid)
+        replacement.fire()
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.progress, 2)
+        XCTAssertEqual(committed, [2])
+    }
+
+    func testAGestureTakingOverARetargetedSettleCancelsItsDeadline() throws {
+        let (pager, clock) = stalledDisplayPager()
+        defer { clock.stop() }
+        var committed: [Int] = []
+        pager.onSelect = { committed.append($0) }
+
+        pager.select(1, at: CACurrentMediaTime())
+        let original = try XCTUnwrap(clock.settleDeadline)
+        pager.select(2, at: CACurrentMediaTime())
+        let deadline = try XCTUnwrap(clock.settleDeadline)
+        XCTAssertTrue(deadline.isValid)
+
+        let grabTime = CACurrentMediaTime()
+        pager.grab(at: grabTime)
+        pager.drag(by: 0.25, at: grabTime + frame)
+        XCTAssertFalse(deadline === original, "The gesture must take over a settle with a restarted deadline")
+        XCTAssertFalse(deadline.isValid, "Taking over invalidates the active deadline")
+        XCTAssertNil(clock.settleDeadline)
+        deadline.fire()
+        XCTAssertEqual(pager.phase, .tracking)
+        XCTAssertEqual(pager.progress, 0.25)
+        XCTAssertEqual(committed, [])
+    }
+
+    private func stalledDisplayPager() -> (GlassTabPager, GlassTabPagerClock.ClockView) {
+        let pager = GlassTabPager(count: 3)
+        let clock = GlassTabPagerClock.ClockView()
+        clock.attach(pager)
+        // Simulate a visible pager whose clock never receives a display frame.
+        XCTAssertNil(clock.window)
+        pager.isLive = { true }
+        return (pager, clock)
     }
 
     func testCancelledPillDragPastThresholdReturnsToStartingTab() {

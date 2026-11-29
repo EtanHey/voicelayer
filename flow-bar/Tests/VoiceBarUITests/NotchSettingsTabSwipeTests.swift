@@ -266,7 +266,10 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
         cg.timestamp = UInt64(time * 1_000_000_000)
-        return probe.route(try XCTUnwrap(NSEvent(cgEvent: cg)), in: window, at: probe.convert(point, to: nil))
+        let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+        XCTAssertEqual(NotchHistorySwipeMonitor.Probe.time(of: event), time, accuracy: 0.000_001,
+                       "The routed event keeps the fixture's CACurrentMediaTime timestamp")
+        return probe.route(event, in: window, at: probe.convert(point, to: nil))
     }
 
     private static func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
