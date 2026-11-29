@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 import socket
 import subprocess
@@ -7,6 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -16,9 +18,10 @@ from tts_daemon import (  # noqa: E402
     HIGH_WATER_BYTES,
     RESTART_OWNER_ENV,
     RESTART_OWNER_PID_ENV,
+    ProcessMemory,
     create_app,
+    request_server_retirement,
     restart_owner_confirmed,
-    retire_over_high_water,
 )
 from test_tts_daemon_security import (  # noqa: E402
     FakeModel,
@@ -28,24 +31,42 @@ from test_tts_daemon_security import (  # noqa: E402
 )
 
 
-def test_retirement_is_requested_only_above_the_limit():
-    requests = []
-    assert retire_over_high_water(lambda: HIGH_WATER_BYTES, lambda: requests.append(1)) is False
-    assert requests == []
-    assert retire_over_high_water(lambda: HIGH_WATER_BYTES + 1, lambda: requests.append(1)) is True
-    assert requests == [1]
+@pytest.mark.parametrize("platform, footprint, rss, over", (
+    ("darwin", HIGH_WATER_BYTES, HIGH_WATER_BYTES + 1, False),
+    ("darwin", HIGH_WATER_BYTES + 1, 0, True),
+    ("darwin", None, HIGH_WATER_BYTES + 1, False),
+    ("linux", None, HIGH_WATER_BYTES + 1, True),
+    ("linux", None, None, False),
+))
+def test_threshold_uses_footprint_on_macos(monkeypatch, platform, footprint, rss, over):
+    monkeypatch.setattr(sys, "platform", platform)
+    assert ProcessMemory(footprint, rss).over_high_water() is over
 
 
-def test_unknown_rss_keeps_the_daemon():
-    requests = []
-    assert retire_over_high_water(lambda: None, lambda: requests.append(1)) is False
-    assert requests == []
+def memory_at(size):
+    return ProcessMemory(size, size)
 
 
-def test_without_a_restart_owner_nothing_retires_even_far_over_the_limit():
-    requests = []
-    assert retire_over_high_water(lambda: 10 * HIGH_WATER_BYTES, None) is False
-    assert requests == []
+def test_at_limit_rechecks_the_original_parent(monkeypatch, caplog):
+    owner = os.getppid()
+    monkeypatch.setenv(RESTART_OWNER_ENV, "voicebar")
+    monkeypatch.setenv(RESTART_OWNER_PID_ENV, str(owner))
+    server = SimpleNamespace(should_exit=False)
+    retirement = threading.Event()
+    memory = ProcessMemory(HIGH_WATER_BYTES + 1, HIGH_WATER_BYTES + 2)
+    assert restart_owner_confirmed()  # initial admission
+    with monkeypatch.context() as orphan:
+        orphan.setattr(os, "getppid", lambda: 1)
+        assert request_server_retirement(server, retirement, memory) is False
+        assert not server.should_exit
+        assert not retirement.is_set()
+        assert not caplog.records
+    assert request_server_retirement(server, retirement, memory) is True
+    assert server.should_exit
+    assert retirement.is_set()
+    assert f"phys_footprint_bytes={memory.phys_footprint}" in caplog.text
+    assert f"rss_bytes={memory.rss}" in caplog.text
+    assert f"limit_bytes={HIGH_WATER_BYTES}" in caplog.text
 
 
 def test_only_a_daemon_its_restart_owner_launched_may_retire():
@@ -66,6 +87,7 @@ import os
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from tts_daemon import restart_owner_confirmed
 
 directory = Path(sys.argv[1])
@@ -203,15 +225,16 @@ def test_retirement_waits_for_the_held_response_and_the_queued_one(monkeypatch, 
     monkeypatch.setattr(os, "_exit", immediate_exit)
     holder = []
 
-    def request_retirement():
+    def request_retirement(_memory):
         holder[0].should_exit = True
         retirement_attempted.set()
+        return True
 
-    def read_rss():
-        return HIGH_WATER_BYTES + 1 if first_send_held.is_set() else 0
+    def read_memory():
+        return memory_at(HIGH_WATER_BYTES + 1 if first_send_held.is_set() else 0)
 
     app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
-                     request_retirement=request_retirement, read_rss=read_rss)
+                     request_retirement=request_retirement, read_memory=read_memory, retirement_idle_seconds=0.03)
     server, thread, listener = _serve(hold_first_body)
     holder.append(server)
     port = listener.getsockname()[1]
@@ -232,10 +255,13 @@ def test_retirement_waits_for_the_held_response_and_the_queued_one(monkeypatch, 
             assert not retirement_attempted.is_set()
             release_first.set()
             assert first_send_held.wait(5)
-            assert retirement_attempted.wait(5)
+            assert second.result(timeout=5).status_code == 200
+            assert not retirement_attempted.wait(0.2)
             assert immediate_exits == [], "Immediate exit while the first response body is held"
             assert not first.done()
             assert thread.is_alive()
+            send_loop.call_soon_threadsafe(release_send.set)
+            assert retirement_attempted.wait(5)
         finally:
             release_first.set()
             if release_send is not None:
@@ -261,9 +287,97 @@ def test_a_daemon_with_no_restart_owner_keeps_serving_over_the_limit(monkeypatch
     exits = []
     monkeypatch.setattr("os._exit", lambda code: exits.append(code))
     app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
-                     request_retirement=None, read_rss=lambda: 10 * HIGH_WATER_BYTES)
+                     request_retirement=None, read_memory=lambda: memory_at(10 * HIGH_WATER_BYTES))
     headers = synthesize_headers(secret.read_text().strip())
     with TestClient(app) as client:
         for _ in range(3):
             assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
     assert exits == []
+
+
+def test_multi_request_read_crosses_limit_without_changing_voice(monkeypatch, tmp_path):
+    """A gap between chunks can outlast the idle grace period, for example during pause."""
+    import httpx
+
+    calls = 0
+    retired = threading.Event()
+
+    def generate(**kwargs):
+        nonlocal calls
+        calls += 1
+        output = Path(kwargs["output_path"]) / f"{kwargs['file_prefix']}.{kwargs['audio_format']}"
+        output.write_bytes(b"same-clone-%d" % calls)
+
+    voices, sample, secret = _setup(monkeypatch, tmp_path, generate)
+    holder = []
+
+    def retire(_memory):
+        holder[0].should_exit = True
+        retired.set()
+        return True
+
+    def read_memory():
+        return memory_at(HIGH_WATER_BYTES + 1 if calls >= 2 else 0)
+
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     request_retirement=retire, read_memory=read_memory, retirement_idle_seconds=0.03)
+    server, thread, listener = _serve(app)
+    holder.append(server)
+    url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+    headers = synthesize_headers(secret.read_text().strip())
+    try:
+        with httpx.Client(timeout=5, headers=headers) as client:
+            # Warm the model below the limit before starting the read.
+            assert client.post(f"{url}/synthesize", json=synthesize_payload(str(sample))).status_code == 200
+            with client.stream("POST", f"{url}/synthesis-session") as session:
+                assert session.status_code == 200
+                session_chunks = session.iter_bytes()
+                assert next(session_chunks) == b"ready"
+                for index in range(1, 3):
+                    response = client.post(f"{url}/synthesize", json=synthesize_payload(str(sample)))
+                    assert response.status_code == 200
+                    assert base64.b64decode(response.json()["audio_b64"]) == b"same-clone-%d" % (index + 1)
+                    assert not retired.wait(0.2), f"daemon retired after piece {index} while the read was open"
+        assert retired.wait(5), "daemon never retired after the read closed"
+    finally:
+        server.should_exit = True
+        thread.join(10)
+        listener.close()
+
+
+
+@pytest.mark.parametrize("cross_at", ["model load", "first synthesis"])
+def test_cold_model_over_limit_disables_retirement_for_this_daemon(monkeypatch, tmp_path, caplog, cross_at):
+    from fastapi.testclient import TestClient
+
+    generated = False
+
+    def generate(**kwargs):
+        nonlocal generated
+        generated = True
+        (Path(kwargs["output_path"]) / f"{kwargs['file_prefix']}.{kwargs['audio_format']}").write_bytes(b"audio")
+
+    voices, sample, secret = _setup(monkeypatch, tmp_path, generate)
+    memory = memory_at(2 * HIGH_WATER_BYTES)
+    retired = threading.Event()
+
+    def unexpected_retirement(_sample):
+        retired.set()
+        return True
+
+    def read_memory():
+        return memory if generated or cross_at == "model load" else memory_at(0)
+
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     request_retirement=unexpected_retirement, read_memory=read_memory,
+                     retirement_idle_seconds=0)
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        for _ in range(3):
+            response = client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample)))
+            assert response.status_code == 200
+    assert not retired.is_set()
+    warnings = [record.message for record in caplog.records if "above its memory limit" in record.message]
+    assert len(warnings) == 1
+    assert f"after {cross_at}" in warnings[0]
+    assert memory.figures() in warnings[0]

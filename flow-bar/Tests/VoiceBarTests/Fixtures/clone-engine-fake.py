@@ -5,6 +5,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 import sys
 import signal
+import threading
+from types import SimpleNamespace
 
 # In this mode the Swift fixture owns the launcher, so it can kill the
 # original restart owner before the replacement controller probes /health.
@@ -44,8 +46,10 @@ class Health(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
         if "--orphanable" in sys.argv and self.path == "/high-water":
-            request_retirement = (lambda: sys.exit(75)) if daemon["restart_owner_confirmed"]() else None
-            daemon["retire_over_high_water"](lambda: daemon["HIGH_WATER_BYTES"] + 1, request_retirement)
+            memory = daemon["ProcessMemory"](daemon["HIGH_WATER_BYTES"] + 1, None)
+            server = SimpleNamespace(should_exit=False)
+            if daemon["request_server_retirement"](server, threading.Event(), memory):
+                sys.exit(75)
     def log_message(self, *args):
         pass
 
