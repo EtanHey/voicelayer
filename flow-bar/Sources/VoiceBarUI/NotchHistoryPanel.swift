@@ -20,6 +20,10 @@ struct NotchHistoryPanel: View {
     var retranscriptionAvailability: () -> HistoryRetranscriptionAvailability = { .available }
     /// The visible list: six rows, or eight once the extend handle pulled it down (V6).
     var listHeight: CGFloat = NotchHistoryMorph.listHeight
+    var bottomContentInset: CGFloat = 0
+
+    private var contentHeight: CGFloat { NotchHistoryMorph.rowHeight * CGFloat(entries.count) }
+    private var scrollFooter: CGFloat { contentHeight >= listHeight ? bottomContentInset : 0 }
     /// Lane H: a category's own second line by row position (Ask and Speech); nil keeps the dictation line.
     var rowHeader: ((Int) -> String?)?
     /// Lane H: what an empty category says, in a row's own anatomy.
@@ -49,6 +53,8 @@ struct NotchHistoryPanel: View {
                 if entries.isEmpty, let emptyState {
                     emptyRow(emptyState)
                 }
+                Color.clear.frame(height: scrollFooter)
+                    .accessibilityHidden(true)
             }
             .background(
                 GeometryReader { proxy in
@@ -93,7 +99,7 @@ struct NotchHistoryPanel: View {
         if let thumb = NotchHistoryPresentation.scrollThumb(
             offset: offset,
             visibleHeight: listHeight,
-            contentHeight: NotchHistoryMorph.rowHeight * CGFloat(entries.count)
+            contentHeight: contentHeight + scrollFooter
         ) {
             RoundedRectangle(cornerRadius: NotchHistoryPresentation.scrollIndicatorWidth / 2, style: .continuous)
                 .fill(palette.primary.color.opacity(0.4))

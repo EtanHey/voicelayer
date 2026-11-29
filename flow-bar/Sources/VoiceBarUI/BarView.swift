@@ -405,6 +405,7 @@ public struct BarView: View {
     /// Shots only: the rows the extend handle settled on, instead of the surface's detent.
     private var forcedHistoryRows: Int?
     /// The live, animated rows the shell and list draw while the handle is dragged or settling (6 or 8 at rest).
+    @State private var teleprompterDragBodyHeight: CGFloat?
     @State private var historyRowsExtent = CGFloat(NotchHistoryMorph.visibleRows)
     /// A drag on the open drawer's body (2.4: drag UP closes, drag further DOWN opens Settings) owns the pull.
     @State private var isDrawerBodyDragActive = false
@@ -574,6 +575,7 @@ public struct BarView: View {
             morphVariant: morphSelection?.variant ?? .p1Matched,
             canvasGeometry: includesPanelOutsets ? canvas.canvasGeometry : nil,
             historyMorph: historyMorphInput,
+            followsReaderDrag: teleprompterDragBodyHeight != nil,
             // Transcribing mounts the same navigation row as the launcher, with its exact slot insets.
             trailingWingLayoutState: state.mode == .transcribing ? .hoverLauncher : nil,
             onHoverChanged: { hovering in
@@ -729,6 +731,7 @@ public struct BarView: View {
         input.showsIdleMicrophoneControl = VoiceBarPresentation.showsIdleMicrophoneControl(for: state)
         input.historyRows = historyRows
         input.teleprompterLines = state.teleprompterVisibleLines
+        input.teleprompterDragBodyHeight = teleprompterDragBodyHeight
         input.transientNoteOffersHistory = state.selectionFeedbackNoteOffersHistory
         return VoiceBarPresentation.notchPresentation(from: input)
     }
@@ -851,13 +854,13 @@ public struct BarView: View {
                         panelHeight: openHeight, progress: historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())
                     ) {
                         drawerPullDismissalGeneration = surface.dismissalGeneration
-                        historyRowsPull.press(y: value.startLocation.y, progress: historyRowsExtent, time: time)
+                        historyRowsPull.press(y: 0, progress: renderedHistoryRows(at: time), time: time)
                     } else {
                         return
                     }
                 }
                 if historyRowsPull.phase != .idle {
-                    dragHistoryRows(to: value.location.y, time: time)
+                    dragHistoryRows(translation: value.translation.height, time: time)
                     return
                 }
                 historyPressTravel = max(historyPressTravel, abs(value.translation.width), abs(value.translation.height))
@@ -937,10 +940,7 @@ public struct BarView: View {
         ) else { return }
         let armed = settingsDrawer != nil && !isSettingsDrawerOpen
             && historyPull.rawProgress >= NotchHistoryMorph.settingsPullThreshold
-        if armed != isSettingsPullArmed {
-            // The persistent grip reads pull progress; arming still controls release routing.
-            isSettingsPullArmed = armed
-        }
+        isSettingsPullArmed = armed
         historyFlight = nil // the pointer owns the value now
         historyBridge?.historyOpenRequested() // grabbing History cancels a waiting notch menu
         if !isHistoryMounted {
@@ -954,64 +954,55 @@ public struct BarView: View {
         withTransaction(follow) { historyProgress = progress }
     }
 
-    /// The handle's own drag (see NotchHistoryExtendHandle): the same press rules as the canvas path (the panel fully
-    /// open, no open/close pull in progress), then the same row follow.
-    private func dragHistoryHandle(y: CGFloat, time: TimeInterval) {
+    /// The shared drag bar takes events inside the glass host. A canvas press at
+    /// the same footer can also reach the row tracker via `historyPullGesture`.
+    private func dragDrawerGrip(_ sample: NotchDragBarSample) {
+        guard !isDismissedDrawerGesture else { return }
+        let time = sample.time
         if case .idle = historyRowsPull.phase {
-            guard case .idle = historyPull.phase, isHistoryPresented,
-                  (historyFrozenProgress ?? renderedHistoryProgress(at: time)) > 0.98 else { return }
+            guard case .idle = historyPull.phase, !isDrawerBodyDragActive, isHistoryPresented,
+                  (historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())) > 0.98
+            else { return }
             drawerPullDismissalGeneration = surface.dismissalGeneration
-            historyRowsPull.press(y: y, progress: historyRowsExtent, time: time)
+            historyRowsPull.press(y: 0, progress: renderedHistoryRows(at: time), time: time)
         }
-        dragHistoryRows(to: y, time: time)
+        dragHistoryRows(translation: sample.translation, time: time)
     }
 
-    /// V6: the extend handle follows the pointer one row per 46 pt, stretching past the last row. Pushed above the
-    /// collapsed rows it closes the panel with the pointer instead (0510 N4, `NotchHistoryMorph.handleDrag`).
-    private func dragHistoryRows(to y: CGFloat, time: TimeInterval) {
+    private func dragHistoryRows(translation: CGFloat, time: TimeInterval) {
         guard admitsCurrentDrawerGesture() else { return }
-        let range = drawerRowRange
+        // Both input routes report travel from the press, regardless of their coordinate spaces.
         guard historyRowsPull.move(
-            y: y, time: time, range: NotchHistoryMorph.rowHeight,
-            band: { NotchHistoryMorph.rowsRubberBand($0, maximum: range.maximum, minimum: range.minimum) },
-            seed: renderedHistoryRows(at: time)
+            y: translation, time: time, range: NotchHistoryMorph.rowHeight, band: { $0 }, slop: 0
         ) != nil else { return }
-        let follow = NotchHistoryMorph.handleDrag(
-            rawRows: historyRowsPull.rawProgress, maximum: range.maximum,
+        let range = drawerRowRange
+        let rowHeight = NotchHistoryMorph.rowHeight
+        let rawRows = historyRowsPull.rawProgress
+        let height = NotchDragBarMetrics.height(start: 0, translation: rawRows * rowHeight,
+            limits: (CGFloat(range.minimum) * rowHeight) ... (CGFloat(range.maximum) * rowHeight))
+        // Beneath the resize range, the drawers still support push-up-to-close.
+        let progress = NotchHistoryMorph.handleDrag(
+            rawRows: rawRows, maximum: range.maximum,
             openTravel: notchPresentationOpenHistoryHeight - VoiceBarNotchContract.topHeight,
             minimum: range.minimum
-        )
+        ).progress
         historyRowsFlight = nil
         historyFlight = nil
         presentationModel?.setHistoryPullActive(true)
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
-            historyRowsExtent = follow.rows
-            historyProgress = follow.progress
+            historyRowsExtent = height / rowHeight
+            historyProgress = progress
         }
     }
 
-    /// A drag on the open drawer (its body, History's handle or Settings' grip) owns the pointer.
+    /// A drag on the open drawer (its body or the drag bar) owns the pointer.
     private var drawerHoldsPointer: Bool {
         isDrawerBodyDragActive || historyRowsPull.phase != .idle
     }
 
-    /// C6 L2c (N16): Settings' grip resizes the drawer the way History's handle does. Down makes it taller, one
-    /// row per 46 pt up to `maximumRows` (stretching a little past it); up makes it shorter down to eight rows, and
-    /// pushed above those it closes the drawer with the pointer (0510 N4, `NotchHistoryMorph.handleDrag`).
-    private func dragSettingsGrip(y: CGFloat, time: TimeInterval) {
-        guard !isDismissedDrawerGesture else { return }
-        if case .idle = historyRowsPull.phase {
-            guard case .idle = historyPull.phase, !isDrawerBodyDragActive, isSettingsDrawerOpen,
-                  (historyFrozenProgress ?? renderedHistoryProgress(at: time)) > 0.98 else { return }
-            drawerPullDismissalGeneration = surface.dismissalGeneration
-            historyRowsPull.press(y: y, progress: historyRowsExtent, time: time)
-        }
-        dragHistoryRows(to: y, time: time)
-    }
-
-    private func endSettingsGripDrag(cancelled: Bool) {
+    private func endDrawerGripDrag(cancelled: Bool) {
         defer { isDismissedDrawerGesture = false }
         guard historyRowsPull.phase != .idle else { return }
         endHistoryRowsPull(cancelled: cancelled)
@@ -1726,13 +1717,19 @@ public struct BarView: View {
         if notchPresentation.visualState == .history {
             // C6 L2 (S9): History's list and the Settings drawer crossfade at the threshold (and back), sharing this
             // frame while they cross. The tab switch inside the drawer crossfades in `NotchSettingsDrawer`.
-            NotchDrawerCrossfade(
-                key: settingsTabShown != nil && settingsDrawer != nil,
-                animation: NotchDrawerMotion.easeOut(NotchDrawerMotion.contentInDuration),
-                transition: NotchDrawerMotion.contentTransition(reduceMotion: accessibilityReduceMotion)
-            ) { showsSettings in
-                notchDrawerContent(showsSettings: showsSettings)
+            VStack(spacing: 0) {
+                NotchDrawerCrossfade(
+                    key: settingsTabShown != nil && settingsDrawer != nil,
+                    animation: NotchDrawerMotion.easeOut(NotchDrawerMotion.contentInDuration),
+                    transition: NotchDrawerMotion.contentTransition(reduceMotion: accessibilityReduceMotion)
+                ) { showsSettings in
+                    notchDrawerContent(showsSettings: showsSettings)
+                }
+                .frame(maxHeight: .infinity, alignment: .top)
+                notchDrawerDragBar
             }
+            .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
+                                            keepsPointer: drawerHoldsPointer))
         } else if isMorphTeleprompterContentPresented {
             // T2/T8 (Etan QA 2026-11-09): text, then the scrubber close to the eye row, then the height handle under
             // the eye row. No footer row; the tight gaps leave the room to the text.
@@ -1757,7 +1754,11 @@ public struct BarView: View {
                             state.teleprompterVisibleLines = lines
                             presentationModel?.setTeleprompterLines(lines)
                         },
-                        onHandleDrag: { presentationModel?.setTeleprompterHandlePullActive($0) }
+                        onHandleDrag: { presentationModel?.setTeleprompterHandlePullActive($0) },
+                        onDragBodyHeightChange: { height in
+                            teleprompterDragBodyHeight = height
+                            presentationModel?.setTeleprompterDragBodyHeight(height)
+                        }
                     )
                     .padding(.top, TeleprompterA.handleGap)
                 } else {
@@ -1770,65 +1771,76 @@ public struct BarView: View {
                 VoiceBarNotchContract.material.teleprompterBodyHorizontalInset
             )
             .padding(.top, TeleprompterA.bodyTopInset)
-            .padding(.bottom, TeleprompterA.bodyBottomInset)
             .transition(.opacity)
         }
     }
 
-    /// History's list or the Settings drawer (C6 L2: `NotchDrawerCrossfade` crossfades between the two).
     @ViewBuilder
     private func notchDrawerContent(showsSettings: Bool) -> some View {
         if showsSettings, let settingsDrawer {
-            VStack(spacing: 0) {
-                NotchSettingsDrawer(
-                    selectedTab: settingsTabShown ?? .general, appearance: notchAppearance, context: settingsDrawer, request: surface.settingsRequest,
-                    history: {
-                        // N16: the History tab's list follows the drawer's live height (the grip drags it).
-                        AnyView(historyPanelContent(
-                            listHeight: NotchSettingsDrawerPresentation.historyListHeight(rows: historyRowsExtent)
-                        )
-                        .padding(.top, NotchHistoryMorph.listTopInset))
-                    },
-                    onSelectTab: { surface.send(.selectSettingsTab($0)) }
-                )
-                .simultaneousGesture(drawerBodyDragGesture)
-                // 0510 N4: the panes scroll inside themselves, so the drawer gets History's grip to push it closed.
-                // C6 L2c (N16): the same grip drags it taller or shorter, and the height it is let go at is kept.
-                NotchHistoryExtendHandle(
-                    palette: notchPalette,
-                    settingsRows: (surface.settingsRows, adjustSettingsRows),
-                    onDrag: dragSettingsGrip, onDragEnd: endSettingsGripDrag
-                )
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
-                                            keepsPointer: drawerHoldsPointer))
+            NotchSettingsDrawer(
+                selectedTab: settingsTabShown ?? .general, appearance: notchAppearance, context: settingsDrawer,
+                request: surface.settingsRequest,
+                history: {
+                    AnyView(historyPanelContent(
+                        listHeight: NotchSettingsDrawerPresentation.historyListHeight(rows: historyRowsExtent)
+                    )
+                    .padding(.top, NotchHistoryMorph.listTopInset))
+                },
+                onSelectTab: { surface.send(.selectSettingsTab($0)) }
+            )
+            .simultaneousGesture(drawerBodyDragGesture)
         } else {
-            VStack(spacing: 0) {
-                historyPanelContent()
-                    .padding(.horizontal, NotchHistoryMorph.listHorizontalInset)
-                    .padding(.top, NotchHistoryMorph.listTopInset)
-                    .simultaneousGesture(drawerBodyDragGesture)
-                NotchHistoryExtendHandle(
-                    palette: notchPalette,
-                    rows: (historyRows, NotchHistoryMorph.maximumRows(entryCount: state.recentTranscriptionEntries.count),
-                           adjustHistoryRows),
-                    settingsHintProgress: settingsDrawer != nil && !isSettingsDrawerOpen
-                        ? (isSettingsPullArmed ? 1 : min(1, max(0, ((historyFrozenProgress ?? historyPull.rawProgress) - 1)
-                            / (NotchHistoryMorph.settingsPullThreshold - 1)))) : 0,
-                    settingsHintOffset: historyMorphInput.map {
-                        max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight) / 2
-                    } ?? 0,
-                    onDrag: dragHistoryHandle,
-                    onDragEnd: { cancelled in
-                        if historyRowsPull.phase != .idle { endHistoryRowsPull(cancelled: cancelled) }
-                    }
-                )
-            }
-                .frame(maxHeight: .infinity, alignment: .top)
-                .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
-                                                keepsPointer: drawerHoldsPointer))
+            historyPanelContent()
+                .padding(.horizontal, NotchHistoryMorph.listHorizontalInset)
+                .padding(.top, NotchHistoryMorph.listTopInset)
+                .simultaneousGesture(drawerBodyDragGesture)
         }
+    }
+
+    private var notchDrawerDragBar: some View {
+        NotchDragBar(tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag) {
+            if settingsTabShown != nil {
+                Color.clear
+                    .accessibilityElement()
+                    .accessibilityLabel(NotchHistoryPresentation.drawerGripLabel)
+                    .accessibilityValue(NotchSettingsDrawerPresentation.gripAccessibilityValue(rows: surface.settingsRows))
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: adjustSettingsRows(by: 1)
+                        case .decrement: adjustSettingsRows(by: -1)
+                        @unknown default: break
+                        }
+                    }
+                    .accessibilityIdentifier("notch-drawer-grip")
+                    .allowsHitTesting(false)
+            } else {
+                NotchHistoryExtendAccessibility(rows: historyRows,
+                    maximumRows: NotchHistoryMorph.maximumRows(entryCount: state.recentTranscriptionEntries.count),
+                    onAdjust: adjustHistoryRows)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .trailing) {
+            if settingsTabShown == nil {
+                // The drawer-body pull owns this hint. Its noninteractive trailing slot
+                // leaves the centered resize control mounted and the list above both.
+                NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress)
+                    .padding(.trailing, NotchHistoryMorph.listHorizontalInset + 10)
+            }
+        }
+        // The list stays put during the pull, but the footer follows the glass edge.
+        .offset(y: historyMorphInput.map {
+            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
+        } ?? 0)
+    }
+
+    private var settingsHintProgress: CGFloat {
+        guard settingsDrawer != nil else { return 0 }
+        if isSettingsPullArmed { return 1 }
+        let progress = historyFrozenProgress ?? historyPull.rawProgress
+        return min(1, max(0, (progress - 1) / (NotchHistoryMorph.settingsPullThreshold - 1)))
     }
 
     /// The Settings tab the lower panel draws: the open Settings drawer's, or General while a pull with no History
@@ -1899,7 +1911,8 @@ public struct BarView: View {
                     narrationOrigin: state.narrationOrigin,
                     allowsBrowsing: !state.isTeleprompterDismissed,
                     readIdentity: state.teleprompterReadIdentity,
-                    pendingSeekToken: state.pendingSpeechSeekWordIndex
+                    pendingSeekToken: state.pendingSpeechSeekWordIndex,
+                    dragBodyHeight: teleprompterDragBodyHeight
                 )
                 .transition(TeleprompterPreparingHandoff.transition)
             } else if preparingHandoff.showsText(isPreparing: state.isPreparingSpeech) {
@@ -1933,7 +1946,7 @@ public struct BarView: View {
 
     /// Port main's stopped-read fill to 2.4's scrubber/control/handle stack (S4-F2/F3).
     private var teleprompterBodyHeight: CGFloat {
-        showsTeleprompterA ? TeleprompterA.bodyHeight(lines: state.teleprompterVisibleLines)
+        showsTeleprompterA ? (teleprompterDragBodyHeight ?? TeleprompterA.bodyHeight(lines: state.teleprompterVisibleLines))
             : TeleprompterA.stoppedBodyHeight(lines: state.teleprompterVisibleLines)
     }
 

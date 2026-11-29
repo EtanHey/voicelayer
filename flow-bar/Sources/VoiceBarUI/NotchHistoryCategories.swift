@@ -159,6 +159,7 @@ struct NotchHistoryCategoryPanel: View {
     private func list(_ scope: SettingsHistoryScope) -> NotchHistoryPanel {
         var panel = dictations
         panel.listHeight = listHeight
+        panel.bottomContentInset = Self.bottomFade
         panel.scope = scope
         // A click that ends a swipe is not a row click.
         panel.onCopy = { entry in
