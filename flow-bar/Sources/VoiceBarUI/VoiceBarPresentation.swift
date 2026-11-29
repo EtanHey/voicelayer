@@ -185,6 +185,7 @@ public struct VoiceBarNotchOperationalInput: Equatable {
     /// V6: the rows the History panel's extend handle settled on (7…12).
     public var historyRows: Int = NotchHistoryMorph.visibleRows
     public var teleprompterLines: Int = TeleprompterA.lineRange.lowerBound
+    var teleprompterDragBodyHeight: CGFloat?
     /// N5: whether `transientNote` is the busy-selection note (Open History inline). Callers that know set it from
     /// `VoiceState.selectionFeedbackNoteOffersHistory`; nil falls back to recognising the app's own busy copy.
     public var transientNoteOffersHistory: Bool?
@@ -334,6 +335,7 @@ public enum VoiceBarPresentation {
             hasHistoryPanel: input.isHistoryPanelOpen,
             historyRows: input.historyRows,
             teleprompterLines: input.teleprompterLines,
+            teleprompterDragBodyHeight: input.teleprompterDragBodyHeight,
             compactStatusLeadingWingWidth: compactStatusLeadingWingWidth(input: input),
             compactStatusTrailingWingWidth: compactStatusTrailingWingWidth(input: input),
             recordingLeadingWingWidth: recordingWing,
@@ -462,8 +464,8 @@ public enum VoiceBarPresentation {
         return VoiceBarReadingForwardControl(
             isEnabled: false,
             countLabel: speech > 0 ? "\(speech)" : nil,
-            countAccessibilityLabel: speech > 0 ? "\(speech) queued speeches" : nil,
-            accessibilityHint: speech > 0 ? "Agent speech plays after this read" : "Nothing queued after this read",
+            countAccessibilityLabel: speech > 0 ? "\(speech) queued narration requests" : nil,
+            accessibilityHint: speech > 0 ? "Agent narration plays after this read" : "Nothing queued after this read",
             showsProcessingSpinner: showsProcessingSpinner && speech == 0)
     }
 
@@ -510,7 +512,7 @@ public enum VoiceBarPresentation {
 
     /// The lower row's distance from the body's bottom edge: the handle band (or its reserve) sits under it.
     public static let teleprompterLowerControlBottomInset: CGFloat =
-        TeleprompterA.bodyBottomInset + TeleprompterA.handleBandHeight + TeleprompterA.handleGap
+        TeleprompterA.handleBandHeight + TeleprompterA.handleGap
 
     public static func readQueueControl(for state: VoiceState) -> VoiceBarReadQueueControl? {
         readQueueControl(
@@ -730,12 +732,12 @@ public enum VoiceBarPresentation {
         return isPaused
             ? VoiceBarPlaybackPauseControl(
                 iconName: "play.fill",
-                accessibilityLabel: "Resume speech",
+                accessibilityLabel: "Resume narration",
                 accessibilityHint: "Continue reading from the paused word"
             )
             : VoiceBarPlaybackPauseControl(
                 iconName: "pause.fill",
-                accessibilityLabel: "Pause speech",
+                accessibilityLabel: "Pause narration",
                 accessibilityHint: "Pause reading; the teleprompter stays open"
             )
     }
@@ -883,6 +885,7 @@ public enum VoiceBarPresentation {
         case .transcribing:
             {
                 let trimmed = transcribingStatusText?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if trimmed == "Loading speech model" { return "Loading transcription model" }
                 return trimmed.isEmpty ? "Transcribing…" : trimmed
             }()
         case .error:

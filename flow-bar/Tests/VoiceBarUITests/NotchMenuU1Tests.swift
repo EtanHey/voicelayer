@@ -6,12 +6,15 @@ import XCTest
 
 @MainActor
 final class NotchMenuU1Tests: XCTestCase {
-    func testMenuListAndAdapters() {
+    func testMenuListAndAdapters() throws {
+        let app = NSApplication.shared
         let menu = PillContextMenuController()
         menu.versionProvider = { "2.3.0" }
         menu.updateStatusProvider = { VoiceBarVersionStatus.latest.menuMessage }
         let empty = menu.makeNotchMenu()
-        XCTAssertEqual(empty.items.prefix(3).map(\.isEnabled), [false, false, false])
+        for title in ["Copy Last Transcript", "Paste Last Transcript", "Re-transcribe latest"] {
+            XCTAssertEqual(empty.item(withTitle: title)?.isEnabled, false)
+        }
         menu.transcriptProvider = { "Synthetic transcript" }
         menu.canRetranscribeLatestProvider = { true }
         var actions: [String] = []
@@ -22,12 +25,15 @@ final class NotchMenuU1Tests: XCTestCase {
         menu.onSnooze = { actions.append("hide") }
         menu.onQuit = { actions.append("quit") }
         let built = menu.makeNotchMenu()
-        XCTAssertEqual(built.items.map(\.title), ["Copy last transcript", "Paste last transcript", "Transcribe latest again", "",
-            "Settings…", "Hide for 1 hour", "", "VoiceBar 2.3.0 · up to date", "Quit VoiceBar"])
-        XCTAssertFalse(built.items[7].isEnabled); XCTAssertNil(built.items[7].action)
-        XCTAssertEqual(built.items[4].keyEquivalent, ","); XCTAssertEqual(built.items[8].keyEquivalent, "q")
-        for index in [0, 1, 2, 4, 5, 8] { built.performActionForItem(at: index) }
-        XCTAssertEqual(actions, ["copy", "paste", "again", "settings", "hide", "quit"])
+        XCTAssertEqual(built.items.map(\.title), ["Settings…", "Hide for 1 hour", "", "Recent Transcriptions",
+            "Paste Last Transcript", "Copy Last Transcript", "Re-transcribe latest", "", "Microphone", "",
+            "VoiceBar 2.3.0 · up to date", "Quit VoiceBar"])
+        for index in [0, 1, 4, 5, 6, 11] {
+            let item = built.items[index]
+            XCTAssertTrue(item.isEnabled, item.title)
+            XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item), item.title)
+        }
+        XCTAssertEqual(actions, ["settings", "hide", "paste", "copy", "again", "quit"])
     }
     func testHistoryCloseAcknowledgementQueuedCancelAndMenuExclusion() {
         for first in [VoiceBarNotchMenuKind.notch, .microphone] {

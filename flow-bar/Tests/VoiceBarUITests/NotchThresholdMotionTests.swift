@@ -307,26 +307,21 @@ final class NotchThresholdMotionTests: XCTestCase {
         XCTAssertFalse(harness.frames.midway(.resting).isEmpty, "General fades in across frames")
     }
 
-    /// A tab switch inside the drawer crossfades too (History tab → General).
-    func testATabSwitchCrossfadesTheDrawerContent() throws {
+    /// A tab switch inside the drawer (History tab → General). Since go-1126 vl-swipe the panes slide with the tab bar's
+    /// pill on one spring (docs/tab-swipe.md; `NotchTabMotionTests` pins the motion); the click lands on General and
+    /// History's list leaves the screen.
+    func testATabSwitchSlidesTheDrawerContentToTheClickedTab() throws {
         let harness = makeHarness()
         openDrawer(harness, .openSettings(.history))
         XCTAssertTrue(visible(harness).contains(firstRow), "the History tab shows History's list")
 
         let general = try XCTUnwrap(point(labelled: SettingsTab.general.title, harness), "the General tab")
-        harness.frames.reset()
         try send(.leftMouseDown, at: general, to: harness.panel)
         try send(.leftMouseUp, at: general, to: harness.panel)
-        drain(0.6)
+        drain(0.8)
         XCTAssertEqual(harness.surface.drawer, .settings(.general), "the click selected General")
-        assertAnimatedSwitch(harness, in: NotchDrawerMotion.tabInDuration, out: NotchDrawerMotion.tabOutDuration,
-                             "History tab -> General")
         XCTAssertTrue(visible(harness).contains("pane-general"))
         XCTAssertFalse(visible(harness).contains(firstRow))
-
-        try requireDrawnAnimationFrames()
-        XCTAssertFalse(harness.frames.midway(.leaving).isEmpty, "the History tab list fades out instead of vanishing")
-        XCTAssertFalse(harness.frames.midway(.resting).isEmpty, "General fades in")
     }
 
     /// Reduce Motion ON, as on #860's hosted runner. SwiftUI on macOS 26 then never runs the drawer's custom
@@ -369,8 +364,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         if let drawer = h.surface.drawer, case .settings = drawer { XCTFail("the missing destination cannot open") }
     }
 
-    /// N17: the grip hands off to "Release for Settings" and back as one crossfade, never a one-frame swap.
-    func testTheReleaseHintHandsOffFromTheGripAndBack() throws {
+    /// N17: the independent release hint fades in and out while History retains its resize control.
+    func testTheReleaseHintAppearsAlongsideTheGripAndFadesOnReversal() throws {
         var identities: [UUID] = []
         var phases: [CGFloat] = []
         NotchPullHintProbe.observer = { id, p in identities.append(id); phases.append(p) }
@@ -378,6 +373,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         let harness = makeHarness()
         openDrawer(harness, .openHistory)
         let hint = NotchHistoryPresentation.settingsPullHintIdentifier
+        let gripLabel = NotchHistoryPresentation.extendHandleLabel
+        let restingGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
 
         // Press History's body and pull past open until the hint arms (window space is unflipped).
         let start = bodyPoint(harness, fromTop: 120)
@@ -391,7 +388,10 @@ final class NotchThresholdMotionTests: XCTestCase {
             drain(0.02)
         }
         XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
+        XCTAssertTrue(visible(harness).contains("notch-history-extend-handle"), "the grip remains mounted")
         drain(0.4)
+        let armedGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
+        XCTAssertEqual(restingGrip.y - armedGrip.y, 16, accuracy: 1, "the grip follows the stretched edge")
 
         // Back above the threshold: the hint fades out rather than vanishing in the next frame.
         harness.frames.reset()
@@ -402,8 +402,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         drain(0.5)
 
         XCTAssertTrue(phases.contains(1), "the actual armed drag reaches the full capsule")
-        XCTAssertEqual(Set(identities).count, 1, "the grip survives the threshold and reversal")
-        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the actual drag grows the same shape")
+        XCTAssertEqual(Set(identities).count, 1, "the hint survives the threshold and reversal")
+        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the actual drag moves the same hint through intermediate progress")
     }
 
 }

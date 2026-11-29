@@ -108,7 +108,7 @@ public final class NotchHistoryArchiveStore: ObservableObject {
     }
 
     /// An Ask row leads with what the user answered; the question follows the time.
-    nonisolated static func row(_ entry: SettingsAskHistoryEntry) -> Row {
+    package nonisolated static func row(_ entry: SettingsAskHistoryEntry) -> Row {
         Row(
             entry: RecentTranscriptionEntry(text: entry.displayResponseTranscript, createdAt: entry.createdAt),
             detail: entry.hasQuestionText ? "Asked “\(NotchHistoryPresentation.firstWords(entry.questionText))”" : nil,

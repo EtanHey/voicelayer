@@ -76,6 +76,19 @@ final class SettingsHistoryNoticeTests: XCTestCase {
         XCTAssertEqual(heights[0], heights[1], accuracy: 1, "busy and failure are the same height")
     }
 
+    func testSettingsRendersItsOwnFailureAndHidesTheNotchFailure() throws {
+        let idle = try render(scope: .recording, playback: Self.idlePlayback())
+        let settingsFailed = try render(scope: .recording, playback: Self.failedPlayback())
+        let notice = try XCTUnwrap(noticeRows(from: idle, to: settingsFailed), "Settings failure is visible")
+
+        let notchPlayback = SettingsAudioPlayback(start: { _ in false }, stop: {})
+        notchPlayback.toggle([URL(fileURLWithPath: "/tmp/notice-0/audio.wav")], owner: UUID())
+        XCTAssertNotNil(notchPlayback.failureMessage, "the notch received a playback failure")
+        let notchFailed = try render(scope: .recording, playback: notchPlayback)
+        XCTAssertTrue(changedColumns(from: idle, to: notchFailed, rows: notice).isEmpty,
+                      "a notch failure must leave the Settings notice slot empty")
+    }
+
     func testNoticeTextReadsAtAAContrastInLightAndDark() throws {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let idle = try render(scope: .recording, playback: Self.idlePlayback(), appearance: appearance)

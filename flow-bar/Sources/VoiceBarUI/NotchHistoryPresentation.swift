@@ -92,9 +92,8 @@ public enum NotchHistoryPresentation {
     }
 
     /// The selector's height and the gap under it; the list gives up this much, the drawer's height does not change.
-    public static let categorySelectorHeight: CGFloat = 22
+    public static let categorySelectorHeight = NotchTabLayout.rowHeight
     public static let categorySelectorGap: CGFloat = 4
-    public static let categorySelectorFontSize: CGFloat = 11.5
     public static let categorySelectorLabel = "History category"
     public static let emptyRowIdentifier = "history-empty-row"
 
@@ -129,7 +128,7 @@ public enum NotchHistoryPresentation {
         switch scope {
         case .recording: openHint
         case .ask: "Shows this ask's answer and actions here"
-        case .speech: "Shows this speech's text and actions here"
+        case .speech: "Shows this narration's text and actions here"
         }
     }
 

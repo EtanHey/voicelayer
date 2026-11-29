@@ -23,7 +23,10 @@ final class NotchUpdateControllerTests: XCTestCase {
     func testGitDescribeParsesTagAndCommitsAhead() {
         XCTAssertEqual(VoiceBarGitDescribe.parse("v2.2.61-14-gabc1234"), .init(releaseVersion: "2.2.61", commitsAhead: 14))
         XCTAssertEqual(VoiceBarGitDescribe.parse("v2.2.61"), .init(releaseVersion: "2.2.61", commitsAhead: 0))
-        XCTAssertEqual(VoiceBarGitDescribe.parse("v2.3.0-1-g0f0f0f0-dirty"), .init(releaseVersion: "2.3.0", commitsAhead: 1))
+        let dirty = VoiceBarGitDescribe.parse("v2.3.0-1-g0f0f0f0-dirty")
+        XCTAssertEqual(dirty?.releaseVersion, "2.3.0")
+        XCTAssertEqual(dirty?.commitsAhead, 1)
+        XCTAssertEqual(dirty?.isTaggedRelease, false)
         for bad in [nil, "", "2.2.61-3-gabc", "v2.2.61-x-gabc", "vnext", "v2.2.61-3-abc", "v2.2.61-3-gxyz"] {
             XCTAssertNil(VoiceBarGitDescribe.parse(bad), String(describing: bad))
         }

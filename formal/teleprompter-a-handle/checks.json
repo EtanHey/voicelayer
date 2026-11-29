@@ -3,6 +3,7 @@
   "sources": [
     "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift",
     "flow-bar/Sources/VoiceBarUI/BarView.swift",
+    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift"

@@ -112,6 +112,54 @@ final class SettingsAudioPlaybackTests: XCTestCase {
         XCTAssertNil(playback.playingURL)
     }
 
+    func testSettingsStopDoesNotRestartTheClipStartedByTheNotch() {
+        for useQueue in [false, true] {
+            let recorder = Recorder()
+            let playback = playback(recorder)
+            playback.toggle([questionURL, responseURL], owner: UUID())
+            XCTAssertTrue(playback.isPlaying(questionURL))
+
+            if useQueue {
+                playback.toggle([questionURL, responseURL])
+            } else {
+                playback.toggle(questionURL)
+            }
+
+            XCTAssertEqual(recorder.started, [questionURL], "Settings Stop must not start a new clip")
+            XCTAssertEqual(recorder.stopCount, 1)
+            XCTAssertNil(playback.playingURL)
+        }
+    }
+
+    func testSettingsStopClearsTheNotchQueueEvenAfterItAdvances() {
+        let recorder = Recorder()
+        let playback = playback(recorder)
+        playback.toggle([questionURL, responseURL], owner: UUID())
+        playback.playbackDidFinish(questionURL)
+        XCTAssertEqual(playback.playingURL, responseURL)
+        XCTAssertTrue(playback.isPlaying(questionURL), "Settings still shows Stop for the queue head")
+
+        playback.toggle(questionURL)
+
+        XCTAssertEqual(recorder.started, [questionURL, responseURL])
+        XCTAssertEqual(recorder.stopCount, 1)
+        XCTAssertNil(playback.playingURL)
+        XCTAssertFalse(playback.isPlaying(questionURL))
+    }
+
+    func testSettingsStopLeavesExplicitPlayFromTimeAvailableForAQueueHead() {
+        let recorder = Recorder()
+        let playback = playback(recorder)
+        playback.toggle([questionURL, responseURL], owner: UUID())
+        playback.playbackDidFinish(questionURL)
+
+        playback.play(questionURL, from: 12)
+
+        XCTAssertEqual(recorder.started, [questionURL, responseURL, questionURL])
+        XCTAssertEqual(recorder.seeks, [12])
+        XCTAssertEqual(playback.playingURL, questionURL)
+    }
+
     func testTogglingTheOtherSideStopsTheFirstAndStartsTheSecond() {
         let recorder = Recorder()
         let playback = playback(recorder)

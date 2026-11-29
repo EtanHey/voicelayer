@@ -804,6 +804,7 @@ public final class VoiceState {
 
     public var teleprompterText: String? {
         if mode == .speaking, !statusText.isEmpty {
+            if isPreparingSpeech, statusText == "Preparing speech…" { return "Preparing narration…" }
             return isShowingLongReadDocument ? longReadDocument?.text ?? statusText : statusText
         }
         if mode == .idle {
@@ -926,7 +927,7 @@ public final class VoiceState {
         if mode == .recording || modelsRecordingReason == "Recording…" { return "Recording in progress" }
         if mode == .transcribing || modelsRecordingReason == "Transcribing…" { return "Transcription in progress" }
         if speechPending["preview"] != nil || speechControls?.previewActive == true { return "Preview in progress…" }
-        return speechPending.isEmpty ? nil : "Saving speech settings…"
+        return speechPending.isEmpty ? nil : "Saving narration settings…"
     }
     public var speechAckTimeout: Duration = .seconds(10)
     /// Processing toggles sent and not yet acked (P1): the value the row shows meanwhile.
@@ -2173,9 +2174,9 @@ public final class VoiceState {
 
     public func previewTTSProfile(_ profile: SpeechProfile) {
         guard isConnected else { speechNotice = "Preview unavailable: VoiceLayer isn't connected."; return }
-        guard speechControls != nil else { speechNotice = "Preview unavailable: Speech settings haven't arrived yet."; return }
+        guard speechControls != nil else { speechNotice = "Preview unavailable: Narration settings haven't arrived yet."; return }
         if let reason = speechBusyReason { speechNotice = "Preview unavailable: \(reason)"; return }
-        guard speechRequestIDs.isEmpty else { speechNotice = "Preview unavailable: a speech request is still in progress."; return }
+        guard speechRequestIDs.isEmpty else { speechNotice = "Preview unavailable: a narration request is still in progress."; return }
         guard let sendCommand else { speechNotice = "Preview unavailable: VoiceLayer can't receive commands."; return }
         let id = UUID().uuidString
         speechRequestIDs[id] = ["preview"]
@@ -2199,7 +2200,7 @@ public final class VoiceState {
             }
             speechRequestIDs[id] = nil
             for key in keys { speechPending[key] = nil }
-            speechNotice = "Couldn't confirm the speech request. Showing VoiceLayer's current settings."
+            speechNotice = "Couldn't confirm the narration request. Showing VoiceLayer's current settings."
             sendCommand?(["cmd": "health"])
             onSpeechSettled?()
         }
@@ -2213,7 +2214,7 @@ public final class VoiceState {
             speechControls = controls
         } else if ack.outcome == .accept { sendCommand?(["cmd": "health"]) }
         if ack.outcome == .accept { speechNotice = nil }
-        else { speechNotice = "Couldn't complete the speech request" + (ack.reason.map { " - \($0)" } ?? "") }
+        else { speechNotice = "Couldn't complete the narration request" + (ack.reason.map { " - \($0)" } ?? "") }
         onSpeechSettled?()
     }
 
@@ -2571,7 +2572,7 @@ public final class VoiceState {
                 return .unavailable("Finish or cancel the current take and re-transcription first")
             }
             if mode == .speaking || isPlaybackPaused || isPlaybackPreparing || isAskCapture || historyPlayback.isVoiceBusy {
-                return .unavailable("Finish speech or Ask before re-transcribing")
+                return .unavailable("Finish narration or Ask before re-transcribing")
             }
             if mode != .idle { return .unavailable("Recover VoiceBar before re-transcribing") }
             return .available
@@ -3101,7 +3102,7 @@ public final class VoiceState {
         // not the end of the read, so never settle it here; but a click must never look dead.
         if command == "pause", event["outcome"] as? String == "noop", event["reason"] as? String == "nothing playing",
            mode == .speaking, !isPlaybackPaused {
-            showConfirmation("Speech is loading. Try again")
+            showConfirmation("Narration is loading. Try again")
             return
         }
         guard event["outcome"] as? String == "reject" else { return }
@@ -4141,7 +4142,7 @@ public final class VoiceState {
                     retainedTeleprompterWordBoundaries = document?.boundaries ?? read.words
                     retainedDisplayBlocks = document?.displayBlocks ?? read.document.display?.blocks ?? []
                     if mode == .speaking { enterIdleState(clearQueue: false) }
-                    showSelectionBusyNote(message: "Speech stopped")
+                    showSelectionBusyNote(message: "Narration stopped")
                 }
                 // A terminal paused player cannot become a running highlight clock while its
                 // replacement is still synthesizing. Freeze its readback before removing the park.
@@ -5780,16 +5781,17 @@ public final class VoiceState {
                     // and only his clipboard; dictation never writes the pasteboard.
                     //
                     // So the transcript is TYPED as printable text only. TerminalPasteTargets
-                    // folds line breaks outside cmux; retained breaks use Shift+Return
-                    // (SynthesizedTyping). No control character ever rides in
+                    // folds line breaks to spaces in every terminal, cmux included
+                    // (SynthesizedTyping never sees one). No control character ever rides in
                     // a key event. This route serves terminals, known rich-host automatic
                     // delivery, explicit re-paste and verified editable native targets.
                     // There is no clipboard fallback anywhere, by design: a failed
                     // paste is recoverable with Shift+F5, a paste over his clipboard is not.
                     //
-                    // cmux retains its shipped Shift+Return behavior for kitty-protocol
-                    // composers. Other terminals fold newlines to spaces so a bare shell
-                    // never receives a Return or Shift+Return from a dictated line break.
+                    // Every terminal, cmux included, folds newlines to spaces: a shell
+                    // prompt cannot be told from an agent composer, and Shift+Return in a
+                    // shell leaves protocol garbage (18 Nov 2026 pty proof, which
+                    // superseded the 8 Nov keep-Shift+Return ruling for cmux).
                     logDiagnostic("paste_path", details: [
                         "plan": String(describing: plan),
                         "targetApp": pasteTargetBundleID,

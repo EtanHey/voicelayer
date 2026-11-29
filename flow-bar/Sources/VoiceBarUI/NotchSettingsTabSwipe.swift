@@ -1,0 +1,131 @@
+import AppKit
+import SwiftUI
+
+/// GO-1126 W1: a two-finger sideways swipe over the notch Settings drawer moves the tabs' glass pill and the panes with
+/// the fingers, 1:1, and the release settles on a tab (the shared tab-swipe spec, docs/tab-swipe.md; `GlassTabPager`
+/// does the moving, `NotchTabGesture` feeds it):
+///
+/// - A gesture picks its axis once, from its first 6 pt: sideways only when it is 1.5 times more horizontal than
+///   vertical (`NotchHistoryCategoryPager`). A vertical gesture stays the pane's own scroll for its whole length and
+///   never changes tab.
+/// - The release settles on the tab at the presented position plus the projected velocity, one tab at most per
+///   gesture. The ends stop (rubber band). A gesture the system cancels settles back on the tab it started from.
+/// - The tab reaches `onSelectTab` when the motion comes to rest, the same path a click takes.
+///
+/// Precedence: the History tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
+/// gesture that begins over the tab bar swipes tabs. A gesture that begins over a text field or over something that
+/// scrolls sideways itself belongs to that view for its whole length.
+enum NotchSettingsTabSwipe {
+    /// The tab `step` places from `tab` in on-screen order, clamped at the ends (no wrap).
+    static func tab(from tab: SettingsTab, step: Int) -> SettingsTab {
+        let tabs = SettingsTab.allCases
+        let index = tabs.firstIndex(of: tab) ?? 0
+        return tabs[min(tabs.count - 1, max(0, index + step))]
+    }
+
+    /// Whether a gesture beginning `y` points below the drawer's top edge swipes tabs on `tab`.
+    static func swipesTabs(on tab: SettingsTab, fromTop y: CGFloat) -> Bool {
+        guard tab == .history else { return true }
+        return y <= NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight
+    }
+}
+
+/// Watches scroll-wheel events over the drawer for a tab swipe. Scroll events only: it never takes first responder,
+/// so panes keep their own focus, keys and text editing.
+struct NotchSettingsTabSwipeMonitor: NSViewRepresentable {
+    /// Whether a gesture beginning this many points below the drawer's top swipes tabs.
+    let tracks: (CGFloat) -> Bool
+    let onBegin: () -> Void
+    /// A step's deltas and its event time (seconds, the `CACurrentMediaTime` clock). Returns whether the gesture is a
+    /// tab swipe (the event is then kept from the pane).
+    let onMove: (CGFloat, CGFloat, Double) -> Bool
+    /// The fingers lifted, at this event time.
+    let onEnd: (Double) -> Void
+    /// The system cancelled the gesture: it settles back on the tab it began on, so no tab changes (Codex r1 on #976).
+    let onCancel: (Double) -> Void
+    let swipeFence: NotchTabSwipeFence
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ view: Probe, context: Context) { view.handlers = self }
+
+    static func dismantleNSView(_ view: Probe, coordinator: ()) { view.removeMonitor() }
+
+    final class Probe: NSView {
+        var handlers: NotchSettingsTabSwipeMonitor?
+        private var monitor: Any?
+        private var isTracking = false
+        private var isSideways = false
+        private var swallowsMomentum = false
+        private var trackingGeneration = 0
+
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { [weak self] event in
+                guard let self else { return event }
+                return self.route(event, in: event.window, at: event.locationInWindow) ? nil : event
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            if let handlers, isTracking, isSideways, trackingGeneration == handlers.swipeFence.generation {
+                handlers.onCancel(CACurrentMediaTime())
+            }
+            resetTracking()
+        }
+
+        private func resetTracking() {
+            trackingGeneration = handlers?.swipeFence.generation ?? 0
+            isTracking = false
+            isSideways = false
+            swallowsMomentum = false
+        }
+
+        /// Whether the event belongs to a tab swipe and must not reach the pane. The window and place are spelled
+        /// out so a test's synthetic scroll event can be routed.
+        func route(_ event: NSEvent, in eventWindow: NSWindow?, at location: NSPoint) -> Bool {
+            guard let window, eventWindow === window, let handlers else { return false }
+            if trackingGeneration != handlers.swipeFence.generation { resetTracking() }
+            if !event.momentumPhase.isEmpty {
+                let swallow = swallowsMomentum
+                if event.momentumPhase.contains(.ended) || event.momentumPhase.contains(.cancelled) {
+                    swallowsMomentum = false
+                }
+                return swallow
+            }
+            let phase = event.phase
+            if phase.contains(.began) {
+                swallowsMomentum = false
+                isSideways = false
+                let point = convert(location, from: nil)
+                isTracking = bounds.contains(point) && handlers.tracks(point.y)
+                    && !NotchTabGesture.beginsOverOwnHorizontalScroller(in: window, at: location)
+                if isTracking { handlers.onBegin() }
+            }
+            guard isTracking else { return false }
+            if phase.contains(.cancelled) {
+                isTracking = false
+                swallowsMomentum = isSideways
+                handlers.onCancel(NotchHistorySwipeMonitor.Probe.time(of: event))
+                return false
+            }
+            if phase.contains(.ended) {
+                isTracking = false
+                swallowsMomentum = isSideways
+                handlers.onEnd(NotchHistorySwipeMonitor.Probe.time(of: event))
+                return false
+            }
+            guard phase.contains(.began) || phase.contains(.changed) else { return false }
+            isSideways = handlers.onMove(event.scrollingDeltaX, event.scrollingDeltaY,
+                                         NotchHistorySwipeMonitor.Probe.time(of: event))
+            return isSideways
+        }
+    }
+}

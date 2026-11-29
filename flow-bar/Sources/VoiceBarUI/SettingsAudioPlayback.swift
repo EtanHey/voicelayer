@@ -103,8 +103,8 @@ public final class SettingsAudioPlayback {
 
     func toggle(_ urls: [URL], owner: UUID?) {
         guard let first = urls.first else { return }
-        if requestOwner == owner, isPlaying(first) { stop(); return }
-        toggle(first, owner: owner)
+        if stopIfPlaying(first, owner: owner) { return }
+        startPlayback(first, owner: owner)
         guard playingURL == first, requestOwner == owner else { return }
         queueHead = first
         queuedURLs = Array(urls.dropFirst())
@@ -139,14 +139,19 @@ public final class SettingsAudioPlayback {
 
     /// Starts `url`, or stops it when it is already the clip playing.
     public func toggle(_ url: URL) {
-        toggle(url, owner: nil)
+        if stopIfPlaying(url, owner: nil) { return }
+        startPlayback(url, owner: nil)
     }
 
-    private func toggle(_ url: URL, owner: UUID?) {
-        if playingURL == url, requestOwner == owner {
-            stop()
-            return
-        }
+    /// Settings displays Stop for either surface's clip, including a queue that advanced past its head.
+    /// A notch detail displays Stop only for its own request.
+    private func stopIfPlaying(_ url: URL, owner: UUID?) -> Bool {
+        guard isPlaying(url), owner == nil || requestOwner == owner else { return false }
+        stop()
+        return true
+    }
+
+    private func startPlayback(_ url: URL, owner: UUID?) {
         failureMessage = nil
         guard !isVoiceBusy else { return }
         if playingURL != nil { stop() }
@@ -161,7 +166,7 @@ public final class SettingsAudioPlayback {
         }
     }
 
-    func stop(ownedBy owner: UUID) {
+    func stop(ownedBy owner: UUID?) {
         guard requestOwner == owner else { return }
         stop()
     }
@@ -201,7 +206,7 @@ public final class SettingsAudioPlayback {
     /// word-level click-to-seek.
     public func play(_ url: URL, from time: TimeInterval) {
         if playingURL != url {
-            toggle(url)
+            startPlayback(url, owner: nil)
             guard playingURL == url else { return }
         }
         seek(url, to: time)

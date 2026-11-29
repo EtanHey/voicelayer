@@ -163,20 +163,17 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
         updateHover(at: point)
     }
 
-    override public func mouseExited(with _: NSEvent) {
-        applyHoverEffects(
-            hoverHysteresis.update(
-                isInsideExpansionZone: false,
-                isInsideRetentionZone: false
-            )
-        )
+    override public func mouseExited(with event: NSEvent) {
+        // A tracking area can exit while the pointer is still on the painted shell.
+        updateHover(at: window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow)
     }
 
     public func updateHover(at point: NSPoint) {
+        let insideDrawer = (window as? FloatingPillPanel)?.drawnDrawerHitTestProvider?(point) ?? false
         applyHoverEffects(
             hoverHysteresis.update(
                 isInsideExpansionZone: hoverExpansionHitTestProvider?(point) ?? false,
-                isInsideRetentionZone: hoverRetentionHitTestProvider?(point) ?? false
+                isInsideRetentionZone: insideDrawer || (hoverRetentionHitTestProvider?(point) ?? false)
             )
         )
     }
@@ -198,9 +195,28 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
                         return
                     }
                     guard let self, !Task.isCancelled else { return }
+                    hoverExitTask = nil
+                    // Re-entry can happen between tracking events or while the window is click-through.
+                    if let point = window?.mouseLocationOutsideOfEventStream {
+                        updateHover(at: point)
+                    }
                     applyHoverEffects(hoverHysteresis.exitDelayElapsed())
+                    recheckHoverWhileClickThrough()
                 }
             }
+        }
+    }
+
+    private func recheckHoverWhileClickThrough() {
+        guard hoverExitTask == nil, hoverHysteresis.isHovering, window?.ignoresMouseEvents == true else { return }
+        hoverExitTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard let self, !Task.isCancelled else { return }
+            hoverExitTask = nil
+            // AppKit tracking can miss the next departure too. A sample outside arms the usual exit delay.
+            guard let point = window?.mouseLocationOutsideOfEventStream else { return }
+            updateHover(at: point)
+            recheckHoverWhileClickThrough()
         }
     }
 }
@@ -217,6 +233,8 @@ public final class FloatingPillPanel: NSPanel {
     public var contextMenuProvider: (() -> NSMenu)?
     public var activeHitTestProvider: ((NSPoint) -> Bool)?
     public var contextMenuHitTestProvider: ((NSPoint) -> Bool)?
+    // The SwiftUI drawer supplies its current painted path in window coordinates, or nil when absent.
+    var drawnDrawerHitTestProvider: ((NSPoint) -> Bool?)?
     public var isPillDragEnabled = true
     private var dragStartWasInVisiblePill = false
     /// Set once the panel is configured as a notch surface (C6 L2, Q-F02). A notch never moves its window: every

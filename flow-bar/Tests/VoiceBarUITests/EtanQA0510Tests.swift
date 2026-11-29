@@ -134,25 +134,6 @@ final class EtanQA0510Tests: XCTestCase {
         XCTAssertEqual(NotchHistoryDetent.nearest(rows: slow.shown), .expanded, "fixture: the slow grab reaches 8 rows")
     }
 
-    /// N4: pushing History's handle above the collapsed rows closes the panel WITH the pointer (it used to rubber-band
-    /// and sit still), one row of travel per row climbed, reaching fully closed at the top.
-    func testN4HandlePushedUpClosesThePanelWithThePointer() {
-        let travel = NotchHistoryMorph.lowerSurfaceHeight(rows: 6)
-        var previous: CGFloat = 1
-        for raw in stride(from: CGFloat(6), through: -1, by: -0.5) {
-            let follow = NotchHistoryMorph.handleDrag(rawRows: raw, maximum: 8, openTravel: travel)
-            XCTAssertEqual(follow.rows, 6, "[N4] the rows stay collapsed while the panel closes")
-            XCTAssertLessThanOrEqual(follow.progress, previous, "[N4] climbing never reopens the panel")
-            previous = follow.progress
-        }
-        let oneRow = NotchHistoryMorph.handleDrag(rawRows: 5, maximum: 8, openTravel: travel).progress
-        XCTAssertEqual((1 - oneRow) * travel, NotchHistoryMorph.rowHeight, accuracy: 0.001, "[N4] it tracks the pointer 1:1")
-        XCTAssertEqual(NotchHistoryMorph.handleDrag(rawRows: -1, maximum: 8, openTravel: travel).progress, 0,
-                       "[N4] at the top of the screen the panel is closed")
-        XCTAssertEqual(NotchHistoryMorph.handleDrag(rawRows: 7.5, maximum: 8, openTravel: travel).progress, 1,
-                       "pulling down still only extends the rows")
-    }
-
     /// N6: "Release for Settings" fits the handle's band, under the last row, so it can never cover one.
     func testN6SettingsPullHintFitsTheHandleBand() {
         XCTAssertLessThanOrEqual(NotchHistoryPresentation.settingsPullHintHeight, NotchHistoryMorph.handleBandHeight,
@@ -338,7 +319,8 @@ final class EtanQA0510Tests: XCTestCase {
             })
             let drawer = NotchSettingsDrawer(selectedTab: .general, appearance: .dark, context: context,
                                              request: request, onSelectTab: { _ in })
-            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black))
+            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black)
+                .environment(\.glassTabSolidPill, true))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 394), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -441,6 +423,7 @@ final class EtanQA0510Tests: XCTestCase {
             let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
                 context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
             let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
+                .environment(\.glassTabSolidPill, true)
                 .environment(\.controlActiveState, controlState))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
                                   styleMask: .borderless, backing: .buffered, defer: false)

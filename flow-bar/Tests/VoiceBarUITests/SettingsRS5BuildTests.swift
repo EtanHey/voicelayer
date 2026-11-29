@@ -7,7 +7,67 @@ import XCTest
 final class SettingsRS5BuildTests: XCTestCase {
     private let installed = VoiceBarInstalledVersion(version: "2.4.0", commit: "abcdef012345")
 
-    func testOnlyAnExactCleanTagGetsThePlainReleaseDisplay() {
+    func testReleaseCandidateBuiltBeforeItsTagDisplaysAsTheBundleRelease() throws {
+        let installed = VoiceBarInstalledVersion(version: "2.4.7", commit: "23685c22acd6cb3fe00459636ae847a0bbc639e0",
+                                                 releaseVersion: "2.4.7")
+        let describe = try XCTUnwrap(VoiceBarGitDescribe.parse("v2.4.6-54-g23685c22a"))
+        XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: .latest),
+                       "up to date")
+        XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: describe, status: .latest),
+                       "2.4.7")
+        XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: .ahead(latest: "2.4.6")),
+                       "no newer release")
+        XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: .available("2.4.8")),
+                       "update available: 2.4.8")
+        XCTAssertEqual(SettingsVersionFooter.identity(installed: installed, describe: describe), "VoiceBar 2.4.7")
+        XCTAssertEqual(SettingsVersionFooter.line(installed: installed, status: .latest, describe: describe),
+                       "VoiceBar 2.4.7 · Up to date")
+        let status = VoiceBarVersionStatus.ahead(latest: "2.4.6")
+        XCTAssertEqual(SettingsVersionFooter.line(installed: installed, status: status, describe: describe),
+                       "VoiceBar 2.4.7 · No newer release")
+        XCTAssertEqual(SettingsVersionFooter.statusText(status, describe: describe,
+            isRelease: VoiceBarBuildLine.isRelease(installed: installed, describe: describe)), "No newer release")
+    }
+
+    func testUnstampedBuildBeforeItsTagKeepsCommitCount() throws {
+        let installed = VoiceBarInstalledVersion(version: "2.4.7", commit: "23685c22acd6cb3fe00459636ae847a0bbc639e0")
+        let describe = try XCTUnwrap(VoiceBarGitDescribe.parse("v2.4.6-54-g23685c22a"))
+        XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: describe, status: .latest),
+                       "2.4.7 · 23685c2 · ahead of release by 54 commits")
+        XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: .latest),
+                       "23685c2 · ahead of release by 54 commits")
+        XCTAssertEqual(SettingsVersionFooter.line(installed: installed, status: .latest, describe: describe),
+                       "VoiceBar 2.4.7 · Ahead of release by 54 commits")
+    }
+
+    func testMismatchedReleaseStampKeepsDevIdentity() throws {
+        let installed = VoiceBarInstalledVersion(version: "2.4.8", commit: "23685c22a", releaseVersion: "2.4.7")
+        let describe = try XCTUnwrap(VoiceBarGitDescribe.parse("v2.4.6-54-g23685c22a"))
+        XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: describe, status: .latest),
+                       "2.4.8 · 23685c2 · ahead of release by 54 commits")
+        XCTAssertFalse(VoiceBarBuildLine.isRelease(installed: installed, describe: .parse("v2.4.7")))
+    }
+
+    func testDirtyExactTagShowsModifiedBuild() throws {
+        let installed = VoiceBarInstalledVersion(version: "2.4.0", commit: "abcdef012345", releaseVersion: "2.4.0")
+        let describe = try XCTUnwrap(VoiceBarGitDescribe.parse("v2.4.0-dirty"))
+        XCTAssertFalse(VoiceBarBuildLine.isRelease(installed: installed, describe: describe))
+        for status in [VoiceBarVersionStatus.latest, .ahead(latest: "2.3.0"), .checking] {
+            XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: status),
+                           "abcdef0 · modified build")
+            XCTAssertEqual(SettingsVersionFooter.line(installed: installed, status: status, describe: describe),
+                           "VoiceBar 2.4.0 · Modified build")
+        }
+    }
+
+    func testDirtyBuildWithNewerBundleVersionKeepsItsCommitCount() throws {
+        let installed = VoiceBarInstalledVersion(version: "2.4.7", commit: "23685c22acd6cb3fe00459636ae847a0bbc639e0")
+        let describe = try XCTUnwrap(VoiceBarGitDescribe.parse("v2.4.6-54-g23685c22a-dirty"))
+        XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: .latest),
+                       "23685c2 · ahead of release by 54 commits")
+    }
+
+    func testExactCleanTagGetsThePlainReleaseDisplayAndMatchesKeepCandidateIdentity() {
         let release = VoiceBarGitDescribe.parse("v2.4.0")
         XCTAssertEqual(release?.isTaggedRelease, true)
         XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: release, status: .latest), "2.4.0")
@@ -43,7 +103,7 @@ final class SettingsRS5BuildTests: XCTestCase {
         for status in [VoiceBarVersionStatus.latest, .ahead(latest: "2.3.0"), .checking, .couldNotCheck] {
             XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: describe, status: status),
                            "2.4.0 · abcdef0 · ahead of release by 14 commits")
-            XCTAssertEqual(SettingsVersionFooter.statusText(status, describe: describe), "Ahead of release by 14 commits")
+            XCTAssertEqual(SettingsVersionFooter.statusText(status, describe: describe, isRelease: false), "Ahead of release by 14 commits")
             XCTAssertEqual(PillContextMenuController.versionLine(version: "2.4.0",
                 updateStatus: VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: status)),
                            "VoiceBar 2.4.0 · abcdef0 · ahead of release by 14 commits")

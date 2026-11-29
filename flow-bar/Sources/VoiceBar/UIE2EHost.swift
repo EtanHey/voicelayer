@@ -144,6 +144,9 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.isReleasedWhenClosed = false
         settings.contentView = NSHostingView(rootView: settingsRoot())
         bindNotchModel(VoiceBarNotchPresentationModel(onLayoutInvalidated: { [weak self] in self?.updatePillLayout() }))
+        // The fixture uses synthetic history only, even when no XCTest process launched it.
+        let asks = model.askHistory.groups.flatMap(\.entries).map(NotchHistoryArchiveStore.row)
+        let historyArchive = NotchHistoryArchiveStore(loadAsk: { Array(asks.prefix($0)) }, loadSpeech: { _ in [] })
         let bar = PillHostingView(rootView: BarView(state: model.voice, commandRouter: VoiceBarCommandRouter(voiceState: model.voice),
             onOpenSettings: { self.settings.makeKeyAndOrderFront(nil) },
             onOpenHistory: { self.model.historyDestination = nil; self.model.tab = .history; self.model.requestID += 1; self.model.receipt("history-open") },
@@ -161,7 +164,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return AnyView(EmptyView()) }
                     return AnyView(UIE2ESettings(model: model, notchTab: tab, notchRequest: request))
                 }
-            )))
+            )).historyCategories(archive: historyArchive))
         notchSurface.log = { [weak self] line in
             self?.model.receipt(line.replacingOccurrences(of: "[VoiceBar] ", with: ""))
         }
@@ -523,7 +526,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let list = kind == .notch ? menu.makeNotchMenu() : menu.makeMicrophonePickerMenu()
         list.items.first?.setAccessibilityIdentifier(kind == .notch ? "uie2e-notch-menu" : "uie2e-microphone-list")
         list.delegate = self
-        if kind == .notch { list.minimumWidth = panelLayout().presentation.geometry.topWidth }
+        if kind == .notch { list.minimumWidth = max(list.minimumWidth, panelLayout().presentation.geometry.topWidth) }
         let origin = AppDelegate.notchMenuOrigin(kind: kind, menuWidth: list.size.width,
                                                  layout: panelLayout())
         content.layoutSubtreeIfNeeded()
@@ -1085,7 +1088,7 @@ private struct UIE2ESettings: View {
             modelsStatus: { model.voice.modelsSettingsState }, onRefreshModelsStatus: { model.refresh() },
             residencyNotice: { "QA recognizer failure\nSecond line" }, onSelectResidency: { model.voice.setWhisperResidency($0) },
             speechControls: { model.voice.speechControls }, speechConnected: { model.voice.isConnected },
-            speechNotice: { "Couldn't complete the speech request - provider unavailable\nFull diagnostic: connection refused · שלום 🎧" },
+            speechNotice: { "Couldn't complete the narration request - provider unavailable\nFull diagnostic: connection refused · שלום 🎧" },
             onChangeSpeech: { model.voice.setTTSSetting($0, $1) },
             onSelectSpeechEngine: { model.voice.setTTSProfile($0, engine: $1, voice: $2) },
             // Preview deliberately has no callback. It is disabled, and never clicked.
@@ -1104,7 +1107,7 @@ private struct UIE2ESettings: View {
             historyPage: { await model.historyPage(limit: $0) }, initialHistoryPage: history, askHistoryPage: { await model.askHistoryPage(limit: $0) },
             historySearchPage: { _, query in history.groups[0].entries[0].transcript.localizedCaseInsensitiveContains(query) ? history : .init(groups: [], hasMore: false) },
             askHistorySearchPage: { _, query in "QA question QA response".localizedCaseInsensitiveContains(query) ? asks : .init(groups: [], hasMore: false) },
-            searchPrewarm: {}, initialAskHistoryPage: asks, onCopyHistoryTranscript: { _ = model.copy($0) },
+            searchPrewarm: {}, initialAskHistoryPage: asks, onCopyHistoryTranscript: { model.copy($0) },
             onPasteHistoryTranscript: { model.pasteHistoryTranscript($0) }, onRetranscribeHistoryEntry: { _ in model.receipt("history-retranscribe") },
             onRevealHistoryFile: { _ in model.receipt("history-finder") },
             footerPresentation: { .resolve(isConnected: model.voice.isConnected, mode: model.voice.mode, captureLive: false,

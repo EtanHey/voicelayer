@@ -1,12 +1,13 @@
 import Foundation
 import SwiftUI
 
+/// The Settings tabs in on-screen order. The `.speech` case keeps its original identity for Narration.
 public enum SettingsTab: Hashable, CaseIterable, Identifiable {
-    case general
-    case transcription
-    case dictionary
-    case speech
     case history
+    case speech
+    case dictionary
+    case transcription
+    case general
 
     public var id: Self {
         self
@@ -14,32 +15,35 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .general: "General"
-        case .speech: "Speech"
-        case .transcription: "Transcription"
-        case .dictionary: "Dictionary"
         case .history: "History"
+        case .speech: "Narration"
+        case .dictionary: "Dictionary"
+        case .transcription: "Transcription"
+        case .general: "General"
         }
     }
 
-    /// Case-insensitive `voicebar://settings/<tab>` routing; `models` is a permanent legacy alias.
+    /// Case-insensitive `voicebar://settings/<tab>` routing by title. Permanent aliases: `models` (Transcription),
+    /// `speech` (Narration) and `dictation` (History), so links written before a rename keep opening their tab.
     public init?(urlComponent: String) {
-        if urlComponent.lowercased() == "models" {
-            self = .transcription
+        let component = urlComponent.lowercased()
+        if let alias = Self.urlAliases[component] {
+            self = alias
             return
         }
-        guard let tab = Self.allCases.first(where: { $0.title.lowercased() == urlComponent.lowercased() })
-        else { return nil }
+        guard let tab = Self.allCases.first(where: { $0.title.lowercased() == component }) else { return nil }
         self = tab
     }
 
+    static let urlAliases: [String: SettingsTab] = ["models": .transcription, "speech": .speech, "dictation": .history]
+
     public var systemImage: String {
         switch self {
-        case .general: "gearshape"
-        case .speech: "speaker.wave.2"
-        case .transcription: "waveform"
-        case .dictionary: "text.book.closed"
         case .history: "clock.arrow.circlepath"
+        case .speech: "speaker.wave.2"
+        case .dictionary: "text.book.closed"
+        case .transcription: "waveform"
+        case .general: "gearshape"
         }
     }
 }
@@ -84,7 +88,7 @@ public enum SettingsHistoryScope: String, Hashable, CaseIterable, Sendable {
         switch self {
         case .recording: "Dictations"
         case .ask: "Ask"
-        case .speech: "Speech"
+        case .speech: "Narration"
         }
     }
 }
@@ -148,7 +152,7 @@ struct SettingsHistoryMediaPart: Equatable {
         case .recording: "recording audio"
         case .question: "question audio"
         case .response: "response audio"
-        case .speech: "speech audio"
+        case .speech: "narration audio"
         }
     }
 
@@ -521,7 +525,8 @@ public struct SettingsView: View {
     public let askHistorySearchPage: @Sendable (Int, String) async -> SettingsAskHistoryPage
     /// Warms the search text in the background once History has its pages (lead add-on).
     public let searchPrewarm: @Sendable () async -> Void
-    public let onCopyHistoryTranscript: (String) -> Void
+    /// Returns nil when the copy handler is unavailable.
+    public let onCopyHistoryTranscript: (String) -> Bool?
     public let onPasteHistoryTranscript: (String) -> Void
     public let onRetranscribeHistoryEntry: (String) -> Void
     public let historyRunLog: () -> SettingsHistoryRunLog
@@ -652,6 +657,8 @@ public struct SettingsView: View {
     @State private var hoveredMicrophoneIndex: Int?
     @Environment(\.settingsHoverPreview) private var settingsHoverPreview
     @State private var setupHighlight = SettingsArrivalHighlight()
+    @State private var setupRepairFeedback = SettingsSetupRepairFeedback()
+    @State private var previousGeneralSetup: SettingsGeneralSetup?
     @FocusState private var focusedSetupFix: SettingsSetupStepID?
     @State private var microphoneSnapshot = MicrophonePrioritySnapshot.unavailable
     @State private var microphoneDrag: MicrophoneDragState
@@ -737,7 +744,7 @@ public struct SettingsView: View {
             await SettingsArchiveIndex.shared.prewarmSearchText()
         },
         initialAskHistoryPage: SettingsAskHistoryPage? = nil,
-        onCopyHistoryTranscript: @escaping (String) -> Void = { _ in },
+        onCopyHistoryTranscript: @escaping (String) -> Bool? = { _ in nil },
         onPasteHistoryTranscript: @escaping (String) -> Void = { _ in },
         onRetranscribeHistoryEntry: @escaping (String) -> Void = { _ in },
         historyRunLog: @escaping () -> SettingsHistoryRunLog = { SettingsHistoryRunLog() },
@@ -1023,11 +1030,11 @@ public struct SettingsView: View {
                 dictionaryTab
             case .history:
                 settingsPage(
-                    title: "History",
+                    title: SettingsTab.history.title,
                     subtitle: "Your recordings and conversations"
                 ) { historyTab }
             case .speech:
-                settingsPage(title: "Speech") { speechPane }
+                settingsPage(title: SettingsTab.speech.title) { speechPane }
             case .transcription:
                 settingsPage(title: "Transcription") { transcriptionTab }
             case .general:
@@ -1099,16 +1106,21 @@ public struct SettingsView: View {
                     }
                 }
             } else {
-                historyPlayback.stop()
+                stopHistoryPlayback()
             }
         }
         .onDisappear {
             cancelHistoryLoads()
-            historyPlayback.stop()
+            stopHistoryPlayback()
         }
         .onChange(of: isRecordingActive() || isTranscribingActive()) { _, active in
             if active { historyPlayback.stop() }
         }
+    }
+
+    /// Window and scope changes end only playback requested by Settings.
+    func stopHistoryPlayback() {
+        historyPlayback.stop(ownedBy: nil)
     }
 
     private func settingsPage(
@@ -1253,9 +1265,16 @@ public struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        // A success line has nothing left to say once health is back; a later break starts clean.
-        .onChange(of: generalSetup.isHealthy) { _, healthy in
-            if healthy { hotkeyListenerRestartLine = nil }
+        .onChange(of: generalSetup, initial: true) { _, current in
+            let previous = previousGeneralSetup
+            previousGeneralSetup = current
+            if current.isHealthy { hotkeyListenerRestartLine = nil }
+            guard let previous,
+                  setupRepairFeedback.observe(from: previous, to: current, at: Date()) else { return }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(SettingsSetupRepairFeedback.duration))
+                setupRepairFeedback.expire(at: Date())
+            }
         }
         .onAppear(perform: refreshMicrophoneSnapshot)
         .onReceive(Timer.publish(every: 3, on: .main, in: .common).autoconnect()) { _ in
@@ -1269,14 +1288,15 @@ public struct SettingsView: View {
 
     // MARK: - General setup (R2)
 
-    /// Permission health (Etan, 2026-11-07): nothing at all when every permission is on and F5 works, even right after
-    /// the restart that fixed it; otherwise only the broken steps, each with its fix, and the last restart's line.
+    /// Shows actionable problems and briefly keeps a repaired row in place for its done mark.
     @ViewBuilder
     private var setupSection: some View {
         let setup = generalSetup
-        if setup.showsSection {
+        // Keep the same row identity in the first render of a repaired snapshot, before onChange starts the timer.
+        let visibleSteps = setupRepairFeedback.visibleSteps(in: setup, transitioningFrom: previousGeneralSetup, at: Date())
+        if !visibleSteps.isEmpty {
             Section {
-                ForEach(setup.steps, id: \.id) { step in
+                ForEach(visibleSteps, id: \.id) { step in
                     setupStepRow(step)
                 }
                 if let hotkeyListenerRestartLine = setup.visibleRestartLine(hotkeyListenerRestartLine) {
@@ -1353,7 +1373,8 @@ public struct SettingsView: View {
     private var dictationSection: some View {
         Section("Dictation") {
             SettingsRow(title: SettingsGeneralCopy.dictationKeyTitle,
-                        description: SettingsGeneralCopy.dictationKeyDescription) {
+                        description: SettingsGeneralCopy.dictationKeyDescription,
+                        controlsFollowTitleCentre: true) {
                 // The key itself; how macOS remaps it lives under Advanced › F5 key helper.
                 let key = "F5"
                 HStack(spacing: 8) {
@@ -1361,10 +1382,12 @@ public struct SettingsView: View {
                         .font(.system(size: 12, weight: .medium, design: .rounded))
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 5).strokeBorder(.tertiary))
+                        .settingsControlFrame("dictation-key-cap")
                         .accessibilityLabel("Dictation key: \(key)")
                     // The F5 check moved here from the healthy F5 setup row, which permission health no longer shows.
                     Button(SettingsSetupFix.checkF5.title) { perform(.checkF5) }
                         .buttonStyle(.bordered)
+                        .settingsControlFrame("dictation-key-check")
                         .disabled(shortcutCheckRunning)
                         .accessibilityLabel("Check shortcut")
                 }
@@ -1652,7 +1675,7 @@ public struct SettingsView: View {
     // MARK: - History Tab
 
     private var historyNoticeKind: SettingsHistoryNotice.Kind? {
-        SettingsHistoryNotice.Kind(isVoiceBusy: historyPlayback.isVoiceBusy, failureMessage: historyPlayback.failureMessage)
+        SettingsHistoryNotice.Kind(isVoiceBusy: historyPlayback.isVoiceBusy, failureMessage: historyPlayback.requestOwner == nil ? historyPlayback.failureMessage : nil)
     }
 
     private var historyTab: some View {
@@ -1701,7 +1724,7 @@ public struct SettingsView: View {
         .onChange(of: selectedHistoryScope) { _, scope in
             if scope != .ask { selectedAskID = nil; pendingAskScrollID = nil }
             if scope != .speech { pendingSpeechScrollID = nil }
-            historyPlayback.stop()
+            stopHistoryPlayback()
             // A scope that stayed mounted kept its own `.onReceive(voiceBarHistoryArchiveDidChange)` and search
             // reloads while hidden, so its list is current: showing it again needs no reload (lane E). A scope
             // shown for the first time since History appeared loads as before.
@@ -1717,7 +1740,7 @@ public struct SettingsView: View {
         }
         .onDisappear {
             cancelHistoryLoads()
-            historyPlayback.stop()
+            stopHistoryPlayback()
             mountedHistoryScopes = []
         }
     }
@@ -1728,7 +1751,7 @@ public struct SettingsView: View {
         ScrollViewReader { proxy in
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(speechEntries.isEmpty && speechLoading.isLoading ? "Loading…" : "\(speechEntries.count) speech record\(speechEntries.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                Text(speechEntries.isEmpty && speechLoading.isLoading ? "Loading…" : "\(speechEntries.count) narration record\(speechEntries.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Refresh") { selectedSpeechID = nil; speechReload.refresh() }
             }.padding(.horizontal, 18).padding(.vertical, 10)
@@ -1736,8 +1759,8 @@ public struct SettingsView: View {
             if speechEntries.isEmpty, speechLoading.isLoading {
                 VStack(spacing: 8) {
                     if speechLoading.showSpinner {
-                        ProgressView().controlSize(.small).accessibilityLabel("Loading speech history")
-                        Text("Loading speech history…").font(.caption).foregroundStyle(.secondary)
+                        ProgressView().controlSize(.small).accessibilityLabel("Loading narration history")
+                        Text("Loading narration history…").font(.caption).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task(id: speechReload.taskID) {
@@ -1749,7 +1772,7 @@ public struct SettingsView: View {
             } else if speechEntries.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "speaker.wave.2").font(.system(size: 28)).foregroundStyle(.secondary)
-                    Text("No speech yet").font(.headline)
+                    Text("No narration yet").font(.headline)
                     Text("Spoken outputs will appear here.").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1782,7 +1805,7 @@ public struct SettingsView: View {
                                         if entry.textsDiffer {
                                             speechTextDetail("Requested text", text: entry.originalText)
                                         }
-                                        speechTextDetail("Generated speech text", text: entry.spokenText)
+                                        speechTextDetail("Generated narration text", text: entry.spokenText)
                                     }
                                     if let sentence = entry.reasonSentence {
                                         Text(sentence).font(.caption).foregroundStyle(.secondary)
@@ -2396,7 +2419,7 @@ public struct SettingsView: View {
         let micDisconnectLabel = part.micDisconnectLabel
         if let audioLabel {
             Label(audioLabel, systemImage: "waveform")
-                .help(part.role == .speech ? "Retained speech duration; playback time when generated duration is unavailable" : "Audio length: how long the mic was on")
+                .help(part.role == .speech ? "Retained narration duration; playback time when generated duration is unavailable" : "Audio length: how long the mic was on")
                 .accessibilityLabel("Audio length \(audioLabel)")
         }
         if let heardLabel {
@@ -2408,7 +2431,7 @@ public struct SettingsView: View {
         }
         if let spokenLabel {
             Label(spokenLabel, systemImage: "waveform.path")
-                .help("Spoken: speech time without pauses, estimated in quarter-second steps")
+                .help("Spoken: speaking time without pauses, estimated in quarter-second steps")
                 .accessibilityLabel("Spoken length about \(spokenLabel)")
         }
         if let processingLabel {
@@ -2436,18 +2459,17 @@ public struct SettingsView: View {
         isRetranscribing: Bool,
         enablement: SettingsHistoryActionEnablement
     ) -> some View {
-        HStack(spacing: 8) {
+        HistoryActionRow { copyFeedback in
             ForEach(part.actions.filter { enablement.availability($0, for: part) != .hidden }, id: \.self) { action in
                 historyActionButton(
                     action,
                     for: part,
                     isRetranscribing: isRetranscribing,
-                    enablement: enablement
+                    enablement: enablement,
+                    copyFeedback: copyFeedback
                 )
             }
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
     }
 
     // AIDEV-NOTE: the in-flight Re-transcribe icon turns off the clock (HistorySpinningSymbol), never an implicit
@@ -2482,7 +2504,8 @@ public struct SettingsView: View {
         _ action: SettingsHistoryAction,
         for part: SettingsHistoryMediaPart,
         isRetranscribing: Bool,
-        enablement: SettingsHistoryActionEnablement
+        enablement: SettingsHistoryActionEnablement,
+        copyFeedback: Binding<CopyFeedback>
     ) -> some View {
         let disabled = !enablement.isEnabled(action, for: part)
         let reason: String? = if case let .unavailable(why) = enablement.availability(action, for: part) {
@@ -2518,12 +2541,11 @@ public struct SettingsView: View {
             .accessibilityLabel("\(isPlaying ? "Stop" : "Play") \(part.accessibilityNoun)")
 
         case .copy:
-            Button {
-                guard let text = part.actionableText else { return }
-                onCopyHistoryTranscript(text)
-            } label: {
-                historyActionLabel("Copy", systemImage: "doc.on.doc", isEnabled: !disabled)
+            CopyFeedbackButton("Copy transcript", feedback: copyFeedback, targetSize: 28, showsNativeTooltip: false) {
+                guard let text = part.actionableText else { return false }
+                return onCopyHistoryTranscript(text) == true
             }
+            .opacity(disabled ? SettingsHistoryActionStyle.disabledOpacity : 1)
             .disabled(disabled)
             .help(reason ?? "Copy transcript") // QA-03: says which copy this is.
             .accessibilityHint(reason ?? "")
@@ -2681,6 +2703,8 @@ public struct SettingsView: View {
                 }
                 // In the drawer, rows fade out under the toolbar instead of being cut through (lane S PR 3).
                 .modifier(NotchScrollEdgeFade(isActive: notchEmbeddedTab != nil))
+                // GO-1126 W1: the rows span the toolbar's width, centred in the drawer (no legacy scroller gutter).
+                .background { if notchEmbeddedTab != nil { NotchOverlayScroller() } }
                 // The list takes key focus like a macOS table: arrows move the selection, Delete/Backspace removes
                 // the selected term of your own (with Undo). The search field keeps its own text editing.
                 .focusable()
@@ -3760,4 +3784,17 @@ enum SettingsPermissionActions {
 
 private extension String {
     var lowercasedFirst: String { prefix(1).lowercased() + dropFirst() }
+}
+
+private struct HistoryActionRow<Content: View>: View {
+    @State private var copyFeedback = CopyFeedback()
+    @ViewBuilder let content: (Binding<CopyFeedback>) -> Content
+
+    var body: some View {
+        HStack(spacing: 8) {
+            content($copyFeedback)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+    }
 }

@@ -2074,6 +2074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var isPointerInsideVisibleNotchSurface: Bool {
         guard let panel else { return false }
+        if notchPresentationModel.isPointerHeldByPull { return true }
         let layout = currentPanelLayout()
         return RetainedReadbackPointerPolicy.isInsideVisibleSurface(
             screenPoint: NSEvent.mouseLocation,
@@ -3446,7 +3447,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .microphone: pillContextMenuController.makeMicrophonePickerMenu()
         case .notch: pillContextMenuController.makeNotchMenu()
         }
-        if kind == .notch { menu.minimumWidth = currentPanelLayout().presentation.geometry.topWidth }
+        if kind == .notch { menu.minimumWidth = max(menu.minimumWidth, currentPanelLayout().presentation.geometry.topWidth) }
         contentView.layoutSubtreeIfNeeded()
         contentView.displayIfNeeded()
         let origin = Self.notchMenuOrigin(kind: kind, menuWidth: menu.size.width, layout: currentPanelLayout())

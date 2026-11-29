@@ -14,9 +14,11 @@ final class NotchHistoryExtendAccessibilityTests: XCTestCase {
 
     func testNativeAdapterExportsRowsAndAdjustsWithoutTakingPointerOrKeyFocus() throws {
         var adjustments: [Int] = []
-        func handle(rows: Int) -> NotchHistoryExtendHandle {
-            NotchHistoryExtendHandle(palette: .resolve(for: .dark),
-                                     rows: (rows, 8, { adjustments.append($0) }))
+        func handle(rows: Int) -> some View {
+            NotchDragBar(tooltip: "Drag to resize", onDrag: { _ in }, onEnd: { _ in }) {
+                NotchHistoryExtendAccessibility(rows: rows, maximumRows: 8, onAdjust: { adjustments.append($0) })
+                    .allowsHitTesting(false)
+            }
         }
         let host = NSHostingView(rootView: handle(rows: 6))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 100, height: 30),
