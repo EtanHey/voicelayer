@@ -1,5 +1,4 @@
 import AppKit
-import OffscreenTestSupport
 import SwiftUI
 @testable import VoiceBarUI
 import XCTest
@@ -182,13 +181,7 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
     }
 
     static func savePNG(_ view: some View, size: CGSize, to url: URL) throws {
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
-        host.frame = CGRect(origin: .zero, size: size)
-        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false; window.contentView = host; VLOrderTestWindow(window)
-        defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host, scale: 6)
+        let bitmap = try NotchDesignPixels.render(view, size: size, scale: 6)
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
     }
 
