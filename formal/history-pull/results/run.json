@@ -17,7 +17,7 @@
     "formal/history-pull/MutantNoCancel.cfg": "357b152262aea12ebf2f57e912ae60887da0f0b557985172a8ef0d77b50e4314",
     "formal/history-pull/Fixed.cfg": "c6b2a0faf9545471c78f1e04cc2c7a9c126dc3397b13927903a16c43cce8b7e7",
     "flow-bar/Sources/VoiceBarUI/BarView.swift": "a472a3140428adf088729d4caefd00d8984e3a69e5072d52587368b0f0e614ca",
-    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "0b697f9360973a796b7ca120ad970e9e8052f3a83656a89371cc08752ac506aa",
+    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "02abe9f64b7ee7a578aef76b58f04ec785ac298fe9b6d9f1c527b8746d52a81c",
     "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "36621eeb1645a8d07051e1771dd5438dbaa641ada2dfd97e8f9a5b96c8b431b1",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
