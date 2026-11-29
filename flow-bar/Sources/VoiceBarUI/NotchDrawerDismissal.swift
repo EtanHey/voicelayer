@@ -8,8 +8,7 @@ import SwiftUI
 ///   - in another app (a global monitor sees only events going elsewhere);
 ///   - in VoiceBar's own Settings window, the menu-bar popover or any other VoiceBar window (a local monitor;
 ///     2.3 treated those as inside and left the drawer open, Etan's bug).
-///   A press on the notch panel itself is inside: the panel's hit test lets clicks on empty canvas fall through
-///   to the window below, so whatever reaches the panel landed on the drawn notch.
+///   Both monitors check the painted drawer footprint, including when AppKit sends the press to the window below.
 /// - Esc closes the drawer whichever app is frontmost. Inside VoiceBar it is consumed, except while a sheet or
 ///   modal owns it or a text field is composing (marked text), which keep their Esc.
 ///
@@ -47,13 +46,17 @@ public final class NotchDrawerDismissal {
     public func start() {
         guard monitors.isEmpty else { return }
         if let mouse = NSEvent.addGlobalMonitorForEvents(matching: Self.mouseDownMask, handler: { [weak self] event in
-            MainActor.assumeIsolated { self?.handleGlobalMouseDown(windowNumber: event.windowNumber) }
+            MainActor.assumeIsolated {
+                self?.handleGlobalMouseDown(windowNumber: event.windowNumber, screenPoint: Self.screenPoint(for: event))
+            }
         }) {
             monitors.append(mouse)
         }
         if let localMouse = NSEvent.addLocalMonitorForEvents(matching: Self.mouseDownMask, handler: { [weak self] event in
-            let window = event.window
-            _ = MainActor.assumeIsolated { self?.handleLocalMouseDown(in: window, windowNumber: event.windowNumber) }
+            _ = MainActor.assumeIsolated {
+                self?.handleLocalMouseDown(in: event.window, windowNumber: event.windowNumber,
+                                           screenPoint: Self.screenPoint(for: event))
+            }
             return event // the click still lands where it was aimed
         }) {
             monitors.append(localMouse)
@@ -80,19 +83,33 @@ public final class NotchDrawerDismissal {
     // MARK: Decisions (the monitors call these; tests call them directly)
 
     /// A mouse-down in another app.
-    public func handleGlobalMouseDown(windowNumber: Int = 0) {
+    public func handleGlobalMouseDown(windowNumber: Int = 0, screenPoint: CGPoint? = nil) {
+        guard containsDrawnMouseDown(screenPoint, panel: currentPanelWindow) != true else { return }
         recordOutsideClick(eventWindowNumber: windowNumber)
         onDismiss(.outsideClick)
     }
 
-    /// A mouse-down inside VoiceBar: outside unless it reached the notch panel itself.
     @discardableResult
-    public func handleLocalMouseDown(in window: NSWindow?, windowNumber: Int? = nil) -> Bool {
+    public func handleLocalMouseDown(
+        in window: NSWindow?, windowNumber: Int? = nil, screenPoint: CGPoint? = nil
+    ) -> Bool {
         let live = currentPanelWindow
-        guard Self.isOutside(window: window, panel: live) else { return false }
+        let isInside = containsDrawnMouseDown(screenPoint, panel: live) ?? !Self.isOutside(window: window, panel: live)
+        guard !isInside else { return false }
         recordOutsideClick(eventWindowNumber: windowNumber ?? window?.windowNumber ?? 0)
         onDismiss(.outsideClick)
         return true
+    }
+
+    private static func screenPoint(for event: NSEvent) -> CGPoint {
+        let location = event.locationInWindow
+        return event.window?.convertPoint(toScreen: location) ?? location
+    }
+
+    private func containsDrawnMouseDown(_ screenPoint: CGPoint?, panel: NSWindow?) -> Bool? {
+        guard let screenPoint, let panel = panel as? FloatingPillPanel,
+              let contains = panel.drawnDrawerHitTestProvider else { return nil }
+        return contains(panel.convertPoint(fromScreen: screenPoint))
     }
 
     private var currentPanelWindow: NSWindow? {

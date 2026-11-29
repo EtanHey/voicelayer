@@ -2080,6 +2080,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private var isPointerInsideVisibleNotchSurface: Bool {
         guard let panel else { return false }
+        if notchPresentationModel.isPointerHeldByPull { return true }
         let layout = currentPanelLayout()
         return RetainedReadbackPointerPolicy.isInsideVisibleSurface(
             screenPoint: NSEvent.mouseLocation,

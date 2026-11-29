@@ -94,33 +94,6 @@ public enum NotchHistoryMorph {
         return rows
     }
 
-    /// QA 0510 N4: closing follows the pointer continuously rather than rubber-banding. Above collapsed rows,
-    /// the handle still stretches the panel. Below them,
-    /// pointer climbed, then close on release). The rows stay at six and the panel closes with the pointer: its open
-    /// progress falls by one row's travel for every row the pointer climbs. `openTravel` is the panel's close travel
-    /// (open height minus the 32 pt band).
-    public static func handleDrag(
-        rawRows: CGFloat, maximum: Int, openTravel: CGFloat, minimum: Int = visibleRows
-    ) -> (rows: CGFloat, progress: CGFloat) {
-        let low = CGFloat(minimum)
-        guard rawRows < low else { return (rowsRubberBand(rawRows, maximum: maximum, minimum: minimum), 1) }
-        return (low, max(0, 1 - (low - rawRows) * rowHeight / max(1, openTravel)))
-    }
-
-    /// 2.4 Lane A: a handle released this far above the collapsed rows (1.25 rows, about 58 pt) closes History.
-    public static let handleCloseRows: CGFloat = CGFloat(visibleRows) - 1.25
-
-    /// Called only for a finished drag. Etan, QA 0510 N4: a handle pushed all the way to the top of the screen is
-    /// past zero rows; the old `rawRows > 0` guard refused exactly that release, so the panel stayed open.
-    public static func handleClosesHistory(rawRows: CGFloat) -> Bool {
-        rawRows <= handleCloseRows
-    }
-
-    /// C6 L2c (N16): the same release rule for any drawer's grip: 1.25 rows above its lowest resting rows closes it.
-    public static func handleCloses(rawRows: CGFloat, minimum: Int) -> Bool {
-        rawRows <= CGFloat(minimum) - (CGFloat(visibleRows) - handleCloseRows)
-    }
-
     /// Where a released handle settles: the nearer detent (6 collapsed, or the expanded rows), never between.
     public static func snappedRows(_ rows: CGFloat, maximum: Int) -> Int {
         let expanded = max(visibleRows, min(maximumRows, maximum))

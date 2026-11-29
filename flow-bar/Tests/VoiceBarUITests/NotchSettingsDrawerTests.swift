@@ -72,10 +72,6 @@ final class NotchSettingsDrawerHeightTests: XCTestCase {
         XCTAssertEqual(NotchSettingsDrawerPresentation.settledRows(11.5), 11)
         XCTAssertEqual(NotchSettingsDrawerPresentation.settledRows(7.4), 8)
         XCTAssertEqual(NotchSettingsDrawerPresentation.settledRows(.nan), 8)
-        XCTAssertTrue(NotchHistoryMorph.handleCloses(rawRows: 6.7, minimum: 8))
-        XCTAssertFalse(NotchHistoryMorph.handleCloses(rawRows: 6.8, minimum: 8), "a short push only shrinks")
-        XCTAssertEqual(NotchHistoryMorph.handleCloses(rawRows: 4.75, minimum: 6),
-                       NotchHistoryMorph.handleClosesHistory(rawRows: 4.75))
         XCTAssertEqual(NotchHistoryMorph.rowsRubberBand(13, maximum: 11, minimum: 8), 11.3, accuracy: 0.001)
     }
 

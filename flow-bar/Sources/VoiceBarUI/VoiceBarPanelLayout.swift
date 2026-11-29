@@ -153,7 +153,9 @@ public struct VoiceBarPanelLayout: Equatable {
     }
 
     public func containsHoverRetention(_ point: CGPoint) -> Bool {
-        hoverRetentionRect.contains(point)
+        if hoverRetentionRect.contains(point) { return true }
+        return (presentation.visualState == .history || presentation.visualState == .teleprompter)
+            && containsVisibleSurface(point)
     }
 
     /// C6 L2c (Q-F48): this layout with its lower surface drawn `lowerSurfaceHeight` tall, hanging from the same top
