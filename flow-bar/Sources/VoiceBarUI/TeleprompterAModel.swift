@@ -14,9 +14,9 @@ public enum TeleprompterA {
     public static let wrapSlack: CGFloat = 2
     public static let lineRange = 3 ... 8
     public static let topFadeHeight: CGFloat = 16
-    public static let handleSize = CGSize(width: 34, height: 4)
+    public static let handleSize = NotchDragBarMetrics.size
     /// The handle's hit band under the eye row.
-    public static let handleBandHeight: CGFloat = 14
+    public static let handleBandHeight = NotchDragBarMetrics.bandHeight
     /// Reported 2026-11-09 (T2/T8): compact the gaps and order the lower body as
     /// text, scrubber, eye row, then height handle. No footer row; the gaps
     /// are tight so the text keeps the room.
@@ -30,10 +30,9 @@ public enum TeleprompterA {
     public static let controlsHeight: CGFloat = 20
     /// Eye row to the handle band.
     public static let handleGap: CGFloat = 2
-    public static let bodyBottomInset: CGFloat = 4
     /// Everything in the lower body except the text lines.
     public static let chromeHeight: CGFloat = bodyTopInset + scrubberGap + scrubberHeight + controlsGap + controlsHeight
-        + handleGap + handleBandHeight + bodyBottomInset
+        + handleGap + handleBandHeight
     /// The teleprompter's lower surface for `lines` text lines.
     public static func lowerSurfaceHeight(lines: Int) -> CGFloat { chromeHeight + CGFloat(clamp(lines)) * lineHeight }
 

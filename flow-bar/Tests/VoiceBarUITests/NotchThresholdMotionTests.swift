@@ -364,8 +364,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         if let drawer = h.surface.drawer, case .settings = drawer { XCTFail("the missing destination cannot open") }
     }
 
-    /// N17: the grip hands off to "Release for Settings" and back as one crossfade, never a one-frame swap.
-    func testTheReleaseHintHandsOffFromTheGripAndBack() throws {
+    /// N17: the independent release hint fades in and out while History retains its resize control.
+    func testTheReleaseHintAppearsAlongsideTheGripAndFadesOnReversal() throws {
         var identities: [UUID] = []
         var phases: [CGFloat] = []
         NotchPullHintProbe.observer = { id, p in identities.append(id); phases.append(p) }
@@ -373,6 +373,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         let harness = makeHarness()
         openDrawer(harness, .openHistory)
         let hint = NotchHistoryPresentation.settingsPullHintIdentifier
+        let gripLabel = NotchHistoryPresentation.extendHandleLabel
+        let restingGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
 
         // Press History's body and pull past open until the hint arms (window space is unflipped).
         let start = bodyPoint(harness, fromTop: 120)
@@ -386,7 +388,10 @@ final class NotchThresholdMotionTests: XCTestCase {
             drain(0.02)
         }
         XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
+        XCTAssertTrue(visible(harness).contains("notch-history-extend-handle"), "the grip remains mounted")
         drain(0.4)
+        let armedGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
+        XCTAssertEqual(restingGrip.y - armedGrip.y, 16, accuracy: 1, "the grip follows the stretched edge")
 
         // Back above the threshold: the hint fades out rather than vanishing in the next frame.
         harness.frames.reset()
@@ -397,8 +402,8 @@ final class NotchThresholdMotionTests: XCTestCase {
         drain(0.5)
 
         XCTAssertTrue(phases.contains(1), "the actual armed drag reaches the full capsule")
-        XCTAssertEqual(Set(identities).count, 1, "the grip survives the threshold and reversal")
-        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the actual drag grows the same shape")
+        XCTAssertEqual(Set(identities).count, 1, "the hint survives the threshold and reversal")
+        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the actual drag moves the same hint through intermediate progress")
     }
 
 }

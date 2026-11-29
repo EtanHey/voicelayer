@@ -371,6 +371,7 @@ public struct VoiceBarNotchPresentation: Equatable {
         hasHistoryPanel: Bool = false,
         historyRows: Int = NotchHistoryMorph.visibleRows,
         teleprompterLines: Int = TeleprompterA.lineRange.lowerBound,
+        teleprompterDragBodyHeight: CGFloat? = nil,
         compactStatusLeadingWingWidth: CGFloat? = nil,
         compactStatusTrailingWingWidth: CGFloat? = nil,
         recordingLeadingWingWidth: CGFloat? = nil,
@@ -474,12 +475,13 @@ public struct VoiceBarNotchPresentation: Equatable {
         }
         // U5: the teleprompter body follows the lines its handle settled on (hit region and resting shape).
         let lines = TeleprompterA.clamp(teleprompterLines)
-        if visualState == .teleprompter, lines != TeleprompterA.lineRange.lowerBound {
+        if visualState == .teleprompter, teleprompterDragBodyHeight != nil || lines != TeleprompterA.lineRange.lowerBound {
             geometry = VoiceBarNotchGeometry(
                 coreWidth: geometry.coreWidth, topHeight: geometry.topHeight,
                 leadingWingWidth: geometry.leadingWingWidth, trailingWingWidth: geometry.trailingWingWidth,
                 bodyLeadingExtent: geometry.bodyLeadingExtent, bodyTrailingExtent: geometry.bodyTrailingExtent,
-                lowerSurfaceHeight: VoiceBarNotchContract.teleprompterLowerSurfaceHeight(lines: lines))
+                lowerSurfaceHeight: teleprompterDragBodyHeight.map { TeleprompterA.chromeHeight + $0 }
+                    ?? VoiceBarNotchContract.teleprompterLowerSurfaceHeight(lines: lines))
         }
 
         let resolved = VoiceBarNotchPresentation(

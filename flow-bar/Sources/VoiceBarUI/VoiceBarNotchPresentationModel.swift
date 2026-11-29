@@ -227,6 +227,14 @@ public final class VoiceBarNotchPresentationModel {
         resolvePresentation()
     }
 
+    private var teleprompterDragBodyHeight: CGFloat?
+
+    func setTeleprompterDragBodyHeight(_ height: CGFloat?) {
+        guard teleprompterDragBodyHeight != height else { return }
+        teleprompterDragBodyHeight = height
+        resolvePresentation()
+    }
+
     public func setReducedMotion(_ isEnabled: Bool) {
         isReducedMotionEnabled = isEnabled
     }
@@ -239,6 +247,7 @@ public final class VoiceBarNotchPresentationModel {
             hasHistoryPanel: isHistoryPanelOpen,
             historyRows: historyRows,
             teleprompterLines: teleprompterLines,
+            teleprompterDragBodyHeight: teleprompterDragBodyHeight,
             compactStatusLeadingWingWidth: compactStatusLeadingWingWidth,
             compactStatusTrailingWingWidth: compactStatusTrailingWingWidth,
             recordingLeadingWingWidth: recordingLeadingWingWidth,

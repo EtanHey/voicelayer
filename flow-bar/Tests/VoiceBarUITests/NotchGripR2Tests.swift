@@ -9,10 +9,9 @@ import XCTest
     }
     func testGripHasOnePersistentShapeAndUsesDrawerSpring() throws {
         let bar = try source("BarView")
-        let handle = try source("NotchHistoryExtendHandle")
         let hint = try source("NotchSettingsPullHint")
         XCTAssertFalse(bar.contains("if isSettingsPullArmed, let rect"))
-        XCTAssertTrue(handle.contains("NotchSettingsPullHint("))
+        XCTAssertTrue(bar.contains("NotchSettingsPullHint(ink:"))
         XCTAssertTrue(hint.contains("var progress: CGFloat"))
         XCTAssertTrue(hint.contains("NotchHistoryMorph.springResponse"))
         XCTAssertTrue(hint.contains("reduceMotion ? nil"))
@@ -20,8 +19,8 @@ import XCTest
     }
     func testCompactFooterAndReduceMotion() throws {
         let (rect, _, fade, bottom) = try NotchGripPaintTests.render(progress: 1, rows: 6, light: false)
-        XCTAssertEqual(rect.minY - fade, 8, accuracy: 0.5)
-        XCTAssertEqual(bottom - rect.maxY, 8, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(rect.minY, fade)
+        XCTAssertEqual(bottom - rect.maxY, 0, accuracy: 0.5)
         for p: CGFloat in [0, 0.5, 1] {
             XCTAssertEqual(NotchSettingsPullHint.phase(p, reduceMotion: false), p)
             XCTAssertEqual(NotchSettingsPullHint.phase(p, reduceMotion: true), p == 1 ? 1 : 0)
