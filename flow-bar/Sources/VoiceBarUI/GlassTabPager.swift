@@ -26,6 +26,7 @@ import SwiftUI
 // - `GlassTabPager.onPick`: a click during a two-finger swipe ends that swipe (VoiceBar's monitor drops its tail).
 // - `GlassTabColors.pillShadow`: the notch draws no edge or shadow around its controls.
 // - A cancelled drag settles back to its captured start. The snap tolerances cover a four-slot Settings click.
+// - The clock finishes a settle even if the display stops delivering frames.
 
 /// The one spring every settle uses: critically damped (damping ratio 1.0), response 0.30 s, velocity carried in.
 /// Solved exactly per step, so the result does not depend on the frame rate.
@@ -86,7 +87,7 @@ struct GlassTabSpring: Equatable {
     var onSelect: ((Int) -> Void)?
     /// The selection the app last has (reported through `onSelect`, or given by `follow`).
     private(set) var committed: Int
-    /// The clock: true while the spring needs frames.
+    /// The clock: true when a settle starts or is retargeted, false when it stops needing frames.
     var onNeedsFrames: ((Bool) -> Void)?
     /// The pill and the pages came to rest on `selection` (after a settle, a jump or a release that needed none). The
     /// app moves anything that must not move mid-swipe here (BrainBar: the window's height).
@@ -268,11 +269,11 @@ struct GlassTabSpring: Equatable {
     }
 
     private func setPhase(_ next: Phase) {
-        let before = needsFrames
+        let wasSettling = needsFrames
         let rests = next == .resting && phase != .resting
         let moves = next != .resting && phase == .resting
         phase = next
-        if needsFrames != before { onNeedsFrames?(needsFrames) }
+        if wasSettling || needsFrames { onNeedsFrames?(needsFrames) }
         if moves { onMove?() }
         if next == .resting, selection != committed {
             committed = selection
@@ -699,8 +700,11 @@ struct GlassTabPagerClock: NSViewRepresentable {
     static func dismantleNSView(_ view: ClockView, coordinator: ()) { view.stop() }
 
     final class ClockView: NSView {
+        // The four-slot settle reaches its snap tolerances within 500 ms at normal frame rates.
+        private static let settleLimit: TimeInterval = 0.65
         private weak var pager: GlassTabPager?
         private var link: CADisplayLink?
+        private var settleDeadline: Timer?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -738,6 +742,8 @@ struct GlassTabPagerClock: NSViewRepresentable {
         }
 
         func stop() {
+            settleDeadline?.invalidate()
+            settleDeadline = nil
             link?.invalidate()
             link = nil
             if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
@@ -751,6 +757,20 @@ struct GlassTabPagerClock: NSViewRepresentable {
                 self.link = link
             }
             link?.isPaused = !needs
+
+            settleDeadline?.invalidate()
+            settleDeadline = nil
+            guard needs else { return }
+            // A visible window can stop receiving display callbacks (for example, if the display sleeps).
+            // Use the main run loop to land on the current target and commit through the normal rest path.
+            let deadline = Timer(timeInterval: Self.settleLimit, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let pager = self?.pager, pager.needsFrames else { return }
+                    pager.jump(to: pager.selection)
+                }
+            }
+            settleDeadline = deadline
+            RunLoop.main.add(deadline, forMode: .common)
         }
 
         @objc private func frame(_ link: CADisplayLink) {
