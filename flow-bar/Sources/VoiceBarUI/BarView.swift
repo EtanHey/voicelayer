@@ -775,10 +775,10 @@ public struct BarView: View {
         )
     }
 
-    private func containsDrawnDrawer(_ windowPoint: CGPoint) -> Bool {
+    private func containsDrawnDrawer(_ windowPoint: CGPoint) -> Bool? {
         let now = NotchHistoryClock.now()
         let progress = historyFrozenProgress ?? renderedHistoryProgress(at: now)
-        guard let morph = historyMorph(progress: progress, rows: renderedHistoryRows(at: now)) else { return false }
+        guard let morph = historyMorph(progress: progress, rows: renderedHistoryRows(at: now)) else { return nil }
         let canvas = includesPanelOutsets
             ? VoiceBarNotchMorphCanvasLayout.resolve(for: notchPresentation).canvasGeometry
             : notchPresentation.geometry

@@ -123,7 +123,9 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         harness.host.layoutSubtreeIfNeeded()
     }
 
-    private func makeHarness(entries: Int = 20, pane: ((SettingsTab) -> AnyView)? = nil) -> Harness {
+    private func makeHarness(
+        entries: Int = 20, usesPresentationModel: Bool = true, pane: ((SettingsTab) -> AnyView)? = nil
+    ) -> Harness {
         let state = VoiceState(
             recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
             recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in },
@@ -151,7 +153,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         })
         let host = PillHostingView(rootView: BarView(
             state: state, commandRouter: router, onOpenSettings: {}, onOpenHistory: {},
-            presentationModel: model, includesPanelOutsets: true,
+            presentationModel: usesPresentationModel ? model : nil, includesPanelOutsets: true,
             onOpenNotchMenu: { menuRequests.count += 1 }, surface: surface, settingsDrawer: context
         ))
         host.activeHitTestProvider = { _ in true }
@@ -831,6 +833,42 @@ extension NotchSurfaceHostedFlowTests {
                        "A press inside the drawn grip strip cannot dismiss History")
         try routedMouseDown(at: CGPoint(x: grip.x, y: 1))
         XCTAssertNil(harness.surface.drawer, "A press on the shadow beneath the drawer still dismisses")
+    }
+
+    func testReaderPressesDoNotDismissHistoryBehindTheTeleprompter() throws {
+        // Standalone presentation lets the reader cover History while the surface model still owns drawer intent.
+        let harness = makeHarness(usesPresentationModel: false)
+        defer {
+            harness.surface.send(.dismiss(.toggle))
+            drain(0.8)
+        }
+        harness.surface.send(.openHistory)
+        drain()
+        try mountDragBar(.teleprompter, in: harness)
+        harness.state.canReplay = true
+        drain()
+        XCTAssertEqual(harness.model.presentation.visualState, .teleprompter)
+
+        let presses = [
+            ("Stop", try drawnControl("Stop speaking", harness)),
+            ("Replay", try drawnControl("Replay", harness)),
+            ("grip", center(try XCTUnwrap(dragBarRect(in: harness))))
+        ]
+        let dismissal = NotchDrawerDismissal { reason in harness.surface.send(.dismiss(reason)) }
+        dismissal.panelWindow = harness.panel
+        dismissal.logOutsideClick = { _ in }
+        for (name, point) in presses {
+            // Model the overlapping intent independently of the normal speech-transition dismissal.
+            harness.surface.send(.teleprompterChanged(false))
+            harness.surface.send(.openHistory)
+            drain()
+            XCTAssertEqual(harness.surface.drawer, .history(.collapsed))
+            _ = try drawnControl("Stop speaking", harness)
+
+            dismissal.handleLocalMouseDown(in: harness.panel, screenPoint: harness.panel.convertPoint(toScreen: point))
+            XCTAssertEqual(harness.surface.drawer, .history(.collapsed),
+                           "A press on the reader's \(name) keeps History's intent")
+        }
     }
 
     /// The grip resizes either drawer to its minimum without dismissing it.

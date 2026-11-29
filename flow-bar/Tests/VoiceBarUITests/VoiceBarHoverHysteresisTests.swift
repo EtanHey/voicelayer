@@ -132,6 +132,48 @@ final class VoiceBarHoverHysteresisTests: XCTestCase {
     }
 
     @MainActor
+    func testHoverExpiresAfterAnUnreportedDepartureFromAClickThroughPanel() async {
+        let host = PillHostingView(rootView: EmptyView())
+        let window = PointerWindow(
+            contentRect: CGRect(x: -20000, y: -20000, width: 200, height: 100),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.ignoresMouseEvents = true
+        defer { window.close() }
+
+        let inside = CGPoint(x: 100, y: 50)
+        let outside = CGPoint(x: 100, y: -10)
+        let reentrySample = expectation(description: "exit deadline samples the returned pointer")
+        let departure = expectation(description: "hover closes without a tracking event")
+        var waitingForReentrySample = false
+        var hoverUpdates: [Bool] = []
+        host.hoverExpansionHitTestProvider = { point in
+            if waitingForReentrySample && point == inside {
+                waitingForReentrySample = false
+                reentrySample.fulfill()
+            }
+            return point == inside
+        }
+        host.onHoverChanged = { isHovering in
+            hoverUpdates.append(isHovering)
+            if !isHovering { departure.fulfill() }
+        }
+
+        host.updateHover(at: inside)
+        host.updateHover(at: outside)
+        waitingForReentrySample = true
+        window.pointer = inside
+        await fulfillment(of: [reentrySample], timeout: VoiceBarHoverHysteresis.exitDelay + 1)
+        XCTAssertEqual(hoverUpdates, [true], "The re-entry sample must keep hover")
+
+        window.pointer = outside
+        await fulfillment(of: [departure], timeout: VoiceBarHoverHysteresis.exitDelay + 1)
+        XCTAssertEqual(hoverUpdates, [true, false])
+    }
+
+    @MainActor
     func testHistoryAndReaderHoverSurviveInsideExitAndMissedReentry() throws {
         for isReader in [false, true] {
             let presentation = VoiceBarNotchPresentation.resolve(
