@@ -1047,31 +1047,44 @@ extension NotchSurfaceHostedFlowTests {
 
 
 extension NotchSurfaceHostedFlowTests {
-    private func dragBarRect(in harness: Harness) -> CGRect? {
+    private enum DragBarSurface: String, CaseIterable {
+        case teleprompter, history, settings
+    }
+
+    private func dragBarView(in harness: Harness) -> NSView? {
         func find(_ view: NSView) -> NSView? {
             if let tip = view.toolTip, ["Drag to resize", "Drag to show more or fewer lines"].contains(tip) { return view }
             return view.subviews.lazy.compactMap(find).first
         }
         harness.host.layoutSubtreeIfNeeded()
-        return find(harness.host).map { $0.convert($0.bounds, to: nil) }
+        return find(harness.host)
+    }
+
+    private func dragBarRect(in harness: Harness) -> CGRect? {
+        dragBarView(in: harness).map { $0.convert($0.bounds, to: nil) }
+    }
+
+    private func mountDragBar(_ surface: DragBarSurface, in harness: Harness) throws {
+        switch surface {
+        case .teleprompter:
+            harness.state.handleEvent(["type": "state", "state": "speaking",
+                "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
+            harness.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
+            resize(harness)
+            drain(0.8)
+        case .history:
+            try openHistory(harness)
+        case .settings:
+            _ = try openSettingsFromHistory(harness)
+        }
     }
 
     func testDragBarRendersInHistoryAndFollowsTheSameTravelOnAllSurfaces() throws {
-        for name in ["reader", "History", "Settings"] {
+        for surface in DragBarSurface.allCases {
+            let name = surface.rawValue
             let harness = makeHarness()
             defer { harness.panel.orderOut(nil) }
-            switch name {
-            case "reader":
-                harness.state.handleEvent(["type": "state", "state": "speaking",
-                    "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
-                harness.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
-                resize(harness)
-                drain(0.8)
-            case "History":
-                try openHistory(harness)
-            default:
-                _ = try openSettingsFromHistory(harness)
-            }
+            try mountDragBar(surface, in: harness)
 
             guard let rect = dragBarRect(in: harness) else {
                 XCTFail("\(name) must mount the visible shared resize control")
@@ -1094,5 +1107,76 @@ extension NotchSurfaceHostedFlowTests {
             drain(0.8)
             XCTAssertFalse(harness.model.isPointerHeldByPull, "\(name) releases its pointer hold")
         }
+    }
+
+    func testDragBarHoverBrightensGripAndSetsResizeCursorOnAllSurfaces() throws {
+        let originalCursor = NSCursor.current
+        defer { originalCursor.set() }
+        for surface in DragBarSurface.allCases {
+            let name = surface.rawValue
+            let harness = makeHarness()
+            defer { harness.panel.orderOut(nil) }
+            harness.panel.appearance = NSAppearance(named: .darkAqua)
+            try mountDragBar(surface, in: harness)
+
+            guard let view = dragBarView(in: harness) else {
+                XCTFail("\(name) must expose a resize control to pointer tracking")
+                continue
+            }
+            view.updateTrackingAreas()
+            guard let tracking = view.trackingAreas.first(where: {
+                ($0.owner as? NSView) === view && $0.options.contains([.mouseEnteredAndExited, .activeAlways])
+            }) else {
+                XCTFail("\(name) resize control must track hover in a non-key panel")
+                continue
+            }
+            let band = view.convert(view.bounds, to: nil)
+            let inside = center(band)
+            let outside = NSPoint(x: band.maxX + 1, y: inside.y)
+            XCTAssertTrue(tracking.rect.contains(view.convert(inside, from: nil)), "\(name) tracks the grip")
+            XCTAssertFalse(tracking.rect.contains(view.convert(outside, from: nil)), "\(name) stops tracking outside the grip")
+            let entered = try trackingEvent(.mouseEntered, at: inside, in: harness.panel)
+            let exited = try trackingEvent(.mouseExited, at: outside, in: harness.panel)
+            let rest = try gripBrightness(at: inside, in: harness.host)
+
+            // Deliver the same event AppKit sends to the tracking owner without moving the system pointer.
+            NSCursor.arrow.set()
+            view.mouseEntered(with: entered)
+            XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) hover cursor")
+            drain(0.25)
+            let hover = try gripBrightness(at: inside, in: harness.host)
+            XCTAssertGreaterThan(hover, rest + 0.10, "\(name) hovered grip brightens")
+
+            try send(.leftMouseDown, at: inside, to: harness.panel)
+            try send(.leftMouseDragged, at: outside, to: harness.panel)
+            view.mouseExited(with: exited)
+            XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) keeps the cursor after leaving while pressed")
+            drain(0.25)
+            XCTAssertEqual(try gripBrightness(at: inside, in: harness.host), hover, accuracy: 0.03,
+                           "\(name) keeps the ink after leaving while pressed")
+
+            try send(.leftMouseUp, at: outside, to: harness.panel)
+            XCTAssertTrue(NSCursor.current === NSCursor.arrow, "\(name) restores the cursor on release outside")
+            drain(0.25)
+            XCTAssertEqual(try gripBrightness(at: inside, in: harness.host), rest, accuracy: 0.03,
+                           "\(name) restores the resting ink")
+            XCTAssertFalse(harness.panel.isKeyWindow, "\(name) hover and press leave the panel non-key")
+        }
+    }
+
+    private func trackingEvent(_ type: NSEvent.EventType, at point: NSPoint, in panel: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+            eventNumber: 1, trackingNumber: 0, userData: nil))
+    }
+
+    private func gripBrightness(at point: NSPoint, in host: NSView) throws -> CGFloat {
+        let center = host.convert(point, from: nil)
+        let sample = NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: sample))
+        host.cacheDisplay(in: sample, to: bitmap)
+        let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        // The offscreen cache can leave the glass backing transparent.
+        return color.alphaComponent * (color.redComponent + color.greenComponent + color.blueComponent) / 3
     }
 }

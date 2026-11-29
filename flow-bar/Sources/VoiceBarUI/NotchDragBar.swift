@@ -69,9 +69,13 @@ private struct NotchDragBarPointer: NSViewRepresentable {
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let tracking { removeTrackingArea(tracking) }
-            let area = NSTrackingArea(rect: .zero,
-                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            if let tracking {
+                removeTrackingArea(tracking)
+                self.tracking = nil
+            }
+            guard !bounds.isEmpty else { return }
+            let area = NSTrackingArea(rect: bounds,
+                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
                 owner: self, userInfo: nil)
             addTrackingArea(area)
             tracking = area
@@ -84,9 +88,14 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         override func mouseDown(with event: NSEvent) {
             finish(cancelled: true)
             startY = screenY(event)
+            updateHover(event)
         }
 
-        override func mouseDragged(with event: NSEvent) { sample(event) }
+        override func mouseDragged(with event: NSEvent) {
+            guard startY != nil else { return }
+            NSCursor.resizeUpDown.set()
+            sample(event)
+        }
 
         override func mouseUp(with event: NSEvent) {
             sample(event)
@@ -94,7 +103,10 @@ private struct NotchDragBarPointer: NSViewRepresentable {
             updateHover(event)
         }
 
-        override func cancelOperation(_ sender: Any?) { finish(cancelled: true) }
+        override func cancelOperation(_ sender: Any?) {
+            finish(cancelled: true)
+            clearHover()
+        }
 
         override func viewWillMove(toWindow newWindow: NSWindow?) {
             if newWindow !== window {
@@ -105,7 +117,7 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         }
 
         private func updateHover(_ event: NSEvent) {
-            guard visibleRect.contains(convert(event.locationInWindow, from: nil)) else {
+            guard startY != nil || bounds.contains(convert(event.locationInWindow, from: nil)) else {
                 clearHover()
                 return
             }
