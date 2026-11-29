@@ -15,8 +15,8 @@
     "formal/notch-surface/MutantRecordingClosesDrawer.cfg": "4352f0e2c1f17e99be5e8f0d239c24b81cc4a5f938b17f70cba0f28222e7c410",
     "formal/notch-surface/Fixed.cfg": "40cc0de75cda652284f32e5e3ac430a344f7a54c1598202aaa016e5956ea56d0",
     "flow-bar/Sources/VoiceBarUI/NotchSurface.swift": "bebe044806ddb34b6a1be0a4f3e9f7bb511f5bb9edf3c9a04d5e99263287d4ca",
-    "flow-bar/Sources/VoiceBarUI/NotchDrawerDismissal.swift": "f7e217d2cb5ab70bff9816c9860f0de52a25b0e32705e407dace64cddc1a6375",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "a472a3140428adf088729d4caefd00d8984e3a69e5072d52587368b0f0e614ca",
+    "flow-bar/Sources/VoiceBarUI/NotchDrawerDismissal.swift": "279528841bfbf3103547dc90cf3c43fb7662fd489861ef282edcbeae2e50f0c0",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "2fb804331f3b1a625a4dbc3762acf18c02f7bc57587ad8113169eea72f5b4b45",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
