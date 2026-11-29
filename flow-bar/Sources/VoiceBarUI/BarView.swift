@@ -651,7 +651,10 @@ public struct BarView: View {
             historyDismissal?.stop()
             modalObserver?.stop()
         }
-        .background(HostWindowReader { window in hostWindow.rebind(window) })
+        .background(HostWindowReader { window in
+            hostWindow.rebind(window)
+            (window as? FloatingPillPanel)?.drawnDrawerHitTestProvider = containsDrawnDrawer
+        })
         .onChange(of: surface.hideGeneration) { _, _ in resetHiddenDrawer() }
         .onChange(of: accessibilityReduceMotion) { _, isEnabled in
             presentationModel?.setReducedMotion(isEnabled)
@@ -746,10 +749,14 @@ public struct BarView: View {
 
     /// The shell input while History is on screen; nil in every other state, which then draws exactly as before.
     private var historyMorphInput: VoiceBarNotchHistoryMorphInput? {
+        historyMorph(progress: historyFrozenProgress ?? historyProgress, rows: historyRowsExtent)
+    }
+
+    private func historyMorph(progress: CGFloat, rows: CGFloat) -> VoiceBarNotchHistoryMorphInput? {
         let presentation = notchPresentation
         guard presentation.visualState == .history else { return nil }
         return VoiceBarNotchHistoryMorphInput(
-            progress: historyFrozenProgress ?? historyProgress,
+            progress: progress,
             // The band the drawer closes back into: the launcher's, or the activity's own (0510 R3).
             closed: VoiceBarNotchGeometry(
                 coreWidth: presentation.geometry.coreWidth, topHeight: presentation.geometry.topHeight,
@@ -762,10 +769,25 @@ public struct BarView: View {
             open: presentation.geometry,
             // The live rows plus any note band, never past History's window.
             openLowerSurfaceHeight: min(
-                NotchHistoryMorph.lowerSurfaceHeight(rows: historyRowsExtent) + presentation.feedbackHeight,
+                NotchHistoryMorph.lowerSurfaceHeight(rows: rows) + presentation.feedbackHeight,
                 NotchHistoryMorph.historyCanvasLowerSurfaceHeight
             )
         )
+    }
+
+    private func containsDrawnDrawer(_ windowPoint: CGPoint) -> Bool {
+        let now = NotchHistoryClock.now()
+        let progress = historyFrozenProgress ?? renderedHistoryProgress(at: now)
+        guard let morph = historyMorph(progress: progress, rows: renderedHistoryRows(at: now)) else { return false }
+        let canvas = includesPanelOutsets
+            ? VoiceBarNotchMorphCanvasLayout.resolve(for: notchPresentation).canvasGeometry
+            : notchPresentation.geometry
+        let bounds = CGRect(x: 0, y: 0, width: canvas.totalWidth, height: canvas.totalHeight)
+        let outsets = VoiceBarNotchShadowOutsets.material
+        let origin = includesPanelOutsets ? CGPoint(x: outsets.leading, y: outsets.bottom) : .zero
+        let canvasPoint = CGPoint(x: windowPoint.x - origin.x, y: bounds.height + origin.y - windowPoint.y)
+        let shape = VoiceBarNotchHistoryMorphShape(morph: morph, coreAnchorX: canvas.coreOriginX)
+        return shape.path(in: bounds).contains(canvasPoint)
     }
 
     /// Springs History toward open or closed from wherever it is (retargeting keeps the running velocity).
@@ -980,21 +1002,11 @@ public struct BarView: View {
         let rawRows = historyRowsPull.rawProgress
         let height = NotchDragBarMetrics.height(start: 0, translation: rawRows * rowHeight,
             limits: (CGFloat(range.minimum) * rowHeight) ... (CGFloat(range.maximum) * rowHeight))
-        // Beneath the resize range, the drawers still support push-up-to-close.
-        let progress = NotchHistoryMorph.handleDrag(
-            rawRows: rawRows, maximum: range.maximum,
-            openTravel: notchPresentationOpenHistoryHeight - VoiceBarNotchContract.topHeight,
-            minimum: range.minimum
-        ).progress
         historyRowsFlight = nil
-        historyFlight = nil
         presentationModel?.setHistoryPullActive(true)
         var transaction = Transaction()
         transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            historyRowsExtent = height / rowHeight
-            historyProgress = progress
-        }
+        withTransaction(transaction) { historyRowsExtent = height / rowHeight }
     }
 
     /// A drag on the open drawer (its body or the drag bar) owns the pointer.
@@ -1022,20 +1034,8 @@ public struct BarView: View {
     private func endHistoryRowsPull(cancelled: Bool) {
         guard admitsCurrentDrawerGesture() else { return }
         presentationModel?.setHistoryPullActive(false)
-        let rawRows = historyRowsPull.rawProgress
         guard case let .settle(_, velocity) = historyRowsPull.release(progress: historyRowsExtent, cancelled: cancelled)
         else { return }
-        // 2.4 Lane A: pushing the bottom edge up past the collapsed rows closes the drawer (the mirror of pulling
-        // it down); the rows spring back to its resting height for the next open. A cancelled push settles at the
-        // nearer end, so one that already closed the panel more than halfway closes it.
-        if NotchHistoryMorph.handleCloses(rawRows: rawRows, minimum: drawerRowRange.minimum),
-           !cancelled || historyProgress < 0.5 {
-            surface.send(.dismiss(.dragUp))
-            settleHistoryRowsExtent(to: historyRows, velocity: 0)
-            return
-        }
-        // A push that closed the panel part-way and was let go short of closing springs it open again.
-        if historyProgress < 1 { animateHistory(toOpen: true) }
         let previous = historyRows
         if isSettingsDrawerOpen {
             // N16: the Settings drawer settles on the nearest whole row and remembers it.

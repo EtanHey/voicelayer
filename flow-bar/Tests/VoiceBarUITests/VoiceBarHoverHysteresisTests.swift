@@ -126,6 +126,90 @@ final class VoiceBarHoverHysteresisTests: XCTestCase {
         XCTAssertEqual(hoverUpdates, [true, false])
     }
 
+    private final class PointerWindow: NSWindow {
+        var pointer = CGPoint.zero
+        override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+    }
+
+    @MainActor
+    func testHistoryAndReaderHoverSurviveInsideExitAndMissedReentry() throws {
+        for isReader in [false, true] {
+            let presentation = VoiceBarNotchPresentation.resolve(
+                hasTeleprompter: isReader, isRecording: false, hasCompactStatus: false,
+                hasHistoryPanel: !isReader, isHovered: true, isKeyboardFocused: false
+            )
+            let settled = VoiceBarPanelLayout.make(
+                presentation: presentation,
+                interactionConfiguration: isReader
+                    ? .init(lowerControlCount: 2, lowerTerminalControl: true, lowerControlBottomInset: 36)
+                    : .historyPanel,
+                canvasGeometry: VoiceBarNotchMorphCanvasLayout.resolve(for: presentation).canvasGeometry
+            )
+            let drawn = isReader ? settled
+                : settled.withDrawnLowerSurface(presentation.geometry.lowerSurfaceHeight + 30)
+            let grip = CGPoint(x: drawn.visibleContentRect.midX, y: drawn.visibleContentRect.minY + 4)
+            let geometry = presentation.geometry
+            let core = CGPoint(x: settled.visibleContentRect.minX + geometry.coreOriginX + geometry.coreWidth / 2,
+                               y: drawn.visibleContentRect.maxY - 6)
+            let away = CGPoint(x: drawn.visibleContentRect.midX, y: -40)
+            XCTAssertTrue(drawn.containsVisibleSurface(grip))
+            XCTAssertTrue(drawn.containsHoverRetention(grip), "The drawn grip strip must retain hover")
+
+            let host = PillHostingView(rootView: EmptyView())
+            let window = PointerWindow(
+                contentRect: CGRect(origin: CGPoint(x: -20000, y: -20000), size: drawn.panelSize),
+                styleMask: .borderless, backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            window.orderBack(nil)
+            defer { window.orderOut(nil); window.close() }
+            host.hoverExpansionHitTestProvider = { settled.containsHoverExpansion($0) }
+            host.hoverRetentionHitTestProvider = { drawn.containsHoverRetention($0) }
+            var updates: [Bool] = []
+            host.onHoverChanged = { updates.append($0) }
+
+            func trackingExit(at point: CGPoint) throws {
+                host.mouseExited(with: try XCTUnwrap(NSEvent.enterExitEvent(
+                    with: .mouseExited, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil
+                )))
+            }
+            func waitPastExit() {
+                RunLoop.main.run(until: Date().addingTimeInterval(VoiceBarHoverHysteresis.exitDelay + 0.15))
+            }
+
+            window.pointer = grip
+            host.updateHover(at: core)
+            try trackingExit(at: grip)
+            // A tracking-area exit over the grip must not arm a timer. Moving the
+            // sampled pointer without delivering an event distinguishes this from
+            // an exit that was armed and merely spared at its deadline.
+            window.pointer = away
+            waitPastExit()
+            XCTAssertEqual(updates, [true], "An inside tracking exit must not arm a close")
+
+            host.updateHover(at: core)
+            host.updateHover(at: away)
+            host.updateHover(at: grip)
+            window.pointer = away
+            waitPastExit()
+            XCTAssertNotEqual(updates.last, false, "A delivered re-entry must cancel the pending close")
+
+            host.updateHover(at: core)
+            host.updateHover(at: away)
+            window.pointer = grip
+            waitPastExit()
+            XCTAssertNotEqual(updates.last, false, "A missed re-entry must be caught at the deadline")
+
+            host.updateHover(at: core)
+            window.pointer = away
+            host.updateHover(at: away)
+            waitPastExit()
+            XCTAssertEqual(updates.last, false, "Leaving the panel still ends hover after the delay")
+        }
+    }
+
     func testEntryIsImmediateButExitUsesEtansTwoToThreeSecondGrace() {
         var hysteresis = VoiceBarHoverHysteresis()
 

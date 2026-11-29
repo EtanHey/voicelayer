@@ -7,7 +7,7 @@ extension VoiceBarFlowTests {
     func testE2E24AllFlows() throws {
         var cases: [(String, () throws -> Void)] = [
             ("N1", testN1SettingsContainControlsInsteadOfWindowHandoffs),
-            ("N4", testN4BothDrawersTrackUpwardAndCloseOnRelease),
+            ("N4", testN4BothDrawerGripsClampAtMinimum),
             ("N5", testN5QuickHandleGrabMatchesSlowGrab),
             ("N6", testN6SettingsPullHintDoesNotCoverHistoryRows),
             ("N7", testN7DrawersAreReachableInAllNonSpeechStates),
@@ -36,7 +36,7 @@ extension VoiceBarFlowTests {
             ("detents", testE2E24HistorySixEightTwentyRows),
             ("wing", testE2E24RecordingWingMicAndClock),
             ("takes", testE2E24RecordAfterRecordKeepsBothTakes),
-            ("drag", testE2E24HistoryDragUpCloses)
+            ("drag", testE2E24HistoryGripDragUpClamps)
         ]
         for scope in ["dictation", "ask", "speak"] {
             cases.append(("history-" + scope, { try self.e2e24HistoryScope(scope) }))
@@ -335,15 +335,16 @@ extension VoiceBarFlowTests {
             }
     }
 
-    func testE2E24HistoryDragUpCloses() throws {
+    func testE2E24HistoryGripDragUpClamps() throws {
         try e2e24Fixture("history-expanded", owner: "pending-lane-A")
         let pill = app.dialogs["VoiceBar QA Pill"]
         let handle = pill.descendants(matching: .any)["notch-history-extend-handle"]
-        step("2.4 drag up closes History") {
+        step("2.4 grip drag up clamps History to six rows") {
             let start = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
             let end = start.withOffset(CGVector(dx: 0, dy: -160))
             try mutate { start.press(forDuration: 0.1, thenDragTo: end) }
-            waitUntil { !pill.buttons["history-row-1"].exists }
+            waitUntil { handle.value as? String == "6 of 8 rows" }
+            XCTAssertTrue(pill.buttons["history-row-1"].exists)
         }
     }
     func e2e24Narration(_ operation: String) throws {

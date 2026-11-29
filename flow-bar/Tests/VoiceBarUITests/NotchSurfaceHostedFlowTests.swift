@@ -90,13 +90,15 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     /// A press, then a drag in `steps` to `dy` (window space: negative is down the screen), then release.
-    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow) throws {
+    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow,
+                      beforeRelease: () -> Void = {}) throws {
         try send(.leftMouseDown, at: start, to: panel)
         drain()
         for step in 1 ... steps {
             try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y + dy * CGFloat(step) / CGFloat(steps)), to: panel)
             drain(0.02)
         }
+        beforeRelease()
         try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y + dy), to: panel)
         drain(0.8)
     }
@@ -805,8 +807,34 @@ extension NotchSurfaceHostedFlowTests {
         }
     }
 
-    /// 0510 N4: History's handle and Settings' grip, pushed to the top of the screen, close their drawer on release.
-    func testN4PushingEitherDrawerToTheTopClosesItOnRelease() throws {
+    func testMouseDownDeliveredBelowTheDrawerUsesTheDrawnFootprint() throws {
+        let harness = makeHarness()
+        try openHistory(harness)
+        let grip = try historyHandle(harness)
+        let underneath = NSPanel(contentRect: harness.panel.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        underneath.isReleasedWhenClosed = false
+        underneath.orderBack(nil)
+        defer { underneath.orderOut(nil); underneath.close() }
+
+        func routedMouseDown(at point: CGPoint) throws {
+            let converted = underneath.convertPoint(fromScreen: harness.panel.convertPoint(toScreen: point))
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: converted, modifierFlags: [], timestamp: 0,
+                windowNumber: underneath.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        try routedMouseDown(at: grip)
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed),
+                       "A press inside the drawn grip strip cannot dismiss History")
+        try routedMouseDown(at: CGPoint(x: grip.x, y: 1))
+        XCTAssertNil(harness.surface.drawer, "A press on the shadow beneath the drawer still dismisses")
+    }
+
+    /// The grip resizes either drawer to its minimum without dismissing it.
+    func testGripClampsEitherDrawerAtMinimumDuringAndAfterDrag() throws {
         for (settings, steps) in [(false, 12), (false, 3), (true, 12), (true, 3)] {
             let harness = makeHarness()
             try openHistory(harness)
@@ -820,23 +848,24 @@ extension NotchSurfaceHostedFlowTests {
                 grip.y -= NotchSettingsDrawerPresentation.lowerSurfaceHeight - NotchHistoryMorph.lowerSurfaceHeight(rows: 6)
             }
             let top = notchPoint(harness, fromTop: 1)
-            try drag(from: grip, dy: top.y - grip.y, steps: steps, in: harness.panel)
-            wait { harness.surface.drawer == nil }
-            XCTAssertNil(harness.surface.drawer, "[N4] \(settings ? "Settings" : "History") \(steps)-sample push to the top")
-            XCTAssertEqual(harness.surface.journal.last?.event, .dismiss(.dragUp))
+            let expected = harness.surface.drawer
+            try click(grip, in: harness.panel)
+            XCTAssertEqual(harness.surface.drawer, expected, "A grip click leaves the drawer open")
+            let before = try XCTUnwrap(dragBarRect(in: harness)).midY
+            try drag(from: grip, dy: top.y - grip.y, steps: steps, in: harness.panel) {
+                XCTAssertEqual(dragBarRect(in: harness)?.midY ?? .infinity, before, accuracy: 1,
+                               "The edge stays at the minimum while the grip is held")
+            }
+            XCTAssertEqual(harness.surface.drawer, expected, "A grip drag past minimum leaves the drawer open")
+            XCTAssertEqual(harness.model.historyRows, settings ? 8 : 6)
+            XCTAssertTrue(harness.model.isHistoryPanelOpen)
             harness.panel.orderOut(nil)
         }
     }
 }
 
 extension NotchSurfaceHostedFlowTests {
-    /// 2.4 #813 (E2E `testE2E24HistoryDragUpCloses`): pushing the bottom edge (the extend handle) up past the
-    /// collapsed rows closes History, the mirror of pulling it down.
-    func testDraggingTheHandleUpPastCollapsedClosesHistory() throws {
-        XCTAssertEqual(NotchHistoryMorph.handleCloseRows, 4.75)
-        XCTAssertTrue(NotchHistoryMorph.handleClosesHistory(rawRows: 4.5))
-        XCTAssertFalse(NotchHistoryMorph.handleClosesHistory(rawRows: 5.5), "a short push only collapses")
-        XCTAssertTrue(NotchHistoryMorph.handleClosesHistory(rawRows: -0.54), "[N4] pushed to the top of the screen closes")
+    func testHistoryRowAccessibilityIdentifiersRemainStable() {
         XCTAssertEqual(NotchHistoryPresentation.rowAccessibilityIdentifier(index: 0), "history-row-1")
         XCTAssertEqual(NotchHistoryPresentation.rowAccessibilityIdentifier(index: 19), "history-row-20")
     }
@@ -892,8 +921,7 @@ extension NotchSurfaceHostedFlowTests {
                       "[N16] the hit region covers the drawer down to its grip")
     }
 
-    /// The height it was let go at is remembered: closing and reopening, and a short push up shrinks it. Pushed
-    /// above eight rows it still closes the drawer (0510 N4).
+    /// The height it was let go at is remembered, and the grip cannot shrink it below eight rows.
     func testN16TheSettingsDrawerReopensAtTheHeightItWasLeftAt() throws {
         let harness = makeHarness()
         let eight = try openSettingsFromHistory(harness)
@@ -916,9 +944,8 @@ extension NotchSurfaceHostedFlowTests {
         XCTAssertEqual(harness.surface.drawer, .settings(.general))
 
         try drag(from: grip(eight, rows: 9), dy: 4 * NotchHistoryMorph.rowHeight, in: harness.panel)
-        wait { harness.surface.drawer == nil }
-        XCTAssertNil(harness.surface.drawer, "pushed above eight rows the grip still closes the drawer")
-        XCTAssertEqual(harness.surface.settingsRows, 9, "closing keeps the remembered height")
+        XCTAssertEqual(harness.surface.drawer, .settings(.general))
+        XCTAssertEqual(harness.surface.settingsRows, 8, "the grip clamps to the minimum height")
     }
 }
 
@@ -1093,6 +1120,11 @@ extension NotchSurfaceHostedFlowTests {
             XCTAssertEqual(rect.width, 88, accuracy: 0.5, name)
             XCTAssertEqual(rect.height, 18, accuracy: 0.5, name)
             let start = center(rect)
+            let drawer = harness.surface.drawer
+            try click(start, in: harness.panel)
+            XCTAssertEqual(harness.surface.drawer, drawer, "\(name) stays open on a grip click")
+            XCTAssertNotEqual(harness.router.actions.last, "stop", "The reader grip must never dispatch Stop")
+            XCTAssertFalse(harness.state.isTeleprompterDismissed)
             try send(.leftMouseDown, at: start, to: harness.panel)
             drain(0.15)
             for distance: CGFloat in [12, 36] {

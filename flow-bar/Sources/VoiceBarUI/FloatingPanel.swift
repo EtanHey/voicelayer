@@ -163,20 +163,17 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
         updateHover(at: point)
     }
 
-    override public func mouseExited(with _: NSEvent) {
-        applyHoverEffects(
-            hoverHysteresis.update(
-                isInsideExpansionZone: false,
-                isInsideRetentionZone: false
-            )
-        )
+    override public func mouseExited(with event: NSEvent) {
+        // A tracking area can exit while the pointer is still on the painted shell.
+        updateHover(at: window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow)
     }
 
     public func updateHover(at point: NSPoint) {
+        let insideDrawer = (window as? FloatingPillPanel)?.drawnDrawerHitTestProvider?(point) ?? false
         applyHoverEffects(
             hoverHysteresis.update(
                 isInsideExpansionZone: hoverExpansionHitTestProvider?(point) ?? false,
-                isInsideRetentionZone: hoverRetentionHitTestProvider?(point) ?? false
+                isInsideRetentionZone: insideDrawer || (hoverRetentionHitTestProvider?(point) ?? false)
             )
         )
     }
@@ -198,6 +195,11 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
                         return
                     }
                     guard let self, !Task.isCancelled else { return }
+                    hoverExitTask = nil
+                    // Re-entry can happen between tracking events or while the window is click-through.
+                    if let point = window?.mouseLocationOutsideOfEventStream {
+                        updateHover(at: point)
+                    }
                     applyHoverEffects(hoverHysteresis.exitDelayElapsed())
                 }
             }
@@ -217,6 +219,8 @@ public final class FloatingPillPanel: NSPanel {
     public var contextMenuProvider: (() -> NSMenu)?
     public var activeHitTestProvider: ((NSPoint) -> Bool)?
     public var contextMenuHitTestProvider: ((NSPoint) -> Bool)?
+    // The SwiftUI drawer supplies its current painted path in window coordinates.
+    var drawnDrawerHitTestProvider: ((NSPoint) -> Bool)?
     public var isPillDragEnabled = true
     private var dragStartWasInVisiblePill = false
     /// Set once the panel is configured as a notch surface (C6 L2, Q-F02). A notch never moves its window: every
