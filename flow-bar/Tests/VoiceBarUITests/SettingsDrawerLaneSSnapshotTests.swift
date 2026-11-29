@@ -66,7 +66,7 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
     static func updates() async -> NotchUpdateController {
         let controller = NotchUpdateController(
             installed: .init(version: "2.4.0", commit: "8e1d535"),
-            describe: VoiceBarGitDescribe(releaseVersion: "2.4.0", commitsAhead: 219),  // a dev build 219 commits past its own 2.4.0 tag; the cask still offers 2.2.61
+            describe: VoiceBarGitDescribe(releaseVersion: "2.2.61", commitsAhead: 219),
             check: VoiceBarVersionCheck(fetch: { "cask \"voicebar\" do\n  version \"2.2.61\"\nend\n" }),
             launcher: NoLauncher(), isDictating: { false }
         )

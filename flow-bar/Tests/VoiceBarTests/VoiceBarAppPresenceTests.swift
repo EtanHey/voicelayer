@@ -89,14 +89,19 @@ final class VoiceBarAppPresenceTests: XCTestCase {
         XCTAssertEqual(app.pillContextMenuControllerForTesting.updateStatusProvider(), "update available: 2.3.1")
     }
 
-    func testDockMenuExistsOnlyWithADockIcon() {
+    func testDockMenuExistsOnlyWithADockIcon() throws {
         let app = AppDelegate()
         XCTAssertNil((app as NSApplicationDelegate).applicationDockMenu?(NSApplication.shared))
         app.appliedActivationPolicy = .regular
+        app.pillContextMenuControllerForTesting.versionProvider = { "2.4.7" }
         let menu = (app as NSApplicationDelegate).applicationDockMenu?(NSApplication.shared)
         let pillItems = app.pillContextMenuControllerForTesting.makeMenu().items.dropLast()
         XCTAssertEqual(menu?.items.map(\.title), pillItems.map(\.title))
         XCTAssertEqual(menu?.items.map(\.keyEquivalent), pillItems.map(\.keyEquivalent))
+        XCTAssertNil(menu?.item(withTitle: "Quit VoiceBar"))
+        let version = try XCTUnwrap(menu?.item(withTitle: "VoiceBar 2.4.7"))
+        XCTAssertFalse(version.isEnabled)
+        XCTAssertNil(version.view)
     }
 
     func testAppMenuCarriesVersionHideNotchAndHide() throws {

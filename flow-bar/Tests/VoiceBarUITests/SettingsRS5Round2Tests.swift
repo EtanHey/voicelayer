@@ -15,9 +15,17 @@ final class SettingsRS5Round2Tests: XCTestCase {
             for (name, status) in statuses {
                 let release = describe?.isTaggedRelease == true
                 let identity = release ? "2.4.0" : "2.4.0 · 1234567"
-                XCTAssertEqual(SettingsVersionFooter.statusText(status, describe: describe), status.sidebarMessage, name)
+                let menuStatus = switch status {
+                case .latest: "up to date"
+                case .available: "update available: 2.4.1"
+                case .checking: "checking…"
+                case .couldNotCheck: "could not check"
+                case .ahead: release ? "no newer release" : "ahead of release 2.3.9"
+                }
+                XCTAssertEqual(SettingsVersionFooter.statusText(status, describe: describe, isRelease: release),
+                    menuStatus.prefix(1).uppercased() + menuStatus.dropFirst(), name)
                 XCTAssertEqual(VoiceBarBuildLine.menuStatus(installed: installed, describe: describe, status: status),
-                    release ? VoiceBarBuildLine.status(status, describe: nil) : "1234567 · \(VoiceBarBuildLine.status(status, describe: describe)!)", name)
+                    release ? menuStatus : "1234567 · \(menuStatus)", name)
                 XCTAssertEqual(VoiceBarBuildLine.displayText(installed: installed, describe: describe, status: status),
                     release ? identity : "\(identity) · \(VoiceBarBuildLine.status(status, describe: describe)!)", name)
                 let phase: NotchUpdatePhase = switch status {
@@ -81,11 +89,12 @@ final class SettingsRS5Round2Tests: XCTestCase {
                 case .available: matched = count("update available")
                 case .checking: matched = count("checking")
                 case .couldNotCheck: matched = count("check failed", "could not check")
-                case .ahead: matched = count("ahead of release")
+                case .ahead: matched = count(build == "release" ? "no newer release" : "ahead of release")
                     XCTAssertTrue(fold(lines.joined(separator: " ")).contains(fold("this build is past 2.3.9.")), "The candidate helper stays verbatim on releases too")
                 }
                 let expected = switch name {
                 case "checking": 3
+                case "ahead": 3
                 case "failed": build == "release" ? 3 : 4
                 default: build == "release" ? 2 : 3
                 }

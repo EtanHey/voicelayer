@@ -157,18 +157,16 @@ struct SettingsVersionFooter: View {
     static func line(installed: VoiceBarInstalledVersion, status: VoiceBarVersionStatus?,
                      describe: VoiceBarGitDescribe? = nil) -> String {
         let version = "VoiceBar \(installed.version ?? "Unknown")"
-        let build = VoiceBarBuildLine.isRelease(installed: installed, describe: describe) ? nil : describe
-        guard let text = statusText(status, describe: build) else { return version }
+        let isRelease = VoiceBarBuildLine.isRelease(installed: installed, describe: describe)
+        guard let text = statusText(status, describe: describe, isRelease: isRelease) else { return version }
         return "\(version) · \(text)"
     }
 
-    /// Sentence case for the sidebar: "Up to date", "Ahead of release by 14 commits", "Update available".
-    static func statusText(_ status: VoiceBarVersionStatus?, describe: VoiceBarGitDescribe?) -> String? {
-        if let describe, describe.commitsAhead > 0 || describe.isDirty, let status, !status.isUpdateAvailable,
-           let text = VoiceBarBuildLine.status(status, describe: describe) {
-            return text.prefix(1).uppercased() + text.dropFirst()
-        }
-        return status?.sidebarMessage
+    /// Sentence case for the same status text used in the menus.
+    static func statusText(_ status: VoiceBarVersionStatus?, describe: VoiceBarGitDescribe?,
+                           isRelease: Bool) -> String? {
+        VoiceBarBuildLine.presentationStatus(status, describe: describe, isRelease: isRelease)
+            .map { $0.prefix(1).uppercased() + $0.dropFirst() }
     }
 
     var body: some View {
@@ -177,7 +175,7 @@ struct SettingsVersionFooter: View {
             Text(Self.identity(installed: installed, describe: describe))
                 .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
-            if let status, let text = Self.statusText(status, describe: isRelease ? nil : describe) {
+            if let status, let text = Self.statusText(status, describe: describe, isRelease: isRelease) {
                 Text(text)
                     .foregroundStyle(tint(status))
                     .fixedSize(horizontal: false, vertical: true)
@@ -204,23 +202,6 @@ struct SettingsVersionFooter: View {
         switch status {
         case .available: .accentColor
         case .checking, .latest, .ahead, .couldNotCheck: .secondary
-        }
-    }
-}
-
-extension VoiceBarVersionStatus {
-    var isUpdateAvailable: Bool {
-        if case .available = self { return true }
-        return false
-    }
-
-    var sidebarMessage: String {
-        switch self {
-        case .checking: "Checking…"
-        case .latest: "Up to date"
-        case .ahead: "Ahead of release"
-        case .available: "Update available"
-        case .couldNotCheck: "Check failed"
         }
     }
 }

@@ -157,6 +157,13 @@ public final class PillContextMenuController: NSObject {
         menu.addItem(Self.versionItem(Self.versionLine(version: versionProvider(), updateStatus: updateStatusProvider())))
         menu.addItem(item("Quit VoiceBar", #selector(handleQuit), key: "q"))
 
+        // AppKit reserves image space per section. Keep the command titles in one column.
+        if let settingsImage = settingsItem.image {
+            let emptyImage = NSImage(size: settingsImage.size, flipped: false) { _ in true }
+            for row in menu.items where !row.isSeparatorItem && row.view == nil && row.image == nil {
+                row.image = emptyImage
+            }
+        }
         return menu
     }
 
@@ -186,6 +193,8 @@ public final class PillContextMenuController: NSObject {
         let menu = makeMenu()
         // macOS appends its own Quit command.
         menu.removeItem(at: menu.items.count - 1)
+        // Dock menus draw a native title and do not support custom item views.
+        menu.items.last?.view = nil
         return menu
     }
 
