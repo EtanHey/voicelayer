@@ -270,11 +270,16 @@ private struct VoiceBarAppKitGlassHost<SurfaceShape: Shape, HostedContent: View>
     }
 
     final class Coordinator {
-        let hostingView: NSHostingView<HostedContent>
+        let hostingView: ClickThroughHostingView
 
         init(content: HostedContent) {
-            hostingView = NSHostingView(rootView: content)
+            hostingView = ClickThroughHostingView(rootView: content)
         }
+    }
+
+    /// AppKit asks the innermost hit view. The outer PillHostingView's answer never reaches these gestures.
+    final class ClickThroughHostingView: NSHostingView<HostedContent> {
+        override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
     }
 }
 
