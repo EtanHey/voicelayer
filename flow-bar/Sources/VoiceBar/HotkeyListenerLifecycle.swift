@@ -35,6 +35,7 @@ extension HotkeyManager: HotkeyListening {
 final class HotkeyListenerLifecycle {
     private let makeListener: () -> HotkeyListening
     private var running: HotkeyListening?
+    private var rebindInProgress = false
 
     init(makeListener: @escaping () -> HotkeyListening) {
         self.makeListener = makeListener
@@ -46,6 +47,7 @@ final class HotkeyListenerLifecycle {
 
     /// At launch. A listener that fails to start is stopped before it is dropped, so no half-made tap survives.
     func start() -> HotkeyListenerRestartOutcome {
+        guard !rebindInProgress else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         stop()
         let listener = makeListener()
@@ -60,6 +62,7 @@ final class HotkeyListenerLifecycle {
     /// "Restart F5 listener": a running listener is left alone (never a second tap), and nothing starts while a
     /// recording is in progress.
     func restart(isRecording: Bool) -> HotkeyListenerRestartOutcome {
+        guard !rebindInProgress else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         if isRecording { return .refusedWhileRecording }
         stop() // Rebuild a disabled tap, never leave it behind as a second consumer.
@@ -72,10 +75,13 @@ final class HotkeyListenerLifecycle {
     /// `completion` runs on main.
     func rebind(isRecording: Bool, completion: @escaping (HotkeyListenerRestartOutcome) -> Void) {
         if isRecording { completion(.refusedWhileRecording); return }
+        guard !rebindInProgress else { completion(.rebindInProgress); return }
         guard let old = running else { completion(start()); return }
+        rebindInProgress = true
         running = nil
         old.stop(teardown: { [weak self] in
             guard let self else { return }
+            self.rebindInProgress = false
             completion(self.start())
         })
     }

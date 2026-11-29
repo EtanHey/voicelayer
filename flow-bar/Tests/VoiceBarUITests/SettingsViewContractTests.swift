@@ -84,14 +84,14 @@ final class SettingsViewContractTests: XCTestCase {
         XCTAssertFalse(source.contains("Picker(\"Anchor\""))
     }
 
-    /// GO-1126 W1: Dictation · Narration · Dictionary · Transcription · General.
+    /// History · Narration · Dictionary · Transcription · General.
     func testSettingsUsesFiveDestinationOrder() {
         XCTAssertEqual(
             SettingsTab.allCases,
             [.history, .speech, .dictionary, .transcription, .general]
         )
         XCTAssertEqual(SettingsTab.allCases.map(\.title), [
-            "Dictation", "Narration", "Dictionary", "Transcription", "General",
+            "History", "Narration", "Dictionary", "Transcription", "General",
         ])
     }
 
@@ -105,12 +105,17 @@ final class SettingsViewContractTests: XCTestCase {
         XCTAssertFalse(modelSource.contains("LabeledContent(\"Speech model\")"))
     }
 
-    /// `speech`, `history` and `models` stay permanent aliases of the renamed tabs; the new titles route too.
-    func testSpeechURLRouting() {
+    /// `speech`, `dictation` and `models` stay permanent aliases of the renamed tabs; the new titles route too.
+    func testNarrationTitlesAndURLRouting() throws {
+        XCTAssertEqual(SettingsTab.speech.title, "Narration")
+        XCTAssertEqual(SettingsHistoryScope.speech.title, "Narration")
+        XCTAssertTrue(try settingsViewSource().contains("settingsPage(title: SettingsTab.speech.title)"))
         XCTAssertEqual(SettingsTab(urlComponent: "SpEeCh"), .speech)
         XCTAssertEqual(SettingsTab(urlComponent: "narration"), .speech)
         XCTAssertEqual(SettingsTab(urlComponent: "NARRATION"), .speech)
-        XCTAssertEqual(SettingsTab(urlComponent: "history"), .history)
+        XCTAssertEqual(SettingsTab(urlComponent: "HiStOrY"), .history)
+        XCTAssertNil(SettingsTab.urlAliases["history"], "History routes by its canonical title")
+        XCTAssertEqual(SettingsTab.urlAliases["dictation"], .history)
         XCTAssertEqual(SettingsTab(urlComponent: "Dictation"), .history)
         XCTAssertEqual(SettingsTab(urlComponent: "models"), .transcription)
         XCTAssertEqual(SettingsTab(urlComponent: "transcription"), .transcription)
@@ -550,9 +555,9 @@ final class SettingsViewContractTests: XCTestCase {
         XCTAssertTrue(source.contains("Privacy_Microphone"))
         XCTAssertTrue(source.contains("private var setupSection: some View"))
         // 2.3 U2's gear badge target now carries Setup (its first broken step); permission health shows the section
-        // only when something is broken.
+        // while a step needs attention or briefly after a repair.
         XCTAssertTrue(source.contains("Text(setup.header ?? \"Setup\")\n                    .id(SettingsFocus.permissions)"))
-        XCTAssertTrue(source.contains("if setup.showsSection {"))
+        XCTAssertTrue(source.contains("if !visibleSteps.isEmpty {"))
         XCTAssertTrue(source.contains("setup.visibleRestartLine(hotkeyListenerRestartLine)"))
         XCTAssertFalse(source.contains("All permissions granted"))
         XCTAssertTrue(source.contains("SettingsDisclosureRow(\"Advanced\", isExpanded:"))

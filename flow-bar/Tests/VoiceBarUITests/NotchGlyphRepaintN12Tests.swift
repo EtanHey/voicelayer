@@ -192,6 +192,7 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
                 .frame(width: size.width, height: 30)
         }
         .background(appearance == .dark ? Color.black : Color.white)
+        .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: drawer)
         let window = window(holding: host)
         host.layoutSubtreeIfNeeded()

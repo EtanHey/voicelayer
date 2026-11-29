@@ -61,7 +61,7 @@ final class NotchIconButtonTooltipTests: XCTestCase {
                 paths.append(sequence(first: view, next: \.superview).prefix(6)
                     .map { String(String(describing: type(of: $0)).prefix(60)) }.joined(separator: " < "))
             }
-            if let tip = view as? PillControlTooltip.TooltipView, let text = tip.toolTip, !text.isEmpty {
+            if let text = view.toolTip, !text.isEmpty {
                 tooltips.append((text, frame))
             }
             view.subviews.forEach(walk)
@@ -73,7 +73,7 @@ final class NotchIconButtonTooltipTests: XCTestCase {
     /// Every icon control has a native tooltip over it; `textButtons` controls are labelled by their own visible
     /// text and need none.
     private func assertEveryControlHasATooltip(_ name: String, _ mounted: Mounted, expecting expected: [String],
-                                               textButtons: Int = 0, disabled: Set<String> = [],
+                                               textButtons: Int = 0, outsideKeyLoop: Set<String> = [],
                                                file: StaticString = #filePath,
                                                line: UInt = #line) {
         let texts = mounted.tooltips.map(\.text)
@@ -85,9 +85,10 @@ final class NotchIconButtonTooltipTests: XCTestCase {
         }
         XCTAssertEqual(bare.count, textButtons,
                        "\(name): tooltips at \(mounted.tooltips.map { "\($0.text)@\($0.frame)" }); controls without a tooltip at \(bare.map { frame in "\(frame) \(mounted.controls.firstIndex(of: frame).map { mounted.paths[$0] } ?? "")" }); tooltips \(texts)", file: file, line: line)
-        XCTAssertGreaterThanOrEqual(mounted.controls.count, expected.count, name, file: file, line: line)
-        // A disabled control leaves the key loop but keeps its tooltip (it says what the control would do).
-        for tip in mounted.tooltips where !disabled.contains(tip.text) {
+        let keyLoopTooltips = expected.filter { !outsideKeyLoop.contains($0) }
+        XCTAssertGreaterThanOrEqual(mounted.controls.count, keyLoopTooltips.count, name, file: file, line: line)
+        // Disabled controls and pointer-only grips can have tooltips outside the key loop.
+        for tip in mounted.tooltips where !outsideKeyLoop.contains(tip.text) {
             XCTAssertTrue(mounted.controls.contains { $0.insetBy(dx: -1, dy: -1).contains(CGPoint(x: tip.frame.midX, y: tip.frame.midY)) },
                           "\(name): tooltip \(tip.text) is not over a control", file: file, line: line)
         }
@@ -122,15 +123,16 @@ final class NotchIconButtonTooltipTests: XCTestCase {
             state.recentTranscriptionEntries = rows
         }
         let mounted = try mount(bar(s).presentingHistoryForTesting().forcingHistoryHover(0))
-        // 2.3 lane U4: no footer. Each row's text is its own open button, labelled by that text; a row too long for
-        // its line carries its whole text as a tooltip (V12).
+        // A row opens via its text. A clipped label uses the full text as its tooltip.
+        // The resize grip has a native accessibility slider and accepts pointer input without a tab stop.
         assertEveryControlHasATooltip("history", mounted, expecting: [
             // 2.3 U2 (mic tooltip + chevron) × U4 (row actions, the long row's clipped-text tooltip).
             "Start dictation (F5)", "Choose microphone", "Close history", "Settings",
             "Copy", "Paste into the app you were using", "Re-transcribe", Self.longRow,
             // Lane H: the category selector's three segments.
             "What you dictated", "Your answers to spoken questions", "Text read aloud to you",
-        ], textButtons: 2)
+            "Drag to resize",
+        ], textButtons: 2, outsideKeyLoop: ["Drag to resize"])
     }
 
     func testRecordingButtons() throws {
@@ -184,7 +186,7 @@ final class NotchIconButtonTooltipTests: XCTestCase {
         // Forward are disabled.
         assertEveryControlHasATooltip("speaking", try mount(bar(s)),
                                      expecting: ["Stop speaking", "Drag to show more or fewer lines", "Playback speed",
-                                                 "Previous read", "Pause speech", "Next read"],
-                                     textButtons: 3, disabled: ["Previous read", "Next read"])
+                                                 "Previous read", "Pause narration", "Next read"],
+                                     textButtons: 3, outsideKeyLoop: ["Previous read", "Next read"])
     }
 }

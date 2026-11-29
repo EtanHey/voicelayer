@@ -68,7 +68,7 @@ extension VoiceBarFlowTests {
 
     func testN1SettingsContainControlsInsteadOfWindowHandoffs() throws {
         var observations: [(String, Int, Int)] = []
-        for title in ["Dictation", "Narration", "Dictionary", "Transcription", "General"] {
+        for title in ["History", "Narration", "Dictionary", "Transcription", "General"] {
             try e2e24Fixture("tooltips-settings", owner: "lane-A")
             try qa0510Require(qa0510Tabs.buttons[title])
             click(qa0510Tabs.buttons[title])
@@ -91,29 +91,22 @@ extension VoiceBarFlowTests {
         }
     }
 
-    /// History pushes up by its handle and Settings by its grip (its panes scroll inside themselves); both follow
-    /// the pointer and close on release at the top of the screen.
-    func testN4BothDrawersTrackUpwardAndCloseOnRelease() throws {
-        var observations: [(String, CGFloat, Bool)] = []
+    /// An upward drag can shrink either drawer to its minimum without dismissing it.
+    func testN4BothDrawerGripsClampAtMinimum() throws {
         for fixture in ["history-expanded", "tooltips-settings"] {
             try e2e24Fixture(fixture, owner: "lane-A")
             let isHistory = fixture == "history-expanded"
             let grip = isHistory ? qa0510Handle : qa0510Grip
-            let marker = isHistory ? qa0510Handle : qa0510Pill.buttons["General"]
             try qa0510Require(grip)
-            let before = grip.frame
-            let from = qa0510Point(grip)
-            var displacement: CGFloat = 0
-            try qa0510Drag(from, CGPoint(x: from.x, y: 2)) {
-                self.step("N4 in-flight " + fixture) { displacement = grip.exists ? grip.frame.minY - before.minY : -before.minY }
+            let start = qa0510Point(grip)
+            let minimum = isHistory ? "6 of 8 rows" : "8 of 11 rows"
+            try qa0510Drag(start, CGPoint(x: start.x, y: 2)) {
+                self.step("N4 grip stays mounted through " + fixture) { XCTAssertTrue(grip.exists) }
             }
             RunLoop.current.run(until: Date().addingTimeInterval(0.5))
-            step("N4 released " + fixture) { observations.append((fixture, displacement, marker.exists)) }
-        }
-        qa0510Verified("N4") {
-            for (fixture, displacement, remains) in observations {
-                XCTAssertLessThan(displacement, -10, "[N4] \(fixture) must follow pointer before release")
-                XCTAssertFalse(remains, "[N4] \(fixture) stays open after release at the top")
+            qa0510Verified("N4") {
+                XCTAssertTrue(grip.exists, "[N4] \(fixture) stays open after release")
+                XCTAssertEqual(grip.value as? String, minimum)
             }
         }
     }
@@ -283,7 +276,7 @@ extension VoiceBarFlowTests {
     }
     func testT8ScrubberIsCloseToEyeReplayRow() throws {
         try qa0510Speaking()
-        let scrub = qa0510Pill.descendants(matching: .any)["Playback position, agent speech"], eye = qa0510Pill.buttons["Hide teleprompter"]
+        let scrub = qa0510Pill.descendants(matching: .any)["Playback position, agent narration"], eye = qa0510Pill.buttons["Hide teleprompter"]
         try qa0510Require(scrub); try qa0510Require(eye)
         qa0510Fixed("T8") {
             XCTAssertLessThanOrEqual(eye.frame.minY - scrub.frame.maxY, 7, "[T8] proposed 7 pt gap budget (existing stack spacing)")

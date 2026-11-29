@@ -105,6 +105,10 @@ final class HotkeyListenerLifecycleTests: XCTestCase {
         XCTAssertNil(outcome, "no new tap while the old one is still being torn down")
         XCTAssertEqual(made.count, 1, "the replacement is not even built yet")
         XCTAssertEqual(taps.live, 1)
+        XCTAssertNotEqual(lifecycle.restart(isRecording: false), .started,
+                          "manual restart must also wait for the old tap")
+        XCTAssertEqual(made.count, 1, "restart must not construct a second tap during teardown")
+        XCTAssertEqual(taps.live, 1, "restart must not add a second consumer")
         first.pendingTeardown?()
         XCTAssertEqual(outcome, .started)
         XCTAssertEqual(made.count, 2)

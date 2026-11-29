@@ -5,6 +5,7 @@ import SwiftUI
 public enum HotkeyListenerRestartOutcome: Equatable, Sendable {
     case started
     case alreadyRunning
+    case rebindInProgress
     case refusedWhileRecording
     case failed(missing: [HotkeyPermission])
 }
@@ -33,6 +34,8 @@ public struct HotkeyListenerRestartLine: Equatable, Sendable {
             self.init(text: "F5 listener is on.", succeeded: true)
         case .alreadyRunning:
             self.init(text: "F5 listener is already on.", succeeded: true)
+        case .rebindInProgress:
+            self.init(text: "The listener is applying a shortcut change. Try again when it finishes.", succeeded: false)
         case .refusedWhileRecording:
             self.init(text: "Not restarted: a recording is in progress. Try again when it ends.", succeeded: false)
         case let .failed(missing) where missing.isEmpty:

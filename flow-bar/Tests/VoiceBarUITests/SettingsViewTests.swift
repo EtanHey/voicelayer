@@ -469,6 +469,8 @@ final class SettingsViewTests: XCTestCase {
         let start = try XCTUnwrap(check.range(of: "shortcutCheckRunning = true"))
         let invoke = try XCTUnwrap(check.range(of: "onCheckShortcut {"))
         XCTAssertLessThan(start.lowerBound, invoke.lowerBound)
+        let bindingGuard = try XCTUnwrap(check.range(of: "guard hotkeyBindings?.isApplying != true else { return }"))
+        XCTAssertLessThan(bindingGuard.lowerBound, start.lowerBound)
     }
 
     /// Fold 2 review S2: the visible-first fix goes through the same reorder path as the arrows.

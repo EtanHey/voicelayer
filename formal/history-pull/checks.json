@@ -3,6 +3,7 @@
   "sourceBaseline": "531a261ede5d11466920e2249dac0b4045c33c64",
   "sources": [
     "flow-bar/Sources/VoiceBarUI/BarView.swift",
+    "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift",
     "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift"
   ],
   "checks": {

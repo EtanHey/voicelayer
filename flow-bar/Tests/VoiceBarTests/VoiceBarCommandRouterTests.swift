@@ -192,9 +192,14 @@ final class VoiceBarCommandRouterTests: XCTestCase {
             ("voicebar://settings/MoDeLs", .transcription),
             ("voicebar://settings/transcription", .transcription),
             ("voicebar://settings/TrAnScRiPtIoN", .transcription),
+            ("voicebar://settings/narration", .speech),
+            ("voicebar://settings/NaRrAtIoN", .speech),
+            ("voicebar://settings/speech", .speech),
             ("voicebar://settings/SpEeCh", .speech),
             ("voicebar://settings/dictionary", .dictionary),
-            ("voicebar://settings/History", .history),
+            ("voicebar://settings/history", .history),
+            ("voicebar://settings/HiStOrY", .history),
+            ("voicebar://settings/dictation", .history),
             ("voicebar://settings/unknown-tab", nil),
         ] as [(String, SettingsTab?)] {
             opened.removeAll()

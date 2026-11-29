@@ -569,6 +569,7 @@ stamp_info_plist() {
     local commit_sha="$3"
     local describe_ref="$4"
     local build_utc="$5"
+    local changes
 
     plist_set_string "$plist_path" "CFBundleShortVersionString" "$release_version"
     plist_set_string "$plist_path" "CFBundleVersion" "$release_version"
@@ -576,6 +577,16 @@ stamp_info_plist() {
     plist_set_string "$plist_path" "GitCommit" "$commit_sha"
     plist_set_string "$plist_path" "GitDescribe" "$describe_ref"
     plist_set_string "$plist_path" "BuildTimeUTC" "$build_utc"
+
+    # The release wrapper opts in before the candidate's tag exists.
+    if [[ -n "${VOICEBAR_RELEASE_VERSION:-}" && "$VOICEBAR_RELEASE_VERSION" == "$release_version" \
+          && "$VOICEBAR_REQUIRE_NOTARIZATION" == 1 && -n "$VOICEBAR_RELEASE_ZIP" \
+          && "${VOICEBAR_QA_BUILD:-0}" == 0 && "$describe_ref" != *-dirty ]] \
+        && changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" && [[ -z "$changes" ]]; then
+        plist_set_string "$plist_path" "VoiceBarReleaseVersion" "$release_version"
+    elif "$PLIST_BUDDY" -c 'Print :VoiceBarReleaseVersion' "$plist_path" >/dev/null 2>&1; then
+        "$PLIST_BUDDY" -c 'Delete :VoiceBarReleaseVersion' "$plist_path"
+    fi
 }
 
 notary_credentials_available() {
@@ -1049,6 +1060,34 @@ if [[ "${VOICEBAR_UIE2E_ADHOC:-0}" == 1 ]] && ! allows_uie2e_adhoc_signing; then
 fi
 refuse_brew_managed_install_path
 guard_build_lifecycle_for_running_instances
+# Keep the compiled catalog in a unique scratch directory owned by this invocation.
+# The wrapper keeps it alive across the update gate's exec and cleans up after the build exits.
+if [[ -z "${VOICEBAR_BUILD_SYMBOL_STAGE:-}" ]]; then
+    (
+        mkdir -p "$REPO_ROOT/.build.noindex"
+        symbol_stage="$(mktemp -d "$REPO_ROOT/.build.noindex/voicebar-symbols.XXXXXX")"
+        cleanup_symbol_stage() {
+            rm -f -- "$symbol_stage/Assets.car" "$symbol_stage/partial.plist"
+            rmdir -- "$symbol_stage"
+        }
+        trap cleanup_symbol_stage EXIT
+        SYMBOL_CATALOG="$SCRIPT_DIR/Symbols/VoiceBarSymbols.xcassets"
+        if ! xcrun actool "$SYMBOL_CATALOG" --compile "$symbol_stage" --platform macosx \
+            --minimum-deployment-target 14.0 --output-partial-info-plist "$symbol_stage/partial.plist" \
+            --errors --warnings --output-format human-readable-text >/dev/null \
+            || [ ! -s "$symbol_stage/Assets.car" ]; then
+            echo "[build-app] ERROR: compiling $SYMBOL_CATALOG with xcrun actool failed (needs Xcode)" >&2
+            exit 1
+        fi
+        VOICEBAR_BUILD_SYMBOL_STAGE="$symbol_stage" bash "$SCRIPT_DIR/build-app.sh" "$@"
+    )
+    exit $?
+fi
+symbol_stage="$VOICEBAR_BUILD_SYMBOL_STAGE"
+if [ ! -s "$symbol_stage/Assets.car" ]; then
+    echo "[build-app] ERROR: missing staged VoiceBar symbol catalog" >&2
+    exit 1
+fi
 # Carry the guard's restrictive lifecycle decision through controlled quit/re-exec.
 export VOICEBAR_PRE_GATE_APP_DIR="$APP_DIR" VOICEBAR_PRE_GATE_STOP="$STOP_RUNNING"
 export VOICEBAR_PRE_GATE_RELAUNCH="$RELAUNCH_APP" VOICEBAR_PRE_GATE_LEAVE="$LEAVE_RUNNING_INSTANCE_ALONE"
@@ -1058,6 +1097,7 @@ if [[ "$STOP_RUNNING" -eq 1 || "$RELAUNCH_APP" -eq 1 || "$APP_DIR" == /Applicati
     vl_update_gate "$REPO_ROOT" bash "$SCRIPT_DIR/build-app.sh" "$@"
 fi
 
+unset VOICEBAR_BUILD_SYMBOL_STAGE
 protect_notarized_resident_before_rebuild
 
 if [[ "$LEAVE_RUNNING_INSTANCE_ALONE" -eq 1 ]]; then
@@ -1124,6 +1164,7 @@ require_bundle_file() {
 
 cp "$BUNDLE_DIR/Info.plist" "$APP_DIR/Contents/"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/VoiceBar"
+cp "$symbol_stage/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 bundle_runtime_source
 require_bundle_file "package.json"
 require_bundle_file "bun.lock"

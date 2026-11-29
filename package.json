@@ -1,6 +1,6 @@
 {
   "name": "voicelayer-mcp",
-  "version": "2.4.6",
+  "version": "2.4.8",
   "description": "Voice I/O layer for AI coding assistants \u2014 local TTS, STT, session booking. MCP server.",
   "type": "module",
   "bin": {
@@ -16,6 +16,7 @@
     "!src/__tests__/**",
     "flow-bar/Package.swift",
     "flow-bar/build-app.sh",
+    "flow-bar/Symbols/",
     "bun.lock",
     "flow-bar/bundle/",
     "flow-bar/Sources/",
