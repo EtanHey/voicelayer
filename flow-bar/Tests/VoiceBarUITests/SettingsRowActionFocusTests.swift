@@ -12,6 +12,7 @@ import XCTest
 final class SettingsRowActionFocusTests: XCTestCase {
     private final class IgnoredKeyWindow: NSWindow {
         var ignoredKeys: [UInt16] = []
+        var usedKeyViewFallback = false
         private var dispatchedKey: UInt16?
         override func sendEvent(_ event: NSEvent) {
             dispatchedKey = event.type == .keyDown ? event.keyCode : nil
@@ -29,9 +30,11 @@ final class SettingsRowActionFocusTests: XCTestCase {
     func testRecordingDoesNotAdmitAKeyboardMicrophoneChange() throws {
         var reorders: [[String]] = []
         try withHost(microphonePane(recording: true) { reorders.append($0) }, tab: .general,
-                     allowedUnhandledKeys: [49]) { host, window in
-            advanceKeyView(window)
-            _ = try focusedFrame(window, in: host)
+                     expectedUnhandledKeys: [49], fallbackUnhandledKeys: [48, 49]) { host, window in
+            try advanceFocus(window)
+            if window.usedKeyViewFallback {
+                _ = try focusedFrame(window, in: host)
+            }
             try pressSpace(window)
             XCTAssertFalse(try lines(host).contains { $0.text.contains("make default") })
             XCTAssertTrue(reorders.isEmpty)
@@ -39,38 +42,63 @@ final class SettingsRowActionFocusTests: XCTestCase {
     }
 
     func testUnselectedDictionaryTermsDoNotAddHiddenTabStops() throws {
-        try withHost(dictionaryPane(), tab: .dictionary) { host, window in
-            var visited: Set<ObjectIdentifier> = []
-            for _ in 0..<10 {
-                advanceKeyView(window)
-                guard let focus = window.firstResponder as? NSView else { continue }
-                visited.insert(ObjectIdentifier(focus))
-                let frame = focus.convert(focus.bounds, to: host)
-                XCTAssertFalse(frame.minX > 280 && frame.width < 50 && frame.height < 40,
-                               "An unselected term must not put actions in the key loop: \(frame)")
+        try assertSelectedDictionaryActionIsReachable()
+        try withHost(dictionaryPane(), tab: .dictionary, fallbackUnhandledKeys: [48]) { host, window in
+            for _ in 0..<12 {
+                try advanceFocus(window)
+                if let frame = dictionaryActionFrame(window, in: host) {
+                    XCTFail("Unselected dictionary row action entered the key loop at \(frame)")
+                }
             }
-            XCTAssertGreaterThan(visited.count, 1, "The key loop must traverse real controls")
         }
     }
 
     func testSpaceWithoutASelectedTermDoesNotRemoveDictionaryEntries() throws {
+        try assertSelectedDictionaryActionIsReachable()
         var removed: [String] = []
         try withHost(dictionaryPane(onRemove: { removed.append($0) }), tab: .dictionary,
-                     allowedUnhandledKeys: [49, 53]) { host, window in
-            var visited: Set<ObjectIdentifier> = []
+                     expectedUnhandledKeys: [49, 49, 49, 49], fallbackUnhandledKeys: [48, 49, 53]) { host, window in
+            var handledSpaces = 0
             for _ in 0..<8 {
-                advanceKeyView(window)
-                guard let focus = window.firstResponder as? NSView else { continue }
-                visited.insert(ObjectIdentifier(focus))
+                try advanceFocus(window)
+                let controlHadFocus = window.firstResponder is NSView
+                let ignoredBeforeSpace = window.ignoredKeys.count
                 try pressSpace(window)
+                if controlHadFocus && window.ignoredKeys.count == ignoredBeforeSpace {
+                    handledSpaces += 1
+                }
                 XCTAssertFalse(try lines(host).contains { $0.text.contains("delete term?") })
                 // Escape dismisses any native menu; no deletion has been confirmed.
                 try window.sendEvent(key("\u{1b}", code: 53, window: window))
             }
-            XCTAssertGreaterThan(visited.count, 1, "Space must reach more than one control")
+            XCTAssertGreaterThan(handledSpaces, 0, "At least one of eight Spaces must be handled by a control")
             XCTAssertTrue(try lines(host).contains { $0.text.contains("kubernetes") })
             XCTAssertTrue(removed.isEmpty)
         }
+    }
+
+    private func assertSelectedDictionaryActionIsReachable() throws {
+        try withHost(dictionaryPane(selected: true), tab: .dictionary, fallbackUnhandledKeys: [48]) { host, window in
+            var visited: [CGRect] = []
+            for _ in 0..<12 {
+                try advanceFocus(window)
+                if let focus = window.firstResponder as? NSView {
+                    visited.append(focus.convert(focus.bounds, to: host))
+                }
+                guard dictionaryActionFrame(window, in: host) != nil else { continue }
+                try pressSpace(window)
+                XCTAssertTrue(try lines(host).contains { $0.text.contains("edit term") },
+                              "Space on the selected row action must open the term editor")
+                return
+            }
+            XCTFail("The key loop did not reach the selected dictionary row's Edit action: \(visited)")
+        }
+    }
+
+    private func dictionaryActionFrame(_ window: NSWindow, in host: NSView) -> CGRect? {
+        guard let focus = window.firstResponder as? NSView else { return nil }
+        let frame = focus.convert(focus.bounds, to: host)
+        return frame.minX > 280 && frame.width > 0 && frame.width < 50 && frame.height < 40 ? frame : nil
     }
 
     func testDictionaryDeletionRequiresConfirmationAndCancelAndUndoKeepTheTerm() throws {
@@ -82,7 +110,7 @@ final class SettingsRowActionFocusTests: XCTestCase {
             selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
             vocabularyPreview: { preview }, vocabularyRevision: { 0 }, onRemovePromptTerm: { removed.append($0) },
             initialTab: .dictionary, initialDictionaryPreview: preview, initialSelectedTermRowID: "personal:Kubernetes")
-        try withHost(pane, tab: .dictionary, allowedUnhandledKeys: [49]) { host, window in
+        try withHost(pane, tab: .dictionary, expectedUnhandledKeys: [49]) { host, window in
             try focusList(window, in: host)
             try pressSpace(window)
             XCTAssertFalse(try lines(host).contains { $0.text.contains("delete term?") })
@@ -258,18 +286,20 @@ final class SettingsRowActionFocusTests: XCTestCase {
             isRecordingActive: { recording }, initialTab: .general)
     }
 
-    private func dictionaryPane(included: Bool = false, onRemove: @escaping (String) -> Void = { _ in }) -> SettingsView {
+    private func dictionaryPane(selected: Bool = false, onRemove: @escaping (String) -> Void = { _ in }) -> SettingsView {
         let entry = STTDictionaryEntry(canonical: "Kubernetes", variants: [])
-        let preview = STTVocabularyPreview(updatedAt: "2026-01-01T00:00:00Z", entries: included ? [] : [entry],
-            displayEntries: [STTDictionaryDisplayEntry(source: included ? "bundled" : "personal", entry: entry)])
+        let preview = STTVocabularyPreview(updatedAt: "2026-01-01T00:00:00Z", entries: [entry],
+            displayEntries: [STTDictionaryDisplayEntry(source: "personal", entry: entry)])
         return SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] }, selectedDeviceID: { nil },
             modelsStatus: { .loading }, onRefreshModelsStatus: {}, vocabularyPreview: { preview }, vocabularyRevision: { 0 },
             onRemovePromptTerm: onRemove,
-            initialTab: .dictionary, initialDictionaryPreview: preview, initialIncludedTermsExpanded: included)
+            initialTab: .dictionary, initialDictionaryPreview: preview,
+            initialSelectedTermRowID: selected ? "personal:Kubernetes" : nil)
     }
 
-    private func withHost<V: View>(_ view: V, tab: SettingsTab?, allowedUnhandledKeys: Set<UInt16> = [],
-                                   body: (NSView, NSWindow) throws -> Void) throws {
+    private func withHost<V: View>(_ view: V, tab: SettingsTab?, expectedUnhandledKeys: [UInt16] = [],
+                                   fallbackUnhandledKeys: Set<UInt16> = [],
+                                   body: (NSView, IgnoredKeyWindow) throws -> Void) throws {
         let content: AnyView
         if let pane = view as? SettingsView, let tab {
             content = AnyView(pane.notchDrawerPane(tab))
@@ -291,15 +321,26 @@ final class SettingsRowActionFocusTests: XCTestCase {
         settle()
         try body(host, window)
         print("IGNORED_KEYS \(name) codes=\(window.ignoredKeys)")
-        let unexpected = Set(window.ignoredKeys).subtracting(allowedUnhandledKeys)
-        XCTAssertTrue(unexpected.isEmpty, "Unexpected unhandled keys: \(unexpected.sorted())")
+        if window.usedKeyViewFallback {
+            let unexpected = Set(window.ignoredKeys).subtracting(fallbackUnhandledKeys)
+            XCTAssertTrue(unexpected.isEmpty, "Unexpected unhandled keys: \(unexpected.sorted())")
+        } else {
+            XCTAssertEqual(window.ignoredKeys, expectedUnhandledKeys, "Ignored-key coverage must remain explicit")
+        }
         XCTAssertFalse(NSApp.isActive)
     }
 
     private func settle() { RunLoop.main.run(until: Date().addingTimeInterval(0.2)) }
     /// Traverse the real AppKit key-view loop without asking an inactive window
     /// to interpret Tab, which macOS 27 can route straight to noResponder.
-    private func advanceKeyView(_ window: NSWindow) {
+    private func advanceFocus(_ window: IgnoredKeyWindow) throws {
+        if !window.usedKeyViewFallback {
+            let ignoredBeforeTab = window.ignoredKeys.count
+            try tab(window)
+            guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
+                  window.ignoredKeys.count > ignoredBeforeTab else { return }
+            window.usedKeyViewFallback = true
+        }
         window.recalculateKeyViewLoop()
         if let editor = window.firstResponder as? NSTextView, editor.isFieldEditor,
            let field = editor.delegate as? NSView {
