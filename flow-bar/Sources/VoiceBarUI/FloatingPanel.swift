@@ -166,9 +166,7 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
 
     override public func mouseExited(with event: NSEvent) {
         // A tracking area can exit while the pointer is still on the painted shell.
-        let point = window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow
-        updateHover(at: point)
-        (window as? FloatingPillPanel)?.updateDragBarHover(at: point)
+        updateHover(at: window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow)
     }
 
     public func updateHover(at point: NSPoint) {
@@ -329,8 +327,13 @@ public final class FloatingPillPanel: NSPanel {
 
         super.sendEvent(event)
 
-        if event.type == .mouseMoved || event.type == .leftMouseDown || event.type == .leftMouseUp {
+        switch event.type {
+        case .mouseMoved, .leftMouseDown, .leftMouseUp:
             updateDragBarHover(at: event.locationInWindow)
+        case .mouseExited:
+            updateDragBarHover(at: mouseLocationOutsideOfEventStream)
+        default:
+            break
         }
     }
 
