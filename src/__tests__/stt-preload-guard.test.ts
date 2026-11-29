@@ -103,10 +103,22 @@ for (const coldCompletes of [true, false]) test(`cold probe is bounded and repor
 test("inherited verification cache skips neutral execution and still requires kernel denial", () => {
   if (process.env.QA_VOICE_GOLDEN_LIVE === "1" || process.platform !== "darwin") return;
   const parent = process.env.VOICELAYER_TEST_RUN_ROOT!;
-  const cachedRoot = process.env.VOICELAYER_TEST_STT_GUARD_ROOT!;
-  expect(cachedRoot).toBeTruthy();
-  const root = mkdtempSync(join(parent, "cached-guard-"));
-  const keys = ["PATH", "QA_VOICE_WHISPER_MODEL", "VOICELAYER_TEST_STT_STUB_LOG", "VOICELAYER_TEST_STT_GUARD_ROOT", "VOICELAYER_PARAKEET_PYTHON"];
+  const fixture = mkdtempSync(join(parent, "cached-guard-"));
+  const cachedRoot = join(fixture, ".test-tmp", `${process.pid}-aabb`);
+  const root = join(cachedRoot, "child");
+  const canary = join(cachedRoot, "voicelayer-test-stt-kernel-canary-v3");
+  mkdirSync(root, { recursive: true });
+  // The preload's real cache can exceed the reader's size limit when the host
+  // has many model blobs. Exercise the cached path with a bounded fixture while
+  // retaining the kernel policy that the preload already installed.
+  writeFileSync(join(cachedRoot, "stt-kernel-verified.json"), JSON.stringify({
+    policy: "native-stt-parakeet-weights-v3", roots: [cachedRoot], runtimes: [], weights: [],
+  }));
+  writeFileSync(canary, "#!/bin/sh\nexit 77\n", { mode: 0o700 });
+  writeFileSync(join(cachedRoot, "voicelayer-test-stt-weight-canary"), "SYNTHETIC_ONLY");
+  const keys = ["PATH", "QA_VOICE_WHISPER_MODEL", "VOICELAYER_TEST_STT_STUB_LOG",
+    "VOICELAYER_TEST_STT_GUARD_ROOT", "VOICELAYER_TEST_STT_PYTHON_MAP", "VOICELAYER_TEST_STT_FIXTURE_ROOTS",
+    "VOICELAYER_PARAKEET_PYTHON", "VOICELAYER_PARAKEET_MODEL", "HF_HUB_CACHE"];
   const saved = keys.map(k => process.env[k]);
   const commands: string[][] = [];
   const original = Bun.spawnSync;
@@ -115,8 +127,12 @@ test("inherited verification cache skips neutral execution and still requires ke
     return Reflect.apply(original, Bun, args);
   }) as never);
   try {
+    process.env.VOICELAYER_TEST_STT_GUARD_ROOT = cachedRoot;
+    process.env.VOICELAYER_PARAKEET_MODEL = join(fixture, "empty-model");
+    process.env.HF_HUB_CACHE = join(fixture, "empty-hub");
+    delete process.env.VOICELAYER_PARAKEET_PYTHON;
     installSttSpawnGuard(root, parent);
-    expect(commands).toEqual([[join(cachedRoot, "voicelayer-test-stt-kernel-canary-v3")]]);
+    expect(commands).toEqual([[canary]]);
     expect(process.env.VOICELAYER_TEST_STT_GUARD_ROOT).toBe(cachedRoot);
     expect(existsSync(join(root, "stt-neutral-exec-probe"))).toBe(false);
   } finally {
