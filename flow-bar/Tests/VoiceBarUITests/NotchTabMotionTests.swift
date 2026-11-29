@@ -149,6 +149,34 @@ final class NotchTabMotionTests: XCTestCase {
         XCTAssertLessThanOrEqual(click.firstIndex(of: 1) ?? .max, 60, "at rest within 0.5 s")
     }
 
+    func testAReleasedSwipeCommitsEvenWithoutDisplayFrames() {
+        let pager = GlassTabPager(count: 3)
+        let clock = GlassTabPagerClock.ClockView()
+        defer { clock.stop() }
+        clock.attach(pager)
+        // Simulate a window that was visible at release but never delivers a display frame.
+        XCTAssertNil(clock.window)
+        pager.isLive = { true }
+        var committed: [Int] = []
+        pager.onSelect = { committed.append($0) }
+
+        let time = CACurrentMediaTime()
+        pager.grab(at: time - 0.2)
+        pager.drag(by: 0.75, at: time - 0.2)
+        pager.release(at: time)
+        XCTAssertEqual(pager.phase, .settling)
+        XCTAssertEqual(committed, [], "the tab is only committed at rest")
+
+        let deadline = CACurrentMediaTime() + 2
+        while pager.phase == .settling && CACurrentMediaTime() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.progress, 1)
+        XCTAssertEqual(pager.velocity, 0)
+        XCTAssertEqual(committed, [1])
+    }
+
     func testCancelledPillDragPastThresholdReturnsToStartingTab() {
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
@@ -430,6 +458,7 @@ final class NotchTabMotionTests: XCTestCase {
     private struct HistorySwipeTestDrawer: View {
         let pager: GlassTabPager
         let history: AnyView
+        var width: CGFloat = 404
         @State private var selectedTab: SettingsTab = .history
 
         var body: some View {
@@ -438,7 +467,7 @@ final class NotchTabMotionTests: XCTestCase {
                 context: NotchSettingsDrawerContext(updates: nil, pane: { _, _ in AnyView(EmptyView()) }),
                 history: { history }, pager: pager, onSelectTab: { selectedTab = $0 }
             )
-            .frame(width: 404, height: 360)
+            .frame(width: width, height: 360)
         }
     }
 
@@ -487,10 +516,13 @@ final class NotchTabMotionTests: XCTestCase {
             archive: NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] }),
             pager: historyPager
         )
+        // At 404 pt the inset rows have 77.6 pt slots. Their different origins round those identical
+        // widths differently in 1× accessibility frames. Use 78 pt slots with both origins on the pixel grid.
+        let width = 78 * CGFloat(SettingsTab.allCases.count) + 2 * NotchSettingsDrawerPresentation.horizontalInset
         var styles: [Bool] = []
-        let drawer = HistorySwipeTestDrawer(pager: settingsPager, history: AnyView(history))
+        let drawer = HistorySwipeTestDrawer(pager: settingsPager, history: AnyView(history), width: width)
             .environment(\.glassTabPillStyleObserver, { styles.append($0) })
-        let host = hostView(drawer, size: NSSize(width: 404, height: 360))
+        let host = hostView(drawer, size: NSSize(width: width, height: 360))
         let window = try XCTUnwrap(host.window)
         let settingsMonitor = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: host))
         let historyMonitor = try XCTUnwrap(descendant(NotchHistorySwipeMonitor.Probe.self, in: host))

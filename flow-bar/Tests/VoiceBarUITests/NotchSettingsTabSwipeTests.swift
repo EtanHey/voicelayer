@@ -87,32 +87,31 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
     func testTwoFingerSwipeOverTheDrawerSelectsTheNeighbouringTab() throws {
         var selected: [SettingsTab] = []
-        let (window, probe) = try host(tab: .dictionary) { selected.append($0) }
-        let pane = NSPoint(x: probe.bounds.midX, y: probe.bounds.height - 60) // flipped: well below the tab bar
-        XCTAssertTrue(try swipe(probe, in: window, from: pane, dx: -12, steps: 12), "a sideways swipe is kept from the pane")
+        let drawer = try host(tab: .dictionary) { selected.append($0) }
+        let pane = NSPoint(x: drawer.probe.bounds.midX, y: drawer.probe.bounds.height - 60) // flipped: well below the tab bar
+        XCTAssertTrue(try swipe(drawer, from: pane, dx: -12, steps: 12), "a sideways swipe is kept from the pane")
         XCTAssertEqual(selected, [.transcription])
         selected = []
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        _ = try swipe(probe, in: window, from: pane, dx: 12, steps: 12)
-        _ = try swipe(probe, in: window, from: pane, dx: 12, steps: 12)
+        _ = try swipe(drawer, from: pane, dx: 12, steps: 12)
+        _ = try swipe(drawer, from: pane, dx: 12, steps: 12)
         XCTAssertEqual(selected, [.dictionary, .speech], "and back, one tab per swipe")
     }
 
     /// Codex r1 on #976: a gesture the system cancels after travelling past the commit distance must not change tab.
     func testACancelledSwipePastTheThresholdKeepsTheTab() throws {
         var selected: [SettingsTab] = []
-        let (window, probe) = try host(tab: .dictionary) { selected.append($0) }
-        let pane = NSPoint(x: probe.bounds.midX, y: probe.bounds.height - 60)
-        XCTAssertTrue(try swipe(probe, in: window, from: pane, dx: -12, steps: 12, finalPhase: 8),
+        let drawer = try host(tab: .dictionary) { selected.append($0) }
+        let pane = NSPoint(x: drawer.probe.bounds.midX, y: drawer.probe.bounds.height - 60)
+        XCTAssertTrue(try swipe(drawer, from: pane, dx: -12, steps: 12, finalPhase: 8),
                       "the cancelled gesture was a sideways swipe kept from the pane")
         XCTAssertEqual(selected, [], "a cancelled swipe never settles on a tab")
-        _ = try swipe(probe, in: window, from: pane, dx: -12, steps: 12)
+        _ = try swipe(drawer, from: pane, dx: -12, steps: 12)
         XCTAssertEqual(selected, [.transcription], "the next swipe still works")
     }
 
     func testClickFencesTheOldSettingsSwipeUntilNextBegan() throws {
         let pager = GlassTabPager(count: SettingsTab.allCases.count, selection: 2)
-        let (window, probe) = try host(tab: .dictionary, pager: pager) { _ in }
+        let (window, probe, _) = try host(tab: .dictionary, pager: pager) { _ in }
         let bar = NSPoint(x: probe.bounds.midX, y: 20)
         pager.isLive = { true }
         pager.onNeedsFrames = { _ in }
@@ -148,7 +147,7 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     func testCancelledSettingsSwipeThatGrabsASettlingClickReturnsToItsOwnStart() throws {
         let pager = GlassTabPager(count: SettingsTab.allCases.count)
         var selected: [SettingsTab] = []
-        let (window, probe) = try host(tab: .history, pager: pager) { selected.append($0) }
+        let (window, probe, _) = try host(tab: .history, pager: pager) { selected.append($0) }
         let bar = NSPoint(x: probe.bounds.midX, y: 20)
         pager.isLive = { true }
         pager.onNeedsFrames = { _ in }
@@ -173,21 +172,21 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
     func testVerticalScrollOverTheDrawerReachesThePane() throws {
         var selected: [SettingsTab] = []
-        let (window, probe) = try host(tab: .general) { selected.append($0) }
-        let pane = NSPoint(x: probe.bounds.midX, y: probe.bounds.height - 60)
-        XCTAssertFalse(try swipe(probe, in: window, from: pane, dx: 0, dy: -12, steps: 12),
+        let drawer = try host(tab: .general) { selected.append($0) }
+        let pane = NSPoint(x: drawer.probe.bounds.midX, y: drawer.probe.bounds.height - 60)
+        XCTAssertFalse(try swipe(drawer, from: pane, dx: 0, dy: -12, steps: 12),
                        "a vertical gesture is never kept from the pane")
         XCTAssertEqual(selected, [])
     }
 
     func testOnDictationOnlyTheTabBarSwipesTabs() throws {
         var selected: [SettingsTab] = []
-        let (window, probe) = try host(tab: .history) { selected.append($0) }
-        let list = NSPoint(x: probe.bounds.midX, y: probe.bounds.height - 60)
-        XCTAssertFalse(try swipe(probe, in: window, from: list, dx: -12, steps: 12))
+        let drawer = try host(tab: .history) { selected.append($0) }
+        let list = NSPoint(x: drawer.probe.bounds.midX, y: drawer.probe.bounds.height - 60)
+        XCTAssertFalse(try swipe(drawer, from: list, dx: -12, steps: 12))
         XCTAssertEqual(selected, [], "the list's category pager owns this gesture")
-        let tabBar = NSPoint(x: probe.bounds.midX, y: 20)
-        _ = try swipe(probe, in: window, from: tabBar, dx: -12, steps: 12)
+        let tabBar = NSPoint(x: drawer.probe.bounds.midX, y: 20)
+        _ = try swipe(drawer, from: tabBar, dx: -12, steps: 12)
         XCTAssertEqual(selected, [.speech])
     }
 
@@ -197,9 +196,9 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     private struct Host: View {
         @State var tab: SettingsTab
         let onSelect: (SettingsTab) -> Void
-        let pager: GlassTabPager?
+        let pager: GlassTabPager
 
-        init(initial: SettingsTab, pager: GlassTabPager?, onSelect: @escaping (SettingsTab) -> Void) {
+        init(initial: SettingsTab, pager: GlassTabPager, onSelect: @escaping (SettingsTab) -> Void) {
             _tab = State(initialValue: initial)
             self.pager = pager
             self.onSelect = onSelect
@@ -217,8 +216,12 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         }
     }
 
-    private func host(tab: SettingsTab, pager: GlassTabPager? = nil, onSelect: @escaping (SettingsTab) -> Void) throws
-        -> (NSWindow, NotchSettingsTabSwipeMonitor.Probe) {
+    private typealias HostedDrawer = (window: NSWindow, probe: NotchSettingsTabSwipeMonitor.Probe, pager: GlassTabPager)
+
+    private func host(tab: SettingsTab, pager: GlassTabPager? = nil,
+                      onSelect: @escaping (SettingsTab) -> Void) throws -> HostedDrawer {
+        let pager = pager ?? GlassTabPager(count: SettingsTab.allCases.count,
+                                          selection: SettingsTab.allCases.firstIndex(of: tab)!)
         let host = NSHostingView(rootView: Host(initial: tab, pager: pager, onSelect: onSelect).frame(width: 404, height: 360))
         host.frame = NSRect(x: 0, y: 0, width: 404, height: 360)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -231,30 +234,38 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         host.layoutSubtreeIfNeeded()
         let probe = try XCTUnwrap(Self.find(NotchSettingsTabSwipeMonitor.Probe.self, in: host))
         XCTAssertGreaterThan(probe.bounds.height, 300, "the probe covers the whole drawer, tab bar included")
-        return (window, probe)
+        return (window, probe, pager)
     }
 
-    /// Began, `steps` changed events of `dx`/`dy`, ended. Returns whether any event was kept from the pane.
-    /// `finalPhase` 4 ends the gesture, 8 is the system cancelling it.
-    private func swipe(_ probe: NotchSettingsTabSwipeMonitor.Probe, in window: NSWindow, from point: NSPoint,
-                       dx: Int32, dy: Int32 = 0, steps: Int, finalPhase: Int64 = 4) throws -> Bool {
-        var kept = false
+    /// Route a 120 Hz gesture, then wait for the commit at rest. The fixture's velocity comes from event
+    /// timestamps, independent of how much work the main run loop does between events.
+    private func swipe(_ drawer: HostedDrawer, from point: NSPoint,
+                       dx: Int32, dy: Int32 = 0, steps: Int, finalPhase: Int64 = 4,
+                       file: StaticString = #filePath, line: UInt = #line) throws -> Bool {
+        let end = CACurrentMediaTime()
         let phases = [(Int64(1), Int32(0), Int32(0))] + Array(repeating: (Int64(2), dx, dy), count: steps)
             + [(finalPhase, Int32(0), Int32(0))]
-        for (phase, x, y) in phases {
-            if try route(phase, probe, in: window, at: point, dx: x, dy: y) { kept = true }
-            // A trackpad reports about every 8 ms; the release reads the swipe's speed from these times.
-            RunLoop.main.run(until: Date().addingTimeInterval(0.008))
+        var kept = false
+        for (index, (phase, x, y)) in phases.enumerated() {
+            let time = end - Double(phases.count - 1 - index) / 120
+            if try route(phase, drawer.probe, in: drawer.window, at: point, dx: x, dy: y, time: time) { kept = true }
         }
+
+        let deadline = CACurrentMediaTime() + 2
+        while drawer.pager.phase != .resting && CACurrentMediaTime() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        XCTAssertEqual(drawer.pager.phase, .resting, "the routed gesture settles", file: file, line: line)
         return kept
     }
 
     private func route(_ phase: Int64, _ probe: NotchSettingsTabSwipeMonitor.Probe, in window: NSWindow,
-                       at point: NSPoint, dx: Int32 = 0, dy: Int32 = 0) throws -> Bool {
+                       at point: NSPoint, dx: Int32 = 0, dy: Int32 = 0, time: Double = CACurrentMediaTime()) throws -> Bool {
         let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                        wheel1: dy, wheel2: dx, wheel3: 0))
         cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
         cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        cg.timestamp = UInt64(time * 1_000_000_000)
         return probe.route(try XCTUnwrap(NSEvent(cgEvent: cg)), in: window, at: probe.convert(point, to: nil))
     }
 
