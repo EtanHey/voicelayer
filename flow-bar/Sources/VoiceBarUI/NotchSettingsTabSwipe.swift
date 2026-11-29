@@ -75,6 +75,9 @@ struct NotchSettingsTabSwipeMonitor: NSViewRepresentable {
         func removeMonitor() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            if let handlers, isTracking, isSideways, trackingGeneration == handlers.swipeFence.generation {
+                handlers.onCancel(CACurrentMediaTime())
+            }
             resetTracking()
         }
 

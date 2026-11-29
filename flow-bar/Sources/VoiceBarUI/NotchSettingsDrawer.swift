@@ -139,7 +139,11 @@ struct NotchSettingsDrawer: View {
     private var palette: VoiceBarNotchContrastPalette { .resolve(for: appearance) }
 
     var body: some View {
-        GeometryReader { proxy in
+        let interruptSwipe = { [gesture, swipeFence] in
+            gesture.interrupt(at: CACurrentMediaTime())
+            swipeFence.generation &+= 1
+        }
+        return GeometryReader { proxy in
             let width = proxy.size.width
             let stride = NotchTabLayout.pageStride(width: width)
             VStack(spacing: 0) {
@@ -173,14 +177,15 @@ struct NotchSettingsDrawer: View {
         .padding(.top, NotchSettingsDrawerPresentation.topInset)
         .onAppear {
             tabs.onSelect = { [onSelectTab] index in onSelectTab(SettingsTab.allCases[index]) }
-            tabs.onPick = { [gesture, swipeFence] _ in
-                gesture.interrupt(at: CACurrentMediaTime())
-                swipeFence.generation &+= 1
-            }
+            tabs.onPick = { _ in interruptSwipe() }
         }
         .onChange(of: selectedTab) { _, tab in
             tabs.onSelect = { [onSelectTab] index in onSelectTab(SettingsTab.allCases[index]) }
-            tabs.follow(SettingsTab.allCases.firstIndex(of: tab) ?? 0)
+            let index = SettingsTab.allCases.firstIndex(of: tab) ?? 0
+            // Our last commit can reach SwiftUI after another swipe begins.
+            guard tabs.committed != index else { return }
+            interruptSwipe()
+            tabs.follow(index)
         }
     }
 

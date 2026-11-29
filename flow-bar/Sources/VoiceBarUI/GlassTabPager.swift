@@ -25,7 +25,9 @@ import SwiftUI
 //   `.focusable()` once aborted the hosted notch panel on close, so the notch bars opt out of the bar's own focus.
 // - `GlassTabPager.onPick`: a click during a two-finger swipe ends that swipe (VoiceBar's monitor drops its tail).
 // - `GlassTabColors.pillShadow`: the notch draws no edge or shadow around its controls.
-// - A cancelled drag settles back to its captured start. The snap tolerances cover a four-slot Settings click.
+// - A cancelled drag settles back to its captured start. A swipe releases within one tab of the position it grabbed.
+// - The presented step is capped after a missed display frame. Snap tolerances cover a four-slot Settings click
+//   from a rubber-banded end.
 // - The clock finishes a settle even if the display stops delivering frames.
 
 /// The one spring every settle uses: critically damped (damping ratio 1.0), response 0.30 s, velocity carried in.
@@ -61,9 +63,11 @@ struct GlassTabSpring: Equatable {
     /// A settle never starts faster than this (tabs per second): one frame at 120 Hz moves under 1/3 of a tab. (A click
     /// on a tab two away peaks near 15 on its own, so a retarget mid-settle keeps its real velocity.)
     static let maximumSpeed = 20.0
-    /// Snap the final subpixel tail. A four-slot click at 120 Hz reaches both tolerances by 500 ms.
-    static let restDistance = 0.0014 // tabs
-    static let restSpeed = 0.026 // tabs per second
+    /// How far a single spring update can move the displayed pill and pages (tabs).
+    private static let maximumFrameTravel = 1.0 / 3
+    /// Snap the final subpixel tail. A four-slot click from half a tab of overscroll at 120 Hz rests by 500 ms.
+    static let restDistance = 0.0015 // tabs
+    static let restSpeed = 0.029 // tabs per second
     /// Rubber band past the first and last tab (Apple's constant; one tab is the dimension).
     static let rubberBand = 0.55
 
@@ -100,8 +104,10 @@ struct GlassTabSpring: Equatable {
     var onPick: ((Int) -> Void)?
 
     private var raw: Double = 0
-    /// The selection at grab, shared by the release limit and the cancellation target.
+    /// The selected tab at grab, where cancellation returns.
     private var gestureStart = 0
+    /// The nearest displayed tab at grab, the anchor for a one-step release.
+    private var releaseAnchor = 0
     private var samples: [(time: Double, raw: Double)] = []
     private var lastTick: Double = 0
 
@@ -124,6 +130,7 @@ struct GlassTabSpring: Equatable {
     func grab(at time: Double) {
         raw = unrubber(progress)
         gestureStart = selection
+        releaseAnchor = min(max(Int(progress.rounded()), 0), lastIndex)
         samples = [(time, raw)]
         velocity = 0
         setPhase(.tracking)
@@ -149,7 +156,7 @@ struct GlassTabSpring: Equatable {
         guard phase == .tracking else { return }
         let v = measuredVelocity(at: time)
         var target = Int((progress + v * Self.projection).rounded())
-        if oneStep { target = min(max(target, gestureStart - 1), gestureStart + 1) }
+        if oneStep { target = min(max(target, releaseAnchor - 1), releaseAnchor + 1) }
         target = min(max(target, 0), lastIndex)
         settle(to: target, velocity: v, at: time)
     }
@@ -175,8 +182,9 @@ struct GlassTabSpring: Equatable {
         let index = min(max(index, 0), lastIndex)
         // The app has this selection now, whatever happens next: recorded before the guard, so a request for the tab
         // already being settled to (which must not restart the spring) still counts (CodeRabbit C1).
+        let changed = index != committed
         committed = index
-        guard index != selection else { return }
+        guard index != selection || (phase == .tracking && changed) else { return }
         if isLive() {
             settle(to: index, velocity: velocity, at: time)
         } else {
@@ -211,13 +219,16 @@ struct GlassTabSpring: Equatable {
         lastTick = max(lastTick, time)
         let target = Double(selection)
         let next = spring.advance(offset: progress - target, velocity: velocity, by: dt)
-        if abs(next.offset) < Self.restDistance, abs(next.velocity) < Self.restSpeed {
-            progress = target
-            velocity = 0
-            setPhase(.resting)
-        } else {
-            progress = target + next.offset
+        let atRest = abs(next.offset) < Self.restDistance && abs(next.velocity) < Self.restSpeed
+        let proposed = atRest ? target : target + next.offset
+        let travel = proposed - progress
+        if abs(travel) > Self.maximumFrameTravel {
+            progress += Self.maximumFrameTravel * travel.sign.unit
             velocity = next.velocity
+        } else {
+            progress = proposed
+            velocity = atRest ? 0 : next.velocity
+            if atRest { setPhase(.resting) }
         }
     }
 
@@ -232,6 +243,7 @@ struct GlassTabSpring: Equatable {
             let offset = progress - Double(index)
             let limit = spring.omega * abs(offset)
             if offset != 0, velocity * offset < 0, abs(velocity) > limit { velocity = -limit * offset.sign.unit }
+            if offset == 0, (index == 0 && velocity < 0) || (index == lastIndex && velocity > 0) { velocity = 0 }
         }
         lastTick = time
         if selection != index { selection = index }

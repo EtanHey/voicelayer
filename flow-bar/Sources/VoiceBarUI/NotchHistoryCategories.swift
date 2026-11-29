@@ -356,6 +356,8 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
             }
             let phase = event.phase
             if phase.contains(.began) {
+                // A replacement stream may be vertical even though the missing terminal event was horizontal.
+                if isTracking, isSideways { handlers.onCancel(Self.time(of: event)) }
                 swallowsMomentum = false
                 isSideways = false
                 isTracking = bounds.contains(convert(location, from: nil))

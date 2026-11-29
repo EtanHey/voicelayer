@@ -258,6 +258,75 @@ final class NotchTabMotionTests: XCTestCase {
         }
     }
 
+    func testSwipeReleaseAnchorsToThePresentedTabBeforeTheFirstClickFrame() {
+        let pager = GlassTabPager(count: 5)
+        pager.isLive = { true }
+        pager.select(4, at: 1)
+        XCTAssertEqual(pager.progress, 0)
+
+        pager.grab(at: 1.001)
+        pager.drag(by: 0.2, at: 1.01)
+        pager.release(at: 1.2) // The pause leaves no flick velocity.
+        XCTAssertEqual(pager.selection, 0)
+    }
+
+    func testAMissedFrameBoundsTheNextPresentedStep() {
+        let pager = GlassTabPager(count: 5)
+        pager.isLive = { true }
+        pager.select(4, at: 1)
+        pager.tick(at: 1.1)
+        XCTAssertGreaterThan(pager.progress, 0)
+        XCTAssertLessThanOrEqual(pager.progress, 1.0 / 3 + 1e-12)
+        for step in 1 ... 70 {
+            let previous = pager.progress
+            pager.tick(at: 1.1 + Double(step) * frame)
+            XCTAssertLessThanOrEqual(abs(pager.progress - previous), 1.0 / 3 + 1e-12)
+        }
+        XCTAssertEqual(pager.progress, 4)
+        XCTAssertEqual(pager.phase, .resting)
+    }
+
+    func testReleaseAtEitherEndDropsOutwardVelocity() {
+        for end in [0, 4] {
+            let outward = end == 0 ? -1.0 : 1.0
+            let start = Double(end) - outward * 0.2
+            let pager = GlassTabPager(count: 5, selection: end)
+            pager.isLive = { true }
+            pager.grab(at: 1)
+            pager.drag(to: start, at: 1.01)
+            pager.drag(to: Double(end), at: 1.03)
+            pager.release(at: 1.04, oneStep: false)
+            XCTAssertEqual(pager.phase, .resting)
+            pager.tick(at: 1.04 + frame)
+            XCTAssertEqual(pager.progress, Double(end))
+        }
+    }
+
+    func testClickFromEitherRubberBandedEndRestsWithinHalfASecond() {
+        let tabs = NotchSettingsDrawer.glassTabs
+        let metrics = NotchTabLayout.metrics(width: 388)
+        for (start, target) in [(0, 4), (4, 0)] {
+            let pager = GlassTabPager(count: tabs.count, selection: start)
+            pager.isLive = { true }
+            let position = start == 0 ? -0.5 : 4.5
+            pager.grab(at: 1)
+            // Raw overscroll of one rubber-band dimension produces half a tab of displayed overscroll.
+            let overscroll = 1 / GlassTabPager.rubberBand
+            pager.drag(by: start == 0 ? -overscroll : overscroll, at: 1.01)
+            XCTAssertEqual(pager.progress, position, accuracy: 1e-12)
+            pager.select(target, at: 1.2)
+            for step in 1 ... 60 {
+                let previous = pager.progress
+                pager.tick(at: 1.2 + Double(step) * frame)
+                XCTAssertLessThanOrEqual(abs(pager.progress - previous), 1.0 / 3)
+            }
+            XCTAssertEqual(pager.phase, .resting)
+            XCTAssertEqual(pager.progress, Double(target))
+            XCTAssertEqual(metrics.pillFrame(tabs, progress: pager.progress),
+                           metrics.pillFrame(tabs, progress: Double(target)))
+        }
+    }
+
     func testFourSlotSettingsClickRestsWithinHalfASecond() {
         let tabs = NotchSettingsDrawer.glassTabs
         let metrics = NotchTabLayout.metrics(width: 388)
@@ -345,13 +414,16 @@ final class NotchTabMotionTests: XCTestCase {
                 built.append(tab)
                 return AnyView(Text("\(tab.title) pane").frame(maxWidth: .infinity, maxHeight: .infinity))
             }),
-            history: { AnyView(Text("history rows")) },
+            history: {
+                built.append(.history)
+                return AnyView(Text("history rows"))
+            },
             pager: pager, onSelectTab: { selected.append($0) }
         )
         let host = hostView(drawer.frame(width: 404, height: 360), size: NSSize(width: 404, height: 360))
         pager.isLive = { true }
         pager.onNeedsFrames = { _ in }
-        XCTAssertEqual(Set(built), [.speech, .dictionary, .transcription, .general], "every pane is laid out up front")
+        XCTAssertEqual(Set(built), Set(SettingsTab.allCases), "every pane is laid out up front")
         built = []
         pager.select(4, at: CACurrentMediaTime()) // a click on General, three tabs away
         var time = CACurrentMediaTime()
@@ -418,6 +490,36 @@ final class NotchTabMotionTests: XCTestCase {
         for step in 3 ... 120 { pager.tick(at: Double(step) * frame) }
         XCTAssertEqual(pager.phase, .resting)
         try assertFocus()
+    }
+
+    func testNewVerticalHistoryStreamCancelsAnUnfinishedSidewaysSwipe() throws {
+        let pager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let host = hostPanel(archive: archive, pager: pager, counter: RowBuildCounter())
+        let window = try XCTUnwrap(host.window)
+        let monitor = try XCTUnwrap(descendant(NotchHistorySwipeMonitor.Probe.self, in: host))
+        pager.isLive = { false }
+
+        func route(_ phase: Int64, dx: Int32 = 0, dy: Int32 = 0) throws -> Bool {
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                           wheel1: dy, wheel2: dx, wheel3: 0))
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            let point = monitor.convert(NSPoint(x: monitor.bounds.midX, y: monitor.bounds.midY), to: nil)
+            return monitor.route(try XCTUnwrap(NSEvent(cgEvent: cg)), in: window, at: point)
+        }
+
+        _ = try route(1)
+        XCTAssertTrue(try route(2, dx: -260))
+        XCTAssertEqual(pager.phase, .tracking)
+        XCTAssertGreaterThan(pager.progress, 0.5)
+
+        _ = try route(1) // A new .began arrives without the previous terminal event.
+        XCTAssertFalse(try route(2, dy: -120))
+        _ = try route(4)
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.progress, 0)
+        XCTAssertEqual(archive.selectedScope, .recording)
     }
 
     func testLeavingDictationDuringHistorySwipeCancelsItAndReenablesRowActions() throws {

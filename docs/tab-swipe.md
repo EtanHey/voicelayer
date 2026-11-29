@@ -61,11 +61,13 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
   Each event's own timestamp feeds the velocity.
-- Release picks the tab at the presented position plus the projected velocity, at most one tab per swipe. The ends
-  stop with a rubber band. A cancelled trackpad swipe or pill drag settles back on the tab captured when it grabbed
-  the pager.
+- Release picks the tab at the presented position plus the projected velocity, within one tab of the nearest
+  visible tab at grab. The ends stop with a rubber band. A cancelled trackpad swipe or pill drag settles back on the
+  selected tab captured at grab. A new History stream cancels an unfinished History swipe, and detaching the
+  Settings scroll monitor cancels its active sideways swipe.
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
-  VoiceOver go through `GlassTabPager.select`, the same spring. A click during a swipe ends that swipe.
+  VoiceOver go through `GlassTabPager.select`, the same spring. A click or an external Settings tab change
+  during a swipe ends that swipe.
 - The selection reaches the app (`archive.selectedScope`, `onSelectTab`) only at rest.
 - Every Settings pane stays built and laid out side by side; panes slide with the pill. The History pane's archive
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
@@ -80,4 +82,5 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 - Reduce Motion: the pages stay in place and cross-fade by the same progress; no velocity is carried in.
 
 The VoiceBar copy's changes to BrainBar's file are listed at the top of `GlassTabPager.swift`. The spring is shared.
-VoiceBar snaps the final subpixel tail within the 0.5 s target for a four-slot Settings click at 120 Hz.
+VoiceBar caps each spring update to one third of a tab, including after a missed display frame. At 120 Hz it
+snaps the final subpixel tail within 0.5 s for a four-slot Settings click that starts at rest or half a tab beyond an end.

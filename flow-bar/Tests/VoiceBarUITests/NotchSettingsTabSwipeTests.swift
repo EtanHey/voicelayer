@@ -170,6 +170,52 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         XCTAssertEqual(selected, [.general])
     }
 
+    func testExternalSelectionFencesTheOldSettingsSwipe() throws {
+        for alreadyTargeted in [false, true] {
+            let request = TabRequest()
+            var selected: [SettingsTab] = []
+            let (window, probe, pager) = try host(tab: .dictionary, request: request) { selected.append($0) }
+            let bar = NSPoint(x: probe.bounds.midX, y: 20)
+            pager.isLive = { true }
+            pager.onNeedsFrames = { _ in }
+
+            if alreadyTargeted { pager.select(4, at: CACurrentMediaTime()) }
+            _ = try route(1, probe, in: window, at: bar)
+            XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
+            XCTAssertEqual(pager.phase, .tracking)
+            request.tab = .general
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            XCTAssertEqual(pager.selection, 4)
+            XCTAssertEqual(pager.phase, .settling)
+            let presented = pager.progress
+            XCTAssertFalse(try route(2, probe, in: window, at: bar, dx: 180))
+            XCTAssertFalse(try route(4, probe, in: window, at: bar))
+            XCTAssertEqual(pager.progress, presented)
+            XCTAssertEqual(pager.selection, 4)
+
+            let time = CACurrentMediaTime()
+            for step in 1 ... 120 { pager.tick(at: time + Double(step) / 120) }
+            XCTAssertEqual(pager.progress, 4)
+            XCTAssertEqual(selected, [], "Following an external selection must not report a replacement tab")
+        }
+    }
+
+    func testDetachingTheSettingsMonitorCancelsItsSidewaysSwipe() throws {
+        var selected: [SettingsTab] = []
+        let (window, probe, pager) = try host(tab: .dictionary) { selected.append($0) }
+        let bar = NSPoint(x: probe.bounds.midX, y: 20)
+        pager.isLive = { false }
+
+        _ = try route(1, probe, in: window, at: bar)
+        XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -260))
+        XCTAssertGreaterThan(pager.progress, 2.5)
+        probe.removeFromSuperview()
+
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.progress, 2)
+        XCTAssertEqual(selected, [])
+    }
+
     func testVerticalScrollOverTheDrawerReachesThePane() throws {
         var selected: [SettingsTab] = []
         let drawer = try host(tab: .general) { selected.append($0) }
@@ -192,21 +238,27 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
     // MARK: Helpers
 
+    @Observable final class TabRequest {
+        var tab: SettingsTab?
+    }
+
     /// The drawer with its tab held as the app holds it: a selection that comes to rest becomes the drawer's tab.
     private struct Host: View {
         @State var tab: SettingsTab
         let onSelect: (SettingsTab) -> Void
         let pager: GlassTabPager
+        let request: TabRequest?
 
-        init(initial: SettingsTab, pager: GlassTabPager, onSelect: @escaping (SettingsTab) -> Void) {
+        init(initial: SettingsTab, pager: GlassTabPager, request: TabRequest?, onSelect: @escaping (SettingsTab) -> Void) {
             _tab = State(initialValue: initial)
             self.pager = pager
+            self.request = request
             self.onSelect = onSelect
         }
 
         var body: some View {
             NotchSettingsDrawer(
-                selectedTab: tab, appearance: .dark,
+                selectedTab: request?.tab ?? tab, appearance: .dark,
                 context: NotchSettingsDrawerContext(updates: nil, pane: { tab, _ in
                     AnyView(Text("\(tab.title) pane").frame(maxWidth: .infinity, maxHeight: .infinity))
                 }),
@@ -218,11 +270,11 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
     private typealias HostedDrawer = (window: NSWindow, probe: NotchSettingsTabSwipeMonitor.Probe, pager: GlassTabPager)
 
-    private func host(tab: SettingsTab, pager: GlassTabPager? = nil,
+    private func host(tab: SettingsTab, pager: GlassTabPager? = nil, request: TabRequest? = nil,
                       onSelect: @escaping (SettingsTab) -> Void) throws -> HostedDrawer {
         let pager = pager ?? GlassTabPager(count: SettingsTab.allCases.count,
                                           selection: SettingsTab.allCases.firstIndex(of: tab)!)
-        let host = NSHostingView(rootView: Host(initial: tab, pager: pager, onSelect: onSelect).frame(width: 404, height: 360))
+        let host = NSHostingView(rootView: Host(initial: tab, pager: pager, request: request, onSelect: onSelect).frame(width: 404, height: 360))
         host.frame = NSRect(x: 0, y: 0, width: 404, height: 360)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
