@@ -1133,18 +1133,19 @@ extension NotchSurfaceHostedFlowTests {
             let band = view.convert(view.bounds, to: nil)
             let inside = center(band)
             let outside = NSPoint(x: band.maxX + 1, y: inside.y)
+            let gripHost = dragBarContentHost(for: view, outerHost: harness.host)
             XCTAssertTrue(tracking.rect.contains(view.convert(inside, from: nil)), "\(name) tracks the grip")
             XCTAssertFalse(tracking.rect.contains(view.convert(outside, from: nil)), "\(name) stops tracking outside the grip")
             let entered = try trackingEvent(.mouseEntered, at: inside, in: harness.panel)
             let exited = try trackingEvent(.mouseExited, at: outside, in: harness.panel)
-            let rest = try gripBrightness(at: inside, in: harness.host)
+            let rest = try gripBrightness(at: inside, in: gripHost)
 
             // Deliver the same event AppKit sends to the tracking owner without moving the system pointer.
             NSCursor.arrow.set()
             view.mouseEntered(with: entered)
             XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) hover cursor")
             drain(0.25)
-            let hover = try gripBrightness(at: inside, in: harness.host)
+            let hover = try gripBrightness(at: inside, in: gripHost)
             XCTAssertGreaterThan(hover, rest + 0.10, "\(name) hovered grip brightens")
 
             try send(.leftMouseDown, at: inside, to: harness.panel)
@@ -1152,13 +1153,13 @@ extension NotchSurfaceHostedFlowTests {
             view.mouseExited(with: exited)
             XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) keeps the cursor after leaving while pressed")
             drain(0.25)
-            XCTAssertEqual(try gripBrightness(at: inside, in: harness.host), hover, accuracy: 0.03,
+            XCTAssertEqual(try gripBrightness(at: inside, in: gripHost), hover, accuracy: 0.03,
                            "\(name) keeps the ink after leaving while pressed")
 
             try send(.leftMouseUp, at: outside, to: harness.panel)
             XCTAssertTrue(NSCursor.current === NSCursor.arrow, "\(name) restores the cursor on release outside")
             drain(0.25)
-            XCTAssertEqual(try gripBrightness(at: inside, in: harness.host), rest, accuracy: 0.03,
+            XCTAssertEqual(try gripBrightness(at: inside, in: gripHost), rest, accuracy: 0.03,
                            "\(name) restores the resting ink")
             XCTAssertFalse(harness.panel.isKeyWindow, "\(name) hover and press leave the panel non-key")
         }
@@ -1170,13 +1171,27 @@ extension NotchSurfaceHostedFlowTests {
             eventNumber: 1, trackingNumber: 0, userData: nil))
     }
 
+    private func dragBarContentHost(for grip: NSView, outerHost: NSView) -> NSView {
+        if #available(macOS 26.0, *) {
+            var ancestor = grip.superview
+            while let view = ancestor, view !== outerHost {
+                if let glass = view as? NSGlassEffectView, let content = glass.contentView {
+                    return content
+                }
+                ancestor = view.superview
+            }
+        }
+        return outerHost
+    }
+
     private func gripBrightness(at point: NSPoint, in host: NSView) throws -> CGFloat {
         let center = host.convert(point, from: nil)
         let sample = NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2)
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: sample))
         host.cacheDisplay(in: sample, to: bitmap)
         let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
-        // The offscreen cache can leave the glass backing transparent.
+        // Cache the content inside native glass directly. An empty pixel is not grip ink.
+        XCTAssertGreaterThan(color.alphaComponent, 0, "The grip sample must contain painted ink")
         return color.alphaComponent * (color.redComponent + color.greenComponent + color.blueComponent) / 3
     }
 }
