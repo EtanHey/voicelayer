@@ -40,7 +40,7 @@ record_operation() {
 }
 mkdir() { record_operation mkdir "$@"; }
 rm() { record_operation rm "$@"; }
-bash() { record_operation build "$@"; return 73; }
+bash() { record_operation build "$@"; record_operation stamp "$VOICEBAR_RELEASE_VERSION"; return 73; }
 `);
   const bin = join(base, "bin");
   mkdirSync(bin);
@@ -174,6 +174,7 @@ for (const mode of ["ordinary", "version-symlink", "contained-child-symlinks"] a
       `mkdir\t-p\t${selectedDir}`, `cleanup\t${selectedDir}\t${app}\t${zip}`,
     ]);
     expect(result.operations).toContain(`build\tflow-bar/build-app.sh\t--install-path\t${app}\t--no-stop\t--no-relaunch\n`);
+    expect(result.operations).toContain(`stamp\t${version}\n`);
   }));
 }
 

@@ -3,6 +3,20 @@ import AppKit
 import XCTest
 
 final class PillContextMenuControllerTests: XCTestCase {
+    func testPillAndNotchMenusHaveTheSameItemsAndShortcuts() {
+        let controller = PillContextMenuController()
+        controller.versionProvider = { "2.4.7" }
+        for snoozed in [false, true] {
+            controller.isSnoozedProvider = { snoozed }
+            let pill = controller.makeMenu()
+            let notch = controller.makeNotchMenu()
+            XCTAssertEqual(titles(pill), titles(notch))
+            XCTAssertEqual(pill.items.map(\.isSeparatorItem), notch.items.map(\.isSeparatorItem))
+            XCTAssertEqual(pill.items.map(\.keyEquivalent), notch.items.map(\.keyEquivalent))
+            XCTAssertEqual(pill.items.map(\.keyEquivalentModifierMask), notch.items.map(\.keyEquivalentModifierMask))
+        }
+    }
+
     func testHistorySubmenuShowsEmptyStateWhenNoRecentTranscriptionsExist() throws {
         let controller = PillContextMenuController()
         controller.recentTranscriptionEntriesProvider = { [] }
@@ -67,6 +81,7 @@ final class PillContextMenuControllerTests: XCTestCase {
     /// Etan's approved spec §3 (p03-design-spec-approval/spec.md), item for item.
     func testMenuMatchesTheApprovedSpecExactly() throws {
         let controller = PillContextMenuController()
+        controller.versionProvider = { "2.4.7" }
         let menu = controller.makeMenu()
 
         XCTAssertEqual(titles(menu), [
@@ -80,12 +95,19 @@ final class PillContextMenuControllerTests: XCTestCase {
             "—",
             "Microphone",
             "—",
+            "VoiceBar 2.4.7",
             "Quit VoiceBar",
         ])
         let settings = try XCTUnwrap(menu.items.first)
-        XCTAssertEqual(settings.keyEquivalent, "")
+        XCTAssertEqual(settings.keyEquivalent, ",")
         XCTAssertEqual(settings.keyEquivalentModifierMask, .command)
         XCTAssertNotNil(settings.image, "Settings… carries the gearshape symbol")
+        let quit = try XCTUnwrap(menu.items.last)
+        XCTAssertEqual(quit.keyEquivalent, "q")
+        XCTAssertEqual(quit.keyEquivalentModifierMask, .command)
+        let version = try XCTUnwrap(menu.item(withTitle: "VoiceBar 2.4.7"))
+        XCTAssertFalse(version.isEnabled)
+        XCTAssertNil(version.action)
         XCTAssertNotNil(menu.items.first { $0.title == "Recent Transcriptions" }?.submenu)
         XCTAssertNotNil(menu.items.first { $0.title == "Microphone" }?.submenu)
     }

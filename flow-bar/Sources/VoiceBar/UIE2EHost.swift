@@ -530,7 +530,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let list = kind == .notch ? menu.makeNotchMenu() : menu.makeMicrophonePickerMenu()
         list.items.first?.setAccessibilityIdentifier(kind == .notch ? "uie2e-notch-menu" : "uie2e-microphone-list")
         list.delegate = self
-        if kind == .notch { list.minimumWidth = panelLayout().presentation.geometry.topWidth }
+        if kind == .notch { list.minimumWidth = max(list.minimumWidth, panelLayout().presentation.geometry.topWidth) }
         let origin = AppDelegate.notchMenuOrigin(kind: kind, menuWidth: list.size.width,
                                                  layout: panelLayout())
         content.layoutSubtreeIfNeeded()
