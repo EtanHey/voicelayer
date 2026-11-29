@@ -1,5 +1,5 @@
 import { test, expect, spyOn } from "bun:test";
-import { readFileSync, existsSync, mkdirSync, writeFileSync, symlinkSync, mkdtempSync, rmSync, copyFileSync } from "node:fs";
+import { readFileSync, existsSync, mkdirSync, writeFileSync, symlinkSync, mkdtempSync, rmSync, copyFileSync, realpathSync } from "node:fs";
 import { join, dirname, delimiter, basename } from "node:path";
 import { tmpdir } from "node:os";
 import { installSttSpawnGuard, trustedParentRunRoot, assertNoInstalledStt } from "./setup/stt-spawn-guard";
@@ -100,7 +100,7 @@ for (const coldCompletes of [true, false]) test(`cold probe is bounded and repor
 });
 
 
-test("inherited verification cache skips neutral execution and still requires kernel denial", () => {
+test.each(["empty", "populated"] as const)("inherited %s cache skips neutral execution and still requires kernel denial", (kind) => {
   if (process.env.QA_VOICE_GOLDEN_LIVE === "1" || process.platform !== "darwin") return;
   const parent = process.env.VOICELAYER_TEST_RUN_ROOT!;
   const fixture = mkdtempSync(join(parent, "cached-guard-"));
@@ -108,14 +108,11 @@ test("inherited verification cache skips neutral execution and still requires ke
   const root = join(cachedRoot, "child");
   const canary = join(cachedRoot, "voicelayer-test-stt-kernel-canary-v3");
   mkdirSync(root, { recursive: true });
-  // The preload's real cache can exceed the reader's size limit when the host
-  // has many model blobs. Exercise the cached path with a bounded fixture while
-  // retaining the kernel policy that the preload already installed.
-  writeFileSync(join(cachedRoot, "stt-kernel-verified.json"), JSON.stringify({
-    policy: "native-stt-parakeet-weights-v3", roots: [cachedRoot], runtimes: [], weights: [],
-  }));
   writeFileSync(canary, "#!/bin/sh\nexit 77\n", { mode: 0o700 });
   writeFileSync(join(cachedRoot, "voicelayer-test-stt-weight-canary"), "SYNTHETIC_ONLY");
+  // Outside the fixture roots, the inherited kernel policy denies safetensors
+  // reads and execution of the canary basename even through a raw spawn.
+  const outside = kind === "populated" ? realpathSync(mkdtempSync(join(tmpdir(), "stt-cached-targets-"))) : undefined;
   const keys = ["PATH", "QA_VOICE_WHISPER_MODEL", "VOICELAYER_TEST_STT_STUB_LOG",
     "VOICELAYER_TEST_STT_GUARD_ROOT", "VOICELAYER_TEST_STT_PYTHON_MAP", "VOICELAYER_TEST_STT_FIXTURE_ROOTS",
     "VOICELAYER_PARAKEET_PYTHON", "VOICELAYER_PARAKEET_MODEL", "HF_HUB_CACHE"];
@@ -127,10 +124,29 @@ test("inherited verification cache skips neutral execution and still requires ke
     return Reflect.apply(original, Bun, args);
   }) as never);
   try {
+    const model = join(fixture, "model");
+    const weights: string[] = [];
+    const runtimes: string[] = [];
+    if (outside) {
+      const weight = join(outside, "target.safetensors");
+      const runtime = join(outside, basename(canary));
+      writeFileSync(weight, "SYNTHETIC_ONLY");
+      writeFileSync(runtime, "#!/bin/sh\nexit 79\n", { mode: 0o700 });
+      mkdirSync(model);
+      symlinkSync(weight, join(model, "model.safetensors"));
+      weights.push(weight);
+      runtimes.push(runtime);
+      process.env.VOICELAYER_PARAKEET_PYTHON = runtime;
+    } else {
+      delete process.env.VOICELAYER_PARAKEET_PYTHON;
+    }
+    // Keep the marker bounded regardless of the host's model inventory.
+    writeFileSync(join(cachedRoot, "stt-kernel-verified.json"), JSON.stringify({
+      policy: "native-stt-parakeet-weights-v3", roots: [cachedRoot], runtimes, weights,
+    }));
     process.env.VOICELAYER_TEST_STT_GUARD_ROOT = cachedRoot;
-    process.env.VOICELAYER_PARAKEET_MODEL = join(fixture, "empty-model");
+    process.env.VOICELAYER_PARAKEET_MODEL = model;
     process.env.HF_HUB_CACHE = join(fixture, "empty-hub");
-    delete process.env.VOICELAYER_PARAKEET_PYTHON;
     installSttSpawnGuard(root, parent);
     expect(commands).toEqual([[canary]]);
     expect(process.env.VOICELAYER_TEST_STT_GUARD_ROOT).toBe(cachedRoot);
@@ -138,6 +154,7 @@ test("inherited verification cache skips neutral execution and still requires ke
   } finally {
     spawn.mockRestore();
     keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; });
+    if (outside) rmSync(outside, { recursive: true, force: true });
   }
 });
 
