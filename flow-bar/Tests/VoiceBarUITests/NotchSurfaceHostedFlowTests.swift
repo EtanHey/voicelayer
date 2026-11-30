@@ -1312,26 +1312,35 @@ extension NotchSurfaceHostedFlowTests {
                 XCTFail("\(name) must expose a resize control to pointer tracking")
                 continue
             }
-            view.updateTrackingAreas()
-            guard let tracking = view.trackingAreas.first(where: {
-                ($0.owner as? NSView) === view && $0.options.contains([.mouseEnteredAndExited, .activeAlways])
-            }) else {
-                XCTFail("\(name) resize control must track hover in a non-key panel")
-                continue
+            let gate = VoiceBarPanelHitGate(layout: layout(harness.model))
+            let now = ProcessInfo.processInfo.systemUptime
+            harness.panel.configureNotchDragging(screenKind: .hardwareNotch, allowsFreeDrag: false,
+                                                mode: harness.state.mode)
+            harness.host.renderedSurfaceHitTestProvider = { gate.containsVisibleSurface($0, now: now) }
+            harness.host.activeHitTestProvider = { gate.containsInteractiveContent($0, now: now) }
+            harness.host.hoverExpansionHitTestProvider = { gate.layout.containsHoverExpansion($0) }
+            harness.host.hoverRetentionHitTestProvider = { gate.layout.containsHoverRetention($0) }
+            harness.host.onPointerMoved = { [weak panel = harness.panel] point in
+                panel?.ignoresMouseEvents = !gate.containsMouseTrackingSurface(point, now: now)
             }
+
             let band = view.convert(view.bounds, to: nil)
             let inside = center(band)
             let outside = NSPoint(x: band.maxX + 1, y: inside.y)
+            let transparent = NSPoint(x: 1, y: 1)
             let gripHost = dragBarContentHost(for: view, outerHost: harness.host)
-            XCTAssertTrue(tracking.rect.contains(view.convert(inside, from: nil)), "\(name) tracks the grip")
-            XCTAssertFalse(tracking.rect.contains(view.convert(outside, from: nil)), "\(name) stops tracking outside the grip")
-            let entered = try trackingEvent(.mouseEntered, at: inside, in: harness.panel)
-            let exited = try trackingEvent(.mouseExited, at: outside, in: harness.panel)
+            XCTAssertTrue(gate.containsMouseTrackingSurface(inside, now: now), "\(name) admits grip movement")
+            XCTAssertTrue(harness.host.hitTest(inside) === view, "\(name) hits the grip under the painted-surface gate")
+            XCTAssertFalse(gate.containsMouseTrackingSurface(transparent, now: now), "\(name) passes through the margin")
             let rest = try gripBrightness(at: inside, in: gripHost)
 
-            // Deliver the same event AppKit sends to the tracking owner without moving the system pointer.
+            // The global mouse monitor sees the first move while the panel is click-through.
+            harness.host.handlePointerMovement(at: transparent)
+            XCTAssertTrue(harness.panel.ignoresMouseEvents, name)
+            harness.host.handlePointerMovement(at: outside)
+            XCTAssertFalse(harness.panel.ignoresMouseEvents, name)
             NSCursor.arrow.set()
-            view.mouseEntered(with: entered)
+            try send(.mouseMoved, at: inside, to: harness.panel)
             XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) hover cursor")
             drain(0.25)
             let hover = try gripBrightness(at: inside, in: gripHost)
@@ -1339,7 +1348,7 @@ extension NotchSurfaceHostedFlowTests {
 
             try send(.leftMouseDown, at: inside, to: harness.panel)
             try send(.leftMouseDragged, at: outside, to: harness.panel)
-            view.mouseExited(with: exited)
+            try send(.mouseMoved, at: outside, to: harness.panel)
             XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) keeps the cursor after leaving while pressed")
             drain(0.25)
             XCTAssertEqual(try gripBrightness(at: inside, in: gripHost), hover, accuracy: 0.03,
@@ -1352,12 +1361,6 @@ extension NotchSurfaceHostedFlowTests {
                            "\(name) restores the resting ink")
             XCTAssertFalse(harness.panel.isKeyWindow, "\(name) hover and press leave the panel non-key")
         }
-    }
-
-    private func trackingEvent(_ type: NSEvent.EventType, at point: NSPoint, in panel: NSWindow) throws -> NSEvent {
-        try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
-            eventNumber: 1, trackingNumber: 0, userData: nil))
     }
 
     private func dragBarContentHost(for grip: NSView, outerHost: NSView) -> NSView {
