@@ -22,6 +22,7 @@
 - Qwen3-TTS daemon runs on port 8880 and reads `~/.voicelayer/voices/{name}/profile.yaml`.
 - Profile fields: `engine`, `reference_clip(s)`, `fallback`.
 - `voice_speak` supports `replay_index` and `enabled` toggle.
+- Memory retirement: the clone daemon can retire only when VoiceBar launched it with `VOICELAYER_CLONE_RESTART_OWNER=voicebar` and `VOICELAYER_CLONE_RESTART_OWNER_PID` still names its live parent. Standalone and adopted orphan daemons keep serving. On macOS, retirement uses the process's physical footprint (`proc_pid_rusage(RUSAGE_INFO_V2)`); logs include both footprint and RSS. After all active read and Ask prompt sessions, model jobs and synthesis responses finish, the daemon waits five more idle seconds and exits 75 if it still exceeds the fixed 8 GiB threshold. VoiceBar then restarts it. A footprint already above the limit at model load or after the first synthesis disables retirement for that process and logs one warning. A single utterance can exceed the limit while it generates.
 - Ring buffer size is 20 outputs.
 
 ## STT Backends
