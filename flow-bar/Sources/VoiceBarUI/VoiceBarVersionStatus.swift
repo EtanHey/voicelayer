@@ -7,16 +7,22 @@ public struct VoiceBarInstalledVersion: Equatable, Sendable {
     public let version: String?
     /// The release commit stamped into Info.plist as `GitCommit` by build-app.sh, shortened to 7 characters.
     public let shortCommit: String?
+    /// The explicit candidate version written by the release builder.
+    let releaseVersion: String?
 
-    public init(version: String?, commit: String?) {
+    public init(version: String?, commit: String?, releaseVersion: String? = nil) {
         self.version = Self.nonblank(version)
         self.shortCommit = Self.nonblank(commit).map { String($0.prefix(7)) }
+        self.releaseVersion = releaseVersion
     }
 
     public static func current(bundle: Bundle = .main) -> VoiceBarInstalledVersion {
-        VoiceBarInstalledVersion(
+        let describe = bundle.object(forInfoDictionaryKey: "GitDescribe") as? String
+        return VoiceBarInstalledVersion(
             version: bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
-            commit: bundle.object(forInfoDictionaryKey: "GitCommit") as? String
+            commit: bundle.object(forInfoDictionaryKey: "GitCommit") as? String,
+            releaseVersion: describe?.hasSuffix("-dirty") == true ? nil
+                : bundle.object(forInfoDictionaryKey: "VoiceBarReleaseVersion") as? String
         )
     }
 

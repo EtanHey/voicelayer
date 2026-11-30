@@ -317,7 +317,7 @@ final class VoiceBarFlowTests: XCTestCase {
                 try mutate { coordinate.click() }
                 waitUntil { self.fixtureEvents().dropFirst(self.lastActionEventIndex).contains("microphone-order") }
                 XCTAssertFalse(resolve().exists, "The old Make default row must become Default")
-            } else if activePage == "Dictation", type == .button,
+            } else if activePage == "History", type == .button,
                       label.hasPrefix("QA fixture transcript") || label.hasPrefix("QA older transcript") || label.hasPrefix("QA loaded transcript") {
                 // Native RED: the plain row's AX centre falls between its two
                 // text lines; the older row stayed unselected after dispatch.
@@ -418,7 +418,7 @@ final class VoiceBarFlowTests: XCTestCase {
         }
         // Dictionary's animated top-level edit sheet and inline delete confirmation
         // have separate Cancel controls. Exercise both before the long tab sweeps.
-        for (name, run) in [("Dictionary", dictionaryFlow), ("Dictation", historyFlow), ("Pill", pillFlow),
+        for (name, run) in [("Dictionary", dictionaryFlow), ("History", historyFlow), ("Pill", pillFlow),
             ("Popover", menuBarFlow), ("Context menu", contextMenuFlow), ("Notch", notchRegressionFlow),
             ("General", generalFlow), ("Transcription", transcriptionFlow), ("Narration", speechFlow)] {
             let before = testRun?.failureCount ?? 0
@@ -533,7 +533,7 @@ extension VoiceBarFlowTests {
         let identity = section ?? (element.identifier.isEmpty ? (element.elementType == .popUpButton ? "voice-picker" : label) : element.identifier)
         var context = UIE2EControlContext(page: activePage)
         if label == "Open General settings" { context.page = "Navigation" }
-        if context.page == "Dictation" {
+        if context.page == "History" {
             let selector = element.elementType == .radioButton && ["Ask", "Dictations"].contains(label)
             context.scope = selector ? "scope-selector" : activeHistoryScope
             if label.hasPrefix("QA fixture transcript") { context.row = "qa-recording" }
@@ -612,18 +612,18 @@ extension VoiceBarFlowTests {
     }
 
     func didActivate(label: String, type: XCUIElement.ElementType) {
-        if type == .staticText, ["Dictation", "Narration", "Dictionary", "Transcription", "General"].contains(label) { activePage = label }
-        if label == "View history →" { activePage = "Dictation" }
+        if type == .staticText, ["History", "Narration", "Dictionary", "Transcription", "General"].contains(label) { activePage = label }
+        if label == "View history →" { activePage = "History" }
         if label == "Open General settings" { activePage = "General" }
-        if activePage == "Dictation", type == .radioButton, ["Ask", "Dictations"].contains(label) {
+        if activePage == "History", type == .radioButton, ["Ask", "Dictations"].contains(label) {
             activeHistoryScope = label
             selectedHistoryRow = label == "Ask" ? "qa-ask-response" : "qa-recording"
             // Every scope receives an inventory; another scope's click cannot discharge it.
             observeControls()
         }
-        if activePage == "Dictation", label.hasPrefix("QA fixture transcript") { selectedHistoryRow = "qa-recording" }
-        if activePage == "Dictation", label.hasPrefix("QA older transcript") { selectedHistoryRow = "qa-older" }
-        if activePage == "Dictation", label.hasPrefix("QA loaded transcript") { selectedHistoryRow = "qa-loaded" }
+        if activePage == "History", label.hasPrefix("QA fixture transcript") { selectedHistoryRow = "qa-recording" }
+        if activePage == "History", label.hasPrefix("QA older transcript") { selectedHistoryRow = "qa-older" }
+        if activePage == "History", label.hasPrefix("QA loaded transcript") { selectedHistoryRow = "qa-loaded" }
         if activePage == "Dictionary" {
             for prefix in ["Edit term ", "Delete term "] where label.hasPrefix(prefix) {
                 editingDictionaryRow = String(label.dropFirst(prefix.count))
@@ -1009,7 +1009,7 @@ extension VoiceBarFlowTests {
 
     func speechCopyFlow() {
         let command = app.buttons["Copy daemon command"].firstMatch
-        let error = app.buttons["Copy speech error"].firstMatch
+        let error = app.buttons["Copy narration error"].firstMatch
         // Inspect both edges first so a lazy Form cannot be mistaken for an absent feature.
         scrollFully(-1)
         let hasError = error.exists
@@ -1020,7 +1020,7 @@ extension VoiceBarFlowTests {
         for index in 0..<2 {
             assertCopy("Copy daemon command", equals: "voicelayer daemon", target: commands.element(boundBy: index))
         }
-        assertCopy("Copy speech error", equals: "Couldn't complete the speech request - provider unavailable\nFull diagnostic: connection refused · שלום 🎧")
+        assertCopy("Copy narration error", equals: "Couldn't complete the narration request - provider unavailable\nFull diagnostic: connection refused · שלום 🎧")
     }
 
     /// Native evidence: row selection, Refresh and Clear search replace detail views.
@@ -1089,7 +1089,7 @@ extension VoiceBarFlowTests {
     }
 
     func historyFlow() {
-        walk("Dictation")
+        walk("History")
         click(app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'QA fixture transcript'")).firstMatch, "select fixture history row")
         // V27: the selected row is the last of its day, directly above the next day's header. Each day header's
         // accessibility element is its opaque cover (`history.dayHeader.cover`), so its frame includes the cover's
@@ -1346,7 +1346,7 @@ extension VoiceBarFlowTests {
         step("idle fixture clears the Preparing and readback presentation") {
             waitUntil {
                 let pill = self.app.dialogs["VoiceBar QA Pill"]
-                let preparing = pill.descendants(matching: .any).matching(UIE2EAXText.predicate("Preparing speech…",
+                let preparing = pill.descendants(matching: .any).matching(UIE2EAXText.predicate("Preparing narration…",
                     staticTextRole: XCUIElement.ElementType.staticText.rawValue)).firstMatch
                 return !preparing.exists && !pill.buttons["Stop speaking"].exists &&
                     !pill.buttons["Dismiss teleprompter"].exists && !pill.staticTexts["Teleprompter hidden"].exists

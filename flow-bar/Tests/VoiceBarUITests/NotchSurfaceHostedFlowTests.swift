@@ -90,13 +90,15 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     /// A press, then a drag in `steps` to `dy` (window space: negative is down the screen), then release.
-    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow) throws {
+    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow,
+                      beforeRelease: () -> Void = {}) throws {
         try send(.leftMouseDown, at: start, to: panel)
         drain()
         for step in 1 ... steps {
             try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y + dy * CGFloat(step) / CGFloat(steps)), to: panel)
             drain(0.02)
         }
+        beforeRelease()
         try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y + dy), to: panel)
         drain(0.8)
     }
@@ -121,7 +123,9 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         harness.host.layoutSubtreeIfNeeded()
     }
 
-    private func makeHarness(entries: Int = 20, pane: ((SettingsTab) -> AnyView)? = nil) -> Harness {
+    private func makeHarness(
+        entries: Int = 20, usesPresentationModel: Bool = true, pane: ((SettingsTab) -> AnyView)? = nil
+    ) -> Harness {
         let state = VoiceState(
             recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
             recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in },
@@ -149,7 +153,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         })
         let host = PillHostingView(rootView: BarView(
             state: state, commandRouter: router, onOpenSettings: {}, onOpenHistory: {},
-            presentationModel: model, includesPanelOutsets: true,
+            presentationModel: usesPresentationModel ? model : nil, includesPanelOutsets: true,
             onOpenNotchMenu: { menuRequests.count += 1 }, surface: surface, settingsDrawer: context
         ))
         host.activeHitTestProvider = { _ in true }
@@ -805,8 +809,70 @@ extension NotchSurfaceHostedFlowTests {
         }
     }
 
-    /// 0510 N4: History's handle and Settings' grip, pushed to the top of the screen, close their drawer on release.
-    func testN4PushingEitherDrawerToTheTopClosesItOnRelease() throws {
+    func testMouseDownDeliveredBelowTheDrawerUsesTheDrawnFootprint() throws {
+        let harness = makeHarness()
+        try openHistory(harness)
+        let grip = try historyHandle(harness)
+        let underneath = NSPanel(contentRect: harness.panel.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                 backing: .buffered, defer: false)
+        underneath.isReleasedWhenClosed = false
+        underneath.orderBack(nil)
+        defer { underneath.orderOut(nil); underneath.close() }
+
+        func routedMouseDown(at point: CGPoint) throws {
+            let converted = underneath.convertPoint(fromScreen: harness.panel.convertPoint(toScreen: point))
+            let event = try XCTUnwrap(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: converted, modifierFlags: [], timestamp: 0,
+                windowNumber: underneath.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            NSApp.sendEvent(event)
+        }
+
+        try routedMouseDown(at: grip)
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed),
+                       "A press inside the drawn grip strip cannot dismiss History")
+        try routedMouseDown(at: CGPoint(x: grip.x, y: 1))
+        XCTAssertNil(harness.surface.drawer, "A press on the shadow beneath the drawer still dismisses")
+    }
+
+    func testReaderPressesDoNotDismissHistoryBehindTheTeleprompter() throws {
+        // Standalone presentation lets the reader cover History while the surface model still owns drawer intent.
+        let harness = makeHarness(usesPresentationModel: false)
+        defer {
+            harness.surface.send(.dismiss(.toggle))
+            drain(0.8)
+        }
+        harness.surface.send(.openHistory)
+        drain()
+        try mountDragBar(.teleprompter, in: harness)
+        harness.state.canReplay = true
+        drain()
+        XCTAssertEqual(harness.model.presentation.visualState, .teleprompter)
+
+        let presses = [
+            ("Stop", try drawnControl("Stop speaking", harness)),
+            ("Replay", try drawnControl("Replay", harness)),
+            ("grip", center(try XCTUnwrap(dragBarRect(in: harness))))
+        ]
+        let dismissal = NotchDrawerDismissal { reason in harness.surface.send(.dismiss(reason)) }
+        dismissal.panelWindow = harness.panel
+        dismissal.logOutsideClick = { _ in }
+        for (name, point) in presses {
+            // Model the overlapping intent independently of the normal speech-transition dismissal.
+            harness.surface.send(.teleprompterChanged(false))
+            harness.surface.send(.openHistory)
+            drain()
+            XCTAssertEqual(harness.surface.drawer, .history(.collapsed))
+            _ = try drawnControl("Stop speaking", harness)
+
+            dismissal.handleLocalMouseDown(in: harness.panel, screenPoint: harness.panel.convertPoint(toScreen: point))
+            XCTAssertEqual(harness.surface.drawer, .history(.collapsed),
+                           "A press on the reader's \(name) keeps History's intent")
+        }
+    }
+
+    /// The grip resizes either drawer to its minimum without dismissing it.
+    func testGripClampsEitherDrawerAtMinimumDuringAndAfterDrag() throws {
         for (settings, steps) in [(false, 12), (false, 3), (true, 12), (true, 3)] {
             let harness = makeHarness()
             try openHistory(harness)
@@ -820,23 +886,24 @@ extension NotchSurfaceHostedFlowTests {
                 grip.y -= NotchSettingsDrawerPresentation.lowerSurfaceHeight - NotchHistoryMorph.lowerSurfaceHeight(rows: 6)
             }
             let top = notchPoint(harness, fromTop: 1)
-            try drag(from: grip, dy: top.y - grip.y, steps: steps, in: harness.panel)
-            wait { harness.surface.drawer == nil }
-            XCTAssertNil(harness.surface.drawer, "[N4] \(settings ? "Settings" : "History") \(steps)-sample push to the top")
-            XCTAssertEqual(harness.surface.journal.last?.event, .dismiss(.dragUp))
+            let expected = harness.surface.drawer
+            try click(grip, in: harness.panel)
+            XCTAssertEqual(harness.surface.drawer, expected, "A grip click leaves the drawer open")
+            let before = try XCTUnwrap(dragBarRect(in: harness)).midY
+            try drag(from: grip, dy: top.y - grip.y, steps: steps, in: harness.panel) {
+                XCTAssertEqual(dragBarRect(in: harness)?.midY ?? .infinity, before, accuracy: 1,
+                               "The edge stays at the minimum while the grip is held")
+            }
+            XCTAssertEqual(harness.surface.drawer, expected, "A grip drag past minimum leaves the drawer open")
+            XCTAssertEqual(harness.model.historyRows, settings ? 8 : 6)
+            XCTAssertTrue(harness.model.isHistoryPanelOpen)
             harness.panel.orderOut(nil)
         }
     }
 }
 
 extension NotchSurfaceHostedFlowTests {
-    /// 2.4 #813 (E2E `testE2E24HistoryDragUpCloses`): pushing the bottom edge (the extend handle) up past the
-    /// collapsed rows closes History, the mirror of pulling it down.
-    func testDraggingTheHandleUpPastCollapsedClosesHistory() throws {
-        XCTAssertEqual(NotchHistoryMorph.handleCloseRows, 4.75)
-        XCTAssertTrue(NotchHistoryMorph.handleClosesHistory(rawRows: 4.5))
-        XCTAssertFalse(NotchHistoryMorph.handleClosesHistory(rawRows: 5.5), "a short push only collapses")
-        XCTAssertTrue(NotchHistoryMorph.handleClosesHistory(rawRows: -0.54), "[N4] pushed to the top of the screen closes")
+    func testHistoryRowAccessibilityIdentifiersRemainStable() {
         XCTAssertEqual(NotchHistoryPresentation.rowAccessibilityIdentifier(index: 0), "history-row-1")
         XCTAssertEqual(NotchHistoryPresentation.rowAccessibilityIdentifier(index: 19), "history-row-20")
     }
@@ -892,8 +959,7 @@ extension NotchSurfaceHostedFlowTests {
                       "[N16] the hit region covers the drawer down to its grip")
     }
 
-    /// The height it was let go at is remembered: closing and reopening, and a short push up shrinks it. Pushed
-    /// above eight rows it still closes the drawer (0510 N4).
+    /// The height it was let go at is remembered, and the grip cannot shrink it below eight rows.
     func testN16TheSettingsDrawerReopensAtTheHeightItWasLeftAt() throws {
         let harness = makeHarness()
         let eight = try openSettingsFromHistory(harness)
@@ -916,9 +982,8 @@ extension NotchSurfaceHostedFlowTests {
         XCTAssertEqual(harness.surface.drawer, .settings(.general))
 
         try drag(from: grip(eight, rows: 9), dy: 4 * NotchHistoryMorph.rowHeight, in: harness.panel)
-        wait { harness.surface.drawer == nil }
-        XCTAssertNil(harness.surface.drawer, "pushed above eight rows the grip still closes the drawer")
-        XCTAssertEqual(harness.surface.settingsRows, 9, "closing keeps the remembered height")
+        XCTAssertEqual(harness.surface.drawer, .settings(.general))
+        XCTAssertEqual(harness.surface.settingsRows, 8, "the grip clamps to the minimum height")
     }
 }
 
@@ -1045,3 +1110,158 @@ extension NotchSurfaceHostedFlowTests {
     }
 }
 
+
+extension NotchSurfaceHostedFlowTests {
+    private enum DragBarSurface: String, CaseIterable {
+        case teleprompter, history, settings
+    }
+
+    private func dragBarView(in harness: Harness) -> NSView? {
+        func find(_ view: NSView) -> NSView? {
+            if let tip = view.toolTip, ["Drag to resize", "Drag to show more or fewer lines"].contains(tip) { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        harness.host.layoutSubtreeIfNeeded()
+        return find(harness.host)
+    }
+
+    private func dragBarRect(in harness: Harness) -> CGRect? {
+        dragBarView(in: harness).map { $0.convert($0.bounds, to: nil) }
+    }
+
+    private func mountDragBar(_ surface: DragBarSurface, in harness: Harness) throws {
+        switch surface {
+        case .teleprompter:
+            harness.state.handleEvent(["type": "state", "state": "speaking",
+                "text": String(repeating: "Synthetic reading sample. ", count: 25), "duration_ms": 600_000])
+            harness.model.updateOperationalEnvelope(hasTeleprompter: true, isRecording: false, hasCompactStatus: false)
+            resize(harness)
+            drain(0.8)
+        case .history:
+            try openHistory(harness)
+        case .settings:
+            _ = try openSettingsFromHistory(harness)
+        }
+    }
+
+    func testDragBarRendersInHistoryAndFollowsTheSameTravelOnAllSurfaces() throws {
+        for surface in DragBarSurface.allCases {
+            let name = surface.rawValue
+            let harness = makeHarness()
+            defer { harness.panel.orderOut(nil) }
+            try mountDragBar(surface, in: harness)
+
+            guard let rect = dragBarRect(in: harness) else {
+                XCTFail("\(name) must mount the visible shared resize control")
+                continue
+            }
+            XCTAssertEqual(rect.width, 88, accuracy: 0.5, name)
+            XCTAssertEqual(rect.height, 18, accuracy: 0.5, name)
+            let start = center(rect)
+            let drawer = harness.surface.drawer
+            try click(start, in: harness.panel)
+            XCTAssertEqual(harness.surface.drawer, drawer, "\(name) stays open on a grip click")
+            XCTAssertNotEqual(harness.router.actions.last, "stop", "The reader grip must never dispatch Stop")
+            XCTAssertFalse(harness.state.isTeleprompterDismissed)
+            try send(.leftMouseDown, at: start, to: harness.panel)
+            drain(0.15)
+            for distance: CGFloat in [12, 36] {
+                try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - distance), to: harness.panel)
+                drain(0.15)
+            }
+            XCTAssertTrue(harness.model.isPointerHeldByPull, "\(name) owns the drag")
+            XCTAssertFalse(harness.panel.isKeyWindow, "\(name) does not take keyboard focus")
+            let drawn = try XCTUnwrap(dragBarRect(in: harness))
+            XCTAssertEqual(rect.midY - drawn.midY, 36, accuracy: 1, "\(name) live edge travel")
+            try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y - 36), to: harness.panel)
+            drain(0.8)
+            XCTAssertFalse(harness.model.isPointerHeldByPull, "\(name) releases its pointer hold")
+        }
+    }
+
+    func testDragBarHoverBrightensGripAndSetsResizeCursorOnAllSurfaces() throws {
+        let originalCursor = NSCursor.current
+        defer { originalCursor.set() }
+        for surface in DragBarSurface.allCases {
+            let name = surface.rawValue
+            let harness = makeHarness()
+            defer { harness.panel.orderOut(nil) }
+            harness.panel.appearance = NSAppearance(named: .darkAqua)
+            try mountDragBar(surface, in: harness)
+
+            guard let view = dragBarView(in: harness) else {
+                XCTFail("\(name) must expose a resize control to pointer tracking")
+                continue
+            }
+            view.updateTrackingAreas()
+            guard let tracking = view.trackingAreas.first(where: {
+                ($0.owner as? NSView) === view && $0.options.contains([.mouseEnteredAndExited, .activeAlways])
+            }) else {
+                XCTFail("\(name) resize control must track hover in a non-key panel")
+                continue
+            }
+            let band = view.convert(view.bounds, to: nil)
+            let inside = center(band)
+            let outside = NSPoint(x: band.maxX + 1, y: inside.y)
+            let gripHost = dragBarContentHost(for: view, outerHost: harness.host)
+            XCTAssertTrue(tracking.rect.contains(view.convert(inside, from: nil)), "\(name) tracks the grip")
+            XCTAssertFalse(tracking.rect.contains(view.convert(outside, from: nil)), "\(name) stops tracking outside the grip")
+            let entered = try trackingEvent(.mouseEntered, at: inside, in: harness.panel)
+            let exited = try trackingEvent(.mouseExited, at: outside, in: harness.panel)
+            let rest = try gripBrightness(at: inside, in: gripHost)
+
+            // Deliver the same event AppKit sends to the tracking owner without moving the system pointer.
+            NSCursor.arrow.set()
+            view.mouseEntered(with: entered)
+            XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) hover cursor")
+            drain(0.25)
+            let hover = try gripBrightness(at: inside, in: gripHost)
+            XCTAssertGreaterThan(hover, rest + 0.10, "\(name) hovered grip brightens")
+
+            try send(.leftMouseDown, at: inside, to: harness.panel)
+            try send(.leftMouseDragged, at: outside, to: harness.panel)
+            view.mouseExited(with: exited)
+            XCTAssertTrue(NSCursor.current === NSCursor.resizeUpDown, "\(name) keeps the cursor after leaving while pressed")
+            drain(0.25)
+            XCTAssertEqual(try gripBrightness(at: inside, in: gripHost), hover, accuracy: 0.03,
+                           "\(name) keeps the ink after leaving while pressed")
+
+            try send(.leftMouseUp, at: outside, to: harness.panel)
+            XCTAssertTrue(NSCursor.current === NSCursor.arrow, "\(name) restores the cursor on release outside")
+            drain(0.25)
+            XCTAssertEqual(try gripBrightness(at: inside, in: gripHost), rest, accuracy: 0.03,
+                           "\(name) restores the resting ink")
+            XCTAssertFalse(harness.panel.isKeyWindow, "\(name) hover and press leave the panel non-key")
+        }
+    }
+
+    private func trackingEvent(_ type: NSEvent.EventType, at point: NSPoint, in panel: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber, context: nil,
+            eventNumber: 1, trackingNumber: 0, userData: nil))
+    }
+
+    private func dragBarContentHost(for grip: NSView, outerHost: NSView) -> NSView {
+        if #available(macOS 26.0, *) {
+            var ancestor = grip.superview
+            while let view = ancestor, view !== outerHost {
+                if let glass = view as? NSGlassEffectView, let content = glass.contentView {
+                    return content
+                }
+                ancestor = view.superview
+            }
+        }
+        return outerHost
+    }
+
+    private func gripBrightness(at point: NSPoint, in host: NSView) throws -> CGFloat {
+        let center = host.convert(point, from: nil)
+        let sample = NSRect(x: center.x - 1, y: center.y - 1, width: 2, height: 2)
+        let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: sample))
+        host.cacheDisplay(in: sample, to: bitmap)
+        let color = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        // Cache the content inside native glass directly. An empty pixel is not grip ink.
+        XCTAssertGreaterThan(color.alphaComponent, 0, "The grip sample must contain painted ink")
+        return color.alphaComponent * (color.redComponent + color.greenComponent + color.blueComponent) / 3
+    }
+}

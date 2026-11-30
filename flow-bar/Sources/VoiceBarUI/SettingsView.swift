@@ -1,9 +1,7 @@
 import Foundation
 import SwiftUI
 
-/// The notch Settings drawer's tabs, in on-screen order (GO-1126 W1): Dictation · Narration · Dictionary ·
-/// Transcription · General. The case names predate the rename (`.history` is the Dictation tab, the notch's History
-/// list; `.speech` is Narration) and stay so deep links, requests and stores keep their identity.
+/// The Settings tabs in on-screen order. The `.speech` case keeps its original identity for Narration.
 public enum SettingsTab: Hashable, CaseIterable, Identifiable {
     case history
     case speech
@@ -17,7 +15,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
 
     public var title: String {
         switch self {
-        case .history: "Dictation"
+        case .history: "History"
         case .speech: "Narration"
         case .dictionary: "Dictionary"
         case .transcription: "Transcription"
@@ -26,7 +24,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
     }
 
     /// Case-insensitive `voicebar://settings/<tab>` routing by title. Permanent aliases: `models` (Transcription),
-    /// `speech` (Narration) and `history` (Dictation), so links written before a rename keep opening their tab.
+    /// `speech` (Narration) and `dictation` (History), so links written before a rename keep opening their tab.
     public init?(urlComponent: String) {
         let component = urlComponent.lowercased()
         if let alias = Self.urlAliases[component] {
@@ -37,7 +35,7 @@ public enum SettingsTab: Hashable, CaseIterable, Identifiable {
         self = tab
     }
 
-    static let urlAliases: [String: SettingsTab] = ["models": .transcription, "speech": .speech, "history": .history]
+    static let urlAliases: [String: SettingsTab] = ["models": .transcription, "speech": .speech, "dictation": .history]
 
     public var systemImage: String {
         switch self {
@@ -154,7 +152,7 @@ struct SettingsHistoryMediaPart: Equatable {
         case .recording: "recording audio"
         case .question: "question audio"
         case .response: "response audio"
-        case .speech: "speech audio"
+        case .speech: "narration audio"
         }
     }
 
@@ -1370,7 +1368,8 @@ public struct SettingsView: View {
     private var dictationSection: some View {
         Section("Dictation") {
             SettingsRow(title: SettingsGeneralCopy.dictationKeyTitle,
-                        description: SettingsGeneralCopy.dictationKeyDescription) {
+                        description: SettingsGeneralCopy.dictationKeyDescription,
+                        controlsFollowTitleCentre: true) {
                 // The key itself; how macOS remaps it lives under Advanced › F5 key helper.
                 let key = "F5"
                 HStack(spacing: 8) {
@@ -1378,10 +1377,12 @@ public struct SettingsView: View {
                         .font(.system(size: 12, weight: .medium, design: .rounded))
                         .padding(.horizontal, 7).padding(.vertical, 2)
                         .background(RoundedRectangle(cornerRadius: 5).strokeBorder(.tertiary))
+                        .settingsControlFrame("dictation-key-cap")
                         .accessibilityLabel("Dictation key: \(key)")
                     // The F5 check moved here from the healthy F5 setup row, which permission health no longer shows.
                     Button(SettingsSetupFix.checkF5.title) { perform(.checkF5) }
                         .buttonStyle(.bordered)
+                        .settingsControlFrame("dictation-key-check")
                         .disabled(shortcutCheckRunning)
                         .accessibilityLabel("Check shortcut")
                 }
@@ -1745,7 +1746,7 @@ public struct SettingsView: View {
         ScrollViewReader { proxy in
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(speechEntries.isEmpty && speechLoading.isLoading ? "Loading…" : "\(speechEntries.count) speech record\(speechEntries.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
+                Text(speechEntries.isEmpty && speechLoading.isLoading ? "Loading…" : "\(speechEntries.count) narration record\(speechEntries.count == 1 ? "" : "s")").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Refresh") { selectedSpeechID = nil; speechReload.refresh() }
             }.padding(.horizontal, 18).padding(.vertical, 10)
@@ -1753,8 +1754,8 @@ public struct SettingsView: View {
             if speechEntries.isEmpty, speechLoading.isLoading {
                 VStack(spacing: 8) {
                     if speechLoading.showSpinner {
-                        ProgressView().controlSize(.small).accessibilityLabel("Loading speech history")
-                        Text("Loading speech history…").font(.caption).foregroundStyle(.secondary)
+                        ProgressView().controlSize(.small).accessibilityLabel("Loading narration history")
+                        Text("Loading narration history…").font(.caption).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .task(id: speechReload.taskID) {
@@ -1766,7 +1767,7 @@ public struct SettingsView: View {
             } else if speechEntries.isEmpty {
                 VStack(spacing: 8) {
                     Image(systemName: "speaker.wave.2").font(.system(size: 28)).foregroundStyle(.secondary)
-                    Text("No speech yet").font(.headline)
+                    Text("No narration yet").font(.headline)
                     Text("Spoken outputs will appear here.").font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -1799,7 +1800,7 @@ public struct SettingsView: View {
                                         if entry.textsDiffer {
                                             speechTextDetail("Requested text", text: entry.originalText)
                                         }
-                                        speechTextDetail("Generated speech text", text: entry.spokenText)
+                                        speechTextDetail("Generated narration text", text: entry.spokenText)
                                     }
                                     if let sentence = entry.reasonSentence {
                                         Text(sentence).font(.caption).foregroundStyle(.secondary)
@@ -2413,7 +2414,7 @@ public struct SettingsView: View {
         let micDisconnectLabel = part.micDisconnectLabel
         if let audioLabel {
             Label(audioLabel, systemImage: "waveform")
-                .help(part.role == .speech ? "Retained speech duration; playback time when generated duration is unavailable" : "Audio length: how long the mic was on")
+                .help(part.role == .speech ? "Retained narration duration; playback time when generated duration is unavailable" : "Audio length: how long the mic was on")
                 .accessibilityLabel("Audio length \(audioLabel)")
         }
         if let heardLabel {
@@ -2425,7 +2426,7 @@ public struct SettingsView: View {
         }
         if let spokenLabel {
             Label(spokenLabel, systemImage: "waveform.path")
-                .help("Spoken: speech time without pauses, estimated in quarter-second steps")
+                .help("Spoken: speaking time without pauses, estimated in quarter-second steps")
                 .accessibilityLabel("Spoken length about \(spokenLabel)")
         }
         if let processingLabel {

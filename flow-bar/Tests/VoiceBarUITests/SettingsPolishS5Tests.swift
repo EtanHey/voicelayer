@@ -49,6 +49,7 @@ final class SettingsPolishS5Tests: XCTestCase {
                     .background(light ? Color(white: 0.95) : Color(white: 0.16))
             }
             .environment(\.colorScheme, light ? .light : .dark)
+            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: height + 24),
                               styleMask: .borderless, backing: .buffered, defer: false)

@@ -569,6 +569,7 @@ stamp_info_plist() {
     local commit_sha="$3"
     local describe_ref="$4"
     local build_utc="$5"
+    local changes
 
     plist_set_string "$plist_path" "CFBundleShortVersionString" "$release_version"
     plist_set_string "$plist_path" "CFBundleVersion" "$release_version"
@@ -576,6 +577,16 @@ stamp_info_plist() {
     plist_set_string "$plist_path" "GitCommit" "$commit_sha"
     plist_set_string "$plist_path" "GitDescribe" "$describe_ref"
     plist_set_string "$plist_path" "BuildTimeUTC" "$build_utc"
+
+    # The release wrapper opts in before the candidate's tag exists.
+    if [[ -n "${VOICEBAR_RELEASE_VERSION:-}" && "$VOICEBAR_RELEASE_VERSION" == "$release_version" \
+          && "$VOICEBAR_REQUIRE_NOTARIZATION" == 1 && -n "$VOICEBAR_RELEASE_ZIP" \
+          && "${VOICEBAR_QA_BUILD:-0}" == 0 && "$describe_ref" != *-dirty ]] \
+        && changes="$(git -C "$REPO_ROOT" status --porcelain --untracked-files=no)" && [[ -z "$changes" ]]; then
+        plist_set_string "$plist_path" "VoiceBarReleaseVersion" "$release_version"
+    elif "$PLIST_BUDDY" -c 'Print :VoiceBarReleaseVersion' "$plist_path" >/dev/null 2>&1; then
+        "$PLIST_BUDDY" -c 'Delete :VoiceBarReleaseVersion' "$plist_path"
+    fi
 }
 
 notary_credentials_available() {

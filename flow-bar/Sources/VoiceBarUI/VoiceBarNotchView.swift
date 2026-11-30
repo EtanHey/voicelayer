@@ -87,8 +87,8 @@ public struct VoiceBarNotchHistoryMorphInput: Equatable {
     public func geometry(at p: CGFloat) -> VoiceBarNotchGeometry {
         let geometry = NotchHistoryMorph.geometry(progress: p, closed: closed, open: flushTop)
         guard p > 1 else { return geometry }
-        // The release hint needs 8 pt above and below its 18 pt capsule. Keep the list fixed;
-        // further pointer travel still arms Settings, while the visible footer stays compact.
+        // Give the pull a visible overshoot without moving the list. The release hint
+        // shares the footer alongside the resize bar; the whole footer follows the edge.
         // The room stops at the drawer's window: a drawer that already fills it (eight rows and a two-line note)
         // gets no extra footer, so the window never cuts the shell's lower edge off.
         let overshoot = min(16, (p - 1) * 16 / (NotchHistoryMorph.rubberBand(NotchHistoryMorph.settingsPullThreshold) - 1))
@@ -146,6 +146,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
     private let morphVariant: VoiceBarNotchMorphVariant
     private let canvasGeometry: VoiceBarNotchGeometry?
     private let historyMorph: VoiceBarNotchHistoryMorphInput?
+    private let followsReaderDrag: Bool
     private let trailingWingLayoutState: VoiceBarNotchVisualState?
     @State private var renderedGeometry: VoiceBarNotchGeometry
     @State private var renderedOuterCornerRadius: CGFloat
@@ -167,6 +168,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
         morphVariant: VoiceBarNotchMorphVariant = .p1Matched,
         canvasGeometry: VoiceBarNotchGeometry? = nil,
         historyMorph: VoiceBarNotchHistoryMorphInput? = nil,
+        followsReaderDrag: Bool = false,
         trailingWingLayoutState: VoiceBarNotchVisualState? = nil,
         onHoverChanged: @escaping (Bool) -> Void = { _ in },
         @ViewBuilder leadingContent: () -> LeadingContent,
@@ -178,6 +180,7 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
         self.morphVariant = morphVariant
         self.canvasGeometry = canvasGeometry
         self.historyMorph = historyMorph
+        self.followsReaderDrag = followsReaderDrag
         self.trailingWingLayoutState = trailingWingLayoutState
         _renderedGeometry = State(initialValue: presentation.geometry)
         _renderedOuterCornerRadius = State(
@@ -240,7 +243,8 @@ public struct VoiceBarNotchView<LeadingContent: View, TrailingContent: View, Low
             renderedVisualState = presentation.visualState
             // Owner r2: closing to hidden keeps the band it closes from in the wings, riding inward with the glass.
             let closingSerial = beginClosing(from: wasHistory, settled: renderedGeometry)
-            if historyOwnsMorph, Self.isHistoryPair(wasHistory, presentation.visualState) {
+            let readerOwnsHeight = followsReaderDrag && presentation.visualState == .teleprompter
+            if readerOwnsHeight || (historyOwnsMorph && Self.isHistoryPair(wasHistory, presentation.visualState)) {
                 var snap = Transaction()
                 snap.disablesAnimations = true
                 withTransaction(snap) {

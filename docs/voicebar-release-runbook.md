@@ -47,7 +47,8 @@ the real app by `record` and again by promotion, which must be given the committ
 ## Order
 
 1. **Build the candidate.** `scripts/release-voicebar.sh --skip-tap-check`. It prints the
-   zip sha256. Do NOT tag yet.
+   zip sha256 and stamps the clean candidate’s version in `VoiceBarReleaseVersion` before signing.
+   Do NOT tag yet.
 2. **Install exactly that build on the M1** (see "Where the proof runs: the M1"). Install it
    from that `VoiceBar.zip` or app through the M1's update gate, not through the cask: the
    cask is what reaches users, so it cannot come first. Confirm with

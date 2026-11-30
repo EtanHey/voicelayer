@@ -152,6 +152,49 @@ describe("build-app.sh bundles runtime assets", () => {
 });
 
 describe("build-app.sh Developer ID release contract", () => {
+  test.skipIf(process.platform !== "darwin")("only a clean matching release build gets a version stamp", () => {
+    const root = mkdtempSync(join(bundleFixtureRoot(), "release-version-"));
+    const plist = join(root, "Info.plist");
+    const describe = "v2.4.6-54-g23685c22a";
+    writeFileSync(plist, readFileSync(infoPlistPath));
+    const stamp = (version: string, qa: string, ref: string, changes = "", releaseZip = "VoiceBar.zip") => {
+      const result = Bun.spawnSync(["bash", "-c", `
+        VOICEBAR_BUILD_APP_SOURCE_ONLY=1 source "$1"
+        git() { printf '%s' "$TEST_TRACKED_CHANGES"; }
+        stamp_info_plist "$2" 2.4.7 23685c22a "$3" 2026-11-29T00:00:00Z
+      `, "_", buildScriptPath, plist, ref], {
+        env: {
+          ...process.env,
+          VOICEBAR_PLIST_BUDDY: "/usr/libexec/PlistBuddy",
+          VOICEBAR_RELEASE_VERSION: version,
+          VOICEBAR_QA_BUILD: qa,
+          VOICEBAR_REQUIRE_NOTARIZATION: "1",
+          VOICEBAR_RELEASE_ZIP: releaseZip,
+          TEST_TRACKED_CHANGES: changes,
+        },
+        stdout: "pipe", stderr: "pipe",
+      });
+      expect(result.stderr.toString()).toBe("");
+      expect(result.exitCode).toBe(0);
+      const info = readFileSync(plist, "utf8");
+      expect(plistString(info, "GitDescribe")).toBe(ref);
+      expect(plistString(info, "CFBundleShortVersionString")).toBe("2.4.7");
+      return plistString(info, "VoiceBarReleaseVersion");
+    };
+
+    try {
+      expect(stamp("2.4.7", "0", describe)).toBe("2.4.7");
+      expect(stamp("", "0", describe)).toBeUndefined();
+      expect(stamp("2.4.7", "1", describe)).toBeUndefined();
+      expect(stamp("2.4.8", "0", describe)).toBeUndefined();
+      expect(stamp("2.4.7", "0", describe + "-dirty")).toBeUndefined();
+      expect(stamp("2.4.7", "0", describe, " M tracked-file")).toBeUndefined();
+      expect(stamp("2.4.7", "0", describe, "", "")).toBeUndefined();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
   test("preserves the canonical bundle directory while replacing its contents in place", () => {
     const canonical = Bun.spawnSync(
       [

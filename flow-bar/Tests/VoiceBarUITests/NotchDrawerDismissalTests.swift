@@ -115,6 +115,23 @@ final class NotchDrawerDismissalTests: XCTestCase {
         XCTAssertNil(model.drawer)
     }
 
+    func testGlobalMouseDownChecksThePanelFootprintBeforeDismissal() {
+        let model = NotchSurfaceModel()
+        let dismissal = wired(model)
+        let panel = FloatingPillPanel(content: NSView(frame: CGRect(x: 0, y: 0, width: 100, height: 50)))
+        panel.isReleasedWhenClosed = false
+        panel.setFrameOrigin(CGPoint(x: -20_000, y: -20_000))
+        defer { panel.close() }
+        panel.drawnDrawerHitTestProvider = { CGRect(x: 10, y: 10, width: 80, height: 40).contains($0) }
+        dismissal.panelWindow = panel
+        model.send(.openHistory)
+
+        dismissal.handleGlobalMouseDown(windowNumber: 42, screenPoint: panel.convertPoint(toScreen: CGPoint(x: 50, y: 12)))
+        XCTAssertEqual(model.drawer, .history(.collapsed))
+        dismissal.handleGlobalMouseDown(windowNumber: 42, screenPoint: panel.convertPoint(toScreen: CGPoint(x: 50, y: 5)))
+        XCTAssertNil(model.drawer)
+    }
+
     /// NATIVE-U4 root cause: Esc reaching VoiceBar carries the key window (Settings) or none, never the
     /// non-activating notch panel, so 2.3's `event.window === panel` guard never let it close History.
     func testEscapeDeliveredToVoiceBarClosesTheDrawerWhicheverWindowIsKey() {

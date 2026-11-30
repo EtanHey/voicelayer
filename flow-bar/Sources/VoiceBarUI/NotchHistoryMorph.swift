@@ -47,7 +47,7 @@ public enum NotchHistoryMorph {
     /// The list starts 8 pt under the 32 pt band (40 pt from the top of the screen); under it an 18 pt band holds
     /// the extend handle. The list is 404 pt wide in the 420 pt panel.
     public static let listTopInset: CGFloat = 8
-    public static let handleBandHeight: CGFloat = 18
+    public static let handleBandHeight = NotchDragBarMetrics.bandHeight
     public static let listHorizontalInset: CGFloat = 8
     public static var listHeight: CGFloat { listHeight(rows: CGFloat(visibleRows)) }
     public static var lowerSurfaceHeight: CGFloat { lowerSurfaceHeight(rows: CGFloat(visibleRows)) }
@@ -58,14 +58,9 @@ public enum NotchHistoryMorph {
         listTopInset + listHeight(rows: rows) + handleBandHeight
     }
 
-    // MARK: Extend handle (mock `.pull`: a 34 × 4 capsule, white 22 %, 50 % under the pointer)
+    // MARK: Extend handle
 
-    public static let handleWidth: CGFloat = 34
-    public static let handleThickness: CGFloat = 4
-    public static let handleOpacity: Double = 0.22
-    public static let handleHoverOpacity: Double = 0.5
-    /// The handle takes presses across a wider strip than it draws (Fitts): 88 pt × the band, plus 4 pt below.
-    public static let handleHitWidth: CGFloat = 88
+    public static let handleHitWidth = NotchDragBarMetrics.hitWidth
     /// The `pull` motion token: a released handle settles on the nearest whole row.
     public static let pullResponse: Double = springResponse
     public static let pullDampingFraction: Double = springDampingFraction
@@ -97,33 +92,6 @@ public enum NotchHistoryMorph {
         if rows > high { return high + (1 - 1 / (1 + (rows - high) * 0.5)) * rubberBandRows }
         if rows < low { return low - (1 - 1 / (1 + (low - rows) * 0.5)) * rubberBandRows }
         return rows
-    }
-
-    /// QA 0510 N4: closing follows the pointer continuously rather than rubber-banding. Above collapsed rows,
-    /// the handle still stretches the panel. Below them,
-    /// pointer climbed, then close on release). The rows stay at six and the panel closes with the pointer: its open
-    /// progress falls by one row's travel for every row the pointer climbs. `openTravel` is the panel's close travel
-    /// (open height minus the 32 pt band).
-    public static func handleDrag(
-        rawRows: CGFloat, maximum: Int, openTravel: CGFloat, minimum: Int = visibleRows
-    ) -> (rows: CGFloat, progress: CGFloat) {
-        let low = CGFloat(minimum)
-        guard rawRows < low else { return (rowsRubberBand(rawRows, maximum: maximum, minimum: minimum), 1) }
-        return (low, max(0, 1 - (low - rawRows) * rowHeight / max(1, openTravel)))
-    }
-
-    /// 2.4 Lane A: a handle released this far above the collapsed rows (1.25 rows, about 58 pt) closes History.
-    public static let handleCloseRows: CGFloat = CGFloat(visibleRows) - 1.25
-
-    /// Called only for a finished drag. Etan, QA 0510 N4: a handle pushed all the way to the top of the screen is
-    /// past zero rows; the old `rawRows > 0` guard refused exactly that release, so the panel stayed open.
-    public static func handleClosesHistory(rawRows: CGFloat) -> Bool {
-        rawRows <= handleCloseRows
-    }
-
-    /// C6 L2c (N16): the same release rule for any drawer's grip: 1.25 rows above its lowest resting rows closes it.
-    public static func handleCloses(rawRows: CGFloat, minimum: Int) -> Bool {
-        rawRows <= CGFloat(minimum) - (CGFloat(visibleRows) - handleCloseRows)
     }
 
     /// Where a released handle settles: the nearer detent (6 collapsed, or the expanded rows), never between.
@@ -396,14 +364,15 @@ public struct NotchHistoryPull: Equatable {
     /// press): the drag continues from there, from this pointer position, so nothing jumps.
     public mutating func move(
         y: CGFloat, time: TimeInterval, range: CGFloat,
-        band: (CGFloat) -> CGFloat = NotchHistoryMorph.rubberBand, seed: CGFloat? = nil
+        band: (CGFloat) -> CGFloat = NotchHistoryMorph.rubberBand, seed: CGFloat? = nil,
+        slop: CGFloat = NotchHistoryMorph.dragSlop
     ) -> CGFloat? {
         switch phase {
         case .idle:
             return nil
         case let .pending(startY, startProgress):
             let travel = y - startY
-            guard abs(travel) > NotchHistoryMorph.dragSlop else { return nil }
+            guard abs(travel) > slop else { return nil }
             if let seed {
                 // The hand-off point: the press, moved on by whatever the pointer travelled past the allowance.
                 let excess = max(0, abs(travel) - NotchHistoryMorph.handoffAllowance)
