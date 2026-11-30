@@ -12,7 +12,7 @@
     "formal/teleprompter-a-handle/SharedHoldMutant.cfg": "0df4e5079fac548275daac98617538f9af9918c8d48e1c3a5e217fa231d7a608",
     "formal/teleprompter-a-handle/Fixed.cfg": "345e0359af8c9fd7590f585ac5d34a10b4756e97913448c95d52afee7dbf2f2e",
     "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "3a33949a7845ca5291b4ef0aa1490062f5b2d86a19a91b324cff896924fd29ae",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "4395b6bf2145b2e0e5284fbbc7ea990aee2af62ee34ddddd2a64262253d93e5e",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "63008d3453e03b6900bf5822e3c4a028bcfafe38079a332890fc4607702ac68f",
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "4a270bf46b37fc648c501bffcf6743599b8d6d9a2661ccce19f3b5b254a9db3e",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "50401b325d8e12dc2509dad28b29925506ed055a59ecd02f7054f42c0254f0b5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift": "bd89c862237fabb4ae42d9ae460175d188f30737b50767f62ef4ff593ff73199",
