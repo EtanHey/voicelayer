@@ -742,11 +742,9 @@ final class NotchTabMotionTests: XCTestCase {
         let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let entry = RecentTranscriptionEntry(text: "Synthetic dictation.")
-        var opens: [String] = []
         let dictations = NotchHistoryPanel(
             entries: [entry], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
-            onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in },
-            onOpen: { opens.append($0.text) }
+            onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }
         )
         let panel = NotchHistoryCategoryPanel(dictations: dictations, archive: archive, pager: historyPager)
         let drawer = HistorySwipeTestDrawer(pager: settingsPager, history: AnyView(panel))
@@ -827,7 +825,11 @@ final class NotchTabMotionTests: XCTestCase {
         let row = try XCTUnwrap(element(rowID, in: host), "the starting category's row is visible").frame
         let point = window.convertPoint(fromScreen: NSPoint(x: row.minX + 30, y: row.midY))
         click(at: point, in: window)
-        XCTAssertEqual(opens, [entry.text], "a reopened History row accepts its open action")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        render(host)
+        XCTAssertEqual(element(entry.text, in: host, byLabel: true)?.id, NotchHistoryDetailView.textIdentifier,
+                       "the reopened History row presents its text in the detail")
+        XCTAssertNil(element(rowID, in: host), "the detail replaces the list")
     }
 
     private struct HistorySwipeTestDrawer: View {
