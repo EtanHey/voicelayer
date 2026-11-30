@@ -1,6 +1,22 @@
 import SwiftUI
 
-/// The drawer-body pull reveals a separate hint alongside the resize grip.
+/// Reserve the same footer band when the armed hint replaces the resize control.
+struct NotchDrawerFooter<Grip: View>: View {
+    let replacesGrip: Bool
+    let hint: NotchSettingsPullHint?
+    @ViewBuilder var grip: () -> Grip
+
+    var body: some View {
+        ZStack {
+            if !replacesGrip { grip() }
+            if let hint { hint }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: NotchDragBarMetrics.bandHeight)
+    }
+}
+
+/// The pull fades the hint in at the center of the resize band.
 struct NotchSettingsPullHint: View {
     let ink: Color
     var progress: CGFloat = 1

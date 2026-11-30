@@ -871,7 +871,7 @@ public struct BarView: View {
                     if NotchHistoryPull.accepts(y: value.startLocation.y) {
                         drawerPullDismissalGeneration = surface.dismissalGeneration
                         historyPull.press(y: value.startLocation.y, progress: historyProgress, time: time)
-                    } else if isHistoryPresented, NotchHistoryPull.acceptsHandle(
+                    } else if isHistoryPresented, !armedSettingsHintReplacesGrip, NotchHistoryPull.acceptsHandle(
                         point: value.startLocation, centreX: historyPanelCentreX,
                         panelHeight: openHeight, progress: historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())
                     ) {
@@ -1726,7 +1726,7 @@ public struct BarView: View {
                     notchDrawerContent(showsSettings: showsSettings)
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
-                notchDrawerDragBar
+                notchDrawerFooter
             }
             .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
                                             keepsPointer: drawerHoldsPointer))
@@ -1798,6 +1798,24 @@ public struct BarView: View {
         }
     }
 
+    private var armedSettingsHintReplacesGrip: Bool {
+        settingsTabShown == nil && isSettingsPullArmed
+    }
+
+    private var notchDrawerFooter: some View {
+        NotchDrawerFooter(
+            replacesGrip: armedSettingsHintReplacesGrip,
+            hint: settingsTabShown == nil
+                ? NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress) : nil
+        ) {
+            notchDrawerDragBar
+        }
+        // The list stays put during the pull, but the footer follows the glass edge.
+        .offset(y: historyMorphInput.map {
+            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
+        } ?? 0)
+    }
+
     private var notchDrawerDragBar: some View {
         NotchDragBar(tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag) {
             if settingsTabShown != nil {
@@ -1821,19 +1839,6 @@ public struct BarView: View {
                     .allowsHitTesting(false)
             }
         }
-        .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if settingsTabShown == nil {
-                // The drawer-body pull owns this hint. Its noninteractive trailing slot
-                // leaves the centered resize control mounted and the list above both.
-                NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress)
-                    .padding(.trailing, NotchHistoryMorph.listHorizontalInset + 10)
-            }
-        }
-        // The list stays put during the pull, but the footer follows the glass edge.
-        .offset(y: historyMorphInput.map {
-            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
-        } ?? 0)
     }
 
     private var settingsHintProgress: CGFloat {

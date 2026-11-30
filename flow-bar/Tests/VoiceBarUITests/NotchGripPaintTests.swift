@@ -20,12 +20,11 @@ import XCTest
         let content = VStack(spacing: 0) {
             Color.blue.frame(height: fade)
             Spacer(minLength: 0)
-            NotchDragBar(tooltip: "Drag to resize", onDrag: { _ in }, onEnd: { _ in }) { EmptyView() }
-                .frame(width: 420)
-                .overlay(alignment: .trailing) {
-                    NotchSettingsPullHint(ink: light ? .black : .white, progress: progress)
-                        .padding(.trailing, 18)
-                }
+            NotchDrawerFooter(replacesGrip: progress >= 1, hint: NotchSettingsPullHint(
+                ink: light ? .black : .white, progress: progress
+            )) {
+                NotchDragBar(tooltip: "Drag to resize", onDrag: { _ in }, onEnd: { _ in }) { EmptyView() }
+            }
         }
         .frame(width: 420, height: bottom, alignment: .top)
         .modifier(NotchHistoryRowsMorph(progress: morph.progress, keepsPointer: true))
@@ -50,12 +49,11 @@ import XCTest
                     let (rect, bitmap, fade, bottom) = try Self.render(progress: p, rows: rows, light: light)
                     XCTAssertGreaterThanOrEqual(rect.minY, fade)
                     XCTAssertLessThanOrEqual(rect.maxY, bottom)
-                    XCTAssertGreaterThan(rect.minX, 210 + NotchDragBarMetrics.hitWidth / 2,
-                                         "the hint clears the shared bar’s full hit band")
+                    XCTAssertEqual(rect.midX, 210, accuracy: 0.5)
                     XCTAssertEqual(bottom - rect.maxY, 0, accuracy: 0.5)
                     var ink: CGRect = .null
                     for y in Int(ceil(fade * 2))..<bitmap.pixelsHigh {
-                        for x in ((210 - 44) * 2)..<((210 + 44) * 2) {
+                        for x in 0..<bitmap.pixelsWide {
                             guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                             let grey = abs(c.redComponent - c.greenComponent) < 0.03 && abs(c.greenComponent - c.blueComponent) < 0.03
                             let differs = light ? c.redComponent < 0.97 : c.redComponent > 0.03
@@ -65,8 +63,12 @@ import XCTest
                     XCTAssertFalse(ink.isNull, "the real capsule must paint, not just have a geometry frame")
                     XCTAssertEqual(ink.midY, bottom - NotchDragBarMetrics.bandHeight / 2, accuracy: 1)
                     XCTAssertEqual(ink.midX, 210, accuracy: 1)
-                    XCTAssertEqual(ink.width, NotchDragBarMetrics.size.width, accuracy: 1)
-                    XCTAssertEqual(ink.height, NotchDragBarMetrics.size.height, accuracy: 1)
+                    if p == 0 {
+                        XCTAssertEqual(ink.width, NotchDragBarMetrics.size.width, accuracy: 1)
+                        XCTAssertEqual(ink.height, NotchDragBarMetrics.size.height, accuracy: 1)
+                    } else if p == 1 {
+                        XCTAssertGreaterThan(ink.height, NotchDragBarMetrics.size.height)
+                    }
                     if let base = ProcessInfo.processInfo.environment["R1_GRIP_SHOTS"] {
                         let directory = URL(fileURLWithPath: base); try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                         let name = "grip-\(rows)-\(p)-\(light ? "light" : "dark").png"
