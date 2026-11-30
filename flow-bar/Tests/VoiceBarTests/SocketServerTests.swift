@@ -581,31 +581,60 @@ final class SocketServerTests: XCTestCase {
     }
 
     @MainActor
-    func testAskGateStopsHistoryBeforeAcknowledgingItsExactClient() throws {
+    func testAskGateStopsNotchHistoryBeforeAcknowledgingItsExactClient() throws {
         let fixture = try makeConnectedServerFixture()
         defer { fixture.cleanup() }
-        var stopped = false
         let url = URL(fileURLWithPath: "/tmp/synthetic-history.wav")
-        fixture.state.historyPlayback = SettingsAudioPlayback(start: { _ in true }, stop: { stopped = true })
-        fixture.state.historyPlayback.toggle(url)
+        let askClient = fixture.legacyClient
+        var events: [String] = []
+        fixture.state.historyPlayback = SettingsAudioPlayback(start: { _ in
+            events.append("start")
+            return true
+        }, stop: {
+            // If ACK has already been dispatched, it can arrive here while the main actor is still stopping.
+            do {
+                XCTAssertNil(try readLine(from: askClient, timeout: 0.1))
+            } catch {
+                XCTFail("Could not check for an early ready ACK: \(error)")
+            }
+            events.append("stop")
+        })
+        let bar = BarView(state: fixture.state, commandRouter: VoiceBarCommandRouter(voiceState: fixture.state),
+                          onOpenSettings: {}, onOpenHistory: {})
+        let player = try XCTUnwrap(bar.historyDetailActions.playback)
+        XCTAssertTrue(player === fixture.state.historyPlayback)
+        let owner = UUID()
+        player.toggle([url], owner: owner)
+        XCTAssertEqual(events, ["start"])
         try writeLine(
             #"{"type":"client_hello","role":"mcp-server","pid":\#(ProcessInfo.processInfo.processIdentifier),"accepts_commands":false}"#,
-            to: fixture.legacyClient
+            to: askClient
         )
-        try writeLine(#"{"type":"history_playback_gate","id":"ask-synthetic","busy":true}"#, to: fixture.legacyClient)
-        XCTAssertTrue(waitUntil(timeout: 2) { stopped })
-        let receipt = try XCTUnwrap(readLine(from: fixture.legacyClient, timeout: 2))
-        XCTAssertTrue(stopped)
-        XCTAssertNil(fixture.state.historyPlayback.playingURL)
-        XCTAssertTrue(fixture.state.historyPlayback.isVoiceBusy)
+        try writeLine(#"{"type":"history_playback_gate","id":"ask-synthetic","busy":true}"#, to: askClient)
+        XCTAssertTrue(waitUntil(timeout: 2) { player.isVoiceBusy })
+        let receipt = try XCTUnwrap(readLine(from: askClient, timeout: 2))
+        XCTAssertEqual(events, ["start", "stop"])
+        XCTAssertNil(player.playingURL)
+        XCTAssertTrue(receipt.contains(#""cmd":"history_playback_ready""#))
+        XCTAssertTrue(receipt.contains(#""id":"ask-synthetic""#))
+        XCTAssertNil(try readLine(from: fixture.commandClient, timeout: 0.1))
+
+        player.toggle([url], owner: owner)
+        XCTAssertNil(player.playingURL)
+        XCTAssertEqual(events, ["start", "stop"], "Play is refused until Ask releases the gate")
         XCTAssertEqual(
             fixture.state.playbackElapsedMilliseconds(),
             0,
             "History never starts a synthetic teleprompter clock"
         )
-        XCTAssertTrue(receipt.contains(#""cmd":"history_playback_ready""#))
-        XCTAssertTrue(receipt.contains(#""id":"ask-synthetic""#))
-        XCTAssertNil(try readLine(from: fixture.commandClient, timeout: 0.1))
+
+        try writeLine(#"{"type":"history_playback_gate","id":"ask-synthetic","busy":false}"#, to: askClient)
+        XCTAssertTrue(waitUntil(timeout: 2) { !player.isVoiceBusy })
+        let release = try XCTUnwrap(readLine(from: askClient, timeout: 2))
+        XCTAssertTrue(release.contains(#""cmd":"history_playback_ready""#))
+        player.toggle([url], owner: owner)
+        XCTAssertEqual(player.playingURL, url)
+        XCTAssertEqual(events, ["start", "stop", "start"])
     }
 
     @MainActor
@@ -1164,11 +1193,13 @@ final class CorpusReplayRuntimeInteractionTests: XCTestCase {
         dispatchRuntimeKey(virtualKey: 79, router: router)
         XCTAssertTrue(waitForCondition(timeout: 15) { recordingTransitions >= 2 })
 
+        let surface = NotchSurfaceModel()
         let host = NSHostingView(rootView: BarView(
             state: state,
             commandRouter: router,
             onOpenSettings: {},
-            onOpenHistory: {}
+            onOpenHistory: {},
+            surface: surface
         ))
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         let window = NSWindow(
@@ -1187,9 +1218,7 @@ final class CorpusReplayRuntimeInteractionTests: XCTestCase {
             window.contentView = nil
             window.close()
         }
-        host.layoutSubtreeIfNeeded()
-
-        try clickRecordingStop(host, in: window, state: state)
+        guard try clickRecordingStop(host, in: window, state: state, surface: surface) else { return }
         // This is the STT half of the mission's paste/subtitle surface: subtitle
         // word boundaries are emitted by the separate TTS playback queue.
         XCTAssertTrue(waitForCondition(timeout: 240) { !state.transcript.isEmpty })
@@ -1658,17 +1687,34 @@ private func clickSpeakingStop(
 private func clickRecordingStop(
     _ host: NSView,
     in window: NSWindow,
-    state: VoiceState
-) throws {
-    var x = host.bounds.minX + 10
-    while x <= host.bounds.midX {
-        try click(host, at: NSPoint(x: x, y: host.bounds.midY), in: window)
-        if waitForCondition(timeout: 0.15, condition: { state.mode == .transcribing }) {
-            return
+    state: VoiceState,
+    surface: NotchSurfaceModel
+) throws -> Bool {
+    let stopLabel = "Stop recording"
+    // The notch registers this native view at the drawn control's frame, including in an offscreen window.
+    func stopControl(in view: NSView) -> NSView? {
+        if view is PillControlTooltip.TooltipView, view.toolTip == stopLabel, !view.visibleRect.isEmpty {
+            return view
         }
-        x += 3
+        return view.subviews.lazy.compactMap { stopControl(in: $0) }.first
     }
-    throw NSError(domain: "SocketServerTests", code: 5)
+
+    var control: NSView?
+    _ = waitForCondition(timeout: 2) {
+        host.layoutSubtreeIfNeeded()
+        control = stopControl(in: host)
+        return surface.state != .closed && control != nil
+    }
+    guard surface.state == .recording else {
+        XCTFail("Expected the notch surface to be recording before clicking \(stopLabel), found \(surface.state)")
+        return false
+    }
+    let target = try XCTUnwrap(control, "Missing the visible \(stopLabel) control")
+    let center = target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+    try click(host, at: center, in: window)
+    let transcribing = waitForCondition(timeout: 2) { state.mode == .transcribing }
+    XCTAssertTrue(transcribing, "Clicking \(stopLabel) must transition to transcribing")
+    return transcribing
 }
 
 private func waitForSocket(at path: String, timeout: TimeInterval = 5) -> Bool {

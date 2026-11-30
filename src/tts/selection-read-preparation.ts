@@ -6,6 +6,7 @@
 import type { SynthesisDiagnostics } from "../speech-archive-live";
 import type { SpeakableText } from "../speakable-text";
 import type { LongReadChunk } from "./long-read";
+import type { CloneSynthesisSession } from "./qwen3";
 
 export interface PreparedChunk {
   chunk: LongReadChunk;
@@ -25,13 +26,22 @@ export class PreparedReadStart {
     private readonly identity: string,
     private readonly prepared: PreparedChunk,
     private readonly release: (chunk: LongReadChunk) => void,
+    private cloneSession?: CloneSynthesisSession,
   ) {}
+
+  /** The starting read takes over the live clone session even if it must resynthesize chunk 0. */
+  takeCloneSession(): CloneSynthesisSession | undefined {
+    const session = this.cloneSession;
+    this.cloneSession = undefined;
+    return session;
+  }
 
   /** Transfer to the read's start when it would synthesize exactly this audio; a mismatch is disposed. */
   take(identity: string): PreparedChunk | undefined {
     if (this.state !== "held") return undefined;
     if (identity !== this.identity) { this.dispose(); return undefined; }
     this.state = "transferred";
+    this.takeCloneSession()?.close();
     return this.prepared;
   }
 
@@ -39,6 +49,7 @@ export class PreparedReadStart {
   dispose(): void {
     if (this.state !== "held") return;
     this.state = "disposed";
+    this.takeCloneSession()?.close();
     this.release(this.prepared.chunk);
   }
 }

@@ -20,6 +20,8 @@ public enum SettingsWindowLifecycle {
         _ window: NSWindow,
         index: SettingsArchiveIndex = .shared
     ) async {
+        let hosting = window.contentViewController as? NSHostingController<SettingsView>
+        hosting?.rootView.stopHistoryPlayback()
         window.contentViewController = nil
         await index.release()
     }
