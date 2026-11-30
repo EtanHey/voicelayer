@@ -147,6 +147,7 @@ paths in both test roots.
 
 - `@codex review` + `@cursor @bugbot review` on every PR
 - VoiceLayer is enabled for Codex Cloud reviews
+- UI work (VoiceBar, `site/`): invoke BOTH design skills, `frontend-design:frontend-design` and `emil-design-eng`, at session start, say so in your first message, and give the PR a `## Design skills` section saying where each shaped a choice. golems `scripts/ci/ui-skills-check.mjs`, run by `merge-preflight`, refuses a UI PR without it.
 
 ## Releasing — npm publishing is AUTOMATED
 
