@@ -61,13 +61,14 @@ RUSAGE_INFO_V2 = 2
 
 
 class _RusageInfoV2(ctypes.Structure):
-    # Darwin SDK sys/resource.h, struct rusage_info_v2 (152 bytes).
+    # Darwin SDK sys/resource.h, struct rusage_info_v2 (160 bytes): the kernel writes
+    # all of it, so a shorter buffer is overrun.
     _fields_ = [
         ("uuid", ctypes.c_uint8 * 16),
         ("through_wired_size", ctypes.c_uint64 * 6),
         ("resident_size", ctypes.c_uint64),
         ("phys_footprint", ctypes.c_uint64),
-        ("through_diskio_byteswritten", ctypes.c_uint64 * 9),
+        ("through_diskio_byteswritten", ctypes.c_uint64 * 10),
     ]
 
 

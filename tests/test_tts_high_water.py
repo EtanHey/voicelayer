@@ -19,7 +19,9 @@ from tts_daemon import (  # noqa: E402
     RESTART_OWNER_ENV,
     RESTART_OWNER_PID_ENV,
     ProcessMemory,
+    _RusageInfoV2,
     create_app,
+    current_process_memory,
     request_server_retirement,
     restart_owner_confirmed,
 )
@@ -381,3 +383,19 @@ def test_cold_model_over_limit_disables_retirement_for_this_daemon(monkeypatch, 
     assert len(warnings) == 1
     assert f"after {cross_at}" in warnings[0]
     assert memory.figures() in warnings[0]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="proc_pid_rusage is macOS-only")
+def test_real_rusage_struct_holds_everything_the_kernel_writes():
+    import ctypes
+    size = ctypes.sizeof(_RusageInfoV2)
+    buf = (ctypes.c_uint8 * (size + 64))(*([0xAA] * (size + 64)))
+    read_usage = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
+    read_usage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+    read_usage.restype = ctypes.c_int
+    assert read_usage(os.getpid(), 2, ctypes.byref(buf)) == 0
+    assert all(b == 0xAA for b in buf[size:]), "kernel wrote past the declared struct"
+    assert size == 160
+    memory = current_process_memory()
+    assert memory.phys_footprint and memory.phys_footprint > 0
+    assert memory.rss and memory.rss > 0
