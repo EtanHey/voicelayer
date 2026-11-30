@@ -1193,11 +1193,13 @@ final class CorpusReplayRuntimeInteractionTests: XCTestCase {
         dispatchRuntimeKey(virtualKey: 79, router: router)
         XCTAssertTrue(waitForCondition(timeout: 15) { recordingTransitions >= 2 })
 
+        let surface = NotchSurfaceModel()
         let host = NSHostingView(rootView: BarView(
             state: state,
             commandRouter: router,
             onOpenSettings: {},
-            onOpenHistory: {}
+            onOpenHistory: {},
+            surface: surface
         ))
         host.frame = NSRect(origin: .zero, size: host.fittingSize)
         let window = NSWindow(
@@ -1216,9 +1218,7 @@ final class CorpusReplayRuntimeInteractionTests: XCTestCase {
             window.contentView = nil
             window.close()
         }
-        host.layoutSubtreeIfNeeded()
-
-        try clickRecordingStop(host, in: window, state: state)
+        guard try clickRecordingStop(host, in: window, state: state, surface: surface) else { return }
         // This is the STT half of the mission's paste/subtitle surface: subtitle
         // word boundaries are emitted by the separate TTS playback queue.
         XCTAssertTrue(waitForCondition(timeout: 240) { !state.transcript.isEmpty })
@@ -1687,17 +1687,34 @@ private func clickSpeakingStop(
 private func clickRecordingStop(
     _ host: NSView,
     in window: NSWindow,
-    state: VoiceState
-) throws {
-    var x = host.bounds.minX + 10
-    while x <= host.bounds.midX {
-        try click(host, at: NSPoint(x: x, y: host.bounds.midY), in: window)
-        if waitForCondition(timeout: 0.15, condition: { state.mode == .transcribing }) {
-            return
+    state: VoiceState,
+    surface: NotchSurfaceModel
+) throws -> Bool {
+    let stopLabel = "Stop recording"
+    // The notch registers this native view at the drawn control's frame, including in an offscreen window.
+    func stopControl(in view: NSView) -> NSView? {
+        if view is PillControlTooltip.TooltipView, view.toolTip == stopLabel, !view.visibleRect.isEmpty {
+            return view
         }
-        x += 3
+        return view.subviews.lazy.compactMap { stopControl(in: $0) }.first
     }
-    throw NSError(domain: "SocketServerTests", code: 5)
+
+    var control: NSView?
+    _ = waitForCondition(timeout: 2) {
+        host.layoutSubtreeIfNeeded()
+        control = stopControl(in: host)
+        return surface.state != .closed && control != nil
+    }
+    guard surface.state == .recording else {
+        XCTFail("Expected the notch surface to be recording before clicking \(stopLabel), found \(surface.state)")
+        return false
+    }
+    let target = try XCTUnwrap(control, "Missing the visible \(stopLabel) control")
+    let center = target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+    try click(host, at: center, in: window)
+    let transcribing = waitForCondition(timeout: 2) { state.mode == .transcribing }
+    XCTAssertTrue(transcribing, "Clicking \(stopLabel) must transition to transcribing")
+    return transcribing
 }
 
 private func waitForSocket(at path: String, timeout: TimeInterval = 5) -> Bool {
