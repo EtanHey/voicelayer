@@ -9,8 +9,7 @@ import XCTest
 @MainActor
 final class SettingsSidebarAccessibilityTests: XCTestCase {
     private final class SelectionBox {
-        /// GO-1126 W1: starts on the first tab (History) and walks the ruled order.
-        var tab: SettingsTab = SettingsTab.allCases[0]
+        var tab: SettingsTab = .general
     }
 
     func testArrowKeysMoveTheSidebarSelectionAndTheRowReportsSelected() throws {
@@ -35,7 +34,7 @@ final class SettingsSidebarAccessibilityTests: XCTestCase {
         let table = try XCTUnwrap(firstTable(in: host), "the sidebar must be a native table-backed List")
         XCTAssertTrue(window.makeFirstResponder(table))
 
-        let order = SettingsTab.allCases
+        let order: [SettingsTab] = [.general, .speech, .dictionary, .transcription, .history]
         for expected in Array(order.dropFirst()) + [order[order.count - 1]] {
             try window.sendEvent(arrow(down: true, window: window))
             settle()
@@ -46,10 +45,10 @@ final class SettingsSidebarAccessibilityTests: XCTestCase {
         let back = order[order.count - 2]
         XCTAssertEqual(box.tab, back, "↑ must move the sidebar selection back")
 
-        let speechRow = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: back))
-        XCTAssertEqual(table.selectedRow, speechRow)
+        let selectedRow = try XCTUnwrap(order.firstIndex(of: back))
+        XCTAssertEqual(table.selectedRow, selectedRow)
         XCTAssertEqual(table.accessibilitySelectedRows()?.count, 1, "VoiceOver reads the selected row from here")
-        XCTAssertEqual(table.rowView(atRow: speechRow, makeIfNecessary: false)?.isSelected, true)
+        XCTAssertEqual(table.rowView(atRow: selectedRow, makeIfNecessary: false)?.isSelected, true)
         XCTAssertEqual(
             table.selectionHighlightStyle, .none,
             "the row's own white-on-accent pill is the only highlight; the native one would double it"

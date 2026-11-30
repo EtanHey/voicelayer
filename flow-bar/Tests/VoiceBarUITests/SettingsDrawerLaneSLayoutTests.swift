@@ -88,11 +88,10 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
     /// (8 pt), in every grouped-Form tab. On 8e1d5352 the cards started 28 pt in.
     func testSectionCardsLineUpWithTheTabBarEdges() async throws {
         let updates = await SettingsDrawerLaneSSnapshotTests.updates()
-        // The tab bar spans the drawer minus its inset; the first tab's selected fill starts there (GO-1126 W1:
-        // History is the first tab, so the fixture selects it to show that edge).
+        // General is the first tab. Its selected fill marks the tab bar's left inset.
         let tabEdge = NotchSettingsDrawerPresentation.horizontalInset
         let tabs = try SettingsDrawerLaneSSnapshotTests.render(
-            SettingsDrawerLaneSSnapshotTests.drawer(.history, updates: nil), height: 470, name: "gutter-scratch-tabs")
+            SettingsDrawerLaneSSnapshotTests.drawer(.general, updates: nil), height: 470, name: "gutter-scratch-tabs")
         // Measured at the bar's mid-height: since go-1126 vl-swipe the selection is a capsule (docs/tab-swipe.md),
         // whose rounded end starts inside the edge above and below its middle.
         let barMiddle = NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight / 2
