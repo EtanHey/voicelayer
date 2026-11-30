@@ -63,6 +63,25 @@ final class NotchTabMotionTests: XCTestCase {
             XCTAssertEqual(track.maxX - last.maxX, inset, accuracy: 0.01, "trailing inset")
             XCTAssertEqual(metrics.pillRadius, metrics.trackRadius - inset, accuracy: 0.01,
                            "the highlight's corner follows the outer corner")
+
+            if #available(macOS 26.0, *) {
+                let bar = NotchGlassTabBar(
+                    pager: GlassTabPager(count: tabs.count), tabs: tabs, accessibilityLabel: "Tabs",
+                    metrics: metrics, colors: .notch(.resolve(for: .dark))
+                )
+                let host = hostView(bar, size: track.size)
+                let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+                let bounds = control.convert(control.bounds, to: host)
+                XCTAssertEqual(bounds.minX - host.bounds.minX, inset, accuracy: 1)
+                XCTAssertEqual(host.bounds.maxX - bounds.maxX, inset, accuracy: 1)
+                XCTAssertEqual(bounds.midY, host.bounds.midY, accuracy: 1)
+                XCTAssertEqual(control.segmentCount, tabs.count)
+                for (index, tab) in tabs.enumerated() {
+                    XCTAssertEqual(control.label(forSegment: index), tab.title)
+                    XCTAssertEqual(control.image(forSegment: index) != nil, tab.symbol != nil)
+                    XCTAssertEqual(control.width(forSegment: index), metrics.slotWidths(tabs)[index], accuracy: 0.01)
+                }
+            }
         }
     }
 
