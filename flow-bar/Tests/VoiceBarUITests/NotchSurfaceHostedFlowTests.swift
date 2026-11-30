@@ -81,7 +81,8 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
         let row = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: h.host))
         let metrics = NotchTabLayout.metrics(width: row.bounds.width)
-        let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[0]
+        let historyIndex = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: .history))
+        let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[historyIndex]
         let point = row.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
         try firstClick(point, in: h)
         wait({ h.surface.drawer == .settings(.history) }, seconds: 1)
