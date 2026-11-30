@@ -173,6 +173,13 @@ final class VoiceBarHoverHysteresisTests: XCTestCase {
         XCTAssertEqual(hoverUpdates, [true, false])
     }
 
+    private enum HoverExitScenario: CaseIterable {
+        case insideTrackingExit
+        case deliveredReentry
+        case missedReentry
+        case departure
+    }
+
     @MainActor
     func testHistoryAndReaderHoverSurviveInsideExitAndMissedReentry() throws {
         for isReader in [false, true] {
@@ -197,58 +204,83 @@ final class VoiceBarHoverHysteresisTests: XCTestCase {
             XCTAssertTrue(drawn.containsVisibleSurface(grip))
             XCTAssertTrue(drawn.containsHoverRetention(grip), "The drawn grip strip must retain hover")
 
-            let host = PillHostingView(rootView: EmptyView())
-            let window = PointerWindow(
-                contentRect: CGRect(origin: CGPoint(x: -20000, y: -20000), size: drawn.panelSize),
-                styleMask: .borderless, backing: .buffered, defer: false
-            )
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            window.orderBack(nil)
-            defer { window.orderOut(nil); window.close() }
-            host.hoverExpansionHitTestProvider = { settled.containsHoverExpansion($0) }
-            host.hoverRetentionHitTestProvider = { drawn.containsHoverRetention($0) }
-            var updates: [Bool] = []
-            host.onHoverChanged = { updates.append($0) }
-
-            func trackingExit(at point: CGPoint) throws {
-                host.mouseExited(with: try XCTUnwrap(NSEvent.enterExitEvent(
-                    with: .mouseExited, location: point, modifierFlags: [], timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil
-                )))
+            for scenario in HoverExitScenario.allCases {
+                try assertHoverExit(scenario, drawn: drawn, settled: settled, core: core, grip: grip, away: away)
             }
-            func waitPastExit() {
-                RunLoop.main.run(until: Date().addingTimeInterval(VoiceBarHoverHysteresis.exitDelay + 0.15))
-            }
+        }
+    }
 
+    @MainActor
+    private func assertHoverExit(
+        _ scenario: HoverExitScenario,
+        drawn: VoiceBarPanelLayout,
+        settled: VoiceBarPanelLayout,
+        core: CGPoint,
+        grip: CGPoint,
+        away: CGPoint
+    ) throws {
+        // Each scenario owns its host so a delayed task from another scenario
+        // cannot cancel or complete this scenario's exit.
+        let host = PillHostingView(rootView: EmptyView())
+        let window = PointerWindow(
+            contentRect: CGRect(origin: CGPoint(x: -20000, y: -20000), size: drawn.panelSize),
+            styleMask: .borderless, backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderBack(nil)
+        defer { window.orderOut(nil); window.close() }
+        var sampledGrip = false
+        host.hoverExpansionHitTestProvider = { point in
+            if point == grip { sampledGrip = true }
+            return settled.containsHoverExpansion(point)
+        }
+        host.hoverRetentionHitTestProvider = { drawn.containsHoverRetention($0) }
+        var updates: [Bool] = []
+        host.onHoverChanged = { updates.append($0) }
+        host.updateHover(at: core)
+
+        let exitDelay = VoiceBarHoverHysteresis.exitDelay
+        let exitDeadline = Date().addingTimeInterval(exitDelay + 5)
+        func waitPastExit() {
+            RunLoop.main.run(until: Date().addingTimeInterval(exitDelay + 0.15))
+        }
+        func waitForExitEffect(_ observed: () -> Bool) {
+            while !observed() && Date() < exitDeadline {
+                RunLoop.main.run(until: min(exitDeadline, Date().addingTimeInterval(0.02)))
+            }
+        }
+
+        switch scenario {
+        case .insideTrackingExit:
             window.pointer = grip
-            host.updateHover(at: core)
-            try trackingExit(at: grip)
-            // A tracking-area exit over the grip must not arm a timer. Moving the
-            // sampled pointer without delivering an event distinguishes this from
-            // an exit that was armed and merely spared at its deadline.
+            host.mouseExited(with: try XCTUnwrap(NSEvent.enterExitEvent(
+                with: .mouseExited, location: grip, modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil
+            )))
+            // An outside sample would expose a timer incorrectly armed at the grip.
             window.pointer = away
             waitPastExit()
             XCTAssertEqual(updates, [true], "An inside tracking exit must not arm a close")
-
-            host.updateHover(at: core)
+        case .deliveredReentry:
             host.updateHover(at: away)
             host.updateHover(at: grip)
             window.pointer = away
             waitPastExit()
-            XCTAssertNotEqual(updates.last, false, "A delivered re-entry must cancel the pending close")
-
-            host.updateHover(at: core)
+            XCTAssertEqual(updates, [true], "A delivered re-entry must cancel the pending close")
+        case .missedReentry:
             host.updateHover(at: away)
             window.pointer = grip
             waitPastExit()
-            XCTAssertNotEqual(updates.last, false, "A missed re-entry must be caught at the deadline")
-
-            host.updateHover(at: core)
+            // A retained hover only proves re-entry once the scheduled sample ran.
+            waitForExitEffect { sampledGrip }
+            XCTAssertTrue(sampledGrip, "The exit deadline must sample the returned pointer")
+            XCTAssertEqual(updates, [true], "A missed re-entry must be caught at the deadline")
+        case .departure:
             window.pointer = away
             host.updateHover(at: away)
-            waitPastExit()
-            XCTAssertEqual(updates.last, false, "Leaving the panel still ends hover after the delay")
+            waitForExitEffect { updates.contains(false) }
+            XCTAssertEqual(updates, [true, false], "Leaving the panel still ends hover after the delay")
         }
     }
 
