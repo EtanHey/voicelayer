@@ -10,8 +10,8 @@ final class NotchHistorySelectorFocus {
     }
 }
 
-/// The native glass hosting view rejects a first mouse-down over custom gestures. Host each row separately
-/// to receive the click without making the nonactivating panel key.
+/// The drawer’s NSHostingView inside VoiceBarGlassMaterial refuses the first mouse-down over the Settings tabs.
+/// Give the row its own first-mouse host so the click reaches its gesture while the panel stays non-key.
 struct NotchTabBarHost: NSViewRepresentable {
     let content: AnyView
     let focus: NotchHistorySelectorFocus?
@@ -19,7 +19,7 @@ struct NotchTabBarHost: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Host {
         let view = Host(rootView: hostedContent)
-        view.isFocusEnabled = isEnabled
+        view.isFocusEnabled = isEnabled && focus != nil
         if let focus {
             view.identifier = NSUserInterfaceItemIdentifier("history-selector-keyboard-host")
             focus.host = view
@@ -27,7 +27,7 @@ struct NotchTabBarHost: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: Host, context: Context) {
-        view.isFocusEnabled = isEnabled
+        view.isFocusEnabled = isEnabled && focus != nil
         view.rootView = hostedContent
         focus?.host = view
     }
