@@ -72,40 +72,46 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
                       "[S4] the description wraps in a narrow column: \(lines.map(\.text))")
     }
 
-    /// The first x (pt) on a pixel row where the drawer's paint differs from its backdrop.
-    static func firstPaintedX(_ bitmap: NSBitmapImageRep, atY y: CGFloat) -> CGFloat? {
+    /// Both painted bounds (pt) on a pixel row through the card's flat sides.
+    private static func paintedEdges(_ bitmap: NSBitmapImageRep, atY y: CGFloat) -> Range<CGFloat>? {
         let scale = CGFloat(bitmap.pixelsWide) / SettingsDrawerLaneSSnapshotTests.drawerWidth
         let row = Int(y * scale)
         guard let backdrop = bitmap.colorAt(x: 1, y: row) else { return nil }
+        var first: Int?
+        var last: Int?
         for x in 2 ..< bitmap.pixelsWide {
             guard let color = bitmap.colorAt(x: x, y: row) else { continue }
-            if abs(color.redComponent - backdrop.redComponent) > 0.015 { return CGFloat(x) / scale }
+            if abs(color.redComponent - backdrop.redComponent) > 0.015 {
+                if first == nil { first = x }
+                last = x
+            }
         }
-        return nil
+        guard let first, let last else { return nil }
+        return (CGFloat(first) / scale)..<(CGFloat(last + 1) / scale)
     }
 
     /// Item 3 ("the gutters on the sides are still huge"): a section card's left edge is the tab bar's left edge
     /// (8 pt), in every grouped-Form tab. On 8e1d5352 the cards started 28 pt in.
     func testSectionCardsLineUpWithTheTabBarEdges() async throws {
         let updates = await SettingsDrawerLaneSSnapshotTests.updates()
-        // The tab bar spans the drawer minus its inset; the first tab's selected fill starts there (GO-1126 W1:
-        // History is the first tab, so the fixture selects it to show that edge).
-        let tabEdge = NotchSettingsDrawerPresentation.horizontalInset
-        let tabs = try SettingsDrawerLaneSSnapshotTests.render(
-            SettingsDrawerLaneSSnapshotTests.drawer(.history, updates: nil), height: 470, name: "gutter-scratch-tabs")
-        // Measured at the bar's mid-height: since go-1126 vl-swipe the selection is a capsule (docs/tab-swipe.md),
-        // whose rounded end starts inside the edge above and below its middle.
-        let barMiddle = NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight / 2
-        XCTAssertEqual(try XCTUnwrap(Self.firstPaintedX(tabs, atY: barMiddle)), tabEdge, accuracy: 1,
-                       "fixture: the selected first tab's fill marks the tab bar's left edge")
+        let inset = NotchSettingsDrawerPresentation.horizontalInset
         for tab in [SettingsTab.general, .transcription] {
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
             let view = SettingsDrawerLaneSSnapshotTests.drawer(tab, updates: tab == .general ? updates : nil)
-            let bitmap = try SettingsDrawerLaneSSnapshotTests.render(view, height: 470, name: "gutter-scratch")
+            let bitmap = try SettingsDrawerLaneSSnapshotTests.render(
+                view.environment(\.glassTabFrameAudit, true).onPreferenceChange(GlassTabFramesKey.self) { frames = $0 },
+                height: 470, name: "gutter-scratch")
+            let container = try XCTUnwrap(frames[.container("Settings tabs")], "fixture: measured the tab container")
             let lines = try Self.paintedLines(view, height: 470)
             let anchor = try Self.line(lines, containing: tab == .general ? "wireless mic" : "parakeet")
-            let cardEdge = try XCTUnwrap(Self.firstPaintedX(bitmap, atY: anchor.box.midY))
-            XCTAssertEqual(cardEdge, tabEdge, accuracy: 1.5,
-                           "[S3] \(tab.title): card starts at \(cardEdge) pt, the tab bar at \(tabEdge) pt")
+            let card = try XCTUnwrap(Self.paintedEdges(bitmap, atY: anchor.box.midY))
+            XCTAssertEqual(card.lowerBound, inset, accuracy: 1, "[S3] \(tab.title): card keeps its leading gutter")
+            XCTAssertEqual(card.upperBound, bitmap.size.width - inset, accuracy: 1,
+                           "[S3] \(tab.title): card keeps its trailing gutter")
+            XCTAssertEqual(container.minX, card.lowerBound, accuracy: 1,
+                           "[S3] \(tab.title): leading tab container and card edges")
+            XCTAssertEqual(container.maxX, card.upperBound, accuracy: 1,
+                           "[S3] \(tab.title): trailing tab container and card edges")
         }
     }
 

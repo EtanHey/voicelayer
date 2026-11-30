@@ -149,7 +149,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
     func testEveryTabGlyphIsStillPaintedAfterThePanelsPostLayoutPass() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             for selected in SettingsTab.allCases {
-                let (host, window) = Self.hostedDrawer(selected: selected, appearance: appearance)
+                var frames: [GlassTabFramesKey.Part: CGRect] = [:]
+                let (host, window) = Self.hostedDrawer(selected: selected, appearance: appearance) { frames = $0 }
                 defer { window.contentView = nil; window.close() }
                 XCTAssertFalse(window.isKeyWindow, "fixture: the notch panel is not key either")
 
@@ -157,18 +158,9 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
                 Self.commit()
 
                 let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
-                let scale = CGFloat(bitmap.pixelsWide) / Self.size.width
-                for (index, tab) in SettingsTab.allCases.enumerated() {
-                    // 8 pt side inset, five equal tabs 2 pt apart; the glyph sits above the label.
-                    let centre = 8 + (CGFloat(index) + 0.5) * ((Self.size.width - 16) / 5)
-                    var inked = 0
-                    for y in Int(8 * scale) ..< Int(24 * scale) {
-                        for x in Int((centre - 11) * scale) ..< Int((centre + 11) * scale) {
-                            let colour = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                            let channels = [colour.redComponent, colour.greenComponent, colour.blueComponent]
-                            if appearance == .dark ? channels.min()! > 0.45 : channels.max()! < 0.55 { inked += 1 }
-                        }
-                    }
+                for tab in SettingsTab.allCases {
+                    let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
+                    let inked = try EtanQA0510Tests.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
                     XCTAssertGreaterThan(inked, 8, "[N12] the \(tab.title) glyph is gone after the post-layout pass "
                         + "(\(selected.title) selected, \(appearance)); inked pixels=\(inked)")
                 }
@@ -180,7 +172,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
 
     private static let size = CGSize(width: 420, height: 160)
 
-    private static func hostedDrawer(selected: SettingsTab, appearance: VoiceBarNotchAppearance)
+    private static func hostedDrawer(selected: SettingsTab, appearance: VoiceBarNotchAppearance,
+                                     recordFrames: (([GlassTabFramesKey.Part: CGRect]) -> Void)? = nil)
         -> (NSView, NSWindow) {
         let drawer = VStack(spacing: 0) {
             NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
@@ -193,6 +186,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
         }
         .background(appearance == .dark ? Color.black : Color.white)
         .environment(\.glassTabSolidPill, true)
+        .environment(\.glassTabFrameAudit, recordFrames != nil)
+        .onPreferenceChange(GlassTabFramesKey.self) { recordFrames?($0) }
         let host = NSHostingView(rootView: drawer)
         let window = window(holding: host)
         host.layoutSubtreeIfNeeded()

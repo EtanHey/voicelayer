@@ -72,33 +72,54 @@ final class NotchTabMotionTests: XCTestCase {
                 let host = hostView(bar, size: track.size)
                 let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
                 let bounds = control.convert(control.bounds, to: host)
-                XCTAssertEqual(bounds.minX - host.bounds.minX, inset, accuracy: 1)
-                XCTAssertEqual(host.bounds.maxX - bounds.maxX, inset, accuracy: 1)
+                let nativeInset = metrics.fillsWidth ? 0 : inset
+                XCTAssertEqual(bounds.minX - host.bounds.minX, nativeInset, accuracy: 1)
+                XCTAssertEqual(host.bounds.maxX - bounds.maxX, nativeInset, accuracy: 1)
                 XCTAssertEqual(bounds.midY, host.bounds.midY, accuracy: 1)
                 XCTAssertEqual(control.segmentCount, tabs.count)
                 for (index, tab) in tabs.enumerated() {
                     XCTAssertEqual(control.label(forSegment: index), tab.title)
                     XCTAssertEqual(control.image(forSegment: index) != nil, tab.symbol != nil)
-                    XCTAssertEqual(control.width(forSegment: index), metrics.slotWidths(tabs)[index], accuracy: 0.01)
+                    let width = metrics.fillsWidth ? track.width / CGFloat(tabs.count) : metrics.slotWidths(tabs)[index]
+                    XCTAssertEqual(control.width(forSegment: index), width, accuracy: 0.01)
                 }
             }
         }
     }
 
-    func testPillsFitLabelsAndHistoryReturnsSpaceToTheList() {
-        for (tabs, metrics) in [(historyTabs, historyMetrics()),
-                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
-            for (index, tab) in tabs.enumerated() {
-                let slot = metrics.slotFrames(tabs)[index]
-                let pill = metrics.pillFrame(tabs, progress: Double(index))
-                XCTAssertEqual(pill.midX, slot.midX, accuracy: 0.01)
-                XCTAssertEqual(pill.width, metrics.labelWidth(tab) + 12, accuracy: 0.5, tab.title)
-            }
+    func testHistoryPillsFitLabelsAndReturnSpaceToTheList() {
+        let metrics = historyMetrics()
+        for (index, tab) in historyTabs.enumerated() {
+            let slot = metrics.slotFrames(historyTabs)[index]
+            let pill = metrics.pillFrame(historyTabs, progress: Double(index))
+            XCTAssertEqual(pill.midX, slot.midX, accuracy: 0.01)
+            XCTAssertEqual(pill.width, metrics.labelWidth(tab) + 12, accuracy: 0.5, tab.title)
         }
         let historyPill = historyMetrics().pillFrame(historyTabs, progress: 0)
         XCTAssertTrue((22...28).contains(historyPill.height))
         XCTAssertLessThanOrEqual(NotchHistoryPresentation.categorySelectorHeight, 28)
         XCTAssertEqual(NotchTabLayout.metrics(width: 388).pillFrame(NotchSettingsDrawer.glassTabs, progress: 0).height, 38)
+    }
+
+    func testMountedNativeControlRefreshesItsSymbolAtTheNewSize() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        func picker(symbolSize: CGFloat) -> NativeGlassSegmentedControl {
+            NativeGlassSegmentedControl(titles: ["Transcription"], symbols: ["waveform"], widths: [96],
+                                        font: .systemFont(ofSize: 10), symbolSize: symbolSize,
+                                        controlSize: .extraLarge, selection: .constant(0))
+        }
+        let host = try XCTUnwrap(hostView(picker(symbolSize: 13), size: CGSize(width: 96, height: 42))
+            as? NSHostingView<NativeGlassSegmentedControl>)
+        let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+        let previous = try XCTUnwrap(control.image(forSegment: 0)).size
+
+        host.rootView = picker(symbolSize: 9)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        host.layoutSubtreeIfNeeded()
+
+        XCTAssertTrue(descendant(NSSegmentedControl.self, in: host) === control, "fixture: same mounted control")
+        let updated = try XCTUnwrap(control.image(forSegment: 0)).size
+        XCTAssertLessThan(updated.height, previous.height, "the existing segment redraws the scaled symbol")
     }
 
     func testGlassMaterialBecomesClearWhileThePagerIsHeld() throws {
@@ -121,11 +142,17 @@ final class NotchTabMotionTests: XCTestCase {
     // MARK: Spec 4: fixed slots
 
     func testSlotWidthsAreFixedAndNeverDependOnTheSelection() throws {
-        for (tabs, metrics) in [(historyTabs, historyMetrics()),
-                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
-            let widths = metrics.slotWidths(tabs)
-            XCTAssertEqual(widths, tabs.map { metrics.labelWidth($0) + 2 * metrics.padding })
-            XCTAssertLessThan(metrics.trackFrame(tabs).width, metrics.maxWidth, "the rail fits its contents")
+        let history = historyMetrics()
+        XCTAssertEqual(history.slotWidths(historyTabs), historyTabs.map { history.labelWidth($0) + 2 * history.padding })
+        XCTAssertLessThan(history.trackFrame(historyTabs).width, history.maxWidth, "History fits its contents")
+        let settingsTabs = NotchSettingsDrawer.glassTabs
+        for width: CGFloat in [374, 388, 404] {
+            let settings = NotchTabLayout.metrics(width: width)
+            let expected = (width - 2 * settings.inset) / CGFloat(settingsTabs.count)
+            for slotWidth in settings.slotWidths(settingsTabs) {
+                XCTAssertEqual(slotWidth, expected, accuracy: 0.01, "Settings segments are equal")
+            }
+            XCTAssertEqual(settings.trackFrame(settingsTabs).width, width, accuracy: 0.01, "Settings spans its cards")
         }
         // On screen: the selector's slots sit at the same frames whatever is selected, at rest and mid-settle.
         var seen: [[NSRect]] = []

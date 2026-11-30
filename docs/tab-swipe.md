@@ -29,6 +29,7 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
   including direct pointer presses. The control takes a discrete tab value. A thumb with the same fractional
   position as the pages renders during an external swipe and the coupled settle. It uses clear glass during
   tracking and regular glass while settling. Earlier macOS versions and offscreen captures use the solid fill.
+  The five Settings segments fill the section-card width; the History control wraps its three category labels.
 
 ## Acceptance (both apps, on mains and on battery)
 

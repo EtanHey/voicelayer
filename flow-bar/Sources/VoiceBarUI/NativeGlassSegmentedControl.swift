@@ -20,6 +20,8 @@ struct NativeGlassSegmentedControl: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         var selection: Binding<Int>
+        var symbols: [String?] = []
+        var symbolSize: CGFloat?
 
         init(selection: Binding<Int>) { self.selection = selection }
 
@@ -42,7 +44,8 @@ struct NativeGlassSegmentedControl: NSViewRepresentable {
     }
 
     func updateNSView(_ control: Control, context: Context) {
-        context.coordinator.selection = $selection
+        let coordinator = context.coordinator
+        coordinator.selection = $selection
         if control.segmentCount != titles.count { control.segmentCount = titles.count }
         control.isEnabled = isEnabled
         control.controlSize = controlSize
@@ -51,11 +54,17 @@ struct NativeGlassSegmentedControl: NSViewRepresentable {
             let title = titles[index]
             if control.label(forSegment: index) != title { control.setLabel(title, forSegment: index) }
             if control.width(forSegment: index) != widths[index] { control.setWidth(widths[index], forSegment: index) }
-            if control.image(forSegment: index) == nil, let symbol = symbols[index] {
-                let config = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .semibold)
-                control.setImage(NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
-                    .withSymbolConfiguration(config), forSegment: index)
+        }
+        if coordinator.symbols != symbols || coordinator.symbolSize != symbolSize {
+            let config = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: .semibold)
+            for index in symbols.indices {
+                let image = symbols[index].flatMap {
+                    NSImage(systemSymbolName: $0, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+                }
+                control.setImage(image, forSegment: index)
             }
+            coordinator.symbols = symbols
+            coordinator.symbolSize = symbolSize
         }
         if control.selectedSegment != selection { control.selectedSegment = selection }
     }

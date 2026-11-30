@@ -56,6 +56,22 @@ final class EtanQA0510Tests: XCTestCase {
         return rep
     }
 
+    static func glyphInk(in frame: CGRect, bitmap: NSBitmapImageRep, appearance: VoiceBarNotchAppearance) throws -> Int {
+        let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
+        let crop = frame.intersection(CGRect(origin: .zero, size: bitmap.size))
+        XCTAssertFalse(crop.isEmpty, "fixture: the glyph frame is inside the capture")
+        guard !crop.isEmpty else { return 0 }
+        var pixels = 0
+        for y in Int(ceil(crop.minY * scale)) ..< Int(ceil(crop.maxY * scale)) {
+            for x in Int(ceil(crop.minX * scale)) ..< Int(ceil(crop.maxX * scale)) {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                if appearance == .dark ? min(color.redComponent, color.greenComponent, color.blueComponent) > 0.45
+                    : max(color.redComponent, color.greenComponent, color.blueComponent) < 0.55 { pixels += 1 }
+            }
+        }
+        return pixels
+    }
+
     /// Renders `view` offscreen and returns the painted text (Vision OCR), lowercased, plus the host for view checks.
     /// `expecting` re-reads (up to ~3 s) until that text appears, so a slow runner that paints a pane late is not a
     /// false failure; a pane that never paints it still fails the caller's assertion.
@@ -420,10 +436,13 @@ final class EtanQA0510Tests: XCTestCase {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
         for controlState in ControlActiveState.allCases {
         for selected in SettingsTab.allCases {
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
             let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
                 context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
             let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
                 .environment(\.glassTabSolidPill, true)
+                .environment(\.glassTabFrameAudit, true)
+                .onPreferenceChange(GlassTabFramesKey.self) { frames = $0 }
                 .environment(\.controlActiveState, controlState))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
                                   styleMask: .borderless, backing: .buffered, defer: false)
@@ -435,19 +454,10 @@ final class EtanQA0510Tests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             let bitmap = try Self.fixedScaleBitmap(host)
-            let scale = CGFloat(bitmap.pixelsWide) / 420
-            for (index, tab) in SettingsTab.allCases.enumerated() {
-                // 8 pt horizontal padding, 5 equal tabs separated by 2 pt; icons sit above the text baseline.
-                let centre = 8 + (CGFloat(index) + 0.5) * (404 / 5)
-                var bright = 0
-                for y in Int(8 * scale)..<Int(24 * scale) {
-                    for x in Int((centre - 11) * scale)..<Int((centre + 11) * scale) {
-                        let c = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                        if appearance == .dark ? min(c.redComponent, c.greenComponent, c.blueComponent) > 0.45
-                            : max(c.redComponent, c.greenComponent, c.blueComponent) < 0.55 { bright += 1 }
-                    }
-                }
-                XCTAssertGreaterThan(bright, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(bright)")
+            for tab in SettingsTab.allCases {
+                let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
+                let ink = try Self.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
+                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
             }
         }
         }

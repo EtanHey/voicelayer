@@ -12,17 +12,31 @@ import SwiftUI
 /// 2. Every page stays built and laid out. Only the small `NotchTabPage` wrapper observes the pager, so a frame of
 ///    motion re-runs that wrapper's body (an offset), never a page's.
 
-/// The two selectors have the same inset, type and page stride. Each row fits its own labels.
+/// The two selectors have the same inset, type and page stride. Settings spans the cards and History hugs its labels.
 enum NotchTabLayout {
     static let settingsRowHeight: CGFloat = 46
     // Grouped Settings forms overhang their viewport on each side. Use the same stride for the History pages.
     private static let pageGap = 2 * NotchSettingsDrawerPresentation.groupedFormInset
 
     static func metrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = GlassTabMetrics()
-        metrics.fontSize = 10
+        var metrics = baseMetrics(width: width)
         metrics.height = settingsRowHeight - 8
-        metrics.maxWidth = width
+        metrics.fillsWidth = true
+        let tabs = NotchSettingsDrawer.glassTabs
+        if let segment = metrics.slotWidths(tabs).first {
+            // AppKit adds its own edge and inline-icon spacing inside each segment. Keep the
+            // labels taller at narrow widths by condensing them before scaling the point size.
+            let labelSpace = segment - 22
+            if tabs.map(metrics.labelWidth).contains(where: { $0 > labelSpace }) {
+                metrics.titleWidth = .condensed
+            }
+            if let widest = tabs.map(metrics.labelWidth).max() {
+                let scale = min(1, max(0.65, labelSpace / widest))
+                metrics.fontSize *= scale
+                metrics.symbolSize *= scale
+                metrics.symbolGap *= scale
+            }
+        }
         return metrics
     }
 
@@ -32,8 +46,15 @@ enum NotchTabLayout {
     }
 
     static func historyMetrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = metrics(width: width)
+        var metrics = baseMetrics(width: width)
         metrics.height = historyPillHeight
+        return metrics
+    }
+
+    private static func baseMetrics(width: CGFloat) -> GlassTabMetrics {
+        var metrics = GlassTabMetrics()
+        metrics.fontSize = 10
+        metrics.maxWidth = width
         return metrics
     }
 
