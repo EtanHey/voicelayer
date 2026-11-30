@@ -119,9 +119,11 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         _ = try route(1, probe, in: window, at: bar)
         XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
         let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
-        let general = try XCTUnwrap(metrics.slotFrames(NotchSettingsDrawer.glassTabs).last)
+        let tabs = NotchSettingsDrawer.glassTabs
+        let general = try XCTUnwrap(metrics.slotFrames(tabs).last)
+        let left = (probe.bounds.width - metrics.trackFrame(tabs).width) / 2
         let tabBarHeight = NotchSettingsDrawerPresentation.tabBarHeight
-        let point = probe.convert(NSPoint(x: general.midX, y: tabBarHeight / 2), to: nil)
+        let point = probe.convert(NSPoint(x: left + general.midX, y: tabBarHeight / 2), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: CACurrentMediaTime(),

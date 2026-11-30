@@ -49,6 +49,23 @@ final class NotchTabMotionTests: XCTestCase {
         NotchTabLayout.historyMetrics(width: width)
     }
 
+    func testBothRowsHaveEqualInsetsAndConcentricCornersDuringSwipe() throws {
+        for (tabs, metrics) in [(historyTabs, historyMetrics()),
+                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
+            let track = metrics.trackFrame(tabs)
+            let first = metrics.pillFrame(tabs, progress: 0)
+            let last = metrics.pillFrame(tabs, progress: Double(tabs.count - 1))
+            let midSwipe = metrics.pillFrame(tabs, progress: 0.5)
+            let inset = midSwipe.minY - track.minY
+            XCTAssertGreaterThan(inset, 0, "the highlight is inset from the outside edge")
+            XCTAssertEqual(track.maxY - midSwipe.maxY, inset, accuracy: 0.01, "bottom inset")
+            XCTAssertEqual(first.minX - track.minX, inset, accuracy: 0.01, "leading inset")
+            XCTAssertEqual(track.maxX - last.maxX, inset, accuracy: 0.01, "trailing inset")
+            XCTAssertEqual(metrics.pillRadius, metrics.trackRadius - inset, accuracy: 0.01,
+                           "the highlight's corner follows the outer corner")
+        }
+    }
+
     func testPillsFitLabelsAndHistoryReturnsSpaceToTheList() {
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
@@ -56,9 +73,7 @@ final class NotchTabMotionTests: XCTestCase {
                 let slot = metrics.slotFrames(tabs)[index]
                 let pill = metrics.pillFrame(tabs, progress: Double(index))
                 XCTAssertEqual(pill.midX, slot.midX, accuracy: 0.01)
-                let padded = min(metrics.labelWidth(tab) + 14, slot.width - 2)
-                XCTAssertEqual(pill.width, padded, accuracy: 0.5, tab.title)
-                XCTAssertLessThan(pill.width, slot.width, tab.title)
+                XCTAssertEqual(pill.width, metrics.labelWidth(tab) + 12, accuracy: 0.5, tab.title)
             }
         }
         let historyPill = historyMetrics().pillFrame(historyTabs, progress: 0)
@@ -71,7 +86,7 @@ final class NotchTabMotionTests: XCTestCase {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
         let pager = GlassTabPager(count: 5)
         pager.isLive = { true }
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .tintedGlass)
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .nativeGlass)
         pager.grab(at: 0)
         XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .trackingGlass, "mouse-down alone")
         pager.drag(by: 0.3, at: 0.1)
@@ -79,7 +94,9 @@ final class NotchTabMotionTests: XCTestCase {
         XCTAssertEqual(GlassTabBar.pillMaterial(solid: true, phase: pager.phase), .solid, "offscreen override")
         pager.release(at: 0.2)
         XCTAssertEqual(pager.phase, .settling)
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .tintedGlass)
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .settlingGlass)
+        for frame in 1...120 { pager.tick(at: 0.2 + Double(frame) / 120) }
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .nativeGlass)
     }
 
     // MARK: Spec 4: fixed slots
@@ -88,8 +105,8 @@ final class NotchTabMotionTests: XCTestCase {
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
             let widths = metrics.slotWidths(tabs)
-            XCTAssertEqual(Set(widths).count, 1, "equal slots across the row")
-            XCTAssertEqual(widths[0], metrics.fixedSlotWidth, "a slot keeps the shared width regardless of tab count")
+            XCTAssertEqual(widths, tabs.map { metrics.labelWidth($0) + 2 * metrics.padding })
+            XCTAssertLessThan(metrics.trackFrame(tabs).width, metrics.maxWidth, "the rail fits its contents")
         }
         // On screen: the selector's slots sit at the same frames whatever is selected, at rest and mid-settle.
         var seen: [[NSRect]] = []
@@ -587,8 +604,10 @@ final class NotchTabMotionTests: XCTestCase {
         func clickSettingsTab(_ tab: SettingsTab) throws {
             let index = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: tab))
             let metrics = NotchTabLayout.metrics(width: settingsMonitor.bounds.width)
-            let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[index]
-            let point = NSPoint(x: slot.midX, y: NotchSettingsDrawerPresentation.tabBarHeight / 2)
+            let labels = NotchSettingsDrawer.glassTabs
+            let slot = metrics.slotFrames(labels)[index]
+            let left = (settingsMonitor.bounds.width - metrics.trackFrame(labels).width) / 2
+            let point = NSPoint(x: left + slot.midX, y: NotchSettingsDrawerPresentation.tabBarHeight / 2)
             click(at: settingsMonitor.convert(point, to: nil), in: window)
             XCTAssertEqual(settingsPager.selection, index)
             XCTAssertEqual(settingsPager.phase, .settling)
@@ -704,8 +723,6 @@ final class NotchTabMotionTests: XCTestCase {
             archive: NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] }),
             pager: historyPager
         )
-        // At 404 pt the inset rows have 77.6 pt slots. Their different origins round those identical
-        // widths differently in 1× accessibility frames. Use 78 pt slots with both origins on the pixel grid.
         let width = 78 * CGFloat(SettingsTab.allCases.count) + 2 * NotchSettingsDrawerPresentation.horizontalInset
         var styles: [Bool] = []
         let drawer = HistorySwipeTestDrawer(pager: settingsPager, history: AnyView(history), width: width)
@@ -719,7 +736,6 @@ final class NotchTabMotionTests: XCTestCase {
 
         let settingsSlot = try XCTUnwrap(element(SettingsTab.history.title, in: host, byLabel: true)).frame.size
         let historySlot = try XCTUnwrap(element(NotchHistoryPresentation.categoryIdentifier(.recording), in: host)).frame.size
-        XCTAssertEqual(settingsSlot.width, historySlot.width, accuracy: 0.5)
         XCTAssertLessThan(historySlot.height, settingsSlot.height)
 
         func event(_ phase: Int64, dx: Int32) throws -> NSEvent {
@@ -743,10 +759,7 @@ final class NotchTabMotionTests: XCTestCase {
             XCTAssertEqual(settingsPager.phase, .tracking)
             XCTAssertEqual(historyPager.phase, .tracking)
             XCTAssertEqual(settingsPager.progress, historyPager.progress, accuracy: 1e-9)
-            let settingsOffset = settingsSlot.width * CGFloat(settingsPager.progress)
-            let historyOffset = historySlot.width * CGFloat(historyPager.progress)
-            XCTAssertGreaterThan(settingsOffset, 0)
-            XCTAssertEqual(settingsOffset, historyOffset, accuracy: 0.5, "live pill travel at \(translation) pt")
+            XCTAssertGreaterThan(settingsPager.progress, 0, "both pages follow the swipe at \(translation) pt")
         }
     }
 

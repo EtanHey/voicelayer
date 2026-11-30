@@ -12,8 +12,7 @@ import SwiftUI
 /// 2. Every page stays built and laid out. Only the small `NotchTabPage` wrapper observes the pager, so a frame of
 ///    motion re-runs that wrapper's body (an offset), never a page's.
 
-/// Common layout for the two notch tab rows. The five Settings slots fill the drawer. History centers three
-/// slots of the same width, so a page moving the same distance moves either pill by the same amount.
+/// The two selectors have the same inset, type and page stride. Each row fits its own labels.
 enum NotchTabLayout {
     static let settingsRowHeight: CGFloat = 46
     // Grouped Settings forms overhang their viewport on each side. Use the same stride for the History pages.
@@ -23,9 +22,7 @@ enum NotchTabLayout {
         var metrics = GlassTabMetrics()
         metrics.fontSize = 10
         metrics.height = settingsRowHeight - 8
-        metrics.inset = 0
-        metrics.pillHorizontalPadding = 7
-        metrics.fixedSlotWidth = width / CGFloat(SettingsTab.allCases.count)
+        metrics.maxWidth = width
         return metrics
     }
 
@@ -166,7 +163,8 @@ struct NotchTabSlots: View {
 
     var body: some View {
         let frames = metrics.slotFrames(tabs)
-        ZStack(alignment: .topLeading) {
+        let track = metrics.trackFrame(tabs)
+        return ZStack(alignment: .topLeading) {
             ForEach(tabs.indices, id: \.self) { index in
                 Button { onSelect(index) } label: {
                     Color.clear.frame(width: frames[index].width, height: metrics.height)
@@ -176,10 +174,10 @@ struct NotchTabSlots: View {
                 .accessibilityLabel(tabs[index].spokenLabel)
                 .accessibilityIdentifier(identifier(index) ?? "")
                 .accessibilityAddTraits(pager.selection == index ? .isSelected : [])
-                .offset(x: frames[index].minX)
+                .offset(x: frames[index].minX, y: frames[index].minY)
             }
         }
-        .frame(width: frames.last?.maxX ?? 0, height: metrics.height, alignment: .topLeading)
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 }
@@ -209,20 +207,10 @@ struct NotchGlassTabBar: View {
 }
 
 extension GlassTabColors {
-    /// BrainBar's tint and rim keep the glass capsule visible on the dark notch. Offscreen renders and older
-    /// macOS use the original solid selection fill.
+    /// Offscreen renders and older macOS use the notch's solid selection fill.
     static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabColors {
-        let tint = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.26) : .white
-        }
-        let rim = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(white: 1, alpha: 0.22)
-                : NSColor(white: 0, alpha: 0.10)
-        }
-        return GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color, track: .clear,
-                              pill: palette.primary.color.opacity(0.14), pillRim: .clear, pillShadow: .clear,
-                              countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color,
-                              glassTint: Color(nsColor: tint), glassRim: Color(nsColor: rim))
+        GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color,
+                       pill: palette.primary.color.opacity(0.14),
+                       countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color)
     }
 }
