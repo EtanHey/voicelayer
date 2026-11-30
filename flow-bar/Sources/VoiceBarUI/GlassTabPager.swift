@@ -6,9 +6,9 @@ import SwiftUI
 // 27 Nov 2026). Self-contained on purpose: no app types, so this one file can be handed to VoiceBar as it is.
 //
 // 1. Live tracking: the pill and the content follow the fingers 1:1; the pill's frame (x, width) interpolates between
-//    neighbouring slots by `progress`.
+//    neighbouring labels by `progress`.
 // 2. Release: one spring settles both to the tab picked by position + projected velocity; the pill ends at the
-//    destination slot's resting size.
+//    destination label's resting size.
 // 3. Click: the same spring, from the presented position; long press and drag take the same path.
 // 4. No layout shift: fixed slot widths measured at the selected weight; the pill is an overlay; a selection never
 //    re-lays out a label.
@@ -20,6 +20,7 @@ import SwiftUI
 // - `GlassTab.symbol`: the notch Settings tabs draw a glyph above the title.
 // - `GlassTabMetrics.fixedSlotWidth`: the notch uses the same width per slot for both rows
 //   (equal slots, as the notch selectors already were). Still never a function of the selection.
+// - The pill fits each label with padding; its center remains aligned to the slot.
 // - `GlassTabMetrics.titleWeight` and `symbolSize`/`symbolGap`: the notch's own type sizes.
 // - `GlassTabBar.handlesKeyboard`: VoiceBar's Left/Right come from its own focus-gated monitor, and SwiftUI
 //   `.focusable()` once aborted the hosted notch panel on close, so the notch bars opt out of the bar's own focus.
@@ -77,7 +78,7 @@ struct GlassTabSpring: Equatable {
     @Published private(set) var progress: Double
     /// The selected tab: the settle's target, and what VoiceOver and the app read.
     @Published private(set) var selection: Int
-    private(set) var phase: Phase = .resting
+    @Published private(set) var phase: Phase = .resting
     /// Tabs per second.
     private(set) var velocity: Double = 0
 
@@ -284,7 +285,7 @@ struct GlassTabSpring: Equatable {
         let wasSettling = needsFrames
         let rests = next == .resting && phase != .resting
         let moves = next != .resting && phase == .resting
-        phase = next
+        if phase != next { phase = next }
         if wasSettling || needsFrames { onNeedsFrames?(needsFrames) }
         if moves { onMove?() }
         if next == .resting, selection != committed {
@@ -340,6 +341,8 @@ struct GlassTabMetrics: Equatable {
     var countGap: CGFloat = 6
     /// VoiceBar's common slot width. BrainBar uses each label's width plus padding.
     var fixedSlotWidth: CGFloat? = nil
+    /// The glass can fit the label while clicks and VoiceOver still use the wider slot.
+    var pillHorizontalPadding: CGFloat? = nil
     var titleWeight: NSFont.Weight = .medium
     var symbolSize: CGFloat = 13
     var symbolGap: CGFloat = 3
@@ -357,7 +360,8 @@ struct GlassTabMetrics: Equatable {
     /// The label's width, count included.
     func labelWidth(_ tab: GlassTab) -> CGFloat {
         let title = NSAttributedString(string: tab.title, attributes: [.font: titleFont]).size().width
-        return ceil(title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0))
+        let textWidth = title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0)
+        return ceil(max(textWidth, tab.symbol == nil ? 0 : symbolSize))
     }
 
     func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
@@ -374,7 +378,16 @@ struct GlassTabMetrics: Equatable {
         }
     }
 
-    /// The pill at `progress`: between neighbouring slots, x and width interpolate; past an end it stays on that end.
+    /// The pill at rest, centered on its slot.
+    private func fittedPill(_ tab: GlassTab, in slot: CGRect) -> CGRect {
+        let frame = slot.insetBy(dx: inset, dy: inset)
+        guard let pillHorizontalPadding else { return frame }
+        // Keep a little space between pills even when a long title uses most of its slot.
+        let width = min(max(0, frame.width - 2), labelWidth(tab) + 2 * pillHorizontalPadding)
+        return CGRect(x: frame.midX - width / 2, y: frame.minY, width: width, height: frame.height)
+    }
+
+    /// The pill at `progress`: between neighbouring labels, x and width interpolate; past an end it stays on that end.
     func pillFrame(_ tabs: [GlassTab], progress: Double) -> CGRect {
         let frames = slotFrames(tabs)
         guard !frames.isEmpty else { return .zero }
@@ -382,10 +395,11 @@ struct GlassTabMetrics: Equatable {
         let lower = Int(p.rounded(.down))
         let upper = min(lower + 1, frames.count - 1)
         let t = CGFloat(p - Double(lower))
-        let a = frames[lower], b = frames[upper]
+        let a = fittedPill(tabs[lower], in: frames[lower])
+        let b = fittedPill(tabs[upper], in: frames[upper])
         let x = a.minX + (b.minX - a.minX) * t
         let width = a.width + (b.width - a.width) * t
-        return CGRect(x: x, y: 0, width: width, height: height).insetBy(dx: inset, dy: inset)
+        return CGRect(x: x, y: a.minY, width: width, height: a.height)
     }
 
     /// The position (in tabs) whose pill centre is at `x`, for a dragged pill.
@@ -429,6 +443,15 @@ struct GlassTabColors {
 /// weight or place. Click, press-and-drag of the pill, keyboard arrows and VoiceOver all go through the pager.
 /// Press feedback: the pressed pill swells to 1.03 and settles back on the same spring; a pressed tab's label dims.
 struct GlassTabBar: View {
+    enum PillMaterial: Equatable {
+        case solid, tintedGlass, trackingGlass
+    }
+
+    static func pillMaterial(solid: Bool, phase: GlassTabPager.Phase) -> PillMaterial {
+        guard #available(macOS 26.0, *), !solid else { return .solid }
+        return phase == .tracking ? .trackingGlass : .tintedGlass
+    }
+
     @ObservedObject var pager: GlassTabPager
     let tabs: [GlassTab]
     var accessibilityLabel: String
@@ -444,9 +467,8 @@ struct GlassTabBar: View {
     #if DEBUG
     @Environment(\.glassTabPillStyleObserver) private var pillStyleObserver
     #endif
-    private var rendersGlassPill: Bool {
-        if #available(macOS 26.0, *) { return !solidPill }
-        return false
+    private var pillMaterial: PillMaterial {
+        Self.pillMaterial(solid: solidPill, phase: pager.phase)
     }
     @State private var livePress: GlassTabPress?
     /// True while the press gesture runs; SwiftUI resets it on the gesture's end AND on its cancellation (which never
@@ -482,7 +504,7 @@ struct GlassTabBar: View {
         .onAppear {
             pager.reduceMotion = reduceMotion
             #if DEBUG
-            pillStyleObserver?(rendersGlassPill)
+            pillStyleObserver?(pillMaterial != .solid)
             #endif
         }
         .onChange(of: reduceMotion) { _, value in pager.reduceMotion = value }
@@ -497,15 +519,17 @@ struct GlassTabBar: View {
     @ViewBuilder private func glassPill(_ pill: CGRect) -> some View {
         let shape = Capsule()
         Group {
-            if #available(macOS 26.0, *), rendersGlassPill {
-                // Not `.interactive()`: the pill never takes a hit (the bar's gesture does), so the press response is
-                // ours, below.
-                // The rim is a sibling below nothing interactive (the whole pill takes no hits), not an overlay.
+            if #available(macOS 26.0, *), pillMaterial != .solid {
+                // The bar owns the gesture. Switch material explicitly so glass responds even though the pill
+                // itself takes no hits. Keep the same glass view as the frame and material change.
+                let glass: Glass = pillMaterial == .trackingGlass
+                    ? .clear.interactive()
+                    : .regular.tint(colors.glassTint ?? colors.pill)
                 ZStack {
                     GlassEffectContainer {
                         shape.fill(.clear)
                             .frame(width: pill.width, height: pill.height)
-                            .glassEffect(.regular.tint(colors.glassTint ?? colors.pill), in: .capsule)
+                            .glassEffect(glass, in: .capsule)
                     }
                     shape.strokeBorder(colors.glassRim ?? colors.pillRim, lineWidth: 0.5)
                         .frame(width: pill.width, height: pill.height)

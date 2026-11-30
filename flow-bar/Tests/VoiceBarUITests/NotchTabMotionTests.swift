@@ -46,7 +46,40 @@ final class NotchTabMotionTests: XCTestCase {
     private var historyTabs: [GlassTab] { SettingsHistoryScope.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title) } }
 
     private func historyMetrics(width: CGFloat = 404) -> GlassTabMetrics {
-        NotchTabLayout.metrics(width: width)
+        NotchTabLayout.historyMetrics(width: width)
+    }
+
+    func testPillsFitLabelsAndHistoryReturnsSpaceToTheList() {
+        for (tabs, metrics) in [(historyTabs, historyMetrics()),
+                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
+            for (index, tab) in tabs.enumerated() {
+                let slot = metrics.slotFrames(tabs)[index]
+                let pill = metrics.pillFrame(tabs, progress: Double(index))
+                XCTAssertEqual(pill.midX, slot.midX, accuracy: 0.01)
+                let padded = min(metrics.labelWidth(tab) + 14, slot.width - 2)
+                XCTAssertEqual(pill.width, padded, accuracy: 0.5, tab.title)
+                XCTAssertLessThan(pill.width, slot.width, tab.title)
+            }
+        }
+        let historyPill = historyMetrics().pillFrame(historyTabs, progress: 0)
+        XCTAssertTrue((22...28).contains(historyPill.height))
+        XCTAssertLessThanOrEqual(NotchHistoryPresentation.categorySelectorHeight, 28)
+        XCTAssertEqual(NotchTabLayout.metrics(width: 388).pillFrame(NotchSettingsDrawer.glassTabs, progress: 0).height, 38)
+    }
+
+    func testGlassMaterialBecomesClearWhileThePagerIsHeld() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        let pager = GlassTabPager(count: 5)
+        pager.isLive = { true }
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .tintedGlass)
+        pager.grab(at: 0)
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .trackingGlass, "mouse-down alone")
+        pager.drag(by: 0.3, at: 0.1)
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .trackingGlass, "while moving")
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: true, phase: pager.phase), .solid, "offscreen override")
+        pager.release(at: 0.2)
+        XCTAssertEqual(pager.phase, .settling)
+        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .tintedGlass)
     }
 
     // MARK: Spec 4: fixed slots
@@ -75,13 +108,10 @@ final class NotchTabMotionTests: XCTestCase {
 
     // MARK: Spec 1 and 2: progress -> pill frame
 
-    func testThePillFollowsProgressBetweenSlotsAndRestsOnTheSlot() {
+    func testThePillInterpolatesBetweenTheFittedFrames() {
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
-            let slots = metrics.slotFrames(tabs).map { $0.insetBy(dx: metrics.inset, dy: metrics.inset) }
-            for (index, slot) in slots.enumerated() {
-                XCTAssertEqual(metrics.pillFrame(tabs, progress: Double(index)), slot, "at rest: the slot's exact frame")
-            }
+            let slots = tabs.indices.map { metrics.pillFrame(tabs, progress: Double($0)) }
             for p in Swift.stride(from: 0.0, through: Double(slots.count - 1), by: 0.125) {
                 let lower = Int(p.rounded(.down)), upper = min(lower + 1, slots.count - 1)
                 let t = CGFloat(p - Double(lower))
@@ -690,7 +720,7 @@ final class NotchTabMotionTests: XCTestCase {
         let settingsSlot = try XCTUnwrap(element(SettingsTab.history.title, in: host, byLabel: true)).frame.size
         let historySlot = try XCTUnwrap(element(NotchHistoryPresentation.categoryIdentifier(.recording), in: host)).frame.size
         XCTAssertEqual(settingsSlot.width, historySlot.width, accuracy: 0.5)
-        XCTAssertEqual(settingsSlot.height, historySlot.height, accuracy: 0.5)
+        XCTAssertLessThan(historySlot.height, settingsSlot.height)
 
         func event(_ phase: Int64, dx: Int32) throws -> NSEvent {
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,

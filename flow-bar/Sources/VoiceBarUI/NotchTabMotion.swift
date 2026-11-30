@@ -15,16 +15,28 @@ import SwiftUI
 /// Common layout for the two notch tab rows. The five Settings slots fill the drawer. History centers three
 /// slots of the same width, so a page moving the same distance moves either pill by the same amount.
 enum NotchTabLayout {
-    static let rowHeight: CGFloat = 46
+    static let settingsRowHeight: CGFloat = 46
     // Grouped Settings forms overhang their viewport on each side. Use the same stride for the History pages.
     private static let pageGap = 2 * NotchSettingsDrawerPresentation.groupedFormInset
 
     static func metrics(width: CGFloat) -> GlassTabMetrics {
         var metrics = GlassTabMetrics()
         metrics.fontSize = 10
-        metrics.height = rowHeight - 8
+        metrics.height = settingsRowHeight - 8
         metrics.inset = 0
+        metrics.pillHorizontalPadding = 7
         metrics.fixedSlotWidth = width / CGFloat(SettingsTab.allCases.count)
+        return metrics
+    }
+
+    static var historyPillHeight: CGFloat {
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        return ceil(font.ascender - font.descender + font.leading) + 12
+    }
+
+    static func historyMetrics(width: CGFloat) -> GlassTabMetrics {
+        var metrics = metrics(width: width)
+        metrics.height = historyPillHeight
         return metrics
     }
 

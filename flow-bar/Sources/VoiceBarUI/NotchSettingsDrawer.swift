@@ -20,7 +20,7 @@ public struct NotchSettingsDrawerContext {
 
 /// Copy and metrics for the drawer (unit-tested; no em dashes or double hyphens in anything user-visible).
 public enum NotchSettingsDrawerPresentation {
-    public static let tabBarHeight = NotchTabLayout.rowHeight
+    public static let tabBarHeight = NotchTabLayout.settingsRowHeight
     public static let horizontalInset: CGFloat = 8
     /// The grouped Form's own side inset (macOS draws its cards this far inside the scroll view). The drawer cancels
     /// it so a section card's edges are the tab bar's edges.

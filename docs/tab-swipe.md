@@ -25,7 +25,8 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a click from rest). Changed only by agreement of both leads, from measurements.
-- Pill: both apps use a SwiftUI `GlassEffectContainer` and a tinted `.regular` glass capsule on macOS 26 and later.
+- Pill: both apps use a SwiftUI `GlassEffectContainer` and a tinted `.regular` glass capsule at rest on macOS 26 and later.
+  VoiceBar uses clear interactive glass while a user holds or swipes the pill.
   VoiceBar matches BrainBar's dark appearance with a white tint at 26% and a white 0.5 pt rim at 22%. In light
   appearance the tint is white and the rim is black at 10%. Older macOS versions and captures that explicitly set
   `glassTabSolidPill` use the notch's original solid fill.
@@ -72,10 +73,11 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 - Every Settings pane stays built and laid out side by side; panes slide with the pill. The History pane's archive
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
-- Both notch rows use `NotchGlassTabBar` and the same pill metrics, page stride and motion. Five Settings slots fill
-  the drawer width. History centers three slots of the same width. Only labels and icons differ. At a given drawer
-  width, equal sideways travel moves both pages and pills by the same distance. Each slot is a VoiceOver button with
-  its own tooltip.
+- Both notch rows use `NotchGlassTabBar` with the same page stride and motion. Five Settings slots fill the drawer
+  width. History centers three slots of the same width. The pill fits the label with horizontal padding, while the
+  complete slot remains a VoiceOver button with its own tooltip. The History selector fits one line of text with
+  vertical padding, giving the rest of the space to the list. The Settings row retains its height for the icons.
+  At a given drawer width, equal sideways travel moves both pages and pill centers by the same distance.
 - Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the
   Settings History tab, only the top row can start a Settings swipe. The inner selector or list starts a category
   swipe. A vertical gesture stays with the list or form.
