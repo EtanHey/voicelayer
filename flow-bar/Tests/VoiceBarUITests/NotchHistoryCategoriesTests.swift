@@ -129,11 +129,11 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         }
         XCTAssertEqual(shown(harness), [.recording])
 
-        XCTAssertEqual(try swipe(harness, dx: -160), 8, "the list never sees a sideways swipe's eight moves")
+        XCTAssertEqual(try swipe(harness, dx: -160, settlesOn: .ask), 8, "the list never sees a sideways swipe's eight moves")
         XCTAssertEqual(shown(harness), [.ask], "a swipe left shows Ask")
         XCTAssertTrue(labels(harness).contains { $0.contains("Asked “Synthetic question 1?”") },
                       "an Ask row carries its question")
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .speech)
         XCTAssertEqual(shown(harness), [.speech], "and again shows Speech")
         try swipe(harness, dx: -160)
         XCTAssertEqual(shown(harness), [.speech], "Speech is the last category")
@@ -147,9 +147,9 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         XCTAssertEqual(try swipe(harness, dx: 0, dy: -240, phased: false), 0)
         XCTAssertEqual(shown(harness), [.speech])
 
-        try swipe(harness, dx: 160)
+        try swipe(harness, dx: 160, settlesOn: .ask)
         XCTAssertEqual(shown(harness), [.ask], "a swipe right goes back")
-        try swipe(harness, dx: 160)
+        try swipe(harness, dx: 160, settlesOn: .recording)
         XCTAssertEqual(shown(harness), [.recording])
         XCTAssertEqual(harness.archive.readCount, 1, "swiping reads nothing more")
 
@@ -167,7 +167,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         open(harness, .openSettings(.history))
         wait { harness.archive.speech != nil }
         XCTAssertEqual(shown(harness), [.recording])
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
         XCTAssertEqual(shown(harness), [.ask], "the History tab swipes too")
 
         // The selector is a control too: a click on Speech goes straight there.
@@ -204,7 +204,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         let harness = makeHarness(askCount: 0)
         open(harness, .openHistory)
         wait { harness.archive.ask != nil }
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
         XCTAssertTrue(identifiers(harness).contains(NotchHistoryPresentation.emptyRowIdentifier))
         XCTAssertTrue(labels(harness).contains { $0.contains(NotchHistoryPresentation.emptyState(for: .ask).title) })
     }
@@ -217,8 +217,8 @@ final class NotchHistoryCategoriesTests: XCTestCase {
                 let harness = makeHarness()
                 open(harness, surface)
                 wait { harness.archive.speech != nil }
-                if scope != .recording { try swipe(harness, dx: -160) }
-                if scope == .speech { try swipe(harness, dx: -160) }
+                if scope != .recording { try swipe(harness, dx: -160, settlesOn: .ask) }
+                if scope == .speech { try swipe(harness, dx: -160, settlesOn: .speech) }
                 try click("history-row-2", harness)
                 wait { identifiers(harness).contains(NotchHistoryDetailView.identifier) }
                 let context = "\(surface) \(scope)"
@@ -268,7 +268,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
                 let harness = makeHarness()
                 open(harness, surface)
                 wait { harness.archive.ask != nil }
-                if scope == .ask { try swipe(harness, dx: -160) }
+                if scope == .ask { try swipe(harness, dx: -160, settlesOn: .ask) }
                 func assertFocus(_ step: String) {
                     XCTAssertTrue(harness.panel.styleMask.contains(.nonactivatingPanel), step)
                     XCTAssertFalse(harness.panel.isKeyWindow, step)
@@ -362,7 +362,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         let harness = makeHarness()
         open(harness, .openHistory)
         wait { harness.archive.speech != nil }
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
         try click("history-row-1", harness)
         wait { identifiers(harness).contains(NotchHistoryDetailView.identifier) }
         try click(NotchHistoryPresentation.categoryIdentifier(.speech), harness)
@@ -399,7 +399,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         wait { identifiers(harness).contains(NotchHistoryDetailView.identifier) }
         try shot("l99-2-dictation-opened")
         try click(NotchHistoryDetailView.backIdentifier, harness)
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
         try click("history-row-1", harness)
         wait { identifiers(harness).contains(NotchHistoryDetailView.identifier) }
         try shot("l99-3-ask-opened")
@@ -472,8 +472,8 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         let harness = makeHarness()
         open(harness, .openHistory)
         wait { harness.archive.speech != nil }
-        try swipe(harness, dx: -160)
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
+        try swipe(harness, dx: -160, settlesOn: .speech)
         XCTAssertEqual(shown(harness), [.speech])
         harness.surface.send(.dismiss(.toggle))
         drain(1.0)
@@ -605,7 +605,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
             open(harness, surface)
             wait { harness.archive.speech != nil }
             for scope in [SettingsHistoryScope.ask, .speech] {
-                try swipe(harness, dx: -160)
+                try swipe(harness, dx: -160, settlesOn: scope)
                 let row = try XCTUnwrap(tree(harness).first { $0.id == "history-row-1" })
                 XCTAssertTrue(row.hint.localizedCaseInsensitiveContains(scope.title), "hint identifies its category")
                 XCTAssertFalse(row.hint.localizedCaseInsensitiveContains("recording"), "Ask and Narration must not claim to be recordings")
@@ -657,13 +657,13 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         try partialSwipe(harness, monitor: monitor, phase: 1)
         try partialSwipe(harness, monitor: monitor, phase: 2, dx: -260)
         try partialSwipe(harness, monitor: monitor, phase: 4)
-        drain(0.6)
+        waitForCategory(.ask, in: harness)
         XCTAssertEqual(harness.archive.selectedScope, .ask)
-        // Start back immediately, while the first settlement animation is still in flight.
+        // Start back as soon as Ask has committed.
         try partialSwipe(harness, monitor: monitor, phase: 1)
         try partialSwipe(harness, monitor: monitor, phase: 2, dx: 260)
         try partialSwipe(harness, monitor: monitor, phase: 4)
-        drain(0.3)
+        waitForCategory(.recording, in: harness)
         XCTAssertEqual(shown(harness), [.recording])
     }
 
@@ -677,7 +677,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         drain(0.8)
         open(harness, .openHistory)
         XCTAssertEqual(shown(harness), [.recording])
-        try swipe(harness, dx: -160)
+        try swipe(harness, dx: -160, settlesOn: .ask)
         XCTAssertEqual(shown(harness), [.ask], "reopened History must accept a fresh gesture")
     }
 
@@ -982,6 +982,12 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         while !condition(), Date() < deadline { drain() }
     }
 
+    private func waitForCategory(_ scope: SettingsHistoryScope, in harness: Harness,
+                                 file: StaticString = #filePath, line: UInt = #line) {
+        wait({ harness.archive.selectedScope == scope }, seconds: 5)
+        XCTAssertEqual(harness.archive.selectedScope, scope, "swipe commits \(scope.title)", file: file, line: line)
+    }
+
     private func resize(_ harness: Harness) {
         let size = VoiceBarPanelLayout.make(
             presentation: harness.model.presentation,
@@ -1097,9 +1103,10 @@ final class NotchHistoryCategoriesTests: XCTestCase {
     /// (nothing is posted to the system). A synthetic event has no window, so each goes to the category monitor's
     /// own routing with the panel named, and on to the list's scroll view exactly when the monitor lets it through,
     /// as AppKit would deliver it.
-    /// Returns how many of its events the monitor kept from the list.
+    /// Waits for the expected category when the caller will read the new page. Returns how many events the monitor kept.
     @discardableResult
     private func swipe(_ harness: Harness, dx: CGFloat, dy: CGFloat = 0, phased: Bool = true,
+                       settlesOn expectedScope: SettingsHistoryScope? = nil,
                        file: StaticString = #filePath, line: UInt = #line) throws -> Int {
         let point = try XCTUnwrap(listPoint(harness), "a list is on screen", file: file, line: line)
         let monitor = try XCTUnwrap(swipeMonitor(harness.host), "the category swipe monitor is installed", file: file, line: line)
@@ -1121,7 +1128,11 @@ final class NotchHistoryCategoriesTests: XCTestCase {
             if monitor.route(event, in: harness.panel, at: point) { kept += 1 } else { list?.scrollWheel(with: event) }
             drain(0.01)
         }
+        // A category can commit while row clicks are still suppressed by the swipe cooldown.
         drain(0.6)
+        if let expectedScope {
+            waitForCategory(expectedScope, in: harness, file: file, line: line)
+        }
         return kept
     }
 }
