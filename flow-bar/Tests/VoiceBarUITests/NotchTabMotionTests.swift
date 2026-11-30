@@ -539,6 +539,90 @@ final class NotchTabMotionTests: XCTestCase {
         try assertFocus()
     }
 
+    func testHistoryOutwardScrollTracksTheNeighbourAndConsumesTheWholeStream() throws {
+        let order = SettingsTab.allCases
+        let historyIndex = try XCTUnwrap(order.firstIndex(of: .history))
+        let categories = SettingsHistoryScope.allCases
+        // Exercise both edges: this covers a neighbour and a true end before and after the Settings reorder.
+        for (category, step) in [(categories[0], -1), (categories[categories.count - 1], 1)] {
+            let categoryIndex = try XCTUnwrap(categories.firstIndex(of: category))
+            let historyPager = GlassTabPager(count: categories.count, selection: categoryIndex)
+            let settingsPager = GlassTabPager(count: order.count, selection: historyIndex)
+            let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+            archive.selectedScope = category
+            let panel = NotchHistoryCategoryPanel(
+                dictations: NotchHistoryPanel(entries: [], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
+                                              onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }),
+                archive: archive, pager: historyPager
+            )
+            var selected: [SettingsTab] = []
+            let drawer = NotchSettingsDrawer(
+                selectedTab: .history, appearance: .dark, context: NotchSettingsDrawerContext(updates: nil),
+                history: { AnyView(panel) }, pager: settingsPager, onSelectTab: { selected.append($0) }
+            ).environment(\.glassTabSolidPill, true)
+            let host = hostView(drawer, size: NSSize(width: 404, height: 360))
+            let window = try XCTUnwrap(host.window)
+            let monitor = try XCTUnwrap(descendant(NotchHistorySwipeMonitor.Probe.self, in: host))
+            let settingsMonitor = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: host))
+            let point = monitor.convert(NSPoint(x: monitor.bounds.midX, y: monitor.bounds.midY), to: nil)
+            settingsPager.isLive = { true }
+            settingsPager.onNeedsFrames = { _ in }
+
+            func scroll(_ phase: Int64, travel: Int = 0) throws -> Bool {
+                let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                               wheel1: 0, wheel2: Int32(-step * travel), wheel3: 0))
+                cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+                XCTAssertFalse(settingsMonitor.route(event, in: window, at: point),
+                               "the outer monitor must leave the nested stream to History")
+                return monitor.route(event, in: window, at: point)
+            }
+
+            let neighbour = historyIndex + step
+            let hasNeighbour = order.indices.contains(neighbour)
+            let distance = NotchTabLayout.pageStride(width: monitor.bounds.width)
+            let travel = Int(distance * 0.66)
+            _ = try scroll(1)
+            XCTAssertTrue(try scroll(2, travel: travel))
+            XCTAssertEqual(settingsPager.phase, .tracking)
+            XCTAssertEqual(historyPager.phase, .resting)
+            let displacement = (settingsPager.progress - Double(historyIndex)) * Double(step)
+            if hasNeighbour {
+                XCTAssertEqual(displacement, Double(CGFloat(travel) / distance), accuracy: 0.01)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                render(host)
+                XCTAssertFalse(monitor.canInteract, "the outgoing list still loses focus and hit testing")
+            } else {
+                XCTAssertGreaterThan(displacement, 0)
+                XCTAssertLessThan(displacement, 0.5, "rubber band at the actual end of Settings")
+            }
+            XCTAssertTrue(try scroll(2, travel: 8), "the active scroll stream still has an owner")
+            XCTAssertTrue(selected.isEmpty)
+            _ = try scroll(4)
+            XCTAssertNotEqual(settingsPager.phase, .tracking, "the lift still reaches the active pager")
+            XCTAssertEqual(settingsPager.selection, hasNeighbour ? neighbour : historyIndex)
+            XCTAssertEqual(archive.selectedScope, category)
+            XCTAssertTrue(selected.isEmpty, "the selected Settings tab changes only at rest")
+            let now = CACurrentMediaTime()
+            for tick in 1...120 { settingsPager.tick(at: now + Double(tick) * frame) }
+            XCTAssertEqual(settingsPager.phase, .resting)
+            XCTAssertEqual(selected, hasNeighbour ? [order[neighbour]] : [])
+
+            // Returning toward the category row stays in it, even if there is a Settings neighbour.
+            settingsPager.follow(historyIndex)
+            settingsPager.jump(to: historyIndex)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            render(host)
+            _ = try scroll(1)
+            XCTAssertTrue(try scroll(2, travel: -travel))
+            XCTAssertEqual(historyPager.phase, .tracking)
+            XCTAssertEqual(settingsPager.phase, .resting)
+            _ = try scroll(8)
+            XCTAssertEqual(archive.selectedScope, category)
+        }
+    }
+
     func testNewVerticalHistoryStreamCancelsAnUnfinishedSidewaysSwipe() throws {
         let pager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })

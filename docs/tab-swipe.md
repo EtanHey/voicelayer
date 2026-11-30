@@ -77,8 +77,10 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   a VoiceOver button with its own tooltip. The History selector fits a line of text with padding and gives the
   rest of the space to the list. The Settings row retains its height for the icons.
 - Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the
-  Settings History tab, only the top row can start a Settings swipe. The inner selector or list starts a category
-  swipe. A vertical gesture stays with the list or form.
+  Settings History tab, the top row starts a Settings swipe. The inner selector or list normally swipes categories.
+  A sideways scroll that starts outward from the first or last category moves the Settings pager toward its previous
+  or next tab, rubber-banding at the ends of Settings. That scroll stays with the Settings pager until lift or
+  cancellation. A vertical gesture stays with the list or form.
 - Reduce Motion: the pages stay in place and cross-fade by the same progress; no velocity is carried in.
 
 The VoiceBar copy's changes to BrainBar's file are listed at the top of `GlassTabPager.swift`. The spring is shared.
