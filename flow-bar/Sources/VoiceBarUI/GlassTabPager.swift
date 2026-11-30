@@ -324,12 +324,11 @@ struct GlassTab: Equatable {
     var title: String
     var count = 0
     var spokenLabel: String
-    /// VoiceBar: an SF Symbol drawn above the title (the notch Settings tabs).
+    /// VoiceBar: an SF Symbol drawn beside the title (the notch Settings tabs).
     var symbol: String? = nil
 }
 
-/// The bar's measurements. Every slot's width is its title (one weight for all labels) plus its count, so a selection
-/// never changes a width (spec 4).
+/// The bar's measurements. The labels use one weight and the selection never changes a slot's width (spec 4).
 struct GlassTabMetrics: Equatable {
     var fontSize: CGFloat = 13
     var countFontSize: CGFloat = 11
@@ -339,12 +338,14 @@ struct GlassTabMetrics: Equatable {
     var inset: CGFloat = 2
     var countGap: CGFloat = 6
     var maxWidth: CGFloat = .infinity
+    var fillsWidth = false
     var titleWeight: NSFont.Weight = .medium
+    var titleWidth: NSFont.Width = .standard
     var symbolSize: CGFloat = 13
     var symbolGap: CGFloat = 3
 
     /// One weight for every label, selected or not: the pill splits labels on colour only, never mid-word on weight.
-    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight) }
+    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight, width: titleWidth) }
     var countFont: NSFont { .monospacedDigitSystemFont(ofSize: countFontSize, weight: .semibold) }
 
     func countWidth(_ count: Int) -> CGFloat {
@@ -361,8 +362,11 @@ struct GlassTabMetrics: Equatable {
     }
 
     func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
-        let labels = tabs.map(labelWidth)
         let available = max(0, maxWidth - 2 * inset)
+        if fillsWidth, available.isFinite, !tabs.isEmpty {
+            return Array(repeating: available / CGFloat(tabs.count), count: tabs.count)
+        }
+        let labels = tabs.map(labelWidth)
         let desired = labels.reduce(0, +) + 2 * padding * CGFloat(labels.count)
         guard desired > 0 else { return [] }
         let scale = min(1, available / desired)
@@ -418,6 +422,35 @@ struct GlassTabMetrics: Equatable {
     }
 }
 
+/// Painted-glyph and alignment tests read the mounted frames without painting a marker into the capture.
+struct GlassTabFramesKey: PreferenceKey {
+    enum Part: Hashable {
+        case container(String)
+        case glyph(String)
+    }
+
+    static let defaultValue: [Part: CGRect] = [:]
+
+    static func reduce(value: inout [Part: CGRect], nextValue: () -> [Part: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func glassTabFrame(_ part: GlassTabFramesKey.Part, when enabled: Bool) -> some View {
+        if enabled {
+            background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: GlassTabFramesKey.self, value: [part: proxy.frame(in: .global)])
+                }
+            }
+        } else {
+            self
+        }
+    }
+}
+
 /// Colours the bar draws with; the host passes its own.
 struct GlassTabColors {
     var text: Color = .secondary
@@ -456,6 +489,7 @@ struct GlassTabBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.glassTabSolidPill) private var solidPill
+    @Environment(\.glassTabFrameAudit) private var frameAudit
     #if DEBUG
     @Environment(\.glassTabPillStyleObserver) private var pillStyleObserver
     #endif
@@ -475,14 +509,16 @@ struct GlassTabBar: View {
         let track = metrics.trackFrame(tabs)
         Group {
             if #available(macOS 26.0, *), pillMaterial == .nativeGlass {
-                nativePicker
-                    .frame(width: track.width - 2 * metrics.inset, height: metrics.height)
-                    .padding(metrics.inset)
+                let inset = metrics.fillsWidth ? 0 : metrics.inset
+                nativePicker(width: track.width - 2 * inset)
+                    .padding(.horizontal, inset)
+                    .frame(height: track.height)
             } else {
                 movingBar(track: track)
             }
         }
         .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .glassTabFrame(.container(accessibilityLabel), when: frameAudit)
         .modifier(GlassTabKeyboard(isOn: handlesKeyboard, pager: pager, now: now))
         .onAppear {
             pager.reduceMotion = reduceMotion
@@ -500,18 +536,24 @@ struct GlassTabBar: View {
     }
 
     @available(macOS 26.0, *)
-    private var nativePicker: some View {
-        GlassEffectContainer {
+    private func nativePicker(width: CGFloat) -> some View {
+        // The system paints the Settings container itself and supplies its highlight inset.
+        // Let that painted container reach the card edges. The custom swipe thumb uses its own inset.
+        let widths = metrics.fillsWidth
+            ? Array(repeating: width / CGFloat(max(tabs.count, 1)), count: tabs.count)
+            : metrics.slotWidths(tabs)
+        return GlassEffectContainer {
             NativeGlassSegmentedControl(
                 titles: tabs.map(\.title),
                 symbols: tabs.map(\.symbol),
-                widths: metrics.slotWidths(tabs),
+                widths: widths,
                 font: metrics.titleFont,
                 symbolSize: metrics.symbolSize,
                 controlSize: tabs.contains { $0.symbol != nil } ? .extraLarge : .regular,
                 selection: Binding(get: { pager.selection }, set: { pager.select($0, at: now()) })
             )
         }
+        .frame(width: width, height: metrics.height)
     }
 
     // Native segmented selection is discrete. The thumb here reads the same fractional position as the pages so an external
@@ -581,6 +623,7 @@ struct GlassTabBar: View {
                 Image(systemName: symbol)
                     .font(.system(size: metrics.symbolSize, weight: .semibold))
                     .foregroundStyle(selected ? colors.selectedText : colors.text)
+                    .glassTabFrame(.glyph(tab.title), when: frameAudit && !selected)
                 titleRow(tab, selected: selected)
             }
         } else {
@@ -702,6 +745,7 @@ extension EnvironmentValues {
     /// Draw the pill as a solid capsule instead of Liquid Glass. Offscreen renders only: `cacheDisplay` cannot capture
     /// glass, which the window server composites on screen.
     @Entry var glassTabSolidPill = false
+    @Entry var glassTabFrameAudit = false
     #if DEBUG
     /// Observes the style drawn by the real bar on mount, including any host environment overrides.
     @Entry var glassTabPillStyleObserver: ((Bool) -> Void)? = nil
