@@ -32,13 +32,21 @@ final class SettingsRowActionFocusTests: XCTestCase {
         try withHost(microphonePane(recording: true) { reorders.append($0) }, tab: .general,
                      expectedUnhandledKeys: [49], fallbackUnhandledKeys: [48, 49]) { host, window in
             try advanceFocus(window)
-            if window.usedKeyViewFallback {
-                _ = try focusedFrame(window, in: host)
-            }
             try pressSpace(window)
             XCTAssertFalse(try lines(host).contains { $0.text.contains("make default") })
             XCTAssertTrue(reorders.isEmpty)
+            // A locked pane may have no eligible control in the offscreen key loop.
+            // Check the rendered recording lock as well as the callback so an empty loop cannot pass alone.
+            XCTAssertTrue(hasRecordingLock(in: host), "Microphone priority must explain why recording locks it")
         }
+    }
+
+    private func hasRecordingLock(in view: NSView) -> Bool {
+        if let tooltip = view as? PillControlTooltip.TooltipView,
+           tooltip.toolTip == "Finish recording to change microphones" {
+            return true
+        }
+        return view.subviews.contains { hasRecordingLock(in: $0) }
     }
 
     func testUnselectedDictionaryTermsDoNotAddHiddenTabStops() throws {
@@ -67,7 +75,8 @@ final class SettingsRowActionFocusTests: XCTestCase {
                 if controlHadFocus && window.ignoredKeys.count == ignoredBeforeSpace {
                     handledSpaces += 1
                 }
-                XCTAssertFalse(try lines(host).contains { $0.text.contains("delete term?") })
+                XCTAssertFalse(try lines(host).contains { $0.text.contains("delete term?") },
+                               "Space on an unselected term must not request deletion")
                 // Escape dismisses any native menu; no deletion has been confirmed.
                 try window.sendEvent(key("\u{1b}", code: 53, window: window))
             }
@@ -96,8 +105,7 @@ final class SettingsRowActionFocusTests: XCTestCase {
     }
 
     private func dictionaryActionFrame(_ window: NSWindow, in host: NSView) -> CGRect? {
-        guard let focus = window.firstResponder as? NSView else { return nil }
-        let frame = focus.convert(focus.bounds, to: host)
+        guard let frame = focusedFrame(window, in: host) else { return nil }
         return frame.minX > 280 && frame.width > 0 && frame.width < 50 && frame.height < 40 ? frame : nil
     }
 
@@ -110,7 +118,7 @@ final class SettingsRowActionFocusTests: XCTestCase {
             selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
             vocabularyPreview: { preview }, vocabularyRevision: { 0 }, onRemovePromptTerm: { removed.append($0) },
             initialTab: .dictionary, initialDictionaryPreview: preview, initialSelectedTermRowID: "personal:Kubernetes")
-        try withHost(pane, tab: .dictionary, expectedUnhandledKeys: [49]) { host, window in
+        try withHost(pane, tab: .dictionary, expectedUnhandledKeys: [49], fallbackUnhandledKeys: [48, 49]) { host, window in
             try focusList(window, in: host)
             try pressSpace(window)
             XCTAssertFalse(try lines(host).contains { $0.text.contains("delete term?") })
@@ -134,22 +142,17 @@ final class SettingsRowActionFocusTests: XCTestCase {
             try save(host, as: "after-dictionary-pending-undo")
             window.sendEvent(try key("z", code: 6, window: window, modifiers: .command))
             settle()
-            XCTAssertTrue(try lines(host).contains { $0.text == "kubernetes" })
+            XCTAssertTrue(try lines(host).contains { $0.text == "kubernetes" },
+                          "Command-Z must restore the deleted term")
             XCTAssertTrue(removed.isEmpty, "Undo sends no removal")
             try save(host, as: "after-dictionary-undo")
             try focusList(window, in: host)
-            var focusedEdit = false
-            for _ in 0..<8 {
-                try tab(window)
-                if let frame = try? focusedFrame(window, in: host), frame.minX > 280,
-                   frame.width < 40, frame.height < 40 {
-                    try pressSpace(window)
-                    focusedEdit = try lines(host).contains { $0.text.contains("edit term") }
-                    break
-                }
+            try focus(window, in: host, target: "the selected term's Edit action", limit: 8) {
+                $0.minX > 280 && $0.width > 0 && $0.width < 40 && $0.height < 40
             }
-            XCTAssertTrue(focusedEdit, "Tab reaches the selected term's Edit action and Space opens its editor")
-            XCTAssertTrue(try lines(host).contains { $0.text.contains("edit term") })
+            try pressSpace(window)
+            XCTAssertTrue(try lines(host).contains { $0.text.contains("edit term") },
+                          "Space on the selected term's Edit action must open its editor")
             try save(host, as: "after-dictionary-editor")
             XCTAssertTrue(NotchEscapeOwnership.shared.cancelNewest())
             settle()
@@ -167,9 +170,15 @@ final class SettingsRowActionFocusTests: XCTestCase {
                 vocabularyPreview: { preview }, vocabularyRevision: { 0 }, initialTab: .dictionary,
                 initialDictionarySearch: "Type", initialDictionaryPreview: preview,
                 initialIncludedTermsExpanded: included, initialYourTermsExpanded: your)
-            try withHost(pane, tab: .dictionary) { host, window in
-                try focusSearch(window, in: host)
-                window.sendEvent(try key("a", code: 0, window: window, modifiers: .command))
+            try withHost(pane, tab: .dictionary, fallbackUnhandledKeys: [48]) { host, window in
+                let editor = try focusSearch(window, in: host)
+                if window.usedKeyViewFallback {
+                    // An inactive fallback window doesn't dispatch Command-A to the Edit menu.
+                    // Select the focused editor's text, then let the real Backspace clear the search.
+                    editor.selectAll(nil)
+                } else {
+                    window.sendEvent(try key("a", code: 0, window: window, modifiers: .command))
+                }
                 window.sendEvent(try key("\u{7f}", code: 51, window: window))
                 settle()
                 let visible = try lines(host)
@@ -197,9 +206,10 @@ final class SettingsRowActionFocusTests: XCTestCase {
     }
 
     func testWindowDeleteConfirmationTakesFocusAndEscapeCancels() throws {
-        try withHost(ReloadPane(state: ReloadState()), tab: nil) { host, window in
+        try withHost(ReloadPane(state: ReloadState()), tab: nil, fallbackUnhandledKeys: [48]) { host, window in
             try focusList(window, in: host)
             window.sendEvent(try key("\u{7f}", code: 51, window: window)); settle()
+            XCTAssertTrue(try lines(host).contains { $0.text.contains("delete term?") })
             // SwiftUI focus can share the hosting responder. Test the focused action by
             // pressing Space immediately, without a Tab or pointer event.
             try pressSpace(window)
@@ -217,7 +227,7 @@ final class SettingsRowActionFocusTests: XCTestCase {
 
     func testConfirmationAllowsReloadAndDoesNotSurviveATabSwitch() throws {
         let state = ReloadState()
-        try withHost(ReloadPane(state: state), tab: nil) { host, window in
+        try withHost(ReloadPane(state: state), tab: nil, fallbackUnhandledKeys: [48]) { host, window in
             try focusList(window, in: host)
             window.sendEvent(try key("\u{7f}", code: 51, window: window)); settle()
             XCTAssertTrue(try lines(host).contains { $0.text.contains("delete term?") })
@@ -237,46 +247,40 @@ final class SettingsRowActionFocusTests: XCTestCase {
         }
     }
 
-    /// On macOS 27 Tab does not traverse SwiftUI controls in an offscreen test window, even with Keyboard
-    /// navigation pinned on (candidate 7 left the focus-reveal work out for this; candidate 8's suite failed
-    /// four cases here on the M4). There the case is a loud skip, UNPROVEN on that OS; elsewhere a failure.
-    private static func tabTraversalFailed(_ message: String) throws {
-        if ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 {
-            throw XCTSkip("\(message): Tab traversal is unavailable to offscreen tests on macOS 27 (backlog K)")
+    private func focusSearch(_ window: IgnoredKeyWindow, in host: NSView) throws -> NSTextView {
+        try focus(window, in: host, target: "the search field") { frame in
+            guard let editor = window.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
+            return frame.width > 180 && frame.height < 45 && frame.minY < 100
         }
-        XCTFail(message)
+        return try XCTUnwrap(window.firstResponder as? NSTextView)
     }
 
-    private func focusSearch(_ window: NSWindow, in host: NSView) throws {
-        for _ in 0..<16 {
-            try tab(window)
-            if let frame = try? focusedFrame(window, in: host), frame.width > 180,
-               frame.height < 45, frame.minY < 100 { return }
+    private func focusList(_ window: IgnoredKeyWindow, in host: NSView) throws {
+        try focus(window, in: host, target: "the Dictionary list") {
+            $0.width > 300 && $0.height > 150
         }
-        try Self.tabTraversalFailed("Tab did not reach the search field")
     }
 
-    private func focusList(_ window: NSWindow, in host: NSView) throws {
-        for _ in 0..<16 {
-            try tab(window)
-            if let frame = try? focusedFrame(window, in: host), frame.width > 300, frame.height > 150 { return }
+    private func focus(_ window: IgnoredKeyWindow, in host: NSView, target: String, limit: Int = 16,
+                       matching matches: (CGRect) -> Bool) throws {
+        var visited: [CGRect] = []
+        for _ in 0..<limit {
+            try advanceFocus(window)
+            guard let frame = focusedFrame(window, in: host) else { continue }
+            if matches(frame) { return }
+            visited.append(frame)
         }
-        try Self.tabTraversalFailed("Tab did not reach the Dictionary list")
+        _ = try XCTUnwrap(nil as CGRect?, "Tab did not reach \(target). Visited: \(visited)")
     }
 
-    private func activatePainted(_ label: String, in host: NSView, window: NSWindow) throws {
+    private func activatePainted(_ label: String, in host: NSView, window: IgnoredKeyWindow) throws {
         let words = try lines(host)
         let rect = try XCTUnwrap(words.first { $0.text == label.lowercased() },
                                  "Missing painted \(label): \(words.map(\.text))").box
-        for _ in 0..<16 {
-            try tab(window)
-            if let frame = try? focusedFrame(window, in: host), frame.insetBy(dx: -2, dy: -2).contains(
-                CGPoint(x: rect.midX, y: rect.midY)) {
-                try pressSpace(window)
-                return
-            }
+        try focus(window, in: host, target: "painted \(label)") {
+            $0.insetBy(dx: -2, dy: -2).contains(CGPoint(x: rect.midX, y: rect.midY))
         }
-        XCTFail("Tab did not reach painted \(label)")
+        try pressSpace(window)
     }
 
     private func microphonePane(recording: Bool = false, reorder: @escaping ([String]) -> Void) -> SettingsView {
@@ -320,7 +324,7 @@ final class SettingsRowActionFocusTests: XCTestCase {
         VLOrderTestWindow(window)
         settle()
         try body(host, window)
-        print("IGNORED_KEYS \(name) codes=\(window.ignoredKeys)")
+        print("IGNORED_KEYS \(name) codes=\(window.ignoredKeys) fallback=\(window.usedKeyViewFallback)")
         if window.usedKeyViewFallback {
             let unexpected = Set(window.ignoredKeys).subtracting(fallbackUnhandledKeys)
             XCTAssertTrue(unexpected.isEmpty, "Unexpected unhandled keys: \(unexpected.sorted())")
@@ -336,9 +340,10 @@ final class SettingsRowActionFocusTests: XCTestCase {
     private func advanceFocus(_ window: IgnoredKeyWindow) throws {
         if !window.usedKeyViewFallback {
             let ignoredBeforeTab = window.ignoredKeys.count
-            try tab(window)
+            try window.sendEvent(key("\t", code: 48, window: window))
+            settle()
             guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
-                  window.ignoredKeys.count > ignoredBeforeTab else { return }
+                  window.ignoredKeys.dropFirst(ignoredBeforeTab).contains(48) else { return }
             window.usedKeyViewFallback = true
         }
         window.recalculateKeyViewLoop()
@@ -351,11 +356,6 @@ final class SettingsRowActionFocusTests: XCTestCase {
         settle()
     }
 
-    private func tab(_ window: NSWindow, backwards: Bool = false) throws {
-        try window.sendEvent(key(backwards ? "\u{19}" : "\t", code: 48, window: window,
-                                 modifiers: backwards ? .shift : []))
-        settle()
-    }
     private func pressSpace(_ window: NSWindow) throws {
         try window.sendEvent(key(" ", code: 49, window: window))
         settle()
@@ -366,8 +366,8 @@ final class SettingsRowActionFocusTests: XCTestCase {
             windowNumber: window.windowNumber, context: nil, characters: text,
             charactersIgnoringModifiers: text, isARepeat: false, keyCode: code))
     }
-    private func focusedFrame(_ window: NSWindow, in host: NSView) throws -> CGRect {
-        let focus = try XCTUnwrap(window.firstResponder as? NSView, "the key event must focus a real view")
+    private func focusedFrame(_ window: NSWindow, in host: NSView) -> CGRect? {
+        guard let focus = window.firstResponder as? NSView else { return nil }
         return focus.convert(focus.bounds, to: host)
     }
     private func lines(_ host: NSView) throws -> [SettingsDrawerLaneSLayoutTests.Word] {
