@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The selector has a distinct native focus subtree: a SwiftUI button reached by Tab must not be confused
-/// with the Settings tab bar, which otherwise shares BarView's outer hosting view.
+/// Only the History selector belongs to the focus subtree that handles category arrow keys.
 final class NotchHistorySelectorFocus {
     weak var host: NSView?
     func owns(_ responder: NSResponder?) -> Bool {
@@ -11,22 +10,26 @@ final class NotchHistorySelectorFocus {
     }
 }
 
-struct NotchHistorySelectorHost: NSViewRepresentable {
+/// The native glass hosting view rejects a first mouse-down over custom gestures. Host each row separately
+/// to receive the click without making the nonactivating panel key.
+struct NotchTabBarHost: NSViewRepresentable {
     let content: AnyView
-    let focus: NotchHistorySelectorFocus
+    let focus: NotchHistorySelectorFocus?
     @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> Host {
         let view = Host(rootView: hostedContent)
         view.isFocusEnabled = isEnabled
-        view.identifier = NSUserInterfaceItemIdentifier("history-selector-keyboard-host")
-        focus.host = view
+        if let focus {
+            view.identifier = NSUserInterfaceItemIdentifier("history-selector-keyboard-host")
+            focus.host = view
+        }
         return view
     }
     func updateNSView(_ view: Host, context: Context) {
         view.isFocusEnabled = isEnabled
         view.rootView = hostedContent
-        focus.host = view
+        focus?.host = view
     }
     // Keep the nested buttons disabled with their pane.
     private var hostedContent: AnyView { AnyView(content.disabled(!isEnabled)) }

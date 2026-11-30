@@ -94,7 +94,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         try openHistory(h)
         XCTAssertEqual(archive.selectedScope, .recording)
 
-        let row = try XCTUnwrap(descendant(NotchHistorySelectorHost.Host.self, in: h.host))
+        let row = try XCTUnwrap(descendant(NotchTabBarHost.Host.self, in: h.host))
         try firstClick(row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil), in: h)
         wait({ archive.selectedScope == .ask }, seconds: 1)
         XCTAssertEqual(archive.selectedScope, .ask)
