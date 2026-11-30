@@ -7,7 +7,12 @@ import XCTest
 @MainActor final class NotchGripPaintTests: XCTestCase {
     /// Render the production handle, its capsule and the production rows modifier inside the shell's exact height.
     /// This is component pixel proof; the installed/native-glass full drawer remains a separate acceptance surface.
-    static func render(progress: CGFloat, rows: CGFloat, light: Bool) throws -> (CGRect, NSBitmapImageRep, CGFloat, CGFloat) {
+    static func render(
+        progress: CGFloat, rows: CGFloat, light: Bool, hidesResizeTarget: Bool = false,
+        reduceMotion: Bool = false
+    ) throws -> (CGRect, NSBitmapImageRep, CGFloat, CGFloat) {
+        let restoreReduceMotion = ReduceMotionOverride.pin(reduceMotion)
+        defer { restoreReduceMotion() }
         let open = VoiceBarNotchContract.geometry(for: .history)
         let fade = NotchHistoryMorph.listTopInset + NotchHistoryMorph.listHeight(rows: rows)
         let height = fade + NotchHistoryMorph.handleBandHeight
@@ -20,11 +25,13 @@ import XCTest
         let content = VStack(spacing: 0) {
             Color.blue.frame(height: fade)
             Spacer(minLength: 0)
-            NotchDrawerFooter(replacesGrip: progress >= 1, hint: NotchSettingsPullHint(
-                ink: light ? .black : .white, progress: progress
-            )) {
-                NotchDragBar(tooltip: "Drag to resize", onDrag: { _ in }, onEnd: { _ in }) { EmptyView() }
-            }
+            NotchDragBar(
+                tooltip: "Drag to resize", onDrag: { _ in }, onEnd: { _ in },
+                settingsHint: NotchSettingsPullHint(
+                    ink: light ? .black : .white, progress: progress, bottomClearance: (bottom - height) / 2
+                ),
+                isResizable: !hidesResizeTarget && progress < 1
+            ) { EmptyView() }
         }
         .frame(width: 420, height: bottom, alignment: .top)
         .modifier(NotchHistoryRowsMorph(progress: morph.progress, keepsPointer: true))
@@ -42,6 +49,43 @@ import XCTest
         return (try XCTUnwrap(observed, "the actual capsule must report its laid-out frame"), bitmap, fade, bottom)
     }
 
+    private func footerPixels(progress: CGFloat, hidesResizeTarget: Bool = false,
+                              reduceMotion: Bool = false) throws -> [CGFloat] {
+        let (_, bitmap, _, _) = try Self.render(progress: progress, rows: 6, light: false,
+            hidesResizeTarget: hidesResizeTarget, reduceMotion: reduceMotion)
+        let center = bitmap.pixelsWide / 2
+        return try ((bitmap.pixelsHigh - 52)..<bitmap.pixelsHigh).flatMap { y in
+            try ((center - 70)..<(center + 70)).map { x in
+                try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)).redComponent
+            }
+        }
+    }
+
+    func testHalfPullHasNoSeparateGripInkUnderThePrompt() throws {
+        for reduceMotion in [false, true] {
+            let withResize = try footerPixels(progress: 0.5, reduceMotion: reduceMotion)
+            let withoutResize = try footerPixels(progress: 0.5, hidesResizeTarget: true, reduceMotion: reduceMotion)
+            XCTAssertGreaterThan(withoutResize.max() ?? 0, 0.08, "the handoff must paint at halfway")
+            let difference = try XCTUnwrap(zip(withResize, withoutResize).map { abs($0 - $1) }.max())
+            XCTAssertLessThan(difference, 0.04, "the resize target must not add another painted bar to the halfway capsule")
+        }
+    }
+
+    func testCrossingAndReversingAtArmDoesNotBlink() throws {
+        for reduceMotion in [false, true] {
+            var previous: [CGFloat]?
+            for progress: CGFloat in [0.999, 1, 0.999, 1] {
+                let pixels = try footerPixels(progress: progress, reduceMotion: reduceMotion)
+                XCTAssertGreaterThan(pixels.max() ?? 0, 0.2, "the footer must keep visible ink")
+                if let previous {
+                    let difference = try XCTUnwrap(zip(pixels, previous).map { abs($0 - $1) }.max())
+                    XCTAssertLessThan(difference, 0.12, "pixels should stay continuous across arm in either direction")
+                }
+                previous = pixels
+            }
+        }
+    }
+
     func testActualCapsulePixelsStayInsideTheFooterAndClearEveryRow() throws {
         for light in [false, true] {
             for rows: CGFloat in [6, 8] {
@@ -50,7 +94,7 @@ import XCTest
                     XCTAssertGreaterThanOrEqual(rect.minY, fade)
                     XCTAssertLessThanOrEqual(rect.maxY, bottom)
                     XCTAssertEqual(rect.midX, 210, accuracy: 0.5)
-                    XCTAssertEqual(bottom - rect.maxY, 0, accuracy: 0.5)
+                    XCTAssertEqual(bottom - rect.maxY, (bottom - fade - NotchDragBarMetrics.bandHeight) / 2, accuracy: 0.5)
                     var ink: CGRect = .null
                     for y in Int(ceil(fade * 2))..<bitmap.pixelsHigh {
                         for x in 0..<bitmap.pixelsWide {
@@ -61,7 +105,7 @@ import XCTest
                         }
                     }
                     XCTAssertFalse(ink.isNull, "the real capsule must paint, not just have a geometry frame")
-                    XCTAssertEqual(ink.midY, bottom - NotchDragBarMetrics.bandHeight / 2, accuracy: 1)
+                    XCTAssertEqual(ink.midY, rect.midY, accuracy: 1)
                     XCTAssertEqual(ink.midX, 210, accuracy: 1)
                     if p == 0 {
                         XCTAssertEqual(ink.width, NotchDragBarMetrics.size.width, accuracy: 1)

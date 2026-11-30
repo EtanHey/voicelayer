@@ -871,7 +871,7 @@ public struct BarView: View {
                     if NotchHistoryPull.accepts(y: value.startLocation.y) {
                         drawerPullDismissalGeneration = surface.dismissalGeneration
                         historyPull.press(y: value.startLocation.y, progress: historyProgress, time: time)
-                    } else if isHistoryPresented, !armedSettingsHintReplacesGrip, NotchHistoryPull.acceptsHandle(
+                    } else if isHistoryPresented, NotchHistoryPull.acceptsHandle(
                         point: value.startLocation, centreX: historyPanelCentreX,
                         panelHeight: openHeight, progress: historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())
                     ) {
@@ -1798,26 +1798,19 @@ public struct BarView: View {
         }
     }
 
-    private var armedSettingsHintReplacesGrip: Bool {
-        settingsTabShown == nil && isSettingsPullArmed
-    }
-
     private var notchDrawerFooter: some View {
-        NotchDrawerFooter(
-            replacesGrip: armedSettingsHintReplacesGrip,
-            hint: settingsTabShown == nil
-                ? NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress) : nil
-        ) {
-            notchDrawerDragBar
-        }
-        // The list stays put during the pull, but the footer follows the glass edge.
-        .offset(y: historyMorphInput.map {
+        let stretch = historyMorphInput.map {
             max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
-        } ?? 0)
-    }
-
-    private var notchDrawerDragBar: some View {
-        NotchDragBar(tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag) {
+        } ?? 0
+        let isHistoryFooter = settingsTabShown == nil
+        // The resize band follows the edge. The prompt rides halfway into the stretch.
+        return NotchDragBar(
+            tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag,
+            settingsHint: isHistoryFooter ? NotchSettingsPullHint(
+                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
+            ) : nil,
+            isResizable: !isHistoryFooter || !isSettingsPullArmed
+        ) {
             if settingsTabShown != nil {
                 Color.clear
                     .accessibilityElement()
@@ -1839,6 +1832,8 @@ public struct BarView: View {
                     .allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: .infinity)
+        .offset(y: stretch)
     }
 
     private var settingsHintProgress: CGFloat {

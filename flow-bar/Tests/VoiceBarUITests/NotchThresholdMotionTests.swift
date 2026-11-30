@@ -389,7 +389,11 @@ final class NotchThresholdMotionTests: XCTestCase {
 
         XCTAssertTrue(visible(harness).contains(grip))
         XCTAssertFalse(visible(harness).contains(hint))
-        XCTAssertNotNil(resizeTarget(in: harness.host))
+        let nativeGrip = try XCTUnwrap(resizeTarget(in: harness.host))
+        let nativeCenter = nativeGrip.convert(
+            NSPoint(x: nativeGrip.bounds.midX, y: nativeGrip.bounds.midY), to: nativeGrip.superview
+        )
+        XCTAssertTrue(nativeGrip.hitTest(nativeCenter) === nativeGrip)
 
         // Window space is unflipped: drag the body down across the existing Settings threshold.
         let start = bodyPoint(harness, fromTop: 120)
@@ -404,10 +408,11 @@ final class NotchThresholdMotionTests: XCTestCase {
         drain(0.4)
         XCTAssertFalse(visible(harness).contains(grip), "the armed footer drops the resize accessibility target")
         XCTAssertNil(resizeTarget(in: harness.host), "the armed footer drops the native resize hit target")
+        XCTAssertNil(nativeGrip.hitTest(nativeCenter), "an allocated native adapter must pass presses through while armed")
         XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
         let armedHint = try XCTUnwrap(hintFrame)
         XCTAssertEqual(armedHint.midX, restingGrip.x, accuracy: 1, "the prompt takes the grip’s horizontal center")
-        XCTAssertEqual(armedHint.midY - restingHint.midY, 16, accuracy: 1, "the footer follows the stretched edge")
+        XCTAssertEqual(armedHint.midY - restingHint.midY, 8, accuracy: 1, "the prompt follows half the stretch")
 
         let reversal = NSPoint(x: start.x, y: start.y - 6)
         try send(.leftMouseDragged, at: reversal, to: harness.panel)

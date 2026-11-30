@@ -11,6 +11,8 @@ struct NotchDragBar<Accessibility: View>: View {
     let tooltip: String
     let onDrag: (NotchDragBarSample) -> Void
     let onEnd: (Bool) -> Void
+    var settingsHint: NotchSettingsPullHint? = nil
+    var isResizable = true
     @ViewBuilder var accessibility: () -> Accessibility
 
     @Environment(\.voiceBarNotchAppearance) private var appearance
@@ -18,17 +20,24 @@ struct NotchDragBar<Accessibility: View>: View {
     @State private var isHovered = false
 
     var body: some View {
+        let ink = Self.ink(appearance: appearance, hovered: isHovered)
         ZStack {
-            Capsule()
-                .fill(Self.ink(appearance: appearance, hovered: isHovered))
-                .frame(width: NotchDragBarMetrics.size.width, height: NotchDragBarMetrics.size.height)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
-                .accessibilityHidden(true)
-            accessibility()
+            if settingsHint == nil {
+                Capsule()
+                    .fill(ink)
+                    .frame(width: NotchDragBarMetrics.size.width, height: NotchDragBarMetrics.size.height)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
+                    .accessibilityHidden(true)
+            }
+            if isResizable { accessibility() }
         }
         .frame(width: NotchDragBarMetrics.hitWidth, height: NotchDragBarMetrics.bandHeight)
         .overlay {
-            NotchDragBarPointer(tooltip: tooltip, onHover: { isHovered = $0 }, onDrag: onDrag, onEnd: onEnd)
+            settingsHint?.replacingGrip(ink: ink)
+        }
+        .overlay {
+            NotchDragBarPointer(tooltip: tooltip, isEnabled: isResizable,
+                                onHover: { isHovered = $0 }, onDrag: onDrag, onEnd: onEnd)
         }
     }
 
@@ -42,6 +51,7 @@ struct NotchDragBar<Accessibility: View>: View {
 /// competing with SwiftUI focus or with the drawer's canvas gesture.
 private struct NotchDragBarPointer: NSViewRepresentable {
     let tooltip: String
+    let isEnabled: Bool
     let onHover: (Bool) -> Void
     let onDrag: (NotchDragBarSample) -> Void
     let onEnd: (Bool) -> Void
@@ -49,10 +59,12 @@ private struct NotchDragBarPointer: NSViewRepresentable {
     func makeNSView(context: Context) -> HitView { HitView() }
 
     func updateNSView(_ view: HitView, context: Context) {
-        if view.toolTip != tooltip { view.toolTip = tooltip }
+        let activeTooltip = isEnabled ? tooltip : nil
+        if view.toolTip != activeTooltip { view.toolTip = activeTooltip }
         view.onHover = onHover
         view.onDrag = onDrag
         view.onEnd = onEnd
+        view.resizeEnabled = isEnabled
     }
 
     final class HitView: NSView {
@@ -63,9 +75,23 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         private var previousCursor: NSCursor?
         private var startY: CGFloat?
         private var lastY: CGFloat?
+        var resizeEnabled = true {
+            didSet {
+                guard resizeEnabled != oldValue else { return }
+                if !resizeEnabled {
+                    finish(cancelled: true)
+                    clearHover()
+                }
+                updateTrackingAreas()
+            }
+        }
 
         override var needsPanelToBecomeKey: Bool { false }
-        override func acceptsFirstMouse(for _: NSEvent?) -> Bool { true }
+        override func acceptsFirstMouse(for _: NSEvent?) -> Bool { resizeEnabled }
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            resizeEnabled ? super.hitTest(point) : nil
+        }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
@@ -73,7 +99,7 @@ private struct NotchDragBarPointer: NSViewRepresentable {
                 removeTrackingArea(tracking)
                 self.tracking = nil
             }
-            guard !bounds.isEmpty else { return }
+            guard resizeEnabled, !bounds.isEmpty else { return }
             let area = NSTrackingArea(rect: bounds,
                 options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
                 owner: self, userInfo: nil)
@@ -86,6 +112,7 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         override func mouseExited(with event: NSEvent) { updateHover(event) }
 
         override func mouseDown(with event: NSEvent) {
+            guard resizeEnabled else { return }
             finish(cancelled: true)
             startY = screenY(event)
             updateHover(event)
@@ -117,7 +144,8 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         }
 
         private func updateHover(_ event: NSEvent) {
-            guard startY != nil || bounds.contains(convert(event.locationInWindow, from: nil)) else {
+            guard resizeEnabled,
+                  startY != nil || bounds.contains(convert(event.locationInWindow, from: nil)) else {
                 clearHover()
                 return
             }

@@ -11,7 +11,9 @@ import XCTest
                     progress: progress, rows: rows, light: false
                 )
                 XCTAssertGreaterThanOrEqual(hint.minY, listBottom)
-                XCTAssertEqual(hint.maxY, panelBottom, accuracy: 0.5)
+                if progress == 1 {
+                    XCTAssertEqual(panelBottom - hint.maxY, 8, accuracy: 0.5, "the armed pill clears the glass edge")
+                }
                 XCTAssertEqual(hint.midX, width / 2, accuracy: 0.5)
             }
         }
