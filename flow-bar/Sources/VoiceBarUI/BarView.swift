@@ -407,8 +407,9 @@ public struct BarView: View {
     /// The live, animated rows the shell and list draw while the handle is dragged or settling (6 or 8 at rest).
     @State private var teleprompterDragBodyHeight: CGFloat?
     @State private var historyRowsExtent = CGFloat(NotchHistoryMorph.visibleRows)
-    /// A drag on the open drawer's body (2.4: drag UP closes, drag further DOWN opens Settings) owns the pull.
-    @State private var isDrawerBodyDragActive = false
+    private enum DrawerBodyDragSource { case body, tabRow }
+    /// Only one recognizer owns the pull when both AppKit hosting views receive the same drag.
+    @State private var drawerBodyDragSource: DrawerBodyDragSource?
     @State private var isDismissedDrawerGesture = false
     @State private var drawerPullDismissalGeneration = 0
     @State private var drawerBodyDragEndedAt: TimeInterval = -1
@@ -550,6 +551,8 @@ public struct BarView: View {
         }
     }
 
+    private var isDrawerBodyDragActive: Bool { drawerBodyDragSource != nil }
+
     /// A row's own click after a body drag is not a click (the drag already closed or moved the drawer).
     private var drawerBodyDragJustHappened: Bool {
         isDrawerBodyDragActive || NotchHistoryClock.now() - drawerBodyDragEndedAt < 0.35
@@ -634,7 +637,7 @@ public struct BarView: View {
                 isDismissedDrawerGesture = historyPull.phase != .idle || historyRowsPull.phase != .idle
                 historyPull = NotchHistoryPull()
                 historyRowsPull = NotchHistoryPull()
-                isDrawerBodyDragActive = false
+                drawerBodyDragSource = nil
                 isSettingsPullArmed = false
                 presentationModel?.setHistoryPullActive(false)
             }
@@ -913,10 +916,10 @@ public struct BarView: View {
 
     /// Drawer-body drags close upward or open Settings downward (2.4 design).
     /// Rows retain simultaneous clicks; suppress the click immediately after a drag.
-    private var drawerBodyDragGesture: some Gesture {
-        DragGesture(minimumDistance: NotchHistoryMorph.dragSlop, coordinateSpace: .named(Self.notchCanvasSpace))
+    private func drawerBodyDragGesture(in space: CoordinateSpace, source: DrawerBodyDragSource) -> AnyGesture<DragGesture.Value> {
+        let gesture = DragGesture(minimumDistance: NotchHistoryMorph.dragSlop, coordinateSpace: space)
             .onChanged { value in
-                guard !isDismissedDrawerGesture else { return }
+                guard !isDismissedDrawerGesture, drawerBodyDragSource == nil || drawerBodyDragSource == source else { return }
                 // Use input-sample time, not handler latency, when measuring pointer velocity.
                 let time = value.time.timeIntervalSinceReferenceDate
                 if !isDrawerBodyDragActive {
@@ -926,26 +929,28 @@ public struct BarView: View {
                     guard case .idle = historyPull.phase, case .idle = historyRowsPull.phase, isHistoryPresented,
                           (historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())) > 0.98
                     else { return }
-                    isDrawerBodyDragActive = true
+                    drawerBodyDragSource = source
                     drawerPullDismissalGeneration = surface.dismissalGeneration
                     historyPull.press(y: value.startLocation.y, progress: historyProgress, time: time)
                 }
                 followHistoryPull(y: value.location.y, time: time, openHeight: notchPresentationOpenHistoryHeight)
             }
             .onEnded { _ in
+                guard drawerBodyDragSource == nil || drawerBodyDragSource == source else { return }
                 defer { isDismissedDrawerGesture = false }
                 guard !isDismissedDrawerGesture, isDrawerBodyDragActive else { return }
                 endHistoryPull(cancelled: false)
-                isDrawerBodyDragActive = false
+                drawerBodyDragSource = nil
                 drawerBodyDragEndedAt = NotchHistoryClock.now()
             }
+        return AnyGesture(gesture)
     }
 
     /// A close wins over a release in the same event turn, before `.onChange` can cancel the local pull.
     private func admitsCurrentDrawerGesture() -> Bool {
         guard drawerPullDismissalGeneration == surface.dismissalGeneration else {
             historyPull = NotchHistoryPull(); historyRowsPull = NotchHistoryPull()
-            isDrawerBodyDragActive = false; isSettingsPullArmed = false
+            drawerBodyDragSource = nil; isSettingsPullArmed = false
             presentationModel?.setHistoryPullActive(false)
             return false
         }
@@ -1238,7 +1243,7 @@ public struct BarView: View {
         historyRowsPull = NotchHistoryPull()
         historyFlight = nil
         historyRowsFlight = nil
-        isDrawerBodyDragActive = false
+        drawerBodyDragSource = nil
         isSettingsPullArmed = false
         pendingHistoryReleaseVelocity = 0
         pendingHistoryRowsVelocity = 0
@@ -1725,6 +1730,8 @@ public struct BarView: View {
                 ) { showsSettings in
                     notchDrawerContent(showsSettings: showsSettings)
                 }
+                // The named notch canvas is outside the tab row's hosting view. Each pull measures travel from its start.
+                .environment(\.notchTabBarDrawerPull, drawerBodyDragGesture(in: .global, source: .tabRow))
                 .frame(maxHeight: .infinity, alignment: .top)
                 notchDrawerDragBar
             }
@@ -1789,12 +1796,12 @@ public struct BarView: View {
                 },
                 onSelectTab: { surface.send(.selectSettingsTab($0)) }
             )
-            .simultaneousGesture(drawerBodyDragGesture)
+            .simultaneousGesture(drawerBodyDragGesture(in: .named(Self.notchCanvasSpace), source: .body))
         } else {
             historyPanelContent()
                 .padding(.horizontal, NotchHistoryMorph.listHorizontalInset)
                 .padding(.top, NotchHistoryMorph.listTopInset)
-                .simultaneousGesture(drawerBodyDragGesture)
+                .simultaneousGesture(drawerBodyDragGesture(in: .named(Self.notchCanvasSpace), source: .body))
         }
     }
 
