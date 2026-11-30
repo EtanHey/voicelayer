@@ -49,7 +49,7 @@ struct NotchDragBar<Accessibility: View>: View {
 
 /// The native hit view takes a first press in the non-key glass panel without
 /// competing with SwiftUI focus or with the drawer's canvas gesture.
-private struct NotchDragBarPointer: NSViewRepresentable {
+struct NotchDragBarPointer: NSViewRepresentable {
     let tooltip: String
     let isEnabled: Bool
     let onHover: (Bool) -> Void
@@ -71,7 +71,6 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         var onHover: (Bool) -> Void = { _ in }
         var onDrag: (NotchDragBarSample) -> Void = { _ in }
         var onEnd: (Bool) -> Void = { _ in }
-        private var tracking: NSTrackingArea?
         private var previousCursor: NSCursor?
         private var startY: CGFloat?
         private var lastY: CGFloat?
@@ -82,9 +81,10 @@ private struct NotchDragBarPointer: NSViewRepresentable {
                     finish(cancelled: true)
                     clearHover()
                 }
-                updateTrackingAreas()
             }
         }
+
+        var isPressed: Bool { startY != nil }
 
         override var needsPanelToBecomeKey: Bool { false }
         override func acceptsFirstMouse(for _: NSEvent?) -> Bool { resizeEnabled }
@@ -93,29 +93,11 @@ private struct NotchDragBarPointer: NSViewRepresentable {
             resizeEnabled ? super.hitTest(point) : nil
         }
 
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            if let tracking {
-                removeTrackingArea(tracking)
-                self.tracking = nil
-            }
-            guard resizeEnabled, !bounds.isEmpty else { return }
-            let area = NSTrackingArea(rect: bounds,
-                options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways],
-                owner: self, userInfo: nil)
-            addTrackingArea(area)
-            tracking = area
-        }
-
-        override func mouseEntered(with event: NSEvent) { updateHover(event) }
-        override func mouseMoved(with event: NSEvent) { updateHover(event) }
-        override func mouseExited(with event: NSEvent) { updateHover(event) }
-
         override func mouseDown(with event: NSEvent) {
             guard resizeEnabled else { return }
             finish(cancelled: true)
             startY = screenY(event)
-            updateHover(event)
+            updateHover(isInside: bounds.contains(convert(event.locationInWindow, from: nil)))
         }
 
         override func mouseDragged(with event: NSEvent) {
@@ -127,7 +109,7 @@ private struct NotchDragBarPointer: NSViewRepresentable {
         override func mouseUp(with event: NSEvent) {
             sample(event)
             finish(cancelled: false)
-            updateHover(event)
+            updateHover(isInside: bounds.contains(convert(event.locationInWindow, from: nil)))
         }
 
         override func cancelOperation(_ sender: Any?) {
@@ -143,9 +125,8 @@ private struct NotchDragBarPointer: NSViewRepresentable {
             super.viewWillMove(toWindow: newWindow)
         }
 
-        private func updateHover(_ event: NSEvent) {
-            guard resizeEnabled,
-                  startY != nil || bounds.contains(convert(event.locationInWindow, from: nil)) else {
+        func updateHover(isInside: Bool) {
+            guard resizeEnabled, startY != nil || isInside else {
                 clearHover()
                 return
             }
