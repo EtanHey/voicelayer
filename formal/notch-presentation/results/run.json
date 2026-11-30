@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 149489,
-      "distinct": 27134
+      "generated": 146504,
+      "distinct": 26806
     },
     "MutTypedTab": {
       "role": "mutant",
