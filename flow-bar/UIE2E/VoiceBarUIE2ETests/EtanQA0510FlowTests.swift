@@ -68,7 +68,7 @@ extension VoiceBarFlowTests {
 
     func testN1SettingsContainControlsInsteadOfWindowHandoffs() throws {
         var observations: [(String, Int, Int)] = []
-        for title in ["History", "Narration", "Dictionary", "Transcription", "General"] {
+        for title in ["General", "Narration", "Dictionary", "Transcription", "History"] {
             try e2e24Fixture("tooltips-settings", owner: "lane-A")
             try qa0510Require(qa0510Tabs.buttons[title])
             click(qa0510Tabs.buttons[title])

@@ -1,18 +1,103 @@
 import SwiftUI
 
-/// The drawer-body pull reveals a separate hint alongside the resize grip.
+/// The single affordance at the center of History's resize band.
 struct NotchSettingsPullHint: View {
     let ink: Color
     var progress: CGFloat = 1
+    var bottomClearance: CGFloat = 0
+    var gripInk: Color?
     @State private var identity = UUID()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.self) private var environment
 
-    static func phase(_ progress: CGFloat, reduceMotion: Bool) -> CGFloat {
-        reduceMotion ? (progress >= 1 ? 1 : 0) : min(1, max(0, progress))
+    func replacingGrip(ink: Color) -> Self {
+        var hint = self
+        hint.gripInk = ink
+        return hint
     }
 
     var body: some View {
-        let p = Self.phase(progress, reduceMotion: reduceMotion)
+        let phase = NotchHistoryMorph.clamp(progress)
+        Group {
+            if let gripInk, reduceMotion {
+                reducedMotionGrip(ink: gripInk, phase: phase)
+            } else {
+                morphingGrip(phase: phase)
+            }
+        }
+        #if DEBUG
+        .onChange(of: progress, initial: true) { _, value in
+            NotchPullHintProbe.observer?(identity, value)
+        }
+        #endif
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(NotchHistoryPresentation.settingsPullHint)
+        .accessibilityHidden(phase < 1)
+        .accessibilityIdentifier(NotchHistoryPresentation.settingsPullHintIdentifier)
+    }
+
+    /// The pointer drives one silhouette. The label comes in after its background
+    /// has taken over the grip's fill, so there is no separate bar behind the text.
+    private func morphingGrip(phase: CGFloat) -> some View {
+        let labelStart: CGFloat = 0.8
+        let fillPhase = NotchHistoryMorph.clamp(phase / labelStart)
+        let size = NotchDragBarMetrics.size
+        return label
+            .opacity(NotchHistoryMorph.clamp((phase - labelStart) / (1 - labelStart)))
+            .background {
+                if let gripInk {
+                    GeometryReader { pill in
+                        Capsule().fill(blendedFill(from: gripInk, phase: fillPhase))
+                            .animation(.easeOut(duration: 0.12), value: gripInk)
+                            .frame(width: NotchHistoryMorph.lerp(size.width, pill.size.width, phase),
+                                   height: NotchHistoryMorph.lerp(size.height, pill.size.height, phase))
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    Capsule().fill(ink.opacity(0.14)).opacity(phase)
+                }
+            }
+            .modifier(NotchPullHintFrame())
+            .offset(y: -bottomClearance)
+    }
+
+    private func blendedFill(from gripInk: Color, phase: CGFloat) -> Color {
+        let grip = gripInk.resolve(in: environment)
+        let pill = ink.opacity(0.14).resolve(in: environment)
+        func blend(_ from: Float, _ to: Float) -> Double {
+            Double(NotchHistoryMorph.lerp(CGFloat(from), CGFloat(to), phase))
+        }
+        return Color(.sRGBLinear, red: blend(grip.linearRed, pill.linearRed),
+                     green: blend(grip.linearGreen, pill.linearGreen), blue: blend(grip.linearBlue, pill.linearBlue),
+                     opacity: blend(grip.opacity, pill.opacity))
+    }
+
+    /// In Reduce Motion the grip retains its size and the prompt fades in. While
+    /// the bar is visible, the new fill is clipped above it. The label appears
+    /// after the bar has faded, when the pill has the full band available.
+    private func reducedMotionGrip(ink gripInk: Color, phase: CGFloat) -> some View {
+        let pillOpacity = NotchHistoryMorph.clamp(phase * 2)
+        let labelOpacity = NotchHistoryMorph.clamp(phase * 2 - 1)
+        let height = NotchHistoryPresentation.settingsPullHintHeight
+        let gripTop = (height + NotchDragBarMetrics.size.height) / 2
+        let overlap = max(0, gripTop - bottomClearance)
+        return ZStack {
+            Capsule().fill(gripInk)
+                .frame(width: NotchDragBarMetrics.size.width, height: NotchDragBarMetrics.size.height)
+                .opacity(1 - pillOpacity)
+            label.opacity(labelOpacity)
+                .background(ink.opacity(0.14), in: Capsule())
+                .mask(alignment: .top) {
+                    Rectangle().frame(height: height - overlap * (1 - labelOpacity))
+                }
+                .opacity(pillOpacity)
+                .modifier(NotchPullHintFrame())
+                .offset(y: -bottomClearance)
+        }
+    }
+
+    private var label: some View {
         HStack(spacing: 4) {
             Image(systemName: "gearshape")
             Text(NotchHistoryPresentation.settingsPullHint)
@@ -22,30 +107,23 @@ struct NotchSettingsPullHint: View {
         .padding(.horizontal, 8)
         .frame(height: NotchHistoryPresentation.settingsPullHintHeight)
         .fixedSize()
-        .background(ink.opacity(0.14), in: Capsule())
-        .opacity(p)
-            #if DEBUG
-            .background {
-                GeometryReader { proxy in
-                    let frame = proxy.frame(in: .global)
-                    Color.clear.onChange(of: frame, initial: true) { _, frame in
-                        NotchPullHintProbe.rectObserver?(frame)
-                    }
+    }
+}
+
+private struct NotchPullHintFrame: ViewModifier {
+    func body(content: Content) -> some View {
+        #if DEBUG
+        content.background {
+            GeometryReader { proxy in
+                let frame = proxy.frame(in: .global)
+                Color.clear.onChange(of: frame, initial: true) { _, frame in
+                    NotchPullHintProbe.rectObserver?(frame)
                 }
             }
-            #endif
-            .animation(reduceMotion ? nil : .spring(response: NotchHistoryMorph.springResponse,
-                       dampingFraction: NotchHistoryMorph.springDampingFraction), value: p)
-            #if DEBUG
-            .onChange(of: progress, initial: true) { _, value in
-                NotchPullHintProbe.observer?(identity, value)
-            }
-            #endif
-            .allowsHitTesting(false)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(NotchHistoryPresentation.settingsPullHint)
-            .accessibilityHidden(p < 1)
-            .accessibilityIdentifier(NotchHistoryPresentation.settingsPullHintIdentifier)
+        }
+        #else
+        content
+        #endif
     }
 }
 

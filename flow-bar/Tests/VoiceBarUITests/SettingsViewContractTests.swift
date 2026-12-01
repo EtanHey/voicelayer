@@ -84,14 +84,14 @@ final class SettingsViewContractTests: XCTestCase {
         XCTAssertFalse(source.contains("Picker(\"Anchor\""))
     }
 
-    /// History · Narration · Dictionary · Transcription · General.
+    /// General · Narration · Dictionary · Transcription · History.
     func testSettingsUsesFiveDestinationOrder() {
         XCTAssertEqual(
             SettingsTab.allCases,
-            [.history, .speech, .dictionary, .transcription, .general]
+            [.general, .speech, .dictionary, .transcription, .history]
         )
         XCTAssertEqual(SettingsTab.allCases.map(\.title), [
-            "History", "Narration", "Dictionary", "Transcription", "General",
+            "General", "Narration", "Dictionary", "Transcription", "History",
         ])
     }
 

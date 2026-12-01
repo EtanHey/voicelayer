@@ -15,13 +15,15 @@ struct NotchHistoryCategoryPanel: View {
     /// The Dictations list as the notch builds it. Ask and Speech are the same list with their own rows.
     let dictations: NotchHistoryPanel
     @ObservedObject var archive: NotchHistoryArchiveStore
-
-    var onOpenArchive: (SettingsHistoryDestination) -> Void = { _ in }
+    /// L99: what an opened row's buttons call. Nil (shots) shows the detail without actions.
+    var detailActions: NotchHistoryDetailActions?
 
     /// The pill and the lists' position. Held, not observed: only the bar and the page wrappers redraw per frame.
     @State private var tabs: GlassTabPager
     @State private var gesture = NotchTabGesture()
     @State private var surface = NotchHistorySurfaceLease()
+    /// The row opened in place of its list, until Back or a category change.
+    @State private var opened: NotchHistoryDetail?
     @State private var selectorFocus = NotchHistorySelectorFocus()
     @State private var swipeCancellation = NotchTabSwipeFence()
     private let initialSwipe: CGFloat
@@ -38,10 +40,10 @@ struct NotchHistoryCategoryPanel: View {
     /// test drive the frames itself.
     init(dictations: NotchHistoryPanel, archive: NotchHistoryArchiveStore,
          initialScope: SettingsHistoryScope? = nil, initialSwipe: CGFloat = 0, pager: GlassTabPager? = nil,
-         onOpenArchive: @escaping (SettingsHistoryDestination) -> Void = { _ in }) {
+         detailActions: NotchHistoryDetailActions? = nil) {
         self.dictations = dictations
         self.archive = archive
-        self.onOpenArchive = onOpenArchive
+        self.detailActions = detailActions
         self.initialSwipe = initialSwipe
         let index = Self.scopes.firstIndex(of: initialScope ?? archive.selectedScope) ?? 0
         _tabs = State(initialValue: pager ?? GlassTabPager(count: Self.scopes.count, selection: index))
@@ -85,9 +87,13 @@ struct NotchHistoryCategoryPanel: View {
             }
             surface.update(isPresented, archive)
         }
-        .onChange(of: isPresented) { _, presented in surface.update(presented, archive) }
+        .onChange(of: isPresented) { _, presented in
+            surface.update(presented, archive)
+            if !presented { opened = nil }
+        }
         .onChange(of: archive.selectedScope) { _, scope in
             tabs.follow(Self.scopes.firstIndex(of: scope) ?? 0)
+            if let opened, opened.scope != scope { self.opened = nil }
         }
         .onDisappear { surface.update(false, archive) }
     }
@@ -105,7 +111,7 @@ struct NotchHistoryCategoryPanel: View {
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )
         // Give AppKit the strip's actual bounds so its key-view proxies and SwiftUI's tooltips share an origin.
-        return NotchHistorySelectorHost(content: AnyView(bar), focus: selectorFocus)
+        return NotchTabBarHost(content: AnyView(bar), focus: selectorFocus)
             .frame(width: selectorWidth, height: metrics.height)
             .frame(width: width, height: NotchHistoryPresentation.categorySelectorHeight)
     }
@@ -115,7 +121,7 @@ struct NotchHistoryCategoryPanel: View {
     private func pages(width: CGFloat, stride: CGFloat) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(Array(Self.scopes.enumerated()), id: \.element) { index, scope in
-                NotchTabPage(pager: tabs, index: index, stride: stride, content: list(scope).frame(width: width))
+                NotchTabPage(pager: tabs, index: index, stride: stride, content: page(scope).frame(width: width))
             }
         }
         .frame(width: width, height: listHeight, alignment: .topLeading)
@@ -133,11 +139,49 @@ struct NotchHistoryCategoryPanel: View {
         .simultaneousGesture(
             DragGesture(minimumDistance: NotchHistoryCategoryPager.slop)
                 .onChanged { value in
-                    guard isPresented else { return }
+                    guard isPresented, opened == nil else { return }
                     gesture.drag(to: value.translation, stride: stride, pager: tabs, at: CACurrentMediaTime())
                 }
-                .onEnded { _ in gesture.release(pager: tabs, at: CACurrentMediaTime()) }
+                .onEnded { _ in gesture.release(pager: tabs, at: CACurrentMediaTime()) },
+            including: opened == nil ? .all : .subviews
         )
+    }
+
+    /// A category's page: its list, or (L99) the row opened from it.
+    @ViewBuilder
+    private func page(_ scope: SettingsHistoryScope) -> some View {
+        let detail = liveDetail.flatMap { $0.scope == scope ? $0 : nil }
+        ZStack(alignment: .topLeading) {
+            list(scope)
+                .opacity(detail == nil ? 1 : 0)
+                .allowsHitTesting(detail == nil)
+                .disabled(detail != nil)
+                .accessibilityHidden(detail != nil)
+
+            if let detail {
+                NotchHistoryDetailView(detail: detail, palette: palette, actions: detailActions ?? .inert) {
+                    show(nil)
+                }
+                .frame(height: listHeight)
+                .transition(.opacity)
+                .zIndex(1)
+            }
+        }
+    }
+
+    /// The opened row as it is now: a dictation re-transcribed while open shows its new text.
+    private var liveDetail: NotchHistoryDetail? {
+        guard let opened else { return nil }
+        if opened.scope == .recording, let path = opened.recordingPath,
+           let entry = dictations.entries.first(where: { $0.recordingPath == path }) {
+            return .dictation(entry)
+        }
+        return opened
+    }
+
+    /// Opens a row in place of its list, or (nil) goes back to the list. A fade, the drawer's own tab timing.
+    private func show(_ detail: NotchHistoryDetail?) {
+        withAnimation(NotchDrawerMotion.easeOut(NotchDrawerMotion.tabInDuration)) { opened = detail }
     }
 
     private func list(_ scope: SettingsHistoryScope) -> NotchHistoryPanel {
@@ -151,19 +195,22 @@ struct NotchHistoryCategoryPanel: View {
             return dictations.onCopy(entry)
         }
         panel.onRetranscribe = { path in if !swipeJustHappened { dictations.onRetranscribe(path) } }
-        panel.onOpen = { entry in if !swipeJustHappened { dictations.onOpen(entry) } }
         panel.onPaste = { entry in if !swipeJustHappened { dictations.onPaste(entry) } }
         let rows: [NotchHistoryArchiveStore.Row]?
         switch scope {
         case .recording:
             panel.emptyState = NotchHistoryPresentation.emptyState(for: scope)
+            panel.onOpenAtIndex = { index in
+                guard !swipeJustHappened, let entry = dictations.entries[safe: index] else { return }
+                show(.dictation(entry))
+            }
             return panel
         case .ask: rows = archive.ask
         case .speech: rows = archive.speech
         }
         panel.onOpenAtIndex = { index in
-            guard !swipeJustHappened, let destination = rows?[safe: index]?.destination else { return }
-            onOpenArchive(destination)
+            guard !swipeJustHappened, let row = rows?[safe: index] else { return }
+            show(.archive(row, scope: scope))
         }
         panel.rowHasActionableText = { rows?[safe: $0]?.hasActionableText ?? false }
         panel.entries = rows?.map(\.entry) ?? []
