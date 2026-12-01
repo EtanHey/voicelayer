@@ -893,6 +893,10 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     func testHistoryOutwardScrollTracksTheNeighbourAndConsumesTheWholeStream() throws {
+        // Proves the full-motion rubber band at the true end. GitHub's hosted runner has Reduce Motion ON, where the
+        // pager clamps at its ends by design (GlassTabPager.rubber), so pin the setting this test proves.
+        let restoreReduceMotion = ReduceMotionOverride.pin(false)
+        defer { restoreReduceMotion() }
         let order = SettingsTab.allCases
         let categories = SettingsHistoryScope.allCases
         for (category, step) in [(categories[0], -1), (categories[categories.count - 1], 1)] {
@@ -1016,6 +1020,10 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     func testHistoryOutwardScrollDoesNotSpillFromASettlingCategoryPick() throws {
+        // Proves the full-motion rubber band at the true end. GitHub's hosted runner has Reduce Motion ON, where the
+        // pager clamps at its ends by design (GlassTabPager.rubber), so pin the setting this test proves.
+        let restoreReduceMotion = ReduceMotionOverride.pin(false)
+        defer { restoreReduceMotion() }
         let swipe = try mountHistorySwipe { _ in }
         let pager = swipe.historyPager
         pager.select(1, at: CACurrentMediaTime())
