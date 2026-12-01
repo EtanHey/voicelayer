@@ -835,6 +835,210 @@ final class NotchTabMotionTests: XCTestCase {
         try assertFocus()
     }
 
+    private struct MountedHistorySwipe {
+        let host: NSView
+        let window: NSWindow
+        let monitor: NotchHistorySwipeMonitor.Probe
+        let settingsMonitor: NotchSettingsTabSwipeMonitor.Probe
+        let historyPager: GlassTabPager
+        let settingsPager: GlassTabPager
+        let archive: NotchHistoryArchiveStore
+        let historyIndex: Int
+
+        var stride: CGFloat { NotchTabLayout.pageStride(width: monitor.bounds.width) }
+
+        func scroll(_ phase: Int64, dx: Int = 0) throws -> Bool {
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                           wheel1: 0, wheel2: Int32(dx), wheel3: 0))
+            cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            let event = try XCTUnwrap(NSEvent(cgEvent: cg))
+            let point = monitor.convert(NSPoint(x: monitor.bounds.midX, y: monitor.bounds.midY), to: nil)
+            XCTAssertFalse(settingsMonitor.route(event, in: window, at: point),
+                           "the outer monitor must leave the nested stream to History")
+            return monitor.route(event, in: window, at: point)
+        }
+    }
+
+    private func mountHistorySwipe(category: SettingsHistoryScope = .recording,
+                                   onSelect: @escaping (SettingsTab) -> Void) throws -> MountedHistorySwipe {
+        let order = SettingsTab.allCases
+        let historyIndex = try XCTUnwrap(order.firstIndex(of: .history))
+        let categories = SettingsHistoryScope.allCases
+        let categoryIndex = try XCTUnwrap(categories.firstIndex(of: category))
+        let historyPager = GlassTabPager(count: categories.count, selection: categoryIndex)
+        let settingsPager = GlassTabPager(count: order.count, selection: historyIndex)
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        archive.selectedScope = category
+        let panel = NotchHistoryCategoryPanel(
+            dictations: NotchHistoryPanel(entries: [], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
+                                          onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }),
+            archive: archive, pager: historyPager
+        )
+        let drawer = NotchSettingsDrawer(
+            selectedTab: .history, appearance: .dark, context: NotchSettingsDrawerContext(updates: nil),
+            history: { AnyView(panel) }, pager: settingsPager, onSelectTab: onSelect
+        ).environment(\.glassTabSolidPill, true)
+        let host = hostView(drawer, size: NSSize(width: 404, height: 360))
+        for pager in [settingsPager, historyPager] {
+            pager.isLive = { true }
+            pager.onNeedsFrames = { _ in }
+        }
+        return MountedHistorySwipe(
+            host: host, window: try XCTUnwrap(host.window),
+            monitor: try XCTUnwrap(descendant(NotchHistorySwipeMonitor.Probe.self, in: host)),
+            settingsMonitor: try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: host)),
+            historyPager: historyPager, settingsPager: settingsPager, archive: archive, historyIndex: historyIndex
+        )
+    }
+
+    func testHistoryOutwardScrollTracksTheNeighbourAndConsumesTheWholeStream() throws {
+        // Proves the full-motion rubber band at the true end. GitHub's hosted runner has Reduce Motion ON, where the
+        // pager clamps at its ends by design (GlassTabPager.rubber), so pin the setting this test proves.
+        let restoreReduceMotion = ReduceMotionOverride.pin(false)
+        defer { restoreReduceMotion() }
+        let order = SettingsTab.allCases
+        let categories = SettingsHistoryScope.allCases
+        for (category, step) in [(categories[0], -1), (categories[categories.count - 1], 1)] {
+            var selected: [SettingsTab] = []
+            let swipe = try mountHistorySwipe(category: category) { selected.append($0) }
+            let historyPager = swipe.historyPager
+            let settingsPager = swipe.settingsPager
+            let categoryStart = historyPager.progress
+            let neighbour = swipe.historyIndex + step
+            let hasNeighbour = order.indices.contains(neighbour)
+            let travel = Int(swipe.stride * 0.66)
+
+            _ = try swipe.scroll(1)
+            XCTAssertTrue(try swipe.scroll(2, dx: -step * travel))
+            if hasNeighbour {
+                XCTAssertEqual(settingsPager.phase, .tracking)
+                XCTAssertEqual(historyPager.phase, .resting)
+                let displacement = (settingsPager.progress - Double(swipe.historyIndex)) * Double(step)
+                XCTAssertEqual(displacement, Double(CGFloat(travel) / swipe.stride), accuracy: 0.01)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                render(swipe.host)
+                XCTAssertFalse(swipe.monitor.canInteract, "the outgoing list still loses focus and hit testing")
+            } else {
+                XCTAssertEqual(historyPager.phase, .tracking)
+                XCTAssertEqual(settingsPager.phase, .resting)
+                XCTAssertEqual(settingsPager.progress, Double(swipe.historyIndex))
+                let displacement = (historyPager.progress - categoryStart) * Double(step)
+                XCTAssertGreaterThan(displacement, 0)
+                XCTAssertLessThan(displacement, 0.5, "the category row rubber-bands at the true end")
+            }
+            XCTAssertTrue(try swipe.scroll(2, dx: -step * 8), "the active scroll stream still has an owner")
+            XCTAssertTrue(selected.isEmpty)
+            _ = try swipe.scroll(4)
+            XCTAssertNotEqual((hasNeighbour ? settingsPager : historyPager).phase, .tracking,
+                              "the lift still reaches the active pager")
+            XCTAssertEqual(settingsPager.selection, hasNeighbour ? neighbour : swipe.historyIndex)
+            XCTAssertEqual(swipe.archive.selectedScope, category)
+            XCTAssertTrue(selected.isEmpty, "the selected Settings tab changes only at rest")
+            let now = CACurrentMediaTime()
+            for tick in 1...120 {
+                settingsPager.tick(at: now + Double(tick) * frame)
+                historyPager.tick(at: now + Double(tick) * frame)
+            }
+            XCTAssertEqual(settingsPager.phase, .resting)
+            XCTAssertEqual(historyPager.phase, .resting)
+            XCTAssertEqual(historyPager.progress, categoryStart)
+            XCTAssertEqual(swipe.archive.selectedScope, category)
+            XCTAssertEqual(selected, hasNeighbour ? [order[neighbour]] : [])
+
+            // Returning toward the category row stays in it, even if there is a Settings neighbour.
+            settingsPager.follow(swipe.historyIndex)
+            settingsPager.jump(to: swipe.historyIndex)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            render(swipe.host)
+            _ = try swipe.scroll(1)
+            XCTAssertTrue(try swipe.scroll(2, dx: step * travel))
+            XCTAssertEqual(historyPager.phase, .tracking)
+            XCTAssertEqual(settingsPager.phase, .resting)
+            _ = try swipe.scroll(8)
+            XCTAssertEqual(swipe.archive.selectedScope, category)
+        }
+    }
+
+    func testHistoryForwardedScrollCancellationSettlesBackOnHistory() throws {
+        var selected: [SettingsTab] = []
+        let swipe = try mountHistorySwipe { selected.append($0) }
+        let pager = swipe.settingsPager
+        _ = try swipe.scroll(1)
+        XCTAssertTrue(try swipe.scroll(2, dx: Int(swipe.stride * 0.66)))
+        XCTAssertEqual(pager.phase, .tracking)
+        XCTAssertLessThan(pager.progress, Double(swipe.historyIndex) - 0.5)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        render(swipe.host)
+        XCTAssertFalse(swipe.monitor.canInteract, "cancellation must reach the forward after History loses interaction")
+
+        _ = try swipe.scroll(8) // Quartz cancellation is delivered as NSEvent.Phase.cancelled.
+        XCTAssertEqual(pager.phase, .settling)
+        let now = CACurrentMediaTime()
+        for tick in 1...120 { pager.tick(at: now + Double(tick) * frame) }
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.progress, Double(swipe.historyIndex))
+        XCTAssertEqual(pager.committed, swipe.historyIndex)
+        XCTAssertEqual(selected, [])
+        XCTAssertEqual(swipe.historyPager.phase, .resting)
+        XCTAssertEqual(swipe.historyPager.progress, 0)
+        XCTAssertEqual(swipe.archive.selectedScope, .recording)
+    }
+
+    func testHistoryForwardedScrollStopsDrivingPagersAfterSettingsTabClick() throws {
+        var selected: [SettingsTab] = []
+        let swipe = try mountHistorySwipe { selected.append($0) }
+        let pager = swipe.settingsPager
+        _ = try swipe.scroll(1)
+        XCTAssertTrue(try swipe.scroll(2, dx: Int(swipe.stride * 0.25)))
+        XCTAssertEqual(pager.phase, .tracking)
+
+        let general = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: .general))
+        let metrics = NotchTabLayout.metrics(width: swipe.settingsMonitor.bounds.width)
+        let tabs = NotchSettingsDrawer.glassTabs
+        let slot = metrics.slotFrames(tabs)[general]
+        let left = (swipe.settingsMonitor.bounds.width - metrics.trackFrame(tabs).width) / 2
+        let point = NSPoint(x: left + slot.midX, y: NotchSettingsDrawerPresentation.tabBarHeight / 2)
+        click(at: swipe.settingsMonitor.convert(point, to: nil), in: swipe.window)
+        XCTAssertEqual(pager.selection, general)
+        XCTAssertEqual(pager.phase, .settling)
+        let presented = pager.progress
+
+        _ = try swipe.scroll(2, dx: 80)
+        _ = try swipe.scroll(4)
+        XCTAssertEqual(pager.progress, presented, "the old stream must not move the Settings pager")
+        XCTAssertEqual(pager.selection, general)
+        XCTAssertEqual(pager.phase, .settling)
+        XCTAssertEqual(swipe.historyPager.phase, .resting)
+        XCTAssertEqual(swipe.historyPager.progress, 0)
+        let now = CACurrentMediaTime()
+        for tick in 1...120 { pager.tick(at: now + Double(tick) * frame) }
+        XCTAssertEqual(pager.phase, .resting)
+        XCTAssertEqual(pager.committed, general)
+        XCTAssertEqual(selected, [.general])
+        XCTAssertEqual(swipe.archive.selectedScope, .recording)
+    }
+
+    func testHistoryOutwardScrollDoesNotSpillFromASettlingCategoryPick() throws {
+        // Proves the full-motion rubber band at the true end. GitHub's hosted runner has Reduce Motion ON, where the
+        // pager clamps at its ends by design (GlassTabPager.rubber), so pin the setting this test proves.
+        let restoreReduceMotion = ReduceMotionOverride.pin(false)
+        defer { restoreReduceMotion() }
+        let swipe = try mountHistorySwipe { _ in }
+        let pager = swipe.historyPager
+        pager.select(1, at: CACurrentMediaTime())
+        XCTAssertEqual(pager.phase, .settling)
+        XCTAssertEqual(pager.progress, 0, "the click has picked the next scope before the first spring frame")
+
+        _ = try swipe.scroll(1)
+        XCTAssertTrue(try swipe.scroll(2, dx: 80))
+        XCTAssertEqual(pager.phase, .tracking)
+        XCTAssertLessThan(pager.progress, 0)
+        XCTAssertEqual(swipe.settingsPager.phase, .resting)
+        XCTAssertEqual(swipe.settingsPager.progress, Double(swipe.historyIndex))
+        _ = try swipe.scroll(8)
+    }
+
     func testNewVerticalHistoryStreamCancelsAnUnfinishedSidewaysSwipe() throws {
         let pager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })

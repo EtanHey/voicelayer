@@ -65,6 +65,11 @@ enum NotchTabLayout {
 /// SwiftUI to rebuild the row.
 @MainActor final class NotchTabGesture {
     private(set) var axis = NotchHistoryCategoryPager()
+    private var edgeSwipe: NotchSettingsEdgeSwipe?
+    private var edgeGeneration = 0
+
+    var isForwardingScroll: Bool { edgeSwipe != nil }
+    private var canForward: Bool { edgeSwipe?.fence.generation == edgeGeneration }
     /// When the last sideways swipe let go (the `CACurrentMediaTime` clock): a click just after one is not a row click.
     private(set) var endedAt: Double = -.infinity
 
@@ -75,21 +80,35 @@ enum NotchTabLayout {
     func begin(at time: Double) {
         if axis.isSwiping { endedAt = time }
         axis.begin()
+        edgeSwipe = nil
     }
 
     /// A two-finger step of `dx`/`dy` points over pages `stride` points apart. Returns whether it is a tab swipe (the
     /// event is then kept from the list).
-    func move(dx: CGFloat, dy: CGFloat, stride: CGFloat, pager: GlassTabPager, at time: Double) -> Bool {
+    func move(dx: CGFloat, dy: CGFloat, stride: CGFloat, pager: GlassTabPager,
+              at time: Double, historyEdge: NotchSettingsEdgeSwipe? = nil) -> Bool {
         let wasSwiping = axis.isSwiping
         guard let step = axis.move(dx: dx, dy: dy) else { return false }
-        drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
+        if !wasSwiping, pager.phase != .settling, let historyEdge, historyEdge.canGrab(movingBy: step),
+           (step > 0 && pager.progress <= 0 || step < 0 && pager.progress >= Double(pager.lastIndex)) {
+            edgeSwipe = historyEdge
+            edgeGeneration = historyEdge.fence.generation
+        }
+        if let edgeSwipe {
+            // After an outer tab pick, the fence stops these deltas from driving either pager while History owns them.
+            if canForward {
+                drive(step, grab: !wasSwiping, stride: edgeSwipe.stride, pager: edgeSwipe.pager, at: time)
+            }
+        } else {
+            drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
+        }
         return true
     }
 
     /// A pointer drag's whole translation so far.
     func drag(to translation: CGSize, stride: CGFloat, pager: GlassTabPager, at time: Double) {
         let wasSwiping = axis.isSwiping
-        guard let step = axis.move(to: translation) else { return }
+        guard edgeSwipe == nil, let step = axis.move(to: translation) else { return }
         drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
     }
 
@@ -97,19 +116,33 @@ enum NotchTabLayout {
     func release(pager: GlassTabPager, at time: Double) {
         guard axis.end() else { return }
         endedAt = time
-        pager.release(at: time)
+        finishScroll(on: pager)?.release(at: time)
+    }
+
+    /// Only a pointer gesture may finish here. Scroll terminal events stay with the AppKit monitor.
+    func releasePointer(pager: GlassTabPager, at time: Double) {
+        guard edgeSwipe == nil else { return }
+        release(pager: pager, at: time)
     }
 
     /// The system cancelled the gesture: settle back on the tab it started from, so a cancel never changes tab.
     func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true) {
         guard axis.end() else { return }
         endedAt = suppressRowActions ? time : -.infinity
-        pager.cancel(at: time)
+        finishScroll(on: pager)?.cancel(at: time)
+    }
+
+    private func finishScroll(on pager: GlassTabPager) -> GlassTabPager? {
+        guard let edgeSwipe else { return pager }
+        defer { self.edgeSwipe = nil }
+        return canForward ? edgeSwipe.pager : nil
     }
 
     /// A click or key chose a tab: the rest of the gesture in progress moves nothing.
     func interrupt(at time: Double) {
         if axis.isSwiping { endedAt = time }
+        if canForward { edgeSwipe?.pager.cancel(at: time) }
+        edgeSwipe = nil
         axis.interrupt()
     }
 
@@ -168,6 +201,25 @@ struct NotchTabPage<Content: View>: View {
 /// A synchronous fence for AppKit scroll events that arrive before SwiftUI updates the monitor.
 final class NotchTabSwipeFence {
     var generation = 0
+}
+
+/// The outer pager offered to History for a scroll that starts by moving past a category edge.
+struct NotchSettingsEdgeSwipe {
+    let pager: GlassTabPager
+    let fence: NotchTabSwipeFence
+    let stride: CGFloat
+    let historyIndex: Int
+
+    @MainActor func canGrab(movingBy step: CGFloat) -> Bool {
+        guard pager.committed == historyIndex, pager.selection == historyIndex, pager.phase != .tracking else {
+            return false
+        }
+        return step > 0 ? historyIndex > 0 : historyIndex < pager.lastIndex
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var notchSettingsEdgeSwipe: NotchSettingsEdgeSwipe? = nil
 }
 
 /// The notch tab rows' per-tab controls, laid over the bar at its fixed slots: a transparent plain button per tab, with
