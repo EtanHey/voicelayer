@@ -680,6 +680,7 @@ private struct GlassTabLens: View, Animatable {
     let size: CGSize
     var lift: CGFloat
     let frameAudit: Bool
+    @Environment(\.colorScheme) private var colorScheme
 
     var animatableData: CGFloat {
         get { lift }
@@ -689,7 +690,9 @@ private struct GlassTabLens: View, Animatable {
     var body: some View {
         let height = size.height + 10 * lift
         let radius = height / 2
-        let material = Glass.clear.interactive()
+        // Keep BrainBar's subtle tint through the whole motion so the lens reads on a flat backdrop.
+        let tint: Color = colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.07)
+        let material = Glass.clear.tint(tint).interactive()
         let lens = Color.clear
             .frame(width: size.width + 4 * lift, height: height)
             .glassEffect(material, in: .rect(cornerRadius: radius))

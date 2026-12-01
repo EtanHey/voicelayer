@@ -190,7 +190,7 @@ final class NotchTabMotionTests: XCTestCase {
                 XCTAssertEqual(control.selectedSegment, -1, "native track cannot paint a second selection: \(stage)")
                 XCTAssertEqual(drawn.count, 1, stage)
                 guard let pill = drawn.first else { return }
-                XCTAssertEqual(pill.material, .clear.interactive(), stage)
+                XCTAssertEqual(pill.material, .clear.tint(.white.opacity(0.14)).interactive(), stage)
                 let frame = metrics.pillFrame(tabs, progress: progress)
                 XCTAssertEqual(pill.frame.midX, frame.midX, accuracy: 1, stage)
                 XCTAssertEqual(pill.frame.midY, host.bounds.midY, accuracy: 1, stage)
@@ -255,6 +255,7 @@ final class NotchTabMotionTests: XCTestCase {
         let track = metrics.trackFrame(tabs)
         let bar = NotchGlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: tabs[0].title,
                                  metrics: metrics, colors: .notch(.resolve(for: .dark)))
+            .environment(\.colorScheme, .dark)
             .environment(\.glassTabFrameAudit, true)
             .onPreferenceChange(GlassTabSelectionPaintKey.self, perform: paint)
         return hostView(bar.frame(width: track.width, height: track.height + 24),
