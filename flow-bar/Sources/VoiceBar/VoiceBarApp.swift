@@ -3254,10 +3254,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return ProcessInfo.processInfo.systemUptime - since
     }
 
+    @MainActor
     private func checkShortcutAsync(completion: @escaping (String) -> Void) {
         let key = hotkeyBindingsModel.bindings.key
         let observed = hotkeyBindingsModel.observedKey == key
-        func message(_ status: RelaySetupStatus) -> String {
+        @MainActor func message(_ status: RelaySetupStatus) -> String {
             SettingsShortcutCheck.message(
                 hotkeyEnabled: hotkeyEnabled,
                 missingPermissions: missingHotkeyPermissions,
@@ -3863,8 +3864,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             lastMousePressUptime: { Self.lastMousePressUptime() },
             onCheckShortcut: { [weak self] completion in
-                self?.checkShortcutAsync(completion: completion)
-                    ?? completion("Shortcut check unavailable.")
+                MainActor.assumeIsolated {
+                    self?.checkShortcutAsync(completion: completion)
+                        ?? completion("Shortcut check unavailable.")
+                }
             },
             onRestartHotkeyListener: { [weak self] in
                 self?.restartHotkeyListener() ?? .failed(missing: [])
