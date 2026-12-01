@@ -23,7 +23,11 @@ final class EtanQA0510Tests: XCTestCase {
             let drawer = NotchSettingsDrawer(selectedTab: tab, appearance: .dark, context: Self.settingsPaneContext(),
                                              onSelectTab: { _ in })
             let (text, _) = try Self.paintedText(drawer)
-            XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
+            // As in N1: the selected tab's label sits under the native glass lens on macOS 26 and later, which a host
+            // whose cacheDisplay dims glass content (GlassTextCapability) cannot OCR. The prose checks always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
+            }
             for phrase in prose {
                 XCTAssertFalse(text.contains(phrase), "[N2] explanatory prose '\(phrase)' painted in \(tab.title)")
             }
@@ -54,6 +58,22 @@ final class EtanQA0510Tests: XCTestCase {
         rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep)
         return rep
+    }
+
+    static func glyphInk(in frame: CGRect, bitmap: NSBitmapImageRep, appearance: VoiceBarNotchAppearance) throws -> Int {
+        let scale = CGFloat(bitmap.pixelsWide) / bitmap.size.width
+        let crop = frame.intersection(CGRect(origin: .zero, size: bitmap.size))
+        XCTAssertFalse(crop.isEmpty, "fixture: the glyph frame is inside the capture")
+        guard !crop.isEmpty else { return 0 }
+        var pixels = 0
+        for y in Int(ceil(crop.minY * scale)) ..< Int(ceil(crop.maxY * scale)) {
+            for x in Int(ceil(crop.minX * scale)) ..< Int(ceil(crop.maxX * scale)) {
+                let color = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+                if appearance == .dark ? min(color.redComponent, color.greenComponent, color.blueComponent) > 0.45
+                    : max(color.redComponent, color.greenComponent, color.blueComponent) < 0.55 { pixels += 1 }
+            }
+        }
+        return pixels
     }
 
     /// Renders `view` offscreen and returns the painted text (Vision OCR), lowercased, plus the host for view checks.
@@ -102,7 +122,12 @@ final class EtanQA0510Tests: XCTestCase {
                 // the black drawer (CI run 42689942140). The real NotchHistoryPanel uses the notch palette.
                 history: { AnyView(Text("QA history row").font(.system(size: 13)).foregroundStyle(.white)) }, onSelectTab: { _ in })
             let (text, host) = try Self.paintedText(drawer, expecting: expectedSetting[tab]!)
-            XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
+            // The tab labels sit in the native glass control on macOS 26 and later. A host whose cacheDisplay dims
+            // glass content (GlassTextCapability; the hosted macOS 26 runner measures contrast 0) cannot OCR them,
+            // so this fixture check runs only where glass text is readable. The pane checks below always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
+            }
             print("[N1] \(tab.title) painted=\(text.prefix(160))")
             XCTAssertFalse(text.contains("all settings") || text.contains("open \(tab.title.lowercased()) settings"),
                            "[N1] \(tab.title) still hands off to the window")
@@ -420,10 +445,13 @@ final class EtanQA0510Tests: XCTestCase {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
         for controlState in ControlActiveState.allCases {
         for selected in SettingsTab.allCases {
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
             let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
                 context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
             let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
                 .environment(\.glassTabSolidPill, true)
+                .environment(\.glassTabFrameAudit, true)
+                .onPreferenceChange(GlassTabFramesKey.self) { frames = $0 }
                 .environment(\.controlActiveState, controlState))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
                                   styleMask: .borderless, backing: .buffered, defer: false)
@@ -435,19 +463,10 @@ final class EtanQA0510Tests: XCTestCase {
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             let bitmap = try Self.fixedScaleBitmap(host)
-            let scale = CGFloat(bitmap.pixelsWide) / 420
-            for (index, tab) in SettingsTab.allCases.enumerated() {
-                // 8 pt horizontal padding, 5 equal tabs separated by 2 pt; icons sit above the text baseline.
-                let centre = 8 + (CGFloat(index) + 0.5) * (404 / 5)
-                var bright = 0
-                for y in Int(8 * scale)..<Int(24 * scale) {
-                    for x in Int((centre - 11) * scale)..<Int((centre + 11) * scale) {
-                        let c = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
-                        if appearance == .dark ? min(c.redComponent, c.greenComponent, c.blueComponent) > 0.45
-                            : max(c.redComponent, c.greenComponent, c.blueComponent) < 0.55 { bright += 1 }
-                    }
-                }
-                XCTAssertGreaterThan(bright, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(bright)")
+            for tab in SettingsTab.allCases {
+                let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
+                let ink = try Self.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
+                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
             }
         }
         }

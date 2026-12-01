@@ -105,13 +105,17 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         let h = makeHarness()
         openSettings(.general, in: h)
         let point = try settingsTabPoint(.history, in: h)
-        let row = try XCTUnwrap(h.host.hitTest(point) as? NotchTabBarHost.Host)
+        let hit = try XCTUnwrap(h.host.hitTest(point))
+        let row = try XCTUnwrap(sequence(first: hit, next: \.superview).lazy
+            .compactMap { $0 as? NotchTabBarHost.Host }.first)
         XCTAssertFalse(row.canBecomeKeyView)
         XCTAssertFalse(row.acceptsFirstResponder)
         try firstClick(point, in: h)
         wait({ h.surface.drawer == .settings(.history) }, seconds: 1)
         XCTAssertEqual(h.surface.drawer, .settings(.history))
-        XCTAssertFalse(h.panel.firstResponder === row)
+        if let responder = h.panel.firstResponder as? NSView {
+            XCTAssertFalse(responder === row || responder.isDescendant(of: row))
+        }
     }
 
     func testPullFromUnselectedSettingsTabClosesWithoutChangingSelection() throws {
@@ -126,12 +130,39 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         XCTAssertFalse(h.surface.journal.contains { $0.event == .selectSettingsTab(.history) })
     }
 
+    func testPullFromSelectedSettingsTabClosesWithSidewaysWobble() throws {
+        let h = makeHarness()
+        openSettings(.dictionary, in: h)
+        let point = try settingsTabPoint(.dictionary, in: h)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertFalse(h.surface.journal.contains { entry in
+            if case .selectSettingsTab = entry.event { return true }
+            return false
+        })
+    }
+
     func testPullFromUnselectedHistoryCategoryClosesWithoutChangingSelection() throws {
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let h = makeHarness(historyArchive: archive)
         try openHistory(h)
         XCTAssertFalse(h.panel.isKeyWindow)
         try drag(from: try historyCategoryPoint(in: h), dy: 180, in: h.panel)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertEqual(archive.selectedScope, .recording)
+    }
+
+    func testPullFromSelectedHistoryCategoryClosesWithSidewaysWobble() throws {
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let h = makeHarness(historyArchive: archive)
+        try openHistory(h)
+        XCTAssertEqual(archive.selectedScope, .recording)
+        let point = try historyCategoryPoint(in: h, scope: .recording)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2)
         XCTAssertFalse(h.panel.isKeyWindow)
         XCTAssertNil(h.surface.drawer)
         XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
@@ -154,13 +185,18 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         return probe.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
     }
 
-    private func historyCategoryPoint(in h: Harness) throws -> NSPoint {
+    private func historyCategoryPoint(in h: Harness, scope: SettingsHistoryScope = .ask) throws -> NSPoint {
         func find(_ view: NSView) -> NSView? {
             if view.identifier?.rawValue == "history-selector-keyboard-host" { return view }
             return view.subviews.lazy.compactMap(find).first
         }
         let row = try XCTUnwrap(find(h.host))
-        return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        let scopes = SettingsHistoryScope.allCases
+        let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
+        let index = try XCTUnwrap(scopes.firstIndex(of: scope))
+        let metrics = NotchTabLayout.historyMetrics(width: row.bounds.width)
+        let slot = metrics.slotFrames(tabs)[index]
+        return row.convert(NSPoint(x: slot.midX, y: row.bounds.midY), to: nil)
     }
 
     private func firstClick(_ point: NSPoint, in h: Harness,
@@ -206,16 +242,17 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     /// A press, then a drag in `steps` to `dy` (window space: negative is down the screen), then release.
-    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow,
+    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow, dx: CGFloat = 0,
                       beforeRelease: () -> Void = {}) throws {
         try send(.leftMouseDown, at: start, to: panel)
         drain()
         for step in 1 ... steps {
-            try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y + dy * CGFloat(step) / CGFloat(steps)), to: panel)
+            let progress = CGFloat(step) / CGFloat(steps)
+            try send(.leftMouseDragged, at: NSPoint(x: start.x + dx * progress, y: start.y + dy * progress), to: panel)
             drain(0.02)
         }
         beforeRelease()
-        try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y + dy), to: panel)
+        try send(.leftMouseUp, at: NSPoint(x: start.x + dx, y: start.y + dy), to: panel)
         drain(0.8)
     }
 

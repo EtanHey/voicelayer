@@ -24,11 +24,13 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 ## Shared constants
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
-  (0 for a click from rest). Changed only by agreement of both leads, from measurements.
-- Pill: both apps use a SwiftUI `GlassEffectContainer` and a tinted `.regular` glass capsule on macOS 26 and later.
-  VoiceBar matches BrainBar's dark appearance with a white tint at 26% and a white 0.5 pt rim at 22%. In light
-  appearance the tint is white and the rim is black at 10%. Older macOS versions and captures that explicitly set
-  `glassTabSolidPill` use the notch's original solid fill.
+  (0 for a pointer click). Changed only by agreement of both leads, from measurements.
+- On macOS 26 and later, AppKit draws the segmented track. Native SwiftUI titles and symbols stay in front of
+  one clear, interactive Liquid Glass lens in a `GlassEffectContainer`. The lens follows the page position through
+  rest, pointer drag, swipe and settle.
+  The lens lifts over 90 ms when held and keeps its resting profile during a two-finger swipe. Earlier macOS
+  versions and offscreen captures use the solid fill. The five Settings segments fill the section-card width.
+  The History control wraps its three category labels.
 
 ## Acceptance (both apps, on mains and on battery)
 
@@ -56,15 +58,18 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 
 - `GlassTabPager` holds the presented progress, the velocity and the spring. Each view keeps it in `@State` without
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
-  a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs.
+  a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs. AppKit sends the first
+  horizontal mouse-drag event directly to the same pager, so a held selection starts moving on that event.
+  The pill keeps the pointer's original grab offset. A release with under 3 pt of horizontal travel is a click.
+  An upward drawer pull returns the pill to the tab captured at grab.
 - `NotchTabGesture` feeds it from VoiceBar's scroll-event monitors with the existing axis lock
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
   Each event's own timestamp feeds the velocity.
-- Release picks the tab at the presented position plus the projected velocity, within one tab of the nearest
-  visible tab at grab. The ends stop with a rubber band. A cancelled trackpad swipe or pill drag settles back on the
-  selected tab captured at grab. A new History stream cancels an unfinished History swipe, and detaching the
-  Settings scroll monitor cancels its active sideways swipe.
+- Release picks the tab at the presented position plus the projected velocity. A swipe can move one tab from
+  the nearest visible tab at grab. A press-drag can land on any tab. The ends stop with a rubber band. A cancelled
+  trackpad swipe or pill drag settles back on the selected tab captured at grab. A new History stream cancels an
+  unfinished History swipe, and detaching the Settings scroll monitor cancels its active sideways swipe.
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
   VoiceOver go through `GlassTabPager.select`, the same spring. A click or an external Settings tab change
   during a swipe ends that swipe.
@@ -72,10 +77,10 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 - Every Settings pane stays built and laid out side by side; panes slide with the pill. The History pane's archive
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
-- Both notch rows use `NotchGlassTabBar` and the same pill metrics, page stride and motion. Five Settings slots fill
-  the drawer width. History centers three slots of the same width. Only labels and icons differ. At a given drawer
-  width, equal sideways travel moves both pages and pills by the same distance. Each slot is a VoiceOver button with
-  its own tooltip.
+- Both rows use `NotchGlassTabBar` with the same page stride and motion. Each row centers the control at its
+  assigned width. At rest the thumb has concentric corners and a 2 pt inset from the track. Each slot remains
+  a VoiceOver button with its own tooltip. The History selector fits a line of text with padding and gives the
+  rest of the space to the list. The Settings row retains its height for the icons.
 - Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the
   Settings History tab, only the top row can start a Settings swipe. The inner selector or list starts a category
   swipe. A vertical gesture stays with the list or form.

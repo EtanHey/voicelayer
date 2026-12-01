@@ -6,9 +6,9 @@ import SwiftUI
 // 27 Nov 2026). Self-contained on purpose: no app types, so this one file can be handed to VoiceBar as it is.
 //
 // 1. Live tracking: the pill and the content follow the fingers 1:1; the pill's frame (x, width) interpolates between
-//    neighbouring slots by `progress`.
+//    neighbouring labels by `progress`.
 // 2. Release: one spring settles both to the tab picked by position + projected velocity; the pill ends at the
-//    destination slot's resting size.
+//    destination label's resting size.
 // 3. Click: the same spring, from the presented position; long press and drag take the same path.
 // 4. No layout shift: fixed slot widths measured at the selected weight; the pill is an overlay; a selection never
 //    re-lays out a label.
@@ -17,14 +17,14 @@ import SwiftUI
 //
 // VoiceBar copy: ported from brainlayer main d7f08eff (brain-bar/Sources/BrainBar/NewDesign/GlassTabPager.swift, PR
 // #1896). The spring and the clock are shared. VoiceBar's changes (see docs/tab-swipe.md):
-// - `GlassTab.symbol`: the notch Settings tabs draw a glyph above the title.
-// - `GlassTabMetrics.fixedSlotWidth`: the notch uses the same width per slot for both rows
-//   (equal slots, as the notch selectors already were). Still never a function of the selection.
+// - `GlassTab.symbol`: the notch Settings tabs draw a glyph beside the title.
+// - AppKit draws the segmented bezel. System text and symbols stay in front of the native glass selection.
+//   The lens follows fractional progress from swipe, pointer press-drag, and settle without SwiftUI gesture slop.
+// - `GlassTabMetrics` gives the moving thumb and the track concentric corners and equal insets.
 // - `GlassTabMetrics.titleWeight` and `symbolSize`/`symbolGap`: the notch's own type sizes.
 // - `GlassTabBar.handlesKeyboard`: VoiceBar's Left/Right come from its own focus-gated monitor, and SwiftUI
 //   `.focusable()` once aborted the hosted notch panel on close, so the notch bars opt out of the bar's own focus.
 // - `GlassTabPager.onPick`: a click during a two-finger swipe ends that swipe (VoiceBar's monitor drops its tail).
-// - `GlassTabColors.pillShadow`: the notch draws no edge or shadow around its controls.
 // - A cancelled drag settles back to its captured start. A swipe releases within one tab of the position it grabbed.
 // - The presented step is capped after a missed display frame. Snap tolerances cover a four-slot Settings click
 //   from a rubber-banded end.
@@ -162,19 +162,19 @@ struct GlassTabSpring: Equatable {
     }
 
     /// The gesture was cancelled. Settle back to the tab captured by this grab.
-    func cancel(at time: Double) {
+    func cancel(at time: Double, carryingVelocity: Bool = true) {
         guard phase == .tracking else { return }
-        settle(to: gestureStart, velocity: measuredVelocity(at: time), at: time)
+        settle(to: gestureStart, velocity: carryingVelocity ? measuredVelocity(at: time) : 0, at: time)
     }
 
     // MARK: Selection (click, keyboard, outside)
 
     /// The user picked tab `index`: the spring runs from the presented position, carrying the present velocity.
-    func select(_ index: Int, at time: Double) {
+    func select(_ index: Int, at time: Double, carryingVelocity: Bool = true) {
         let index = min(max(index, 0), lastIndex)
         onPick?(index)
-        let v = phase == .tracking ? measuredVelocity(at: time) : velocity
-        settle(to: index, velocity: v, at: time)
+        let currentVelocity = phase == .tracking ? measuredVelocity(at: time) : velocity
+        settle(to: index, velocity: carryingVelocity ? currentVelocity : 0, at: time)
     }
 
     /// Something else changed the selection (a menu item, the app's state). Animated only while frames are drawn.
@@ -284,7 +284,13 @@ struct GlassTabSpring: Equatable {
         let wasSettling = needsFrames
         let rests = next == .resting && phase != .resting
         let moves = next != .resting && phase == .resting
-        phase = next
+        let trackingChanged = (phase == .tracking) != (next == .tracking)
+        if phase != next { phase = next }
+        if trackingChanged {
+            // Page hit testing depends on tracking even when a release needs no progress update.
+            // Some cancels happen during a SwiftUI view update, so invalidate on the next main turn.
+            DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+        }
         if wasSettling || needsFrames { onNeedsFrames?(needsFrames) }
         if moves { onMove?() }
         if next == .resting, selection != committed {
@@ -324,28 +330,28 @@ struct GlassTab: Equatable {
     var title: String
     var count = 0
     var spokenLabel: String
-    /// VoiceBar: an SF Symbol drawn above the title (the notch Settings tabs).
+    /// VoiceBar: an SF Symbol drawn beside the title (the notch Settings tabs).
     var symbol: String? = nil
 }
 
-/// The bar's measurements. Every slot's width is its title (one weight for all labels) plus its count, so a selection
-/// never changes a width (spec 4).
+/// The bar's measurements. The labels use one weight and the selection never changes a slot's width (spec 4).
 struct GlassTabMetrics: Equatable {
     var fontSize: CGFloat = 13
     var countFontSize: CGFloat = 11
-    var padding: CGFloat = 14
+    var padding: CGFloat = 6
     var height: CGFloat = 28
     /// The pill's inset from the track.
     var inset: CGFloat = 2
     var countGap: CGFloat = 6
-    /// VoiceBar's common slot width. BrainBar uses each label's width plus padding.
-    var fixedSlotWidth: CGFloat? = nil
+    var maxWidth: CGFloat = .infinity
+    var fillsWidth = false
     var titleWeight: NSFont.Weight = .medium
+    var titleWidth: NSFont.Width = .standard
     var symbolSize: CGFloat = 13
     var symbolGap: CGFloat = 3
 
     /// One weight for every label, selected or not: the pill splits labels on colour only, never mid-word on weight.
-    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight) }
+    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight, width: titleWidth) }
     var countFont: NSFont { .monospacedDigitSystemFont(ofSize: countFontSize, weight: .semibold) }
 
     func countWidth(_ count: Int) -> CGFloat {
@@ -357,24 +363,40 @@ struct GlassTabMetrics: Equatable {
     /// The label's width, count included.
     func labelWidth(_ tab: GlassTab) -> CGFloat {
         let title = NSAttributedString(string: tab.title, attributes: [.font: titleFont]).size().width
-        return ceil(title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0))
+        let textWidth = title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0)
+        return ceil(textWidth + (tab.symbol == nil ? 0 : symbolSize + symbolGap))
     }
 
     func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
-        if let fixedSlotWidth { return tabs.map { _ in fixedSlotWidth } }
-        return tabs.map { labelWidth($0) + 2 * padding }
+        let available = max(0, maxWidth - 2 * inset)
+        if fillsWidth, available.isFinite, !tabs.isEmpty {
+            return Array(repeating: available / CGFloat(tabs.count), count: tabs.count)
+        }
+        let labels = tabs.map(labelWidth)
+        let desired = labels.reduce(0, +) + 2 * padding * CGFloat(labels.count)
+        guard desired > 0 else { return [] }
+        let scale = min(1, available / desired)
+        return labels.map { ($0 + 2 * padding) * scale }
     }
 
     /// Each slot's frame along the bar (x from the bar's leading edge).
     func slotFrames(_ tabs: [GlassTab]) -> [CGRect] {
-        var x: CGFloat = 0
+        var x = inset
         return slotWidths(tabs).map { width in
             defer { x += width }
-            return CGRect(x: x, y: 0, width: width, height: height)
+            return CGRect(x: x, y: inset, width: width, height: height)
         }
     }
 
-    /// The pill at `progress`: between neighbouring slots, x and width interpolate; past an end it stays on that end.
+    func trackFrame(_ tabs: [GlassTab]) -> CGRect {
+        CGRect(x: 0, y: 0, width: slotWidths(tabs).reduce(0, +) + 2 * inset, height: trackHeight)
+    }
+
+    var trackHeight: CGFloat { height + 2 * inset }
+    var trackRadius: CGFloat { trackHeight / 2 }
+    var pillRadius: CGFloat { height / 2 }
+
+    /// The pill at `progress`: between neighbouring labels, x and width interpolate; past an end it stays on that end.
     func pillFrame(_ tabs: [GlassTab], progress: Double) -> CGRect {
         let frames = slotFrames(tabs)
         guard !frames.isEmpty else { return .zero }
@@ -385,7 +407,7 @@ struct GlassTabMetrics: Equatable {
         let a = frames[lower], b = frames[upper]
         let x = a.minX + (b.minX - a.minX) * t
         let width = a.width + (b.width - a.width) * t
-        return CGRect(x: x, y: 0, width: width, height: height).insetBy(dx: inset, dy: inset)
+        return CGRect(x: x, y: a.minY, width: width, height: a.height)
     }
 
     /// The position (in tabs) whose pill centre is at `x`, for a dragged pill.
@@ -406,28 +428,82 @@ struct GlassTabMetrics: Equatable {
     }
 }
 
+/// Painted-glyph and alignment tests read the mounted frames without painting a marker into the capture.
+struct GlassTabFramesKey: PreferenceKey {
+    enum Part: Hashable {
+        case container(String)
+        case glyph(String)
+    }
+
+    static let defaultValue: [Part: CGRect] = [:]
+
+    static func reduce(value: inout [Part: CGRect], nextValue: () -> [Part: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+#if DEBUG
+@available(macOS 26.0, *)
+struct GlassTabSelectionPaint: Equatable {
+    var material: Glass?
+    var frame: CGRect
+    var radius: CGFloat
+}
+
+@available(macOS 26.0, *)
+struct GlassTabSelectionPaintKey: PreferenceKey {
+    static let defaultValue: [GlassTabSelectionPaint] = []
+
+    static func reduce(value: inout [GlassTabSelectionPaint], nextValue: () -> [GlassTabSelectionPaint]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+@available(macOS 26.0, *)
+private extension View {
+    @ViewBuilder
+    func auditGlassSelection(_ material: Glass?, radius: CGFloat, enabled: Bool) -> some View {
+        if enabled {
+            background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: GlassTabSelectionPaintKey.self, value: [
+                        GlassTabSelectionPaint(material: material, frame: proxy.frame(in: .global), radius: radius)
+                    ])
+                }
+            }
+        } else {
+            self
+        }
+    }
+}
+#endif
+
+private extension View {
+    @ViewBuilder
+    func glassTabFrame(_ part: GlassTabFramesKey.Part, when enabled: Bool) -> some View {
+        if enabled {
+            background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: GlassTabFramesKey.self, value: [part: proxy.frame(in: .global)])
+                }
+            }
+        } else {
+            self
+        }
+    }
+}
+
 /// Colours the bar draws with; the host passes its own.
 struct GlassTabColors {
     var text: Color = .secondary
     var selectedText: Color = .primary
-    var track: Color = Color.primary.opacity(0.06)
     /// The pill's fill before macOS 26 and in offscreen tests.
     var pill: Color = Color(nsColor: .controlBackgroundColor)
-    /// A hairline around the pill, so its edge holds against the track in both appearances.
-    var pillRim: Color = Color.primary.opacity(0.12)
-    /// VoiceBar: the solid pill's drop shadow (the notch draws no edge around its controls).
-    var pillShadow: Color = .black.opacity(0.12)
     var countFill: Color = Color.primary.opacity(0.12)
     var countText: Color = .primary
-    /// The notch can tune the tint and rim independently of the solid render.
-    var glassTint: Color? = nil
-    var glassRim: Color? = nil
 }
 
-/// The bar: fixed slots, a glass pill overlay at the pager's progress, and the selected colour drawn only inside the
-/// pill (two label layers at one weight, split by the pill's shape), so a moving selection never changes a label's
-/// weight or place. Click, press-and-drag of the pill, keyboard arrows and VoiceOver all go through the pager.
-/// Press feedback: the pressed pill swells to 1.03 and settles back on the same spring; a pressed tab's label dims.
+/// AppKit draws the bezel. A single glass lens follows the selection below the system titles and symbols.
 struct GlassTabBar: View {
     @ObservedObject var pager: GlassTabPager
     let tabs: [GlassTab]
@@ -441,48 +517,34 @@ struct GlassTabBar: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.glassTabSolidPill) private var solidPill
+    @Environment(\.glassTabFrameAudit) private var frameAudit
     #if DEBUG
     @Environment(\.glassTabPillStyleObserver) private var pillStyleObserver
     #endif
-    private var rendersGlassPill: Bool {
-        if #available(macOS 26.0, *) { return !solidPill }
-        return false
-    }
     @State private var livePress: GlassTabPress?
-    /// True while the press gesture runs; SwiftUI resets it on the gesture's end AND on its cancellation (which never
-    /// calls `onEnded`).
-    @GestureState private var gestureActive = false
     @Environment(\.glassTabPreviewPress) private var previewPress
-    /// The press drawn: the pointer's, or a render's stand-in.
     private var press: GlassTabPress? { livePress ?? previewPress }
 
     var body: some View {
-        let frames = metrics.slotFrames(tabs)
-        let width = frames.last?.maxX ?? 0
+        let track = metrics.trackFrame(tabs)
         let pill = metrics.pillFrame(tabs, progress: pager.progress)
-        ZStack(alignment: .topLeading) {
-            Capsule().fill(colors.track)
-            glassPill(pill)
-            labels(selected: false, frames: frames)
-                .compositingGroup()
-                .mask { PillCutout(pill: pill, inverted: true) }
-            labels(selected: true, frames: frames)
-                .compositingGroup()
-                .mask { PillCutout(pill: pill, inverted: false) }
+        Group {
+            if #available(macOS 26.0, *), !solidPill {
+                nativeBar(track: track, pill: pill)
+            } else {
+                solidBar(track: track, pill: pill)
+                    .overlay { pointerSurface() }
+            }
         }
-        .frame(width: width, height: metrics.height)
-        .contentShape(Capsule())
-        .gesture(pressGesture(frames: frames))
-        .onChange(of: gestureActive) { _, active in
-            guard !active else { return }
-            // On the next turn, after any `onEnded`: a press still held then was cancelled.
-            Task { @MainActor in GlassTabPress.gestureDidReset(&livePress, pager: pager, time: now()) }
-        }
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .glassTabFrame(.container(accessibilityLabel), when: frameAudit)
         .modifier(GlassTabKeyboard(isOn: handlesKeyboard, pager: pager, now: now))
+        .onDisappear { GlassTabPress.gestureDidReset(&livePress, pager: pager, time: now()) }
         .onAppear {
             pager.reduceMotion = reduceMotion
             #if DEBUG
-            pillStyleObserver?(rendersGlassPill)
+            if #available(macOS 26.0, *) { pillStyleObserver?(!solidPill) }
+            else { pillStyleObserver?(false) }
             #endif
         }
         .onChange(of: reduceMotion) { _, value in pager.reduceMotion = value }
@@ -494,58 +556,111 @@ struct GlassTabBar: View {
         }
     }
 
-    @ViewBuilder private func glassPill(_ pill: CGRect) -> some View {
-        let shape = Capsule()
-        Group {
-            if #available(macOS 26.0, *), rendersGlassPill {
-                // Not `.interactive()`: the pill never takes a hit (the bar's gesture does), so the press response is
-                // ours, below.
-                // The rim is a sibling below nothing interactive (the whole pill takes no hits), not an overlay.
-                ZStack {
-                    GlassEffectContainer {
-                        shape.fill(.clear)
-                            .frame(width: pill.width, height: pill.height)
-                            .glassEffect(.regular.tint(colors.glassTint ?? colors.pill), in: .capsule)
-                    }
-                    shape.strokeBorder(colors.glassRim ?? colors.pillRim, lineWidth: 0.5)
-                        .frame(width: pill.width, height: pill.height)
-                }
-            } else {
-                ZStack {
-                    shape.fill(colors.pill)
-                        .shadow(color: colors.pillShadow, radius: 1, y: 0.5)
-                    shape.strokeBorder(colors.pillRim, lineWidth: 0.5)
-                }
-                .frame(width: pill.width, height: pill.height)
+    private func pointerSurface(passingThrough glass: CGRect? = nil) -> some View {
+        GlassTabPointerSurface(
+            down: { point, time in
+                livePress = GlassTabPress.begin(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            drag: { point, time in
+                livePress?.move(to: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            up: { point, time in
+                livePress?.end(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+                livePress = nil
+            },
+            glass: glass
+        )
+        .accessibilityHidden(true)
+    }
+
+    @available(macOS 26.0, *)
+    private func nativeBar(track: CGRect, pill: CGRect) -> some View {
+        var widths = metrics.slotWidths(tabs)
+        if metrics.fillsWidth {
+            widths = Array(repeating: track.width / CGFloat(max(tabs.count, 1)), count: tabs.count)
+        } else if !widths.isEmpty {
+            widths[0] += metrics.inset
+            widths[widths.count - 1] += metrics.inset
+        }
+        let hasSymbols = tabs.contains { $0.symbol != nil }
+        let bezelHeight = hasSymbols ? NativeGlassSegmentedControl.extraLargeHeight
+            : NativeGlassSegmentedControl.regularHeight
+        let bezelTop = (track.height - bezelHeight) / 2
+        let restingLens = CGRect(x: pill.minX, y: bezelTop + metrics.inset,
+                                 width: pill.width, height: bezelHeight - 2 * metrics.inset)
+        let lift: CGFloat = press?.onPill == true && !reduceMotion ? 1 : 0
+        return ZStack(alignment: .topLeading) {
+            NativeGlassSegmentedControl(widths: widths, controlSize: hasSymbols ? .extraLarge : .regular)
+                .frame(width: track.width, height: bezelHeight)
+                .clipShape(.capsule)
+                .offset(y: bezelTop)
+                .allowsHitTesting(false)
+
+            GlassEffectContainer {
+                GlassTabLens(resting: restingLens, track: track.size,
+                             lift: lift, frameAudit: frameAudit) { pointerSurface() }
+                    .animation(.easeInOut(duration: 0.09), value: lift)
             }
         }
-        .scaleEffect(press?.onPill == true && !reduceMotion ? GlassTabPress.pillScale : 1)
-        // Only the press animates here (the offset below follows the pager frame by frame, unanimated).
-        .animation(GlassTabPress.pressSpring, value: press?.onPill == true)
-        .offset(x: pill.minX, y: pill.minY)
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .overlay(alignment: .topLeading) {
+            // AppKit segment labels are part of the bezel image. A window-composited glass effect
+            // can cover them even if the AppKit view comes last in its container.
+            labelLayers(track: track, pill: restingLens)
+        }
+        .overlay { pointerSurface(passingThrough: restingLens) }
+    }
+
+    private func solidBar(track: CGRect, pill: CGRect) -> some View {
+        let held = press?.onPill == true && !reduceMotion
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: metrics.pillRadius)
+                .fill(colors.pill)
+                .frame(width: pill.width, height: pill.height)
+                .scaleEffect(held ? 1.03 : 1)
+                .animation(.spring(response: GlassTabSpring.standard.response, dampingFraction: 1), value: held)
+                .offset(x: pill.minX, y: pill.minY)
+                .allowsHitTesting(false)
+            labelLayers(track: track, pill: pill)
+        }
+        .frame(width: track.width, height: track.height)
+        .clipShape(.rect(cornerRadius: metrics.trackRadius))
+    }
+
+    private func labelLayers(track: CGRect, pill: CGRect) -> some View {
+        let frames = metrics.slotFrames(tabs)
+        return ZStack(alignment: .topLeading) {
+            labels(selected: false, frames: frames, track: track)
+                .compositingGroup()
+                .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: true) }
+            labels(selected: true, frames: frames, track: track)
+                .compositingGroup()
+                .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: false) }
+        }
         .allowsHitTesting(false)
     }
 
-    private func labels(selected: Bool, frames: [CGRect]) -> some View {
+    private func labels(selected: Bool, frames: [CGRect], track: CGRect) -> some View {
         ZStack(alignment: .topLeading) {
             ForEach(tabs.indices, id: \.self) { i in
                 label(tabs[i], selected: selected)
                     .frame(width: frames[i].width, height: metrics.height)
                     .opacity(press?.slot == i ? GlassTabPress.pressedLabelOpacity : 1)
-                    .offset(x: frames[i].minX)
+                    .offset(x: frames[i].minX, y: frames[i].minY)
             }
         }
-        .frame(width: frames.last?.maxX ?? 0, height: metrics.height, alignment: .topLeading)
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     @ViewBuilder private func label(_ tab: GlassTab, selected: Bool) -> some View {
         if let symbol = tab.symbol {
-            VStack(spacing: metrics.symbolGap) {
+            HStack(spacing: metrics.symbolGap) {
                 Image(systemName: symbol)
                     .font(.system(size: metrics.symbolSize, weight: .semibold))
                     .foregroundStyle(selected ? colors.selectedText : colors.text)
+                    .glassTabFrame(.glyph(tab.title), when: frameAudit && !selected)
                 titleRow(tab, selected: selected)
             }
         } else {
@@ -569,22 +684,101 @@ struct GlassTabBar: View {
             }
         }
     }
+}
 
-    /// Click: the slot under the pointer on release (`GlassTabPress`). Press on the pill and move: the pill follows the
-    /// pointer, and the release settles it like a trackpad release (any tab may be the target).
-    private func pressGesture(frames: [CGRect]) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
-            .updating($gestureActive) { _, active, _ in active = true }
-            .onChanged { value in
-                if livePress == nil {
-                    livePress = GlassTabPress.begin(at: value.startLocation, pager: pager, tabs: tabs, metrics: metrics, time: now())
-                }
-                livePress?.move(translation: value.translation.width, pager: pager, tabs: tabs, metrics: metrics, time: now())
+/// Press changes only the lens profile. Its origin follows the pager outside the lift animation, on every event.
+@available(macOS 26.0, *)
+private struct GlassTabLens<Content: View>: View, Animatable {
+    let resting: CGRect
+    let track: CGSize
+    var lift: CGFloat
+    let frameAudit: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
+
+    var animatableData: CGFloat {
+        get { lift }
+        set { lift = newValue }
+    }
+
+    var body: some View {
+        let presented = resting.insetBy(dx: -2 * lift, dy: -5 * lift)
+        let radius = presented.height / 2
+        let tint: Color = colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.07)
+        let material = Glass.clear.tint(tint).interactive()
+        content()
+            .frame(width: track.width, height: track.height)
+            .glassEffect(material, in: GlassTabLensShape(frame: presented))
+            #if DEBUG
+            .overlay(alignment: .topLeading) {
+                Color.clear.frame(width: presented.width, height: presented.height)
+                    .auditGlassSelection(material, radius: radius, enabled: frameAudit)
+                    .offset(x: presented.minX, y: presented.minY)
+                    .allowsHitTesting(false)
             }
-            .onEnded { value in
-                livePress?.end(at: value.location, pager: pager, tabs: tabs, metrics: metrics, time: now())
-                livePress = nil
+            #endif
+            .transaction { $0.animation = nil }
+    }
+}
+
+@available(macOS 26.0, *)
+private struct GlassTabLensShape: Shape {
+    let frame: CGRect
+
+    func path(in _: CGRect) -> Path {
+        Path(roundedRect: frame, cornerRadius: frame.height / 2, style: .continuous)
+    }
+}
+
+/// NSView delivers button-down and the first mouseDragged directly. SwiftUI's DragGesture can wait for the
+/// recognizer to resolve even at minimumDistance zero. Scroll events still go through the host's scroll monitors.
+private struct GlassTabPointerSurface: NSViewRepresentable {
+    var down: (CGPoint, Double) -> Void
+    var drag: (CGPoint, Double) -> Void
+    var up: (CGPoint, Double) -> Void
+    var glass: CGRect?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.isEnabled = isEnabled
+        view.down = down
+        view.drag = drag
+        view.up = up
+        view.glass = glass
+    }
+
+    final class Surface: NSView {
+        var isEnabled = false
+        var down: ((CGPoint, Double) -> Void)?
+        var drag: ((CGPoint, Double) -> Void)?
+        var up: ((CGPoint, Double) -> Void)?
+        var glass: CGRect?
+
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard isEnabled else { return nil }
+            if let glass {
+                let lens = CGPath(roundedRect: glass, cornerWidth: glass.height / 2, cornerHeight: glass.height / 2,
+                                  transform: nil)
+                if lens.contains(convert(point, from: superview)) { return nil }
             }
+            return super.hitTest(point)
+        }
+
+        override func mouseDown(with event: NSEvent) {
+            down?(convert(event.locationInWindow, from: nil), event.timestamp)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            drag?(convert(event.locationInWindow, from: nil), event.timestamp)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            up?(convert(event.locationInWindow, from: nil), event.timestamp)
+        }
     }
 }
 
@@ -614,38 +808,38 @@ private struct GlassTabKeyboard: ViewModifier {
 
 /// What a pointer press on the bar does to the pager (drawing aside), so tests drive it without a window.
 struct GlassTabPress: Equatable {
-    static let dragThreshold: CGFloat = 3
-    static let pillScale: CGFloat = 1.03
+    private static let clickSlop: CGFloat = 3
     static let pressedLabelOpacity: Double = 0.6
-    /// The pager's spring, for the press swell and its release.
-    static let pressSpring = Animation.spring(response: GlassTabSpring.standard.response, dampingFraction: 1.0)
 
     /// Pressed on the pill: the pill is held where it is drawn (a settle under it stops there) and moving drags it.
     var onPill: Bool
     /// The tab under a press that is not on the pill: its label dims until release; the click commits on release.
     var slot: Int?
-    /// The held pill's centre, the origin of a drag.
-    var pillCentre: CGFloat
-    var dragging = false
+    let origin: CGPoint
+    let grabOffset: CGFloat
+    private var horizontalTravel: CGFloat = 0
 
     @MainActor static func begin(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
                                  time: Double) -> GlassTabPress {
         let pill = metrics.pillFrame(tabs, progress: pager.progress)
-        let onPill = pill.insetBy(dx: -metrics.inset, dy: -metrics.inset).contains(location)
+        let onPill = pill.contains(location)
         // Hold the pill at its presented position now, so a drag that starts after a pause moves from where it is drawn.
         if onPill { pager.grab(at: time) }
-        return GlassTabPress(onPill: onPill, slot: onPill ? nil : metrics.slot(at: location.x, tabs), pillCentre: pill.midX)
+        return GlassTabPress(onPill: onPill, slot: onPill ? nil : metrics.slot(at: location.x, tabs),
+                             origin: location, grabOffset: pill.midX - location.x)
     }
 
-    @MainActor mutating func move(translation: CGFloat, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
+    @MainActor mutating func move(to point: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
                                   time: Double) {
-        guard onPill, dragging || abs(translation) >= Self.dragThreshold else { return }
-        dragging = true
-        pager.drag(to: metrics.progress(forPillCentre: pillCentre + translation, tabs), at: time)
+        guard onPill else { return }
+        let distance = abs(point.x - origin.x)
+        guard distance > 0 || horizontalTravel > 0 else { return }
+        horizontalTravel = max(horizontalTravel, distance)
+        let centre = point.x + grabOffset
+        pager.drag(to: metrics.progress(forPillCentre: centre, tabs), at: time)
     }
 
-    /// SwiftUI cancelled the gesture before mouse-up. Return a held pill to its starting tab.
-    /// A normal mouse-up has already cleared `live`.
+    /// The bar disappeared before mouse-up. Return a held pill to its starting tab.
     @MainActor static func gestureDidReset(_ live: inout GlassTabPress?, pager: GlassTabPager, time: Double) {
         guard let press = live else { return }
         live = nil
@@ -653,12 +847,15 @@ struct GlassTabPress: Equatable {
     }
 
     @MainActor func end(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics, time: Double) {
-        if dragging { return pager.release(at: time, oneStep: false) }
-        if let index = metrics.slot(at: location.x, tabs), location.y >= -8, location.y <= metrics.height + 8 {
-            pager.select(index, at: time)
+        let inRow = location.y >= -8 && location.y <= metrics.height + 8
+        let isDrawerPull = !inRow && abs(location.y - origin.y) > horizontalTravel
+        if horizontalTravel >= Self.clickSlop && !isDrawerPull {
+            return pager.release(at: time, oneStep: false)
+        }
+        if inRow, let index = metrics.slot(at: onPill ? origin.x : location.x, tabs) {
+            pager.select(index, at: time, carryingVelocity: false)
         } else if onPill {
-            // A held pill let go away from the bar settles on the nearest tab.
-            pager.release(at: time, oneStep: false)
+            pager.cancel(at: time, carryingVelocity: false)
         }
     }
 }
@@ -667,6 +864,7 @@ extension EnvironmentValues {
     /// Draw the pill as a solid capsule instead of Liquid Glass. Offscreen renders only: `cacheDisplay` cannot capture
     /// glass, which the window server composites on screen.
     @Entry var glassTabSolidPill = false
+    @Entry var glassTabFrameAudit = false
     #if DEBUG
     /// Observes the style drawn by the real bar on mount, including any host environment overrides.
     @Entry var glassTabPillStyleObserver: ((Bool) -> Void)? = nil
@@ -678,10 +876,11 @@ extension EnvironmentValues {
 /// The pill's shape as a mask: inside only, or everything but the inside.
 private struct PillCutout: View {
     let pill: CGRect
+    let radius: CGFloat
     let inverted: Bool
     var body: some View {
         Canvas { context, size in
-            var path = Path(roundedRect: pill, cornerRadius: pill.height / 2, style: .continuous)
+            var path = Path(roundedRect: pill, cornerRadius: radius, style: .continuous)
             if inverted {
                 var all = Path(CGRect(origin: .zero, size: size))
                 all.addPath(path)
