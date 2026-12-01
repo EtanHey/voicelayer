@@ -16,7 +16,7 @@
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "f244b8dd806b21dce8e6479d788b25a49bc5de41f676fb36693f867fe6056fa8",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "50401b325d8e12dc2509dad28b29925506ed055a59ecd02f7054f42c0254f0b5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift": "bd89c862237fabb4ae42d9ae460175d188f30737b50767f62ef4ff593ff73199",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "02757d8ef63465b4b6a3ec3014f02212cf5cc9405df91fa6356cb2c09c353e46",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "d4cc5534d6e44efa892693ffd7ccbf197e744a4c33c91e9ca3e0a9049c2c5c4d",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
