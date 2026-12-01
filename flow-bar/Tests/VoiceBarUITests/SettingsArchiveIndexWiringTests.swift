@@ -94,6 +94,47 @@ final class SettingsArchiveIndexWiringTests: XCTestCase {
     }
 
     @MainActor
+    func testClosingSettingsStopsOnlySettingsPlayback() async {
+        let playback = SettingsAudioPlayback(start: { _ in true }, stop: {})
+        let clip = URL(fileURLWithPath: "/tmp/settings-close/audio.wav")
+        let index = SettingsArchiveIndex()
+        let loads = LoadCounter()
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 640, height: 520),
+            styleMask: [.titled, .closable], backing: .buffered, defer: true
+        )
+        window.isReleasedWhenClosed = false
+        for owner in [nil, UUID()] {
+            let expectedLoads = loads.value + 1
+            let opened = SettingsWindowLifecycle.rebuildContentIfNeeded(window) {
+                SettingsView(
+                    hotkeyEnabled: true, missingPermissions: [],
+                    availableDevices: { [] }, selectedDeviceID: { nil },
+                    modelsStatus: { .loading }, onRefreshModelsStatus: {},
+                    vocabularyRevision: { 0 },
+                    historyPage: { _ in
+                        loads.increment()
+                        return SettingsHistoryPage(groups: [], hasMore: false)
+                    },
+                    askHistoryPage: { _ in SettingsAskHistoryPage(groups: [], hasMore: false) },
+                    initialTab: .history,
+                    historyPlayback: playback
+                )
+            }
+            XCTAssertTrue(opened)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let appeared = await settle { loads.value >= expectedLoads }
+            XCTAssertTrue(appeared, "History must mount before closing Settings")
+
+            playback.toggle([clip], owner: owner)
+            XCTAssertEqual(playback.playingURL, clip)
+            await SettingsWindowLifecycle.settingsWindowWillClose(window, index: index)
+            XCTAssertNil(window.contentViewController)
+            XCTAssertEqual(playback.playingURL, owner == nil ? nil : clip)
+        }
+    }
+
+    @MainActor
     func testReopeningRebuildsTheViewOnceAtTheSizeTheUserLeft() async {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 700, height: 560),

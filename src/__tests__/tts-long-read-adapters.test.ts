@@ -32,6 +32,53 @@ function mockQwenProfile(): void {
   spies.push(spyOn(qwen, "buildDaemonRequestHeaders").mockReturnValue({ Authorization: "Bearer fixture" }));
 }
 
+describe("Qwen3 synthesis sessions", () => {
+  it.each([200, 404])("holds one session across clone pieces and releases it (status %d)", async status => {
+    mockQwenProfile();
+    let closed = false;
+    const paths: string[] = [];
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      paths.push(path);
+      if (path === "/synthesis-session") {
+        if (status === 404) return new Response(null, { status });
+        return new Response(new ReadableStream({
+          start: controller => controller.enqueue(new TextEncoder().encode("ready")),
+          cancel: () => { closed = true; },
+        }));
+      }
+      expect(path).toBe("/synthesize");
+      expect(closed).toBe(false);
+      return Response.json({ audio_b64: "Y2xvbmU=", duration_ms: 42 });
+    });
+    spies.push(fetch);
+
+    await qwen.withCloneSynthesisSession(async () => {
+      expect(await qwen.synthesizeCloned("first", "fixture")).toEqual(Buffer.from("clone"));
+      expect(closed).toBe(false);
+      expect(await qwen.synthesizeCloned("second", "fixture")).toEqual(Buffer.from("clone"));
+    });
+    expect(paths).toEqual(["/synthesis-session", "/synthesize", "/synthesize"]);
+    expect(closed).toBe(status === 200);
+  });
+
+  it("aborts the session handshake when speech stops before it is ready", async () => {
+    mockQwenProfile();
+    const controller = new AbortController();
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(async (_url, options) => {
+      const signal = options!.signal as AbortSignal;
+      return new Promise<Response>((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    });
+    spies.push(fetch);
+    const pending = qwen.withCloneSynthesisSession(() => qwen.synthesizeCloned("piece", "fixture", controller.signal));
+    controller.abort();
+    await expect(pending).rejects.toHaveProperty("name", "AbortError");
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("adapters after the abort reason is lost", () => {
   it("rejects already-aborted Qwen3 work as cancellation without fetching", async () => {
     const controller = lostReasonController(); controller.abort();

@@ -9,6 +9,7 @@ Endpoints:
   POST /synthesize  — Generate speech from text + reference audio (cloned voice)
   GET  /health      — Health check + model status
   POST /warmup      — Pre-warm model with a short synthesis
+  POST /synthesis-session — Hold a clone read or prompt open across requests
 
 Requirements:
   pip install mlx-audio fastapi uvicorn pyyaml
@@ -31,6 +32,7 @@ from contextlib import asynccontextmanager, contextmanager
 from concurrent.futures import ThreadPoolExecutor
 
 import argparse
+import ctypes
 import base64
 import hmac
 import logging
@@ -38,14 +40,91 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Mapping
+from typing import Mapping, NamedTuple
 
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
 logger = logging.getLogger("tts-daemon")
+
+
+# This bounds retained memory at an idle boundary; a running utterance may exceed it.
+HIGH_WATER_BYTES = 8 * 1024**3
+RETIREMENT_IDLE_SECONDS = 5
+RESTART_OWNER_ENV = "VOICELAYER_CLONE_RESTART_OWNER"
+RESTART_OWNER_PID_ENV = "VOICELAYER_CLONE_RESTART_OWNER_PID"
+RESTART_OWNER_EXIT_CODE = 75
+RUSAGE_INFO_V2 = 2
+
+
+class _RusageInfoV2(ctypes.Structure):
+    # Darwin SDK sys/resource.h, struct rusage_info_v2 (160 bytes): the kernel writes
+    # all of it, so a shorter buffer is overrun.
+    _fields_ = [
+        ("uuid", ctypes.c_uint8 * 16),
+        ("through_wired_size", ctypes.c_uint64 * 6),
+        ("resident_size", ctypes.c_uint64),
+        ("phys_footprint", ctypes.c_uint64),
+        ("through_diskio_byteswritten", ctypes.c_uint64 * 10),
+    ]
+
+
+class ProcessMemory(NamedTuple):
+    phys_footprint: int | None
+    rss: int | None
+
+    def over_high_water(self):
+        limit_metric = self.phys_footprint if sys.platform == "darwin" else self.rss
+        return limit_metric is not None and limit_metric > HIGH_WATER_BYTES
+
+    def figures(self):
+        return (f"phys_footprint_bytes={self.phys_footprint} rss_bytes={self.rss} "
+                f"limit_bytes={HIGH_WATER_BYTES}")
+
+
+def current_process_memory(pid=None):
+    pid = os.getpid() if pid is None else pid
+    if sys.platform == "darwin":
+        try:
+            read_usage = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage
+            read_usage.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
+            read_usage.restype = ctypes.c_int
+            info = _RusageInfoV2()
+            if read_usage(pid, RUSAGE_INFO_V2, ctypes.byref(info)) == 0:
+                return ProcessMemory(info.phys_footprint, info.resident_size)
+        except (OSError, AttributeError):
+            pass
+        # On macOS an unavailable footprint cannot authorize retirement.
+        return ProcessMemory(None, None)
+
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-o", "rss=", "-p", str(pid)],
+            capture_output=True, text=True, timeout=2, check=True)
+        return ProcessMemory(None, int(result.stdout.strip()) * 1024)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ProcessMemory(None, None)
+
+
+def restart_owner_confirmed(environ=None):
+    """An orphan loses retirement authority even if a new controller adopts it."""
+    env = os.environ if environ is None else environ
+    parent = os.getppid()
+    return (parent > 1 and env.get(RESTART_OWNER_ENV) == "voicebar"
+            and env.get(RESTART_OWNER_PID_ENV) == str(parent))
+
+
+def request_server_retirement(server, retirement, memory):
+    # Startup authority is insufficient: the launching parent may have died while serving.
+    if not restart_owner_confirmed():
+        return False
+    logger.warning("Retiring clone daemon above its memory limit: %s", memory.figures())
+    retirement.set()
+    server.should_exit = True  # uvicorn gracefully drains admitted responses
+    return True
 
 DEFAULT_MODEL_PATH = Path.home() / ".voicelayer" / "models" / "qwen3-tts-4bit"
 DEFAULT_AUTH_TOKEN_FILE = Path.home() / ".voicelayer" / "daemon.secret"
@@ -320,12 +399,20 @@ def create_app(
     port: int = DEFAULT_PORT,
     auth_token_file: str | None = None,
     voices_root: str = str(DEFAULT_VOICES_DIR),
+    request_retirement=None,
+    read_memory=current_process_memory,
+    retirement_idle_seconds=RETIREMENT_IDLE_SECONDS,
+    server_stopping=lambda: False,
 ):
-    """Create the HTTP daemon without loading model weights."""
+    """Create the HTTP daemon without loading model weights.
+
+    request_retirement starts a graceful stop with the triggering memory sample, once
+    synthesis sessions, responses and model jobs are idle. None disables retirement.
+    """
     try:
         from fastapi import FastAPI, HTTPException, Request
         from fastapi.middleware.cors import CORSMiddleware
-        from fastapi.responses import JSONResponse
+        from fastapi.responses import JSONResponse, Response
         from pydantic import BaseModel
     except ImportError:
         logger.error("FastAPI not installed. Run: pip install fastapi uvicorn")
@@ -361,6 +448,8 @@ def create_app(
         try:
             yield
         finally:
+            if retirement_timer is not None:
+                retirement_timer.cancel()
             stop_model()
 
     app = FastAPI(title="VoiceLayer TTS Daemon", version="1.0.0", lifespan=lifespan)
@@ -380,6 +469,57 @@ def create_app(
     closing = False
     idle_timer = None
     idle_generation = 0
+    retirement_disabled = False
+    first_synthesis = False
+    retiring = False
+    retirement_timer = None
+    # Event-loop owned: includes each session, admitted response and submitted model job.
+    active_work = 0
+
+    def retire_if_idle():
+        nonlocal retiring
+        if active_work or retirement_disabled or retiring:
+            return
+        memory = read_memory()
+        if memory.over_high_water():
+            retiring = request_retirement(memory)
+
+    def begin_work():
+        nonlocal active_work
+        active_work += 1
+        if retirement_timer is not None:
+            retirement_timer.cancel()
+
+    def end_work():
+        nonlocal active_work, retirement_timer
+        active_work -= 1
+        if (active_work == 0 and request_retirement is not None
+                and not retirement_disabled and not retiring and not closing):
+            retirement_timer = asyncio.get_running_loop().call_later(
+                retirement_idle_seconds, retire_if_idle)
+
+    class TrackSynthesisResponse:
+        def __init__(self, app):
+            self.app = app
+
+        async def __call__(self, scope, receive, send):
+            try:
+                await self.app(scope, receive, send)
+            finally:
+                if scope.pop("voicelayer.synthesis_admitted", False):
+                    end_work()
+
+    app.add_middleware(TrackSynthesisResponse)
+
+    def check_retirement_baseline(stage):
+        nonlocal retirement_disabled
+        if request_retirement is None or retirement_disabled:
+            return
+        baseline = read_memory()
+        if baseline.over_high_water():
+            retirement_disabled = True
+            logger.warning("Clone daemon above its memory limit %s; keeping it running: %s",
+                           stage, baseline.figures())
 
     def unload_model(generation):
         nonlocal model, idle_timer
@@ -399,7 +539,7 @@ def create_app(
 
     @contextmanager
     def resident_model():
-        nonlocal model, model_load_time, idle_timer, idle_generation
+        nonlocal model, model_load_time, idle_timer, idle_generation, first_synthesis
         with model_lock:
             idle_generation += 1
             if idle_timer:
@@ -414,6 +554,8 @@ def create_app(
                     except Exception as exc:
                         logger.error("Failed to load model: %s. Download with hf download mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit --local-dir <base-model-directory>", exc)
                         raise HTTPException(503, "Model could not be loaded. Check daemon logs.") from exc
+                    first_synthesis = True
+                    check_retirement_baseline("after model load")
                 yield
             finally:
                 if model is not None:
@@ -460,13 +602,52 @@ def create_app(
                 headers={"WWW-Authenticate": "Bearer"},
             )
 
+    class SynthesisSession(Response):
+        # The client waits for the body marker before sending its first piece.
+        # Disconnect, including a client process exit, releases the session.
+        async def __call__(self, scope, receive, send):
+            if retiring or server_stopping():
+                await Response(status_code=503)(scope, receive, send)
+                return
+            if request_retirement is None:
+                await Response("ready")(scope, receive, send)
+                return
+            begin_work()
+            try:
+                await send({"type": "http.response.start", "status": 200,
+                            "headers": [(b"content-type", b"text/plain")]})
+                await send({"type": "http.response.body", "body": b"ready", "more_body": True})
+                while not server_stopping():
+                    try:
+                        message = await asyncio.wait_for(receive(), timeout=1)
+                        if message["type"] == "http.disconnect":
+                            return
+                    except asyncio.TimeoutError:
+                        pass
+                # External shutdown must not wait for a paused client's session to end.
+                await send({"type": "http.response.body", "body": b"", "more_body": False})
+            finally:
+                end_work()
+
+    @app.post("/synthesis-session")
+    async def synthesis_session(request: Request):
+        guard_request(request)
+        return SynthesisSession()
+
     @app.post("/synthesize", response_model=SynthesizeResponse)
     async def synthesize(req: SynthesizeRequest, request: Request):
         guard_request(request)
         if not req.text.strip():
             raise HTTPException(400, "text must not be empty")
+        begin_work()
+        request.scope["voicelayer.synthesis_admitted"] = True
         cancelled = threading.Event()
-        future = asyncio.wrap_future(model_executor.submit(synthesize_resident, req, request, cancelled))
+        work = model_executor.submit(synthesize_resident, req, request, cancelled)
+        # A disconnected HTTP task can finish before its model thread unwinds.
+        begin_work()
+        loop = asyncio.get_running_loop()
+        work.add_done_callback(lambda _: loop.call_soon_threadsafe(end_work))
+        future = asyncio.wrap_future(work)
         try:
             while not future.done():
                 if await request.is_disconnected():
@@ -480,12 +661,17 @@ def create_app(
             future.cancel()
 
     def synthesize_resident(req, request, cancelled):
+        nonlocal first_synthesis
         check_cancelled(cancelled)
         with resident_model():
             try:
                 check_cancelled(cancelled)
                 with cancellable_generation(model, cancelled):
-                    return synthesize_loaded(req, request)
+                    result = synthesize_loaded(req, request)
+                if first_synthesis and isinstance(result, SynthesizeResponse):
+                    first_synthesis = False
+                    check_retirement_baseline("after first synthesis")
+                return result
             except SynthesisCancelled:
                 gc.collect()
                 if "mlx.core" in sys.modules:
@@ -644,14 +830,29 @@ def main():
         except OSError:
             logger.error("TTS endpoint occupied or unavailable; refusing another engine")
             sys.exit(1)
+        retirement = threading.Event()
+        server_holder: list = []
+
+        def request_retirement(memory):
+            return request_server_retirement(server_holder[0], retirement, memory)
+
+        def server_stopping():
+            return bool(server_holder and server_holder[0].should_exit)
+
         app = create_app(
             args.model,
             host=args.host,
             port=args.port,
             auth_token_file=args.auth_token_file,
+            request_retirement=request_retirement if restart_owner_confirmed() else None,
+            server_stopping=server_stopping,
         )
         logger.info(f"Starting TTS daemon on {args.host}:{args.port}")
-        uvicorn.run(app, fd=listener.fileno(), log_level="warning")
+        server = uvicorn.Server(uvicorn.Config(app, fd=listener.fileno(), log_level="warning"))
+        server_holder.append(server)
+        server.run()
+    if retirement.is_set():
+        sys.exit(RESTART_OWNER_EXIT_CODE)
 
 
 if __name__ == "__main__":
