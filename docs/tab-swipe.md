@@ -24,7 +24,7 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 ## Shared constants
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
-  (0 for a click from rest). Changed only by agreement of both leads, from measurements.
+  (0 for a pointer click). Changed only by agreement of both leads, from measurements.
 - On macOS 26 and later, AppKit draws the segmented track. Native SwiftUI titles and symbols stay in front of
   one clear, interactive Liquid Glass lens in a `GlassEffectContainer`. The lens follows the page position through
   rest, pointer drag, swipe and settle.
@@ -60,6 +60,8 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
   a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs. AppKit sends the first
   horizontal mouse-drag event directly to the same pager, so a held selection starts moving on that event.
+  The pill keeps the pointer's original grab offset. A release with under 3 pt of horizontal travel is a click.
+  An upward drawer pull returns the pill to the tab captured at grab.
 - `NotchTabGesture` feeds it from VoiceBar's scroll-event monitors with the existing axis lock
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
