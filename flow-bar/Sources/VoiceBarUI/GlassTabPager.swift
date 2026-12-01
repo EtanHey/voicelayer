@@ -527,27 +527,11 @@ struct GlassTabBar: View {
                 nativeBar(track: track, pill: pill)
             } else {
                 solidBar(track: track, pill: pill)
+                    .overlay { pointerSurface() }
             }
         }
         .frame(width: track.width, height: track.height, alignment: .topLeading)
         .glassTabFrame(.container(accessibilityLabel), when: frameAudit)
-        .overlay {
-            GlassTabPointerSurface(
-                down: { point, time in
-                    livePress = GlassTabPress.begin(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
-                },
-                drag: { point, time in
-                    guard let press = livePress else { return }
-                    livePress?.move(translation: point.x - press.pointerStartX,
-                                    pager: pager, tabs: tabs, metrics: metrics, time: time)
-                },
-                up: { point, time in
-                    livePress?.end(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
-                    livePress = nil
-                }
-            )
-            .accessibilityHidden(true)
-        }
         .modifier(GlassTabKeyboard(isOn: handlesKeyboard, pager: pager, now: now))
         .onDisappear { GlassTabPress.gestureDidReset(&livePress, pager: pager, time: now()) }
         .onAppear {
@@ -566,6 +550,25 @@ struct GlassTabBar: View {
         }
     }
 
+    private func pointerSurface(passingThrough glass: CGRect? = nil) -> some View {
+        GlassTabPointerSurface(
+            down: { point, time in
+                livePress = GlassTabPress.begin(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            drag: { point, time in
+                guard let press = livePress else { return }
+                livePress?.move(translation: point.x - press.pointerStartX,
+                                pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            up: { point, time in
+                livePress?.end(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+                livePress = nil
+            },
+            glass: glass
+        )
+        .accessibilityHidden(true)
+    }
+
     @available(macOS 26.0, *)
     private func nativeBar(track: CGRect, pill: CGRect) -> some View {
         var widths = metrics.slotWidths(tabs)
@@ -579,7 +582,8 @@ struct GlassTabBar: View {
         let bezelHeight = hasSymbols ? NativeGlassSegmentedControl.extraLargeHeight
             : NativeGlassSegmentedControl.regularHeight
         let bezelTop = (track.height - bezelHeight) / 2
-        let lensSize = CGSize(width: pill.width, height: bezelHeight - 2 * metrics.inset)
+        let restingLens = CGRect(x: pill.minX, y: bezelTop + metrics.inset,
+                                 width: pill.width, height: bezelHeight - 2 * metrics.inset)
         let lift: CGFloat = press?.onPill == true && !reduceMotion ? 1 : 0
         return ZStack(alignment: .topLeading) {
             NativeGlassSegmentedControl(widths: widths, controlSize: hasSymbols ? .extraLarge : .regular)
@@ -589,11 +593,9 @@ struct GlassTabBar: View {
                 .allowsHitTesting(false)
 
             GlassEffectContainer {
-                GlassTabLens(size: lensSize, lift: lift, frameAudit: frameAudit)
-                    .animation(GlassTabLens.pressAnimation, value: lift)
-                    .offset(x: pill.minX, y: bezelTop + metrics.inset)
-                    .frame(width: track.width, height: track.height, alignment: .topLeading)
-                    .allowsHitTesting(false)
+                GlassTabLens(resting: restingLens, track: track.size,
+                             lift: lift, frameAudit: frameAudit) { pointerSurface() }
+                    .animation(.easeInOut(duration: 0.09), value: lift)
             }
         }
         .frame(width: track.width, height: track.height, alignment: .topLeading)
@@ -602,6 +604,7 @@ struct GlassTabBar: View {
             // can cover them even if the AppKit view comes last in its container.
             labels(selected: false, frames: metrics.slotFrames(tabs), track: track)
         }
+        .overlay { pointerSurface(passingThrough: restingLens) }
     }
 
     private func solidBar(track: CGRect, pill: CGRect) -> some View {
@@ -674,12 +677,12 @@ struct GlassTabBar: View {
 
 /// Press changes only the lens profile. Its origin follows the pager outside the lift animation, on every event.
 @available(macOS 26.0, *)
-private struct GlassTabLens: View, Animatable {
-    static let pressAnimation = Animation.easeInOut(duration: 0.09)
-
-    let size: CGSize
+private struct GlassTabLens<Content: View>: View, Animatable {
+    let resting: CGRect
+    let track: CGSize
     var lift: CGFloat
     let frameAudit: Bool
+    @ViewBuilder let content: () -> Content
     @Environment(\.colorScheme) private var colorScheme
 
     var animatableData: CGFloat {
@@ -688,23 +691,31 @@ private struct GlassTabLens: View, Animatable {
     }
 
     var body: some View {
-        let height = size.height + 10 * lift
-        let radius = height / 2
-        // Keep BrainBar's subtle tint through the whole motion so the lens reads on a flat backdrop.
+        let presented = resting.insetBy(dx: -2 * lift, dy: -5 * lift)
+        let radius = presented.height / 2
         let tint: Color = colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.07)
         let material = Glass.clear.tint(tint).interactive()
-        let lens = Color.clear
-            .frame(width: size.width + 4 * lift, height: height)
-            .glassEffect(material, in: .rect(cornerRadius: radius))
-        Group {
+        content()
+            .frame(width: track.width, height: track.height)
+            .glassEffect(material, in: GlassTabLensShape(frame: presented))
             #if DEBUG
-            lens.auditGlassSelection(material, radius: radius, enabled: frameAudit)
-            #else
-            lens
+            .overlay(alignment: .topLeading) {
+                Color.clear.frame(width: presented.width, height: presented.height)
+                    .auditGlassSelection(material, radius: radius, enabled: frameAudit)
+                    .offset(x: presented.minX, y: presented.minY)
+                    .allowsHitTesting(false)
+            }
             #endif
-        }
-        .frame(width: size.width, height: size.height)
-        .transaction { $0.animation = nil }
+            .transaction { $0.animation = nil }
+    }
+}
+
+@available(macOS 26.0, *)
+private struct GlassTabLensShape: Shape {
+    let frame: CGRect
+
+    func path(in _: CGRect) -> Path {
+        Path(roundedRect: frame, cornerRadius: frame.height / 2, style: .continuous)
     }
 }
 
@@ -714,6 +725,7 @@ private struct GlassTabPointerSurface: NSViewRepresentable {
     var down: (CGPoint, Double) -> Void
     var drag: (CGPoint, Double) -> Void
     var up: (CGPoint, Double) -> Void
+    var glass: CGRect?
     @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> Surface { Surface() }
@@ -723,6 +735,7 @@ private struct GlassTabPointerSurface: NSViewRepresentable {
         view.down = down
         view.drag = drag
         view.up = up
+        view.glass = glass
     }
 
     final class Surface: NSView {
@@ -730,10 +743,19 @@ private struct GlassTabPointerSurface: NSViewRepresentable {
         var down: ((CGPoint, Double) -> Void)?
         var drag: ((CGPoint, Double) -> Void)?
         var up: ((CGPoint, Double) -> Void)?
+        var glass: CGRect?
 
         override var isFlipped: Bool { true }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func hitTest(_ point: NSPoint) -> NSView? { isEnabled ? super.hitTest(point) : nil }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard isEnabled else { return nil }
+            if let glass {
+                let lens = CGPath(roundedRect: glass, cornerWidth: glass.height / 2, cornerHeight: glass.height / 2,
+                                  transform: nil)
+                if lens.contains(convert(point, from: superview)) { return nil }
+            }
+            return super.hitTest(point)
+        }
 
         override func mouseDown(with event: NSEvent) {
             down?(convert(event.locationInWindow, from: nil), event.timestamp)
