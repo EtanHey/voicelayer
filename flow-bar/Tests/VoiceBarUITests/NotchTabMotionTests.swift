@@ -146,17 +146,23 @@ final class NotchTabMotionTests: XCTestCase {
             let b = metrics.pillFrame(tabs, progress: 1)
             let halfway = (b.midX - a.midX) / 2
             let start = host.convert(NSPoint(x: a.midX, y: host.bounds.midY), to: nil)
-            // AppKit owns a modal mouse loop when it receives mouseDown. Detect that mutation before
-            // sending injected events, so the test never needs to post to the real application queue.
-            if descendant(NSSegmentedControl.self, in: host)?.selectedSegment != -1 {
-                XCTFail("The system control intercepted the press instead of the fractional pager")
-                continue
+            let nativeControl = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+            XCTAssertEqual(nativeControl.selectedSegment, -1)
+            let hit = window.contentView?.hitTest(start)
+            let entersNativeTracking = hit === nativeControl || hit?.isDescendant(of: nativeControl) == true
+            // A native control starts a modal mouse loop. Leave its input undispatched in that
+            // case so the same fractional-position checks can report the regression.
+            if entersNativeTracking {
+                print("Momentary AppKit control receives the press for \(tabs[0].title)")
+            } else {
+                sendMouse(.leftMouseDown, at: start, in: window)
             }
-            sendMouse(.leftMouseDown, at: start, in: window)
             XCTAssertEqual(pager.phase, .tracking, "button-down takes hold without changing position")
             XCTAssertEqual(pager.progress, 0)
             for distance in [CGFloat(1), halfway] {
-                sendMouse(.leftMouseDragged, at: NSPoint(x: start.x + distance, y: start.y), in: window)
+                if !entersNativeTracking {
+                    sendMouse(.leftMouseDragged, at: NSPoint(x: start.x + distance, y: start.y), in: window)
+                }
                 render(host)
                 let expected = metrics.progress(forPillCentre: a.midX + distance, tabs)
                 XCTAssertEqual(pager.progress, expected, accuracy: 0.001, "the page moves on this event")
@@ -166,8 +172,72 @@ final class NotchTabMotionTests: XCTestCase {
                                    a.midX + distance, accuracy: 1, "the drawn pill follows this event")
                 }
             }
-            sendMouse(.leftMouseUp, at: NSPoint(x: start.x + halfway, y: start.y), in: window)
+            if !entersNativeTracking {
+                sendMouse(.leftMouseUp, at: NSPoint(x: start.x + halfway, y: start.y), in: window)
+            }
             XCTAssertNotEqual(pager.phase, .tracking)
+        }
+    }
+
+    func testBothMountedRowsKeepShortPointerWobblesAsClicks() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        for (tabs, metrics, index) in [(historyTabs, historyMetrics(), 1),
+                                       (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388), 2)] {
+            let pager = GlassTabPager(count: tabs.count, selection: index)
+            pager.isLive = { true }
+            let host = hostGlassRow(tabs, metrics: metrics, pager: pager) { _ in }
+            let window = try XCTUnwrap(host.window)
+            let pill = metrics.pillFrame(tabs, progress: Double(index))
+            let start = host.convert(NSPoint(x: pill.midX, y: host.bounds.midY), to: nil)
+            for wobble in [CGFloat(1), 2] {
+                pager.jump(to: index)
+                render(host)
+                let time = CACurrentMediaTime()
+                let end = NSPoint(x: start.x + wobble, y: start.y)
+                sendMouse(.leftMouseDown, at: start, in: window, timestamp: time)
+                sendMouse(.leftMouseDragged, at: end, in: window, timestamp: time + 0.008)
+                XCTAssertGreaterThan(pager.progress, Double(index), "\(tabs[index].title) follows a \(wobble) pt move")
+                sendMouse(.leftMouseUp, at: end, in: window, timestamp: time + 0.060)
+                XCTAssertEqual(pager.selection, index, "\(tabs[index].title) keeps a \(wobble) pt wobble as a click")
+                XCTAssertEqual(pager.velocity, 0, "a click starts its spring without the wobble's velocity")
+            }
+        }
+    }
+
+    func testBothMountedRowsKeepOffCentreGrabDisplacement() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        for (tabs, metrics, index) in [(historyTabs, historyMetrics(), 1),
+                                       (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388), 2)] {
+            let pager = GlassTabPager(count: tabs.count, selection: index)
+            pager.isLive = { true }
+            var drawn: [GlassTabSelectionPaint] = []
+            let host = hostGlassRow(tabs, metrics: metrics, pager: pager) { drawn = $0 }
+            let window = try XCTUnwrap(host.window)
+            let pill = metrics.pillFrame(tabs, progress: Double(index))
+            for (edgeX, direction) in [(pill.minX + 2, CGFloat(-1)), (pill.maxX - 2, CGFloat(1))] {
+                pager.jump(to: index)
+                render(host)
+                let start = host.convert(NSPoint(x: edgeX, y: host.bounds.midY), to: nil)
+                var position = start
+                sendMouse(.leftMouseDown, at: start, in: window)
+                render(host)
+                var centre = try XCTUnwrap(drawn.first).frame.midX
+                XCTAssertEqual(centre, pill.midX, accuracy: 1, "mouse-down keeps the presented centre")
+                var maxError: CGFloat = 0
+                for delta in [CGFloat(1), 2, 4] {
+                    position.x += direction * delta
+                    sendMouse(.leftMouseDragged, at: position, in: window)
+                    render(host)
+                    let next = try XCTUnwrap(drawn.first).frame.midX
+                    XCTAssertEqual(next - centre, direction * delta, accuracy: 1,
+                                   "\(tabs[index].title), \(direction < 0 ? "leading" : "trailing") grab, pointer moved \(delta) pt")
+                    maxError = max(maxError, abs(next - centre - direction * delta))
+                    centre = next
+                }
+                let edge = direction < 0 ? "leading" : "trailing"
+                print("Off-centre \(tabs[index].title) \(edge) grab, largest frame travel error: \(maxError) pt")
+                sendMouse(.leftMouseUp, at: position, in: window)
+            }
         }
     }
 
@@ -461,7 +531,8 @@ final class NotchTabMotionTests: XCTestCase {
             var press: GlassTabPress? = GlassTabPress.begin(
                 at: CGPoint(x: pill.midX, y: pill.midY), pager: pager, tabs: tabs, metrics: metrics, time: 1
             )
-            press?.move(translation: (next.midX - pill.midX) * 0.6, pager: pager, tabs: tabs, metrics: metrics, time: 1.02)
+            let point = CGPoint(x: pill.midX + (next.midX - pill.midX) * 0.6, y: pill.midY)
+            press?.move(to: point, pager: pager, tabs: tabs, metrics: metrics, time: 1.02)
             XCTAssertGreaterThan(pager.progress, 0.5)
             GlassTabPress.gestureDidReset(&press, pager: pager, time: 1.2)
             XCTAssertNil(press)
@@ -1152,9 +1223,10 @@ final class NotchTabMotionTests: XCTestCase {
         sendMouse(.leftMouseUp, at: point, in: window)
     }
 
-    private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {
+    private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow,
+                           timestamp: Double = CACurrentMediaTime()) {
         guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                             timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber,
+                                             timestamp: timestamp, windowNumber: window.windowNumber,
                                              context: nil, eventNumber: 1, clickCount: 1,
                                              pressure: type == .leftMouseUp ? 0 : 1)
         else { return XCTFail("Could not make the window-local mouse event") }

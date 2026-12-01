@@ -130,6 +130,20 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         XCTAssertFalse(h.surface.journal.contains { $0.event == .selectSettingsTab(.history) })
     }
 
+    func testPullFromSelectedSettingsTabClosesWithSidewaysWobble() throws {
+        let h = makeHarness()
+        openSettings(.dictionary, in: h)
+        let point = try settingsTabPoint(.dictionary, in: h)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertFalse(h.surface.journal.contains { entry in
+            if case .selectSettingsTab = entry.event { return true }
+            return false
+        })
+    }
+
     func testPullFromUnselectedHistoryCategoryClosesWithoutChangingSelection() throws {
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let h = makeHarness(historyArchive: archive)
@@ -210,16 +224,17 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     /// A press, then a drag in `steps` to `dy` (window space: negative is down the screen), then release.
-    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow,
+    private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow, dx: CGFloat = 0,
                       beforeRelease: () -> Void = {}) throws {
         try send(.leftMouseDown, at: start, to: panel)
         drain()
         for step in 1 ... steps {
-            try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y + dy * CGFloat(step) / CGFloat(steps)), to: panel)
+            let progress = CGFloat(step) / CGFloat(steps)
+            try send(.leftMouseDragged, at: NSPoint(x: start.x + dx * progress, y: start.y + dy * progress), to: panel)
             drain(0.02)
         }
         beforeRelease()
-        try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y + dy), to: panel)
+        try send(.leftMouseUp, at: NSPoint(x: start.x + dx, y: start.y + dy), to: panel)
         drain(0.8)
     }
 

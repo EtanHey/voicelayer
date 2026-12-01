@@ -77,7 +77,7 @@ struct GlassTabSpring: Equatable {
     @Published private(set) var progress: Double
     /// The selected tab: the settle's target, and what VoiceOver and the app read.
     @Published private(set) var selection: Int
-    @Published private(set) var phase: Phase = .resting
+    private(set) var phase: Phase = .resting
     /// Tabs per second.
     private(set) var velocity: Double = 0
 
@@ -162,19 +162,19 @@ struct GlassTabSpring: Equatable {
     }
 
     /// The gesture was cancelled. Settle back to the tab captured by this grab.
-    func cancel(at time: Double) {
+    func cancel(at time: Double, carryingVelocity: Bool = true) {
         guard phase == .tracking else { return }
-        settle(to: gestureStart, velocity: measuredVelocity(at: time), at: time)
+        settle(to: gestureStart, velocity: carryingVelocity ? measuredVelocity(at: time) : 0, at: time)
     }
 
     // MARK: Selection (click, keyboard, outside)
 
     /// The user picked tab `index`: the spring runs from the presented position, carrying the present velocity.
-    func select(_ index: Int, at time: Double) {
+    func select(_ index: Int, at time: Double, carryingVelocity: Bool = true) {
         let index = min(max(index, 0), lastIndex)
         onPick?(index)
-        let v = phase == .tracking ? measuredVelocity(at: time) : velocity
-        settle(to: index, velocity: v, at: time)
+        let currentVelocity = phase == .tracking ? measuredVelocity(at: time) : velocity
+        settle(to: index, velocity: carryingVelocity ? currentVelocity : 0, at: time)
     }
 
     /// Something else changed the selection (a menu item, the app's state). Animated only while frames are drawn.
@@ -556,9 +556,7 @@ struct GlassTabBar: View {
                 livePress = GlassTabPress.begin(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
             },
             drag: { point, time in
-                guard let press = livePress else { return }
-                livePress?.move(translation: point.x - press.pointerStartX,
-                                pager: pager, tabs: tabs, metrics: metrics, time: time)
+                livePress?.move(to: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
             },
             up: { point, time in
                 livePress?.end(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
@@ -602,13 +600,12 @@ struct GlassTabBar: View {
         .overlay(alignment: .topLeading) {
             // AppKit segment labels are part of the bezel image. A window-composited glass effect
             // can cover them even if the AppKit view comes last in its container.
-            labels(selected: false, frames: metrics.slotFrames(tabs), track: track)
+            labelLayers(track: track, pill: restingLens)
         }
         .overlay { pointerSurface(passingThrough: restingLens) }
     }
 
     private func solidBar(track: CGRect, pill: CGRect) -> some View {
-        let frames = metrics.slotFrames(tabs)
         let held = press?.onPill == true && !reduceMotion
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: metrics.pillRadius)
@@ -618,6 +615,15 @@ struct GlassTabBar: View {
                 .animation(.spring(response: GlassTabSpring.standard.response, dampingFraction: 1), value: held)
                 .offset(x: pill.minX, y: pill.minY)
                 .allowsHitTesting(false)
+            labelLayers(track: track, pill: pill)
+        }
+        .frame(width: track.width, height: track.height)
+        .clipShape(.rect(cornerRadius: metrics.trackRadius))
+    }
+
+    private func labelLayers(track: CGRect, pill: CGRect) -> some View {
+        let frames = metrics.slotFrames(tabs)
+        return ZStack(alignment: .topLeading) {
             labels(selected: false, frames: frames, track: track)
                 .compositingGroup()
                 .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: true) }
@@ -625,8 +631,7 @@ struct GlassTabBar: View {
                 .compositingGroup()
                 .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: false) }
         }
-        .frame(width: track.width, height: track.height)
-        .clipShape(.rect(cornerRadius: metrics.trackRadius))
+        .allowsHitTesting(false)
     }
 
     private func labels(selected: Bool, frames: [CGRect], track: CGRect) -> some View {
@@ -797,16 +802,16 @@ private struct GlassTabKeyboard: ViewModifier {
 
 /// What a pointer press on the bar does to the pager (drawing aside), so tests drive it without a window.
 struct GlassTabPress: Equatable {
-    private static let maximumGrabOffset: CGFloat = 6
+    private static let clickSlop: CGFloat = 3
     static let pressedLabelOpacity: Double = 0.6
 
     /// Pressed on the pill: the pill is held where it is drawn (a settle under it stops there) and moving drags it.
     var onPill: Bool
     /// The tab under a press that is not on the pill: its label dims until release; the click commits on release.
     var slot: Int?
-    let pointerStartX: CGFloat
+    let origin: CGPoint
     let grabOffset: CGFloat
-    var dragging = false
+    private var horizontalTravel: CGFloat = 0
 
     @MainActor static func begin(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
                                  time: Double) -> GlassTabPress {
@@ -814,16 +819,17 @@ struct GlassTabPress: Equatable {
         let onPill = pill.contains(location)
         // Hold the pill at its presented position now, so a drag that starts after a pause moves from where it is drawn.
         if onPill { pager.grab(at: time) }
-        let offset = min(max(pill.midX - location.x, -maximumGrabOffset), maximumGrabOffset)
         return GlassTabPress(onPill: onPill, slot: onPill ? nil : metrics.slot(at: location.x, tabs),
-                             pointerStartX: location.x, grabOffset: offset)
+                             origin: location, grabOffset: pill.midX - location.x)
     }
 
-    @MainActor mutating func move(translation: CGFloat, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
+    @MainActor mutating func move(to point: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
                                   time: Double) {
-        guard onPill, dragging || translation != 0 else { return }
-        dragging = true
-        let centre = pointerStartX + translation + grabOffset
+        guard onPill else { return }
+        let distance = abs(point.x - origin.x)
+        guard distance > 0 || horizontalTravel > 0 else { return }
+        horizontalTravel = max(horizontalTravel, distance)
+        let centre = point.x + grabOffset
         pager.drag(to: metrics.progress(forPillCentre: centre, tabs), at: time)
     }
 
@@ -835,12 +841,15 @@ struct GlassTabPress: Equatable {
     }
 
     @MainActor func end(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics, time: Double) {
-        if dragging { return pager.release(at: time, oneStep: false) }
-        if let index = metrics.slot(at: location.x, tabs), location.y >= -8, location.y <= metrics.height + 8 {
-            pager.select(index, at: time)
+        let inRow = location.y >= -8 && location.y <= metrics.height + 8
+        let isDrawerPull = !inRow && abs(location.y - origin.y) > horizontalTravel
+        if horizontalTravel >= Self.clickSlop && !isDrawerPull {
+            return pager.release(at: time, oneStep: false)
+        }
+        if inRow, let index = metrics.slot(at: onPill ? origin.x : location.x, tabs) {
+            pager.select(index, at: time, carryingVelocity: false)
         } else if onPill {
-            // A held pill let go away from the bar settles on the nearest tab.
-            pager.release(at: time, oneStep: false)
+            pager.cancel(at: time, carryingVelocity: false)
         }
     }
 }
