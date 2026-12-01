@@ -135,7 +135,14 @@ struct ModelExpectation {
         case .openHistory: name = "OpenHistory"
         case .openSettings: name = "OpenSettings"
         case .closeDrawer: name = "CloseDrawer"
-        case .drawerTab(let tab): name = ModelOracle.tabs[SettingsTab.allCases.firstIndex(of: tab)!]
+        case .drawerTab(let tab):
+            switch tab {
+            case .general: name = "TabGeneral"
+            case .speech: name = "TabSpeech"
+            case .dictionary: name = "TabDictionary"
+            case .transcription: name = "TabTranscription"
+            case .history: name = "TabHistory"
+            }
         case .checkUpdates: name = "CheckUpdates"
         case .microphone(let edit, let eligible):
             name = ModelOracle.microphones[MicrophoneEdit.allCases.firstIndex(of: edit)!]; x.micEligible = eligible

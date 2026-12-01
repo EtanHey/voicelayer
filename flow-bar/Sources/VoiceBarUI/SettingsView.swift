@@ -3,11 +3,11 @@ import SwiftUI
 
 /// The Settings tabs in on-screen order. The `.speech` case keeps its original identity for Narration.
 public enum SettingsTab: Hashable, CaseIterable, Identifiable {
-    case history
+    case general
     case speech
     case dictionary
     case transcription
-    case general
+    case history
 
     public var id: Self {
         self

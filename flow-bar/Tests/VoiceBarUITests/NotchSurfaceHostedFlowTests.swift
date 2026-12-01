@@ -49,7 +49,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     final class MenuRequests { var count = 0 }
 
     /// The requests the Settings drawer hands its panes (the microphone control's scroll target, 0510 N9 / F4).
-    final class PaneRequests { var all: [SettingsTabRequest?] = [] }
+    final class PaneRequests { var byTab: [SettingsTab: SettingsTabRequest] = [:] }
 
     func testHideResetsMountedDrawerAndShowCanOpenSettingsAndSelectATab() throws {
         let harness = makeHarness()
@@ -265,7 +265,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         let paneRequests = PaneRequests()
         let menuRequests = MenuRequests()
         let context = NotchSettingsDrawerContext(updates: nil, pane: { tab, request in
-            paneRequests.all.append(request)
+            paneRequests.byTab[tab] = request
             return pane?(tab) ?? AnyView(EmptyView())
         })
         var bar = BarView(
@@ -543,8 +543,8 @@ extension NotchSurfaceHostedFlowTests {
             try click(clickPoint, in: harness.panel)
             wait { harness.surface.drawer != nil }
             XCTAssertEqual(harness.surface.drawer, .settings(.general), "[N9] \(activity): the chevron opens General")
-            wait { harness.paneRequests.all.last??.focus != nil }
-            XCTAssertEqual(harness.paneRequests.all.last??.focus, .microphonePriority,
+            wait { harness.paneRequests.byTab[.general]?.focus != nil }
+            XCTAssertEqual(harness.paneRequests.byTab[.general]?.focus, .microphonePriority,
                            "[N9] \(activity): General is asked to scroll to Microphone priority")
             harness.panel.orderOut(nil)
         }

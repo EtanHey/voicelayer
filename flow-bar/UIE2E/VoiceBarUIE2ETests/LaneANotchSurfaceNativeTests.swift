@@ -172,8 +172,14 @@ final class LaneANotchSurfaceNativeTests: XCTestCase {
         try anchored(gear).click()
         XCTAssertTrue(waitForReceipt("-> settings(general) (open settings general)", after: before))
         XCTAssertTrue(settingsTabs.waitForExistence(timeout: 3))
-        for title in ["History", "Narration", "Dictionary", "Transcription", "General"] {
-            XCTAssertTrue(settingsTabs.buttons[title].exists, "\(title) tab in the drawer's tab group")
+        let titles = ["General", "Narration", "Dictionary", "Transcription", "History"]
+        let tabs = titles.map { settingsTabs.buttons[$0] }
+        for (title, tab) in zip(titles, tabs) {
+            XCTAssertTrue(tab.exists, "\(title) tab in the drawer's tab group")
+        }
+        let centers = tabs.map { $0.frame.midX }
+        for (left, right) in zip(centers, centers.dropFirst()) {
+            XCTAssertLessThan(left, right, "Settings tabs lay out left to right in order")
         }
         before = events().count
         try anchored(pill.buttons["Transcription"]).click()
