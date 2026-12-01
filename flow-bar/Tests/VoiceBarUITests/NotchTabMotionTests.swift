@@ -204,6 +204,58 @@ final class NotchTabMotionTests: XCTestCase {
         }
     }
 
+    func testBothMountedRowsRestorePageClicksAfterDragReturnsToStart() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        for (tabs, metrics, index) in [(historyTabs, historyMetrics(), 1),
+                                       (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388), 2)] {
+            let pager = GlassTabPager(count: tabs.count, selection: index)
+            pager.isLive = { true }
+            let track = metrics.trackFrame(tabs)
+            let pageHeight: CGFloat = 64
+            var clicks = 0
+            let view = VStack(spacing: 0) {
+                NotchGlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: tabs[index].title,
+                                 metrics: metrics, colors: .notch(.resolve(for: .dark)))
+                NotchTabPage(pager: pager, index: index, stride: track.width,
+                             content: Button { clicks += 1 } label: {
+                                 Text("Page control").frame(width: 96, height: 36)
+                             }.buttonStyle(.plain).accessibilityIdentifier("return-drag-page-control"))
+                    .frame(width: track.width, height: pageHeight)
+            }
+            let host = hostView(view, size: NSSize(width: track.width, height: track.height + pageHeight))
+            let window = try XCTUnwrap(host.window)
+            let pill = metrics.pillFrame(tabs, progress: Double(index))
+            let bezel = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+            let start = bezel.convert(NSPoint(x: pill.midX, y: bezel.bounds.midY), to: nil)
+            let frame = try XCTUnwrap(element("return-drag-page-control", in: host)).frame
+            let control = window.convertPoint(fromScreen: NSPoint(x: frame.midX, y: frame.midY))
+            click(at: control, in: window)
+            XCTAssertEqual(clicks, 1, "\(tabs[index].title) page control works before a drag")
+
+            for displacements in [[CGFloat(1), 0], [4, 8, 4, 0]] {
+                let previous = clicks
+                let time = CACurrentMediaTime()
+                sendMouse(.leftMouseDown, at: start, in: window, timestamp: time)
+                for (step, dx) in displacements.enumerated() {
+                    let point = NSPoint(x: start.x + dx, y: start.y)
+                    sendMouse(.leftMouseDragged, at: point, in: window, timestamp: time + Double(step + 1) * 0.008)
+                    RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+                    render(host)
+                }
+                XCTAssertEqual(pager.progress, Double(index))
+                XCTAssertEqual(pager.phase, .tracking)
+                sendMouse(.leftMouseUp, at: start, in: window,
+                          timestamp: time + (displacements.count == 2 ? 0.060 : 0.360))
+                XCTAssertEqual(pager.phase, .resting)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+                render(host)
+                click(at: control, in: window)
+                XCTAssertEqual(clicks, previous + 1,
+                               "\(tabs[index].title) page receives the click after \(displacements) pt return")
+            }
+        }
+    }
+
     func testBothMountedRowsKeepOffCentreGrabDisplacement() throws {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
         for (tabs, metrics, index) in [(historyTabs, historyMetrics(), 1),

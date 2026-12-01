@@ -284,7 +284,13 @@ struct GlassTabSpring: Equatable {
         let wasSettling = needsFrames
         let rests = next == .resting && phase != .resting
         let moves = next != .resting && phase == .resting
+        let trackingChanged = (phase == .tracking) != (next == .tracking)
         if phase != next { phase = next }
+        if trackingChanged {
+            // Page hit testing depends on tracking even when a release needs no progress update.
+            // Some cancels happen during a SwiftUI view update, so invalidate on the next main turn.
+            DispatchQueue.main.async { [weak self] in self?.objectWillChange.send() }
+        }
         if wasSettling || needsFrames { onNeedsFrames?(needsFrames) }
         if moves { onMove?() }
         if next == .resting, selection != committed {
