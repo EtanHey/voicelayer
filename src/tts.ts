@@ -45,7 +45,7 @@ import {
   TTS_DISABLED_FILE,
   isDefaultVoiceBarSocketPath,
 } from "./paths";
-import { hasClonedProfile, synthesizeCloned, loadProfile } from "./tts/qwen3";
+import { CloneSynthesisSession, hasClonedProfile, synthesizeCloned, loadProfile, withCloneSynthesisSession } from "./tts/qwen3";
 import { isF5TTSAvailable, synthesizeF5TTS } from "./tts/f5tts";
 import { isXTTSAvailable, synthesizeXTTS } from "./tts/xtts";
 import { broadcast, setCommandTelemetrySnapshot, type CommandTelemetrySnapshot } from "./socket-client";
@@ -3643,22 +3643,27 @@ async function prepareSelectionReadStartAdmitted(
   const identity = preparedStartIdentity(displayChunk, profile, policy, rules) + (prosody?.plan.renderIdentity ?? "");
   const archive = archiveContext ? beginSpeechArchive(text, archiveContext) : undefined;
   let start: PreparedReadStart | undefined;
+  const cloneSession = profile.engine === "clone" ? new CloneSynthesisSession() : undefined;
+  const prepare = async () => {
+    let prepared: PreparedChunk;
+    if (prosody) {
+      const read = createStructuredProsodyRead(prosody.plan, profile, signal, policy, undefined, { lookahead: 0, edgeRetries: 0 });
+      try {
+        const chunk = await read.chunk(0);
+        prepared = { chunk: { audioFile: chunk.audioFile, durationMs: chunk.durationMs, wordBoundaries: chunk.words },
+          spokenText: chunk.spokenText, ...read.provenance(0) };
+      } finally { await read.close(); }
+    } else prepared = await synthesizeLongReadChunk(displayChunk, profile, signal, policy, 0, rules);
+    archive?.synthesisDiagnostics(prepared.synthesis);
+    archive?.generated(prepared.chunk.audioFile, prepared.spokenText ?? displayChunk, prepared.voice, profile.kind ?? "long", prepared.engine, 0, prepared.chunk.durationMs);
+    if (signal.aborted) { disposeLongReadChunkFiles(prepared.chunk.audioFile); throwIfAbortedSafe(signal); }
+    return start = new PreparedReadStart(identity, prepared,
+      (chunk) => disposeLongReadChunkFiles(chunk.audioFile), cloneSession);
+  };
   try {
-  let prepared: PreparedChunk;
-  if (prosody) {
-    const read = createStructuredProsodyRead(prosody.plan, profile, signal, policy, undefined, { lookahead: 0, edgeRetries: 0 });
-    try {
-      const chunk = await read.chunk(0);
-      prepared = { chunk: { audioFile: chunk.audioFile, durationMs: chunk.durationMs, wordBoundaries: chunk.words },
-        spokenText: chunk.spokenText, ...read.provenance(0) };
-    } finally { await read.close(); }
-  } else prepared = await synthesizeLongReadChunk(displayChunk, profile, signal, policy, 0, rules);
-  archive?.synthesisDiagnostics(prepared.synthesis);
-  archive?.generated(prepared.chunk.audioFile, prepared.spokenText ?? displayChunk, prepared.voice, profile.kind ?? "long", prepared.engine, 0, prepared.chunk.durationMs);
-  if (signal.aborted) { disposeLongReadChunkFiles(prepared.chunk.audioFile); throwIfAbortedSafe(signal); }
-  return start = new PreparedReadStart(identity, prepared,
-    (chunk) => disposeLongReadChunkFiles(chunk.audioFile));
+    return await (cloneSession ? cloneSession.run(prepare) : prepare());
   } finally {
+    if (!start) cloneSession?.close();
     // Transfer the lease without waiting for archive retries. Teardown still holds admission
     // until durability is confirmed; uncertainty also disposes any untransferred audio.
     holdVoiceAdmission(settleSpeechArchivesForUpdate(archive).catch(error => {
@@ -3979,8 +3984,13 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
       },
     }, profile.engine === "clone" ? CLONE_CHUNK_POLICY.lookahead : 1); } finally { await prosodyRead?.close(); }
   };
+  const runWithCloneSession = async () => {
+    if (profile.engine !== "clone") return run();
+    const session = preparedStart?.takeCloneSession() ?? new CloneSynthesisSession();
+    try { await session.run(run); } finally { session.close(); }
+  };
   // Preserve stopped audio: finish its history/cleanup before a replacement starts.
-  handle.done = (predecessors.length ? Promise.all(predecessors).then(run) : run()).catch((error) => {
+  handle.done = (predecessors.length ? Promise.all(predecessors).then(runWithCloneSession) : runWithCloneSession()).catch((error) => {
     if (signal.aborted) return;
     failure = error instanceof Error ? error.message : String(error);
     if (activeLongRead === handle) {
@@ -4335,13 +4345,14 @@ async function prepareSpeech(
     options?.speechArchive?.synthesisAttempt("qwen3-tts");
     const ttsFile = ttsFilePath(process.pid, ttsCounter++);
     // A cloned voice keeps its own pace today; the profile rate is passed for the source to own later.
-    const cloned = options?.mode === "converse"
-      ? (await narrateBounded("clone", spokenText, resolved.voice, options?.rate ?? "+0%", ttsFile, signal)) !== null
-      : await narrateClone(spokenText, resolved.voice, options?.rate ?? "+0%", ttsFile, signal);
-    throwIfAbortedSafe(signal);
-    if (cloned) {
+    const playback = await withCloneSynthesisSession(async () => {
+      const cloned = options?.mode === "converse"
+        ? (await narrateBounded("clone", spokenText, resolved.voice, options?.rate ?? "+0%", ttsFile, signal)) !== null
+        : await narrateClone(spokenText, resolved.voice, options?.rate ?? "+0%", ttsFile, signal);
+      throwIfAbortedSafe(signal);
+      if (!cloned) return undefined;
       audioEngine = "qwen3-tts";
-      const playback = await playClonedAudio(
+      return playClonedAudio(
         ttsFile,
         displayText,
         `cloned:${resolved.voice}`,
@@ -4351,6 +4362,8 @@ async function prepareSpeech(
         cloneOptions(),
         signal,
       );
+    });
+    if (playback) {
       return {
         warning: resolved.warning,
         displayText,

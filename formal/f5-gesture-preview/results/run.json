@@ -15,8 +15,8 @@
     "formal/f5-gesture-preview/StaleShowMutant.cfg": "b87699b9abeb202829948576a8af5064b7e6917b871656638d458dba3b1c4e3e",
     "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "31a294ee0c5d3a2bf234f0ff0a5934dcd4ca7e42d9390412bb78a5bb1621ce5a",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "b4a57dc269bdbc68969d9173bfe0e51c162fc146173e0207e6990b1029f016f8",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "4395b6bf2145b2e0e5284fbbc7ea990aee2af62ee34ddddd2a64262253d93e5e",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "f7e5bc1536734496419a9b4cd9493c6f0f9772b395101da081bcb7f0224ef95f",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

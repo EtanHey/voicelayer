@@ -363,10 +363,8 @@ public struct BarView: View {
     public var onCancelNotchMenu: () -> Void
     /// 2.3 U2: the gear while setup needs attention opens Settings at the setup spot.
     public var onOpenSetupSettings: () -> Void
-    /// SPEC open question 1 (recommendation built): a notch History row click opens that recording in the History
-    /// window. Nil falls back to opening the window at its newest row.
-    public var onOpenHistoryRecording: ((String) -> Void)?
-    public var onOpenHistoryEntry: ((SettingsHistoryDestination) -> Void)?
+    /// L99: an opened History row's Show in Finder. Tests replace it; nothing else does.
+    var onRevealHistoryFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
     private let presentationModel: VoiceBarNotchPresentationModel?
     private let morphSelection: VoiceBarNotchMorphSelection?
     private let includesPanelOutsets: Bool
@@ -407,8 +405,9 @@ public struct BarView: View {
     /// The live, animated rows the shell and list draw while the handle is dragged or settling (6 or 8 at rest).
     @State private var teleprompterDragBodyHeight: CGFloat?
     @State private var historyRowsExtent = CGFloat(NotchHistoryMorph.visibleRows)
-    /// A drag on the open drawer's body (2.4: drag UP closes, drag further DOWN opens Settings) owns the pull.
-    @State private var isDrawerBodyDragActive = false
+    private enum DrawerBodyDragSource { case body, tabRow }
+    /// Only one recognizer owns the pull when both AppKit hosting views receive the same drag.
+    @State private var drawerBodyDragSource: DrawerBodyDragSource?
     @State private var isDismissedDrawerGesture = false
     @State private var drawerPullDismissalGeneration = 0
     @State private var drawerBodyDragEndedAt: TimeInterval = -1
@@ -451,8 +450,6 @@ public struct BarView: View {
         commandRouter: BarCommandRouting,
         onOpenSettings: @escaping () -> Void,
         onOpenHistory: @escaping () -> Void,
-        onOpenHistoryRecording: ((String) -> Void)? = nil,
-        onOpenHistoryEntry: ((SettingsHistoryDestination) -> Void)? = nil,
         presentationModel: VoiceBarNotchPresentationModel? = nil,
         morphSelection: VoiceBarNotchMorphSelection? = nil,
         includesPanelOutsets: Bool = false,
@@ -477,8 +474,6 @@ public struct BarView: View {
         self.onOpenHistory = onOpenHistory
         self.onOpenMicrophonePicker = onOpenMicrophonePicker
         self.onOpenSetupSettings = onOpenSetupSettings ?? onOpenSettings
-        self.onOpenHistoryRecording = onOpenHistoryRecording
-        self.onOpenHistoryEntry = onOpenHistoryEntry
         self.presentationModel = presentationModel
         self.morphSelection = morphSelection
         self.includesPanelOutsets = includesPanelOutsets
@@ -549,6 +544,8 @@ public struct BarView: View {
             surface.send(.openSettings(.general))
         }
     }
+
+    private var isDrawerBodyDragActive: Bool { drawerBodyDragSource != nil }
 
     /// A row's own click after a body drag is not a click (the drag already closed or moved the drawer).
     private var drawerBodyDragJustHappened: Bool {
@@ -634,7 +631,7 @@ public struct BarView: View {
                 isDismissedDrawerGesture = historyPull.phase != .idle || historyRowsPull.phase != .idle
                 historyPull = NotchHistoryPull()
                 historyRowsPull = NotchHistoryPull()
-                isDrawerBodyDragActive = false
+                drawerBodyDragSource = nil
                 isSettingsPullArmed = false
                 presentationModel?.setHistoryPullActive(false)
             }
@@ -913,10 +910,10 @@ public struct BarView: View {
 
     /// Drawer-body drags close upward or open Settings downward (2.4 design).
     /// Rows retain simultaneous clicks; suppress the click immediately after a drag.
-    private var drawerBodyDragGesture: some Gesture {
-        DragGesture(minimumDistance: NotchHistoryMorph.dragSlop, coordinateSpace: .named(Self.notchCanvasSpace))
+    private func drawerBodyDragGesture(in space: CoordinateSpace, source: DrawerBodyDragSource) -> AnyGesture<DragGesture.Value> {
+        let gesture = DragGesture(minimumDistance: NotchHistoryMorph.dragSlop, coordinateSpace: space)
             .onChanged { value in
-                guard !isDismissedDrawerGesture else { return }
+                guard !isDismissedDrawerGesture, drawerBodyDragSource == nil || drawerBodyDragSource == source else { return }
                 // Use input-sample time, not handler latency, when measuring pointer velocity.
                 let time = value.time.timeIntervalSinceReferenceDate
                 if !isDrawerBodyDragActive {
@@ -926,26 +923,28 @@ public struct BarView: View {
                     guard case .idle = historyPull.phase, case .idle = historyRowsPull.phase, isHistoryPresented,
                           (historyFrozenProgress ?? renderedHistoryProgress(at: NotchHistoryClock.now())) > 0.98
                     else { return }
-                    isDrawerBodyDragActive = true
+                    drawerBodyDragSource = source
                     drawerPullDismissalGeneration = surface.dismissalGeneration
                     historyPull.press(y: value.startLocation.y, progress: historyProgress, time: time)
                 }
                 followHistoryPull(y: value.location.y, time: time, openHeight: notchPresentationOpenHistoryHeight)
             }
             .onEnded { _ in
+                guard drawerBodyDragSource == nil || drawerBodyDragSource == source else { return }
                 defer { isDismissedDrawerGesture = false }
                 guard !isDismissedDrawerGesture, isDrawerBodyDragActive else { return }
                 endHistoryPull(cancelled: false)
-                isDrawerBodyDragActive = false
+                drawerBodyDragSource = nil
                 drawerBodyDragEndedAt = NotchHistoryClock.now()
             }
+        return AnyGesture(gesture)
     }
 
     /// A close wins over a release in the same event turn, before `.onChange` can cancel the local pull.
     private func admitsCurrentDrawerGesture() -> Bool {
         guard drawerPullDismissalGeneration == surface.dismissalGeneration else {
             historyPull = NotchHistoryPull(); historyRowsPull = NotchHistoryPull()
-            isDrawerBodyDragActive = false; isSettingsPullArmed = false
+            drawerBodyDragSource = nil; isSettingsPullArmed = false
             presentationModel?.setHistoryPullActive(false)
             return false
         }
@@ -1238,7 +1237,7 @@ public struct BarView: View {
         historyRowsPull = NotchHistoryPull()
         historyFlight = nil
         historyRowsFlight = nil
-        isDrawerBodyDragActive = false
+        drawerBodyDragSource = nil
         isSettingsPullArmed = false
         pendingHistoryReleaseVelocity = 0
         pendingHistoryRowsVelocity = 0
@@ -1725,8 +1724,10 @@ public struct BarView: View {
                 ) { showsSettings in
                     notchDrawerContent(showsSettings: showsSettings)
                 }
+                // The named notch canvas is outside the tab row's hosting view. Each pull measures travel from its start.
+                .environment(\.notchTabBarDrawerPull, drawerBodyDragGesture(in: .global, source: .tabRow))
                 .frame(maxHeight: .infinity, alignment: .top)
-                notchDrawerDragBar
+                notchDrawerFooter
             }
             .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
                                             keepsPointer: drawerHoldsPointer))
@@ -1789,17 +1790,28 @@ public struct BarView: View {
                 },
                 onSelectTab: { surface.send(.selectSettingsTab($0)) }
             )
-            .simultaneousGesture(drawerBodyDragGesture)
+            .simultaneousGesture(drawerBodyDragGesture(in: .named(Self.notchCanvasSpace), source: .body))
         } else {
             historyPanelContent()
                 .padding(.horizontal, NotchHistoryMorph.listHorizontalInset)
                 .padding(.top, NotchHistoryMorph.listTopInset)
-                .simultaneousGesture(drawerBodyDragGesture)
+                .simultaneousGesture(drawerBodyDragGesture(in: .named(Self.notchCanvasSpace), source: .body))
         }
     }
 
-    private var notchDrawerDragBar: some View {
-        NotchDragBar(tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag) {
+    private var notchDrawerFooter: some View {
+        let stretch = historyMorphInput.map {
+            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
+        } ?? 0
+        let isHistoryFooter = settingsTabShown == nil
+        // The resize band follows the edge. The prompt rides halfway into the stretch.
+        return NotchDragBar(
+            tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag,
+            settingsHint: isHistoryFooter ? NotchSettingsPullHint(
+                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
+            ) : nil,
+            isResizable: !isHistoryFooter || !isSettingsPullArmed
+        ) {
             if settingsTabShown != nil {
                 Color.clear
                     .accessibilityElement()
@@ -1822,18 +1834,7 @@ public struct BarView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if settingsTabShown == nil {
-                // The drawer-body pull owns this hint. Its noninteractive trailing slot
-                // leaves the centered resize control mounted and the list above both.
-                NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress)
-                    .padding(.trailing, NotchHistoryMorph.listHorizontalInset + 10)
-            }
-        }
-        // The list stays put during the pull, but the footer follows the glass edge.
-        .offset(y: historyMorphInput.map {
-            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
-        } ?? 0)
+        .offset(y: stretch)
     }
 
     private var settingsHintProgress: CGFloat {
@@ -2343,17 +2344,21 @@ public struct BarView: View {
         NotchHistoryCategoryPanel(
             dictations: historyDictationsPanel(listHeight: fixedListHeight), archive: historyArchive,
             initialScope: historyInitialScope, initialSwipe: historyInitialSwipe,
-            onOpenArchive: { destination in
-                guard !drawerBodyDragJustHappened else { return }
-                surface.send(.dismiss(.action))
-                if let onOpenHistoryEntry { onOpenHistoryEntry(destination) }
-                else { onOpenHistory() }
-            }
+            detailActions: historyDetailActions
+        )
+    }
+
+    /// Both notch History surfaces use the same player that VoiceState fences for Ask.
+    @MainActor var historyDetailActions: NotchHistoryDetailActions {
+        NotchHistoryDetailActions(
+            copy: copyHistoryEntry, paste: pasteHistoryEntry, retranscribe: retranscribeHistoryEntry,
+            reveal: onRevealHistoryFile, playback: state.historyPlayback,
+            retranscriptionAvailability: { state.historyRetranscriptionAvailability }
         )
     }
 
     /// Visual shots and tests: the archive rows to show, the category to start on and a mid-swipe offset.
-    func historyCategories(
+    package func historyCategories(
         archive: NotchHistoryArchiveStore, scope: SettingsHistoryScope? = nil, swipe: CGFloat = 0
     ) -> BarView {
         var copy = self
@@ -2363,27 +2368,30 @@ public struct BarView: View {
         return copy
     }
 
+    private func copyHistoryEntry(_ entry: RecentTranscriptionEntry) -> Bool {
+        state.copyTranscript(entry.text)
+    }
+
+    /// Paste goes to the app the user was in, so the drawer closes first.
+    private func pasteHistoryEntry(_ entry: RecentTranscriptionEntry) {
+        guard !drawerBodyDragJustHappened else { return }
+        surface.send(.dismiss(.action))
+        state.repasteTranscript(entry.text, source: "bar_history")
+    }
+
+    private func retranscribeHistoryEntry(_ recordingPath: String) {
+        commandRouter.handleRetranscribeHistoryEntry(recordingPath: recordingPath)
+    }
+
     private func historyDictationsPanel(listHeight fixedListHeight: CGFloat?) -> NotchHistoryPanel {
         NotchHistoryPanel(
             entries: state.recentTranscriptionEntries,
             activeRetranscriptionPath: state.activeHistoryRetranscriptionPath,
             palette: notchPalette,
-            onCopy: { state.copyTranscript($0.text) },
-            onPaste: { entry in
-                guard !drawerBodyDragJustHappened else { return }
-                surface.send(.dismiss(.action))
-                state.repasteTranscript(entry.text, source: "bar_history")
-            },
-            onRetranscribe: { commandRouter.handleRetranscribeHistoryEntry(recordingPath: $0) },
-            onOpen: { entry in
-                guard !drawerBodyDragJustHappened else { return }
-                surface.send(.dismiss(.action))
-                if let path = entry.recordingPath, let onOpenHistoryRecording {
-                    onOpenHistoryRecording(path)
-                } else {
-                    onOpenHistory()
-                }
-            },
+            onCopy: copyHistoryEntry,
+            onPaste: pasteHistoryEntry,
+            onRetranscribe: retranscribeHistoryEntry,
+            canOpen: { !drawerBodyDragJustHappened },
             retranscriptionAvailability: { state.historyRetranscriptionAvailability },
             listHeight: fixedListHeight ?? min(
                 NotchHistoryMorph.listHeight(rows: historyRowsExtent),

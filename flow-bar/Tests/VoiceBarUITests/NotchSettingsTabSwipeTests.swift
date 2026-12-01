@@ -4,8 +4,8 @@ import SwiftUI
 @testable import VoiceBarUI
 import XCTest
 
-/// GO-1126 W1: swiping sideways across the notch Settings tabs (History · Narration · Dictionary · Transcription ·
-/// General), with BrainBar's page-swipe rules.
+/// GO-1126 W1: swiping sideways across the notch Settings tabs (General · Narration · Dictionary · Transcription ·
+/// History), with BrainBar's page-swipe rules.
 @MainActor
 final class NotchSettingsTabSwipeTests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -19,12 +19,13 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     // MARK: Pure rules
 
     func testTabsAreInTheRuledOrder() {
-        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["History", "Narration", "Dictionary", "Transcription", "General"])
+        XCTAssertEqual(SettingsTab.allCases.map(\.title), ["General", "Narration", "Dictionary", "Transcription", "History"])
     }
 
     func testStepClampsAtBothEnds() {
-        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .history, step: -1), .history, "no wrap before History")
-        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .general, step: 1), .general, "no wrap past General")
+        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .general, step: -1), .general, "no wrap before General")
+        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .history, step: 1), .history, "no wrap past History")
+        XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .history, step: -1), .transcription)
         XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .speech, step: 1), .dictionary)
         XCTAssertEqual(NotchSettingsTabSwipe.tab(from: .dictionary, step: -1), .speech)
     }
@@ -65,8 +66,8 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     }
 
     func testTheEndsStop() {
-        XCTAssertEqual(settle(from: .general, dx: -10, steps: 40), .general, "past General stays")
-        XCTAssertEqual(settle(from: .history, dx: 10, steps: 40), .history, "before History stays")
+        XCTAssertEqual(settle(from: .general, dx: 10, steps: 40), .general, "before General stays")
+        XCTAssertEqual(settle(from: .history, dx: -10, steps: 40), .history, "past History stays")
     }
 
     func testACancelSettlesBackOnTheTabItBeganOn() {
@@ -120,10 +121,10 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
         let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
         let tabs = NotchSettingsDrawer.glassTabs
-        let general = try XCTUnwrap(metrics.slotFrames(tabs).last)
+        let history = try XCTUnwrap(metrics.slotFrames(tabs).last)
         let left = (probe.bounds.width - metrics.trackFrame(tabs).width) / 2
         let tabBarHeight = NotchSettingsDrawerPresentation.tabBarHeight
-        let point = probe.convert(NSPoint(x: left + general.midX, y: tabBarHeight / 2), to: nil)
+        let point = probe.convert(NSPoint(x: left + history.midX, y: tabBarHeight / 2), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: CACurrentMediaTime(),
@@ -149,7 +150,7 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
     func testCancelledSettingsSwipeThatGrabsASettlingClickReturnsToItsOwnStart() throws {
         let pager = GlassTabPager(count: SettingsTab.allCases.count)
         var selected: [SettingsTab] = []
-        let (window, probe, _) = try host(tab: .history, pager: pager) { selected.append($0) }
+        let (window, probe, _) = try host(tab: .general, pager: pager) { selected.append($0) }
         let bar = NSPoint(x: probe.bounds.midX, y: 20)
         pager.isLive = { true }
         pager.onNeedsFrames = { _ in }
@@ -169,7 +170,7 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         let cancelTime = CACurrentMediaTime()
         for step in 1 ... 120 { pager.tick(at: cancelTime + Double(step) / 120) }
         XCTAssertEqual(pager.progress, 4)
-        XCTAssertEqual(selected, [.general])
+        XCTAssertEqual(selected, [.history])
     }
 
     func testExternalSelectionFencesTheOldSettingsSwipe() throws {
@@ -181,23 +182,23 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
             pager.isLive = { true }
             pager.onNeedsFrames = { _ in }
 
-            if alreadyTargeted { pager.select(4, at: CACurrentMediaTime()) }
+            if alreadyTargeted { pager.select(0, at: CACurrentMediaTime()) }
             _ = try route(1, probe, in: window, at: bar)
             XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
             XCTAssertEqual(pager.phase, .tracking)
             request.tab = .general
             RunLoop.main.run(until: Date().addingTimeInterval(0.05))
-            XCTAssertEqual(pager.selection, 4)
+            XCTAssertEqual(pager.selection, 0)
             XCTAssertEqual(pager.phase, .settling)
             let presented = pager.progress
             XCTAssertFalse(try route(2, probe, in: window, at: bar, dx: 180))
             XCTAssertFalse(try route(4, probe, in: window, at: bar))
             XCTAssertEqual(pager.progress, presented)
-            XCTAssertEqual(pager.selection, 4)
+            XCTAssertEqual(pager.selection, 0)
 
             let time = CACurrentMediaTime()
             for step in 1 ... 120 { pager.tick(at: time + Double(step) / 120) }
-            XCTAssertEqual(pager.progress, 4)
+            XCTAssertEqual(pager.progress, 0)
             XCTAssertEqual(selected, [], "Following an external selection must not report a replacement tab")
         }
     }
@@ -227,15 +228,15 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
         XCTAssertEqual(selected, [])
     }
 
-    func testOnDictationOnlyTheTabBarSwipesTabs() throws {
+    func testOnHistoryOnlyTheTabBarSwipesToTranscription() throws {
         var selected: [SettingsTab] = []
         let drawer = try host(tab: .history) { selected.append($0) }
         let list = NSPoint(x: drawer.probe.bounds.midX, y: drawer.probe.bounds.height - 60)
-        XCTAssertFalse(try swipe(drawer, from: list, dx: -12, steps: 12))
+        XCTAssertFalse(try swipe(drawer, from: list, dx: 12, steps: 12))
         XCTAssertEqual(selected, [], "the list's category pager owns this gesture")
         let tabBar = NSPoint(x: drawer.probe.bounds.midX, y: 20)
-        _ = try swipe(drawer, from: tabBar, dx: -12, steps: 12)
-        XCTAssertEqual(selected, [.speech])
+        _ = try swipe(drawer, from: tabBar, dx: 12, steps: 12)
+        XCTAssertEqual(selected, [.transcription], "Transcription sits immediately to the left of History")
     }
 
     // MARK: Helpers

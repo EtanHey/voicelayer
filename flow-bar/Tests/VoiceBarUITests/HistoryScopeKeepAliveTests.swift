@@ -50,7 +50,8 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
         if let root { try? FileManager.default.removeItem(at: root) }
     }
 
-    private func host(counter: Counter, index: SettingsArchiveIndex = SettingsArchiveIndex(), width: CGFloat = 780)
+    private func host(counter: Counter, index: SettingsArchiveIndex = SettingsArchiveIndex(), width: CGFloat = 780,
+                      playback: SettingsAudioPlayback? = nil)
         -> (NSWindow, NSHostingView<SettingsView>) {
         let archive = root!
         let view = SettingsView(
@@ -67,7 +68,8 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
                 return await index.askPage(from: archive, limit: limit)
             },
             searchPrewarm: {},
-            initialTab: .history
+            initialTab: .history,
+            historyPlayback: playback
         )
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 620),
@@ -101,6 +103,29 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
 
         XCTAssertEqual(counter.count("dictations"), dictations, "Dictations stayed mounted: no reload")
         XCTAssertEqual(counter.count("ask"), ask, "Ask stayed mounted: no reload")
+    }
+
+    func testSwitchingSettingsScopeStopsOnlySettingsPlayback() throws {
+        let counter = Counter()
+        let playback = SettingsAudioPlayback(start: { _ in true }, stop: {})
+        let clip = URL(fileURLWithPath: "/tmp/history-scope/audio.wav")
+        let (window, host) = host(counter: counter, playback: playback)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        XCTAssertTrue(settle { counter.count("ask") >= 1 })
+        let segmented = try XCTUnwrap(firstHistoryScopeControl(in: host))
+
+        playback.toggle(clip)
+        select(segmented, 1)
+        XCTAssertTrue(settle { counter.count("ask") >= 2 })
+        XCTAssertNil(playback.playingURL, "changing scopes stops a clip from Settings")
+
+        playback.toggle([clip], owner: UUID())
+        select(segmented, 0)
+        pause()
+        XCTAssertEqual(playback.playingURL, clip, "changing scopes leaves notch playback running")
     }
 
     /// #185 (CodeRabbit 4116416090 on #183): the hidden list must not only call its loader but render what it

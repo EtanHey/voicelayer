@@ -144,16 +144,12 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.isReleasedWhenClosed = false
         settings.contentView = NSHostingView(rootView: settingsRoot())
         bindNotchModel(VoiceBarNotchPresentationModel(onLayoutInvalidated: { [weak self] in self?.updatePillLayout() }))
+        // The fixture uses synthetic history only, even when no XCTest process launched it.
+        let asks = model.askHistory.groups.flatMap(\.entries).map(NotchHistoryArchiveStore.row)
+        let historyArchive = NotchHistoryArchiveStore(loadAsk: { Array(asks.prefix($0)) }, loadSpeech: { _ in [] })
         let bar = PillHostingView(rootView: BarView(state: model.voice, commandRouter: VoiceBarCommandRouter(voiceState: model.voice),
             onOpenSettings: { self.settings.makeKeyAndOrderFront(nil) },
             onOpenHistory: { self.model.historyDestination = nil; self.model.tab = .history; self.model.requestID += 1; self.model.receipt("history-open") },
-            onOpenHistoryEntry: { destination in
-                self.model.tab = .history
-                self.model.historyDestination = destination
-                self.model.requestID += 1
-                self.model.receipt("history-open-" + destination.scope.rawValue)
-                self.settings.makeKeyAndOrderFront(nil)
-            },
             presentationModel: notchModel,
             includesPanelOutsets: true,
             onOpenMicrophonePicker: { [weak self] in self?.surfaceHandoff.requestMenu(.microphone) },
@@ -168,7 +164,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return AnyView(EmptyView()) }
                     return AnyView(UIE2ESettings(model: model, notchTab: tab, notchRequest: request))
                 }
-            )))
+            )).historyCategories(archive: historyArchive))
         notchSurface.log = { [weak self] line in
             self?.model.receipt(line.replacingOccurrences(of: "[VoiceBar] ", with: ""))
         }

@@ -3,11 +3,11 @@ import SwiftUI
 
 /// The Settings tabs in on-screen order. The `.speech` case keeps its original identity for Narration.
 public enum SettingsTab: Hashable, CaseIterable, Identifiable {
-    case history
+    case general
     case speech
     case dictionary
     case transcription
-    case general
+    case history
 
     public var id: Self {
         self
@@ -1106,16 +1106,21 @@ public struct SettingsView: View {
                     }
                 }
             } else {
-                historyPlayback.stop()
+                stopHistoryPlayback()
             }
         }
         .onDisappear {
             cancelHistoryLoads()
-            historyPlayback.stop()
+            stopHistoryPlayback()
         }
         .onChange(of: isRecordingActive() || isTranscribingActive()) { _, active in
             if active { historyPlayback.stop() }
         }
+    }
+
+    /// Window and scope changes end only playback requested by Settings.
+    func stopHistoryPlayback() {
+        historyPlayback.stop(ownedBy: nil)
     }
 
     private func settingsPage(
@@ -1670,7 +1675,7 @@ public struct SettingsView: View {
     // MARK: - History Tab
 
     private var historyNoticeKind: SettingsHistoryNotice.Kind? {
-        SettingsHistoryNotice.Kind(isVoiceBusy: historyPlayback.isVoiceBusy, failureMessage: historyPlayback.failureMessage)
+        SettingsHistoryNotice.Kind(isVoiceBusy: historyPlayback.isVoiceBusy, failureMessage: historyPlayback.requestOwner == nil ? historyPlayback.failureMessage : nil)
     }
 
     private var historyTab: some View {
@@ -1719,7 +1724,7 @@ public struct SettingsView: View {
         .onChange(of: selectedHistoryScope) { _, scope in
             if scope != .ask { selectedAskID = nil; pendingAskScrollID = nil }
             if scope != .speech { pendingSpeechScrollID = nil }
-            historyPlayback.stop()
+            stopHistoryPlayback()
             // A scope that stayed mounted kept its own `.onReceive(voiceBarHistoryArchiveDidChange)` and search
             // reloads while hidden, so its list is current: showing it again needs no reload (lane E). A scope
             // shown for the first time since History appeared loads as before.
@@ -1735,7 +1740,7 @@ public struct SettingsView: View {
         }
         .onDisappear {
             cancelHistoryLoads()
-            historyPlayback.stop()
+            stopHistoryPlayback()
             mountedHistoryScopes = []
         }
     }

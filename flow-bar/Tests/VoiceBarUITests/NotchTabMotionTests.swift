@@ -72,16 +72,17 @@ final class NotchTabMotionTests: XCTestCase {
                 let host = hostView(bar, size: track.size)
                 let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
                 let bounds = control.convert(control.bounds, to: host)
-                let nativeInset = metrics.fillsWidth ? 0 : inset
-                XCTAssertEqual(bounds.minX - host.bounds.minX, nativeInset, accuracy: 1)
-                XCTAssertEqual(host.bounds.maxX - bounds.maxX, nativeInset, accuracy: 1)
+                XCTAssertEqual(bounds.minX, host.bounds.minX, accuracy: 1)
+                XCTAssertEqual(host.bounds.maxX, bounds.maxX, accuracy: 1)
+                XCTAssertEqual(control.borderShape, .capsule)
                 XCTAssertEqual(bounds.midY, host.bounds.midY, accuracy: 1)
                 XCTAssertEqual(control.segmentCount, tabs.count)
-                for (index, tab) in tabs.enumerated() {
-                    XCTAssertEqual(control.label(forSegment: index), tab.title)
-                    XCTAssertEqual(control.image(forSegment: index) != nil, tab.symbol != nil)
+                for index in tabs.indices {
+                    XCTAssertTrue(control.label(forSegment: index)?.isEmpty ?? true)
+                    XCTAssertNil(control.image(forSegment: index))
                     let width = metrics.fillsWidth ? track.width / CGFloat(tabs.count) : metrics.slotWidths(tabs)[index]
-                    XCTAssertEqual(control.width(forSegment: index), width, accuracy: 0.01)
+                    let endPadding = !metrics.fillsWidth && (index == 0 || index == tabs.count - 1) ? inset : 0
+                    XCTAssertEqual(control.width(forSegment: index), width + endPadding, accuracy: 0.01)
                 }
             }
         }
@@ -101,42 +102,164 @@ final class NotchTabMotionTests: XCTestCase {
         XCTAssertEqual(NotchTabLayout.metrics(width: 388).pillFrame(NotchSettingsDrawer.glassTabs, progress: 0).height, 38)
     }
 
-    func testMountedNativeControlRefreshesItsSymbolAtTheNewSize() throws {
+    func testMountedNativeSettingsDrawsEveryInlineGlyphAtTheRequestedSize() throws {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
-        func picker(symbolSize: CGFloat) -> NativeGlassSegmentedControl {
-            NativeGlassSegmentedControl(titles: ["Transcription"], symbols: ["waveform"], widths: [96],
-                                        font: .systemFont(ofSize: 10), symbolSize: symbolSize,
-                                        controlSize: .extraLarge, selection: .constant(0))
+        let tabs = NotchSettingsDrawer.glassTabs
+        let pager = GlassTabPager(count: tabs.count)
+        var frames: [GlassTabFramesKey.Part: CGRect] = [:]
+
+        func bar(symbolSize: CGFloat) -> some View {
+            var metrics = NotchTabLayout.metrics(width: 388)
+            metrics.symbolSize = symbolSize
+            return NotchGlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: "Tabs",
+                                   metrics: metrics, colors: .notch(.resolve(for: .dark)))
+                .environment(\.glassTabFrameAudit, true)
+                .onPreferenceChange(GlassTabFramesKey.self) { frames = $0 }
         }
-        let host = try XCTUnwrap(hostView(picker(symbolSize: 13), size: CGSize(width: 96, height: 42))
-            as? NSHostingView<NativeGlassSegmentedControl>)
-        let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
-        let previous = try XCTUnwrap(control.image(forSegment: 0)).size
 
-        host.rootView = picker(symbolSize: 9)
+        let root = AnyView(bar(symbolSize: 13))
+        let host = try XCTUnwrap(hostView(root, size: NSSize(width: 388, height: 42)) as? NSHostingView<AnyView>)
+        let before = frames
+        host.rootView = AnyView(bar(symbolSize: 9))
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-        host.layoutSubtreeIfNeeded()
+        render(host)
 
-        XCTAssertTrue(descendant(NSSegmentedControl.self, in: host) === control, "fixture: same mounted control")
-        let updated = try XCTUnwrap(control.image(forSegment: 0)).size
-        XCTAssertLessThan(updated.height, previous.height, "the existing segment redraws the scaled symbol")
+        for tab in tabs {
+            let id = GlassTabFramesKey.Part.glyph(tab.title)
+            let earlier = try XCTUnwrap(before[id])
+            let updated = try XCTUnwrap(frames[id])
+            XCTAssertLessThan(updated.height, earlier.height, tab.title)
+            XCTAssertEqual(updated.midY, earlier.midY, accuracy: 1, tab.title)
+        }
     }
 
-    func testGlassMaterialBecomesClearWhileThePagerIsHeld() throws {
+    func testBothMountedRowsFollowFirstPixelAndHalfTabPressDrag() throws {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
-        let pager = GlassTabPager(count: 5)
-        pager.isLive = { true }
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .nativeGlass)
-        pager.grab(at: 0)
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .trackingGlass, "mouse-down alone")
-        pager.drag(by: 0.3, at: 0.1)
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .trackingGlass, "while moving")
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: true, phase: pager.phase), .solid, "offscreen override")
-        pager.release(at: 0.2)
-        XCTAssertEqual(pager.phase, .settling)
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .settlingGlass)
-        for frame in 1...120 { pager.tick(at: 0.2 + Double(frame) / 120) }
-        XCTAssertEqual(GlassTabBar.pillMaterial(solid: false, phase: pager.phase), .nativeGlass)
+        for (tabs, metrics) in [(historyTabs, historyMetrics()),
+                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
+            let pager = GlassTabPager(count: tabs.count)
+            pager.isLive = { true }
+            var drawn: [GlassTabSelectionPaint] = []
+            let host = hostGlassRow(tabs, metrics: metrics, pager: pager) { drawn = $0 }
+            let window = try XCTUnwrap(host.window)
+            let a = metrics.pillFrame(tabs, progress: 0)
+            let b = metrics.pillFrame(tabs, progress: 1)
+            let halfway = (b.midX - a.midX) / 2
+            let start = host.convert(NSPoint(x: a.midX, y: host.bounds.midY), to: nil)
+            // AppKit owns a modal mouse loop when it receives mouseDown. Detect that mutation before
+            // sending injected events, so the test never needs to post to the real application queue.
+            if descendant(NSSegmentedControl.self, in: host)?.selectedSegment != -1 {
+                XCTFail("The system control intercepted the press instead of the fractional pager")
+                continue
+            }
+            sendMouse(.leftMouseDown, at: start, in: window)
+            XCTAssertEqual(pager.phase, .tracking, "button-down takes hold without changing position")
+            XCTAssertEqual(pager.progress, 0)
+            for distance in [CGFloat(1), halfway] {
+                sendMouse(.leftMouseDragged, at: NSPoint(x: start.x + distance, y: start.y), in: window)
+                render(host)
+                let expected = metrics.progress(forPillCentre: a.midX + distance, tabs)
+                XCTAssertEqual(pager.progress, expected, accuracy: 0.001, "the page moves on this event")
+                XCTAssertEqual(drawn.count, 1)
+                if let selection = drawn.first {
+                    XCTAssertEqual(selection.frame.midX,
+                                   a.midX + distance, accuracy: 1, "the drawn pill follows this event")
+                }
+            }
+            sendMouse(.leftMouseUp, at: NSPoint(x: start.x + halfway, y: start.y), in: window)
+            XCTAssertNotEqual(pager.phase, .tracking)
+        }
+    }
+
+    func testBothMountedRowsKeepOneGlassSelectionAcrossDragAndSettle() throws {
+        guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        for (tabs, metrics) in [(historyTabs, historyMetrics()),
+                                (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
+            let pager = GlassTabPager(count: tabs.count)
+            pager.isLive = { true }
+            var drawn: [GlassTabSelectionPaint] = []
+            let host = hostGlassRow(tabs, metrics: metrics, pager: pager) { drawn = $0 }
+            let control = try XCTUnwrap(descendant(NSSegmentedControl.self, in: host))
+            let bezel = control.convert(control.bounds, to: host)
+            let base = metrics.pillFrame(tabs, progress: 0)
+            let window = try XCTUnwrap(host.window)
+            let start = host.convert(NSPoint(x: base.midX, y: host.bounds.midY), to: nil)
+
+            func inspect(at progress: Double, lifted: Bool = false, stage: String) throws {
+                XCTAssertTrue(descendant(NSSegmentedControl.self, in: host) === control, stage)
+                XCTAssertEqual(control.selectedSegment, -1, "native track cannot paint a second selection: \(stage)")
+                XCTAssertEqual(drawn.count, 1, stage)
+                guard let pill = drawn.first else { return }
+                XCTAssertEqual(pill.material, .clear.tint(.white.opacity(0.14)).interactive(), stage)
+                let frame = metrics.pillFrame(tabs, progress: progress)
+                XCTAssertEqual(pill.frame.midX, frame.midX, accuracy: 1, stage)
+                XCTAssertEqual(pill.frame.midY, host.bounds.midY, accuracy: 1, stage)
+                XCTAssertEqual(pill.radius, pill.frame.height / 2, accuracy: 1, stage)
+                if lifted {
+                    XCTAssertGreaterThan(pill.frame.height, bezel.height, "lens spills over the bezel: \(stage)")
+                } else {
+                    XCTAssertEqual(pill.frame.minY - bezel.minY, metrics.inset, accuracy: 1, stage)
+                    XCTAssertEqual(bezel.maxY - pill.frame.maxY, metrics.inset, accuracy: 1, stage)
+                    XCTAssertEqual(pill.frame.width, frame.width, accuracy: 1, stage)
+                    XCTAssertEqual(pill.radius, bezel.height / 2 - metrics.inset, accuracy: 1, stage)
+                    if progress == 0 {
+                        XCTAssertEqual(pill.frame.minX - bezel.minX, metrics.inset, accuracy: 1, "leading inset")
+                    }
+                    if progress == Double(tabs.count - 1) {
+                        XCTAssertEqual(bezel.maxX - pill.frame.maxX, metrics.inset, accuracy: 1, "trailing inset")
+                    }
+                }
+            }
+
+            try inspect(at: 0, stage: "rest")
+            pager.grab(at: 1)
+            pager.drag(to: 0.5, at: 1.05)
+            render(host)
+            try inspect(at: 0.5, stage: "two-finger motion keeps the resting profile")
+            pager.release(at: 1.2)
+            render(host)
+            try inspect(at: 0.5, stage: "first settle frame")
+            pager.jump(to: 0)
+            render(host)
+            try inspect(at: 0, stage: "rest after swipe")
+            guard control.selectedSegment == -1 else { continue }
+
+            sendMouse(.leftMouseDown, at: start, in: window)
+            render(host)
+            try inspect(at: 0, stage: "first press frame")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.16))
+            render(host)
+            try inspect(at: 0, lifted: true, stage: "held")
+            sendMouse(.leftMouseDragged, at: NSPoint(x: start.x + 12, y: start.y), in: window)
+            render(host)
+            try inspect(at: pager.progress, lifted: true, stage: "press-drag")
+            let beforeRelease = try XCTUnwrap(drawn.first)
+            sendMouse(.leftMouseUp, at: NSPoint(x: start.x + 12, y: start.y), in: window)
+            render(host)
+            let afterRelease = try XCTUnwrap(drawn.first)
+            XCTAssertEqual(afterRelease.frame.height, beforeRelease.frame.height, accuracy: 1, "lens begins a morph")
+            XCTAssertEqual(afterRelease.radius, beforeRelease.radius, accuracy: 1, "release begins at the presented radius")
+            for step in 1...120 { pager.tick(at: CACurrentMediaTime() + Double(step) * frame) }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.16))
+            render(host)
+            try inspect(at: pager.progress, stage: "rest after press-drag")
+            pager.jump(to: tabs.count - 1)
+            render(host)
+            try inspect(at: Double(tabs.count - 1), stage: "last tab at rest")
+        }
+    }
+
+    @available(macOS 26.0, *)
+    private func hostGlassRow(_ tabs: [GlassTab], metrics: GlassTabMetrics, pager: GlassTabPager,
+                              paint: @escaping ([GlassTabSelectionPaint]) -> Void) -> NSView {
+        let track = metrics.trackFrame(tabs)
+        let bar = NotchGlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: tabs[0].title,
+                                 metrics: metrics, colors: .notch(.resolve(for: .dark)))
+            .environment(\.colorScheme, .dark)
+            .environment(\.glassTabFrameAudit, true)
+            .onPreferenceChange(GlassTabSelectionPaintKey.self, perform: paint)
+        return hostView(bar.frame(width: track.width, height: track.height + 24),
+                        size: NSSize(width: track.width, height: track.height + 24))
     }
 
     // MARK: Spec 4: fixed slots
@@ -326,7 +449,7 @@ final class NotchTabMotionTests: XCTestCase {
         return (pager, clock)
     }
 
-    func testCancelledPillDragPastThresholdReturnsToStartingTab() {
+    func testCancelledPillDragReturnsToStartingTab() {
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
             let pager = GlassTabPager(count: tabs.count)
@@ -518,7 +641,7 @@ final class NotchTabMotionTests: XCTestCase {
         pager.onNeedsFrames = { _ in }
         XCTAssertEqual(Set(built), Set(SettingsTab.allCases), "every pane is laid out up front")
         built = []
-        pager.select(4, at: CACurrentMediaTime()) // a click on General, three tabs away
+        pager.select(4, at: CACurrentMediaTime()) // a click on History, three tabs away
         var time = CACurrentMediaTime()
         for _ in 0 ..< 120 where pager.phase != .resting {
             time += frame
@@ -527,7 +650,7 @@ final class NotchTabMotionTests: XCTestCase {
             if pager.phase != .resting { XCTAssertEqual(selected, [], "not committed mid-motion") }
         }
         XCTAssertEqual(built, [], "no pane is built while the panes move")
-        XCTAssertEqual(selected, [.general], "committed once, at rest")
+        XCTAssertEqual(selected, [.history], "committed once, at rest")
     }
 
     func testOffViewportSettingsControlsCannotBecomeFirstResponder() throws {
@@ -542,7 +665,7 @@ final class NotchTabMotionTests: XCTestCase {
         let host = hostView(drawer.frame(width: 404, height: 360), size: NSSize(width: 404, height: 360))
         let window = try XCTUnwrap(host.window)
         let viewport = host.bounds.insetBy(dx: NotchSettingsDrawerPresentation.horizontalInset, dy: 0)
-        let fieldValues = Set(SettingsTab.allCases.dropFirst().map { "\($0.title) field" })
+        let fieldValues = Set(SettingsTab.allCases.filter { $0 != .history }.map { "\($0.title) field" })
         func fields(in view: NSView) -> [NSTextField] {
             let controls = view.subviews.flatMap { fields(in: $0) }
             guard let field = view as? NSTextField, fieldValues.contains(field.stringValue) else { return controls }
@@ -700,15 +823,13 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     func testLeavingDictationDuringHistorySwipeCancelsItAndReenablesRowActions() throws {
-        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count)
+        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count, selection: 4)
         let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let entry = RecentTranscriptionEntry(text: "Synthetic dictation.")
-        var opens: [String] = []
         let dictations = NotchHistoryPanel(
             entries: [entry], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
-            onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in },
-            onOpen: { opens.append($0.text) }
+            onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }
         )
         let panel = NotchHistoryCategoryPanel(dictations: dictations, archive: archive, pager: historyPager)
         let drawer = HistorySwipeTestDrawer(pager: settingsPager, history: AnyView(panel))
@@ -751,14 +872,14 @@ final class NotchTabMotionTests: XCTestCase {
 
         try clickSettingsTab(.speech)
         var time = CACurrentMediaTime()
-        for _ in 0 ..< 30 where settingsPager.progress <= 0.55 {
+        for _ in 0 ..< 30 where settingsPager.progress >= 3.45 {
             time += frame
             settingsPager.tick(at: time)
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         render(host)
-        XCTAssertGreaterThan(settingsPager.progress, 0.5)
-        XCTAssertEqual(settingsPager.committed, 0, "Dictation is still the committed Settings tab when the fingers lift")
+        XCTAssertLessThan(settingsPager.progress, 3.5)
+        XCTAssertEqual(settingsPager.committed, 4, "History is still the committed Settings tab when the fingers lift")
         XCTAssertFalse(historyMonitor.canInteract, "the outgoing pane has already lost interaction")
         XCTAssertFalse(try swipeEvent(4), "the disabled monitor no longer receives the release")
 
@@ -780,7 +901,7 @@ final class NotchTabMotionTests: XCTestCase {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         render(host)
-        XCTAssertEqual(settingsPager.committed, 0)
+        XCTAssertEqual(settingsPager.committed, 4)
         XCTAssertTrue(historyMonitor.canInteract)
         XCTAssertEqual(archive.selectedScope, .recording)
         XCTAssertEqual(historyPager.phase, .resting)
@@ -789,7 +910,11 @@ final class NotchTabMotionTests: XCTestCase {
         let row = try XCTUnwrap(element(rowID, in: host), "the starting category's row is visible").frame
         let point = window.convertPoint(fromScreen: NSPoint(x: row.minX + 30, y: row.midY))
         click(at: point, in: window)
-        XCTAssertEqual(opens, [entry.text], "a reopened History row accepts its open action")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        render(host)
+        XCTAssertEqual(element(entry.text, in: host, byLabel: true)?.id, NotchHistoryDetailView.textIdentifier,
+                       "the reopened History row presents its text in the detail")
+        XCTAssertNil(element(rowID, in: host), "the detail replaces the list")
     }
 
     private struct HistorySwipeTestDrawer: View {
@@ -826,7 +951,7 @@ final class NotchTabMotionTests: XCTestCase {
     func testHostedHistorySelectorHonorsFocusAndSolidPillEnvironment() throws {
         let focus = NotchHistorySelectorFocus()
         var drewSolidPill = false
-        let selector = NotchHistorySelectorHost(
+        let selector = NotchTabBarHost(
             content: AnyView(SolidPillEnvironmentProbe { drewSolidPill = $0 }), focus: focus
         )
         .disabled(true)
@@ -845,13 +970,16 @@ final class NotchTabMotionTests: XCTestCase {
         guard #available(macOS 26.0, *) else {
             throw XCTSkip("testing glass requires macOS 26 or newer")
         }
-        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count)
-        let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
+        let settingsStart = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: .history))
+        let historyStart = try XCTUnwrap(SettingsHistoryScope.allCases.firstIndex(of: .speech))
+        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count, selection: settingsStart)
+        let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count, selection: historyStart)
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        archive.selectedScope = .speech
         let history = NotchHistoryCategoryPanel(
             dictations: NotchHistoryPanel(entries: [], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
                                           onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }),
-            archive: NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] }),
-            pager: historyPager
+            archive: archive, pager: historyPager
         )
         let width = 78 * CGFloat(SettingsTab.allCases.count) + 2 * NotchSettingsDrawerPresentation.horizontalInset
         var styles: [Bool] = []
@@ -882,14 +1010,16 @@ final class NotchTabMotionTests: XCTestCase {
         )
         _ = try settingsMonitor.route(event(1, dx: 0), in: window, at: settingsPoint)
         _ = try historyMonitor.route(event(1, dx: 0), in: window, at: historyPoint)
-        for translation: Int32 in [-24, -48, -72] {
-            let step = try event(2, dx: -24)
+        for translation: Int32 in [24, 48, 72] {
+            let step = try event(2, dx: 24)
             XCTAssertTrue(settingsMonitor.route(step, in: window, at: settingsPoint))
             XCTAssertTrue(historyMonitor.route(step, in: window, at: historyPoint))
             XCTAssertEqual(settingsPager.phase, .tracking)
             XCTAssertEqual(historyPager.phase, .tracking)
-            XCTAssertEqual(settingsPager.progress, historyPager.progress, accuracy: 1e-9)
-            XCTAssertGreaterThan(settingsPager.progress, 0, "both pages follow the swipe at \(translation) pt")
+            let settingsTravel = Double(settingsStart) - settingsPager.progress
+            let historyTravel = Double(historyStart) - historyPager.progress
+            XCTAssertGreaterThan(settingsTravel, 0, "both pages follow the swipe at \(translation) pt")
+            XCTAssertEqual(settingsTravel, historyTravel, accuracy: 1e-9, "relative pill travel at \(translation) pt")
         }
     }
 
@@ -1018,14 +1148,17 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     private func click(at point: NSPoint, in window: NSWindow) {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                                              timestamp: ProcessInfo.processInfo.systemUptime,
-                                              windowNumber: window.windowNumber, context: nil, eventNumber: 1,
-                                              clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1) {
-                window.sendEvent(event)
-            }
-        }
+        sendMouse(.leftMouseDown, at: point, in: window)
+        sendMouse(.leftMouseUp, at: point, in: window)
+    }
+
+    private func sendMouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow) {
+        guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                                             timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber,
+                                             context: nil, eventNumber: 1, clickCount: 1,
+                                             pressure: type == .leftMouseUp ? 0 : 1)
+        else { return XCTFail("Could not make the window-local mouse event") }
+        window.sendEvent(event)
     }
 
     private func descendant<View: NSView>(_ type: View.Type, in root: NSView) -> View? {

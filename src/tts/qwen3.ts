@@ -24,6 +24,7 @@ import {
 } from "fs";
 import { isAbsolute, join, relative, sep } from "path";
 import { homedir } from "os";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
@@ -519,6 +520,65 @@ export function buildDaemonRequestHeaders(
 
 // --- Daemon Communication ---
 
+const cloneSessionContext = new AsyncLocalStorage<CloneSynthesisSession>();
+
+/** Hold the daemon across all HTTP pieces of one read or prompt, including playback pauses. */
+export class CloneSynthesisSession {
+  private readonly controller = new AbortController();
+  private opening?: Promise<boolean>;
+  private reader?: ReadableStreamDefaultReader<Uint8Array>;
+
+  run<T>(operation: () => Promise<T>): Promise<T> {
+    return cloneSessionContext.run(this, operation);
+  }
+
+  async open(headers: HeadersInit, signal?: AbortSignal): Promise<boolean> {
+    if (this.controller.signal.aborted) return false;
+    const opening = this.opening ??= this.connect(headers, signal);
+    const ready = await opening;
+    if (!ready && this.opening === opening) this.opening = undefined;
+    return ready;
+  }
+
+  private async connect(headers: HeadersInit, signal?: AbortSignal): Promise<boolean> {
+    const handshake = new AbortController();
+    const cancelOpening = () => handshake.abort();
+    signal?.addEventListener("abort", cancelOpening, { once: true });
+    const timeout = setTimeout(cancelOpening, HEALTH_TIMEOUT_MS);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const response = await fetch(`${DAEMON_URL}/synthesis-session`, {
+        method: "POST", headers, signal: AbortSignal.any([this.controller.signal, handshake.signal]),
+      });
+      if (!response.ok) {
+        await response.body?.cancel();
+        return response.status === 404; // A daemon predating session-aware retirement.
+      }
+      reader = response.body?.getReader();
+      const first = await reader?.read();
+      if (!first || first.done || this.controller.signal.aborted) return false;
+      this.reader = reader;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timeout);
+      signal?.removeEventListener("abort", cancelOpening);
+      if (reader && this.reader !== reader) void reader.cancel().catch(() => {});
+    }
+  }
+
+  close(): void {
+    if (this.reader) void this.reader.cancel().catch(() => {});
+    this.controller.abort();
+  }
+}
+
+export async function withCloneSynthesisSession<T>(operation: () => Promise<T>): Promise<T> {
+  const session = new CloneSynthesisSession();
+  try { return await session.run(operation); } finally { session.close(); }
+}
+
 /** A configuration conflict must reach the caller instead of changing voices. */
 export class DaemonModelError extends Error {
   constructor(detail: string) {
@@ -596,6 +656,12 @@ export async function synthesizeCloned(
   try {
     const headers = buildDaemonRequestHeaders(true);
     if (!headers) return null;
+    const session = cloneSessionContext.getStore();
+    if (session) {
+      const ready = await session.open(headers, signal);
+      throwIfAbortedSafe(signal);
+      if (!ready) return null;
+    }
 
     const controller = new AbortController();
     timeout = setTimeout(() => controller.abort(), DAEMON_TIMEOUT_MS);

@@ -25,11 +25,12 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a click from rest). Changed only by agreement of both leads, from measurements.
-- Pill: on macOS 26 and later VoiceBar uses a native segmented control in a `GlassEffectContainer` at rest,
-  including direct pointer presses. The control takes a discrete tab value. A thumb with the same fractional
-  position as the pages renders during an external swipe and the coupled settle. It uses clear glass during
-  tracking and regular glass while settling. Earlier macOS versions and offscreen captures use the solid fill.
-  The five Settings segments fill the section-card width; the History control wraps its three category labels.
+- On macOS 26 and later, AppKit draws the segmented track. Native SwiftUI titles and symbols stay in front of
+  one clear, interactive Liquid Glass lens in a `GlassEffectContainer`. The lens follows the page position through
+  rest, pointer drag, swipe and settle.
+  The lens lifts over 90 ms when held and keeps its resting profile during a two-finger swipe. Earlier macOS
+  versions and offscreen captures use the solid fill. The five Settings segments fill the section-card width.
+  The History control wraps its three category labels.
 
 ## Acceptance (both apps, on mains and on battery)
 
@@ -57,15 +58,16 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 
 - `GlassTabPager` holds the presented progress, the velocity and the spring. Each view keeps it in `@State` without
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
-  a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs.
+  a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs. AppKit sends the first
+  horizontal mouse-drag event directly to the same pager, so a held selection starts moving on that event.
 - `NotchTabGesture` feeds it from VoiceBar's scroll-event monitors with the existing axis lock
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
   Each event's own timestamp feeds the velocity.
-- Release picks the tab at the presented position plus the projected velocity, within one tab of the nearest
-  visible tab at grab. The ends stop with a rubber band. A cancelled trackpad swipe or pill drag settles back on the
-  selected tab captured at grab. A new History stream cancels an unfinished History swipe, and detaching the
-  Settings scroll monitor cancels its active sideways swipe.
+- Release picks the tab at the presented position plus the projected velocity. A swipe can move one tab from
+  the nearest visible tab at grab. A press-drag can land on any tab. The ends stop with a rubber band. A cancelled
+  trackpad swipe or pill drag settles back on the selected tab captured at grab. A new History stream cancels an
+  unfinished History swipe, and detaching the Settings scroll monitor cancels its active sideways swipe.
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
   VoiceOver go through `GlassTabPager.select`, the same spring. A click or an external Settings tab change
   during a swipe ends that swipe.
@@ -74,7 +76,7 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
 - Both rows use `NotchGlassTabBar` with the same page stride and motion. Each row centers the control at its
-  content width. Moving thumb and track have concentric corners and a 2 pt inset on all sides. Each slot remains
+  assigned width. At rest the thumb has concentric corners and a 2 pt inset from the track. Each slot remains
   a VoiceOver button with its own tooltip. The History selector fits a line of text with padding and gives the
   rest of the space to the list. The Settings row retains its height for the icons.
 - Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the

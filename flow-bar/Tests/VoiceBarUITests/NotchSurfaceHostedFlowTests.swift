@@ -49,7 +49,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     final class MenuRequests { var count = 0 }
 
     /// The requests the Settings drawer hands its panes (the microphone control's scroll target, 0510 N9 / F4).
-    final class PaneRequests { var all: [SettingsTabRequest?] = [] }
+    final class PaneRequests { var byTab: [SettingsTab: SettingsTabRequest] = [:] }
 
     func testHideResetsMountedDrawerAndShowCanOpenSettingsAndSelectATab() throws {
         let harness = makeHarness()
@@ -69,6 +69,126 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         XCTAssertTrue(harness.model.isHistoryPanelOpen)
         harness.surface.send(.selectSettingsTab(.transcription))
         XCTAssertEqual(harness.surface.drawer, .settings(.transcription))
+    }
+
+    func testFirstClickSelectsSettingsTabInNonKeyPanel() throws {
+        let h = makeHarness()
+        openSettings(.general, in: h)
+        let point = try settingsTabPoint(.history, in: h)
+        try firstClick(point, in: h)
+        wait({ h.surface.drawer == .settings(.history) }, seconds: 1)
+        XCTAssertEqual(h.surface.drawer, .settings(.history))
+    }
+
+    func testFirstClickSelectsHistoryCategoryInNonKeyPanel() throws {
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let h = makeHarness(historyArchive: archive)
+        try openHistory(h)
+        XCTAssertEqual(archive.selectedScope, .recording)
+
+        try firstClick(try historyCategoryPoint(in: h), in: h)
+        wait({ archive.selectedScope == .ask }, seconds: 1)
+        XCTAssertEqual(archive.selectedScope, .ask)
+    }
+
+    func testFirstClickSelectsHistoryCategoryInsideSettingsInNonKeyPanel() throws {
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let h = makeHarness(historyArchive: archive)
+        openSettings(.history, in: h)
+        XCTAssertEqual(archive.selectedScope, .recording)
+        try firstClick(try historyCategoryPoint(in: h), in: h)
+        wait({ archive.selectedScope == .ask }, seconds: 1)
+        XCTAssertEqual(archive.selectedScope, .ask)
+    }
+
+    func testSettingsTabHostDoesNotAddAKeyViewStop() throws {
+        let h = makeHarness()
+        openSettings(.general, in: h)
+        let point = try settingsTabPoint(.history, in: h)
+        let hit = try XCTUnwrap(h.host.hitTest(point))
+        let row = try XCTUnwrap(sequence(first: hit, next: \.superview).lazy
+            .compactMap { $0 as? NotchTabBarHost.Host }.first)
+        XCTAssertFalse(row.canBecomeKeyView)
+        XCTAssertFalse(row.acceptsFirstResponder)
+        try firstClick(point, in: h)
+        wait({ h.surface.drawer == .settings(.history) }, seconds: 1)
+        XCTAssertEqual(h.surface.drawer, .settings(.history))
+        if let responder = h.panel.firstResponder as? NSView {
+            XCTAssertFalse(responder === row || responder.isDescendant(of: row))
+        }
+    }
+
+    func testPullFromUnselectedSettingsTabClosesWithoutChangingSelection() throws {
+        let h = makeHarness()
+        openSettings(.general, in: h)
+        let point = try settingsTabPoint(.history, in: h)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        try drag(from: point, dy: 180, in: h.panel)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertFalse(h.surface.journal.contains { $0.event == .selectSettingsTab(.history) })
+    }
+
+    func testPullFromUnselectedHistoryCategoryClosesWithoutChangingSelection() throws {
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let h = makeHarness(historyArchive: archive)
+        try openHistory(h)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        try drag(from: try historyCategoryPoint(in: h), dy: 180, in: h.panel)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertEqual(archive.selectedScope, .recording)
+    }
+
+    private func openSettings(_ tab: SettingsTab, in h: Harness) {
+        h.surface.send(.openSettings(tab))
+        wait { h.model.isHistoryPanelOpen }
+        resize(h)
+        drain(0.8)
+        XCTAssertEqual(h.surface.drawer, .settings(tab))
+    }
+
+    private func settingsTabPoint(_ tab: SettingsTab, in h: Harness) throws -> NSPoint {
+        let probe = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: h.host))
+        let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
+        let index = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: tab))
+        let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[index]
+        return probe.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
+    }
+
+    private func historyCategoryPoint(in h: Harness) throws -> NSPoint {
+        func find(_ view: NSView) -> NSView? {
+            if view.identifier?.rawValue == "history-selector-keyboard-host" { return view }
+            return view.subviews.lazy.compactMap(find).first
+        }
+        let row = try XCTUnwrap(find(h.host))
+        return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+    }
+
+    private func firstClick(_ point: NSPoint, in h: Harness,
+                            file: StaticString = #filePath, line: UInt = #line) throws {
+        XCTAssertFalse(h.panel.isKeyWindow, file: file, line: line)
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: h.panel.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1))
+        let target = try XCTUnwrap(h.host.hitTest(point), file: file, line: line)
+        // Constructed events sent directly to NSWindow bypass AppKit's click-through check.
+        // Apply that check to the actual hit view before dispatching the complete click.
+        guard target.acceptsFirstMouse(for: down) else {
+            XCTFail("\(type(of: target)) rejected the first mouse-down", file: file, line: line)
+            return
+        }
+        h.panel.sendEvent(down)
+        drain()
+        try send(.leftMouseUp, at: point, to: h.panel)
+        XCTAssertFalse(h.panel.isKeyWindow, file: file, line: line)
+    }
+
+    private func descendant<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+        if let match = view as? T { return match }
+        return view.subviews.lazy.compactMap { self.descendant(type, in: $0) }.first
     }
 
     private func drain(_ seconds: TimeInterval = 0.05) {
@@ -124,7 +244,8 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     private func makeHarness(
-        entries: Int = 20, usesPresentationModel: Bool = true, pane: ((SettingsTab) -> AnyView)? = nil
+        entries: Int = 20, usesPresentationModel: Bool = true,
+        historyArchive: NotchHistoryArchiveStore? = nil, pane: ((SettingsTab) -> AnyView)? = nil
     ) -> Harness {
         let state = VoiceState(
             recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
@@ -148,14 +269,16 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         let paneRequests = PaneRequests()
         let menuRequests = MenuRequests()
         let context = NotchSettingsDrawerContext(updates: nil, pane: { tab, request in
-            paneRequests.all.append(request)
+            paneRequests.byTab[tab] = request
             return pane?(tab) ?? AnyView(EmptyView())
         })
-        let host = PillHostingView(rootView: BarView(
+        var bar = BarView(
             state: state, commandRouter: router, onOpenSettings: {}, onOpenHistory: {},
             presentationModel: usesPresentationModel ? model : nil, includesPanelOutsets: true,
             onOpenNotchMenu: { menuRequests.count += 1 }, surface: surface, settingsDrawer: context
-        ))
+        )
+        if let historyArchive { bar = bar.historyCategories(archive: historyArchive) }
+        let host = PillHostingView(rootView: bar)
         host.activeHitTestProvider = { _ in true }
         host.renderedSurfaceHitTestProvider = { _ in true }
         let panel = FloatingPillPanel(content: host)
@@ -424,8 +547,8 @@ extension NotchSurfaceHostedFlowTests {
             try click(clickPoint, in: harness.panel)
             wait { harness.surface.drawer != nil }
             XCTAssertEqual(harness.surface.drawer, .settings(.general), "[N9] \(activity): the chevron opens General")
-            wait { harness.paneRequests.all.last??.focus != nil }
-            XCTAssertEqual(harness.paneRequests.all.last??.focus, .microphonePriority,
+            wait { harness.paneRequests.byTab[.general]?.focus != nil }
+            XCTAssertEqual(harness.paneRequests.byTab[.general]?.focus, .microphonePriority,
                            "[N9] \(activity): General is asked to scroll to Microphone priority")
             harness.panel.orderOut(nil)
         }
