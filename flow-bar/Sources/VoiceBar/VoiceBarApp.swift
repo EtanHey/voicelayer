@@ -1840,6 +1840,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// The confirmed key and active mouse roles. The key is saved only after its native press.
     private(set) lazy var hotkeyBindings = VoiceBarHotkeyBindings.load(from: hotkeyBindingsStore)
     private var requestedHotkeyBindings: VoiceBarHotkeyBindings?
+    private let suppressedMousePresses = SuppressedDictationMousePresses()
 
     /// The one binding state every Settings surface reads (Codex r1 on #980: per-surface copies undid each other).
     lazy var hotkeyBindingsModel: HotkeyBindingsModel = MainActor.assumeIsolated {
@@ -1957,7 +1958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func makeHotkeyManager() -> HotkeyManager {
-        let manager = HotkeyManager(gesture: gestureStateMachine)
+        let manager = HotkeyManager(gesture: gestureStateMachine, suppressedMousePresses: suppressedMousePresses)
         let selected = requestedHotkeyBindings ?? hotkeyBindings
         var active = selected
         active.key = hotkeyBindings.key

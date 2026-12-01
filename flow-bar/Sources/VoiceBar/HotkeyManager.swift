@@ -701,23 +701,47 @@ func sequenceAwareHotkeyAction(
     return action
 }
 
-/// Keeps a consumed press paired with its release independently of the current gesture.
+/// The app's taps share suppressed edges so rebinding cannot turn a swallowed down into an unpaired release.
+final class SuppressedDictationMousePresses {
+    private let bits = VoiceBarHotkeyAtomicCreate(0)!
+
+    deinit { VoiceBarHotkeyAtomicDestroy(bits) }
+
+    func remember(_ button: Int64) {
+        VoiceBarHotkeyAtomicSetBits(bits, mask(for: button))
+    }
+
+    func consumes(_ type: CGEventType, button: Int64) -> Bool {
+        let mask = mask(for: button)
+        if type == .otherMouseUp { return VoiceBarHotkeyAtomicClearBits(bits, mask) != 0 }
+        return VoiceBarHotkeyAtomicLoad(bits) & mask != 0
+    }
+
+    private func mask(for button: Int64) -> UInt32 {
+        (0..<32).contains(button) ? 1 << UInt32(button) : 0
+    }
+}
+
+/// The accepted press belongs to this tap. Suppressed presses stay paired until release.
 struct MouseDictationPresses {
     private(set) var owner: Int64?
-    private var suppressed: Set<Int64> = []
+    let suppressed: SuppressedDictationMousePresses
 
-    mutating func pair(_ action: HotkeyAction, button: Int64) -> HotkeyAction {
+    init(suppressed: SuppressedDictationMousePresses = SuppressedDictationMousePresses()) {
+        self.suppressed = suppressed
+    }
+
+    mutating func pair(_ action: HotkeyAction, type: CGEventType, button: Int64) -> HotkeyAction {
+        if suppressed.consumes(type, button: button) { return .consume }
         switch action {
         case .keyDown:
-            if suppressed.contains(button) { return .consume }
             if let owner, owner != button {
-                suppressed.insert(button)
+                suppressed.remember(button)
                 return .consume
             }
             owner = button
             return action
         case .keyUp:
-            if suppressed.remove(button) != nil { return .consume }
             guard let owner else { return action }
             guard owner == button else { return .consume }
             self.owner = nil
@@ -807,7 +831,7 @@ final class TapContext {
     let onObservedSelectedKey: (VoiceBarHotkeyBindings.Key) -> Void
     let returnPoster: HotkeyReturnKeyPoster
     var pressedKeycodes: Set<Int64> = []
-    var mouseDictationPresses = MouseDictationPresses()
+    var mouseDictationPresses: MouseDictationPresses
     var hasPendingPress: Bool { !pressedKeycodes.isEmpty || mouseDictationPresses.owner != nil }
     func clearPendingPresses() {
         pressedKeycodes.removeAll()
@@ -838,7 +862,8 @@ final class TapContext {
         onSpeakSelection: @escaping () -> Void = {},
         onObservedSelectedKey: @escaping (VoiceBarHotkeyBindings.Key) -> Void = { _ in },
         shouldHandleEscape: @escaping () -> Bool,
-        returnPoster: HotkeyReturnKeyPoster = .live
+        returnPoster: HotkeyReturnKeyPoster = .live,
+        suppressedMousePresses: SuppressedDictationMousePresses = SuppressedDictationMousePresses()
     ) {
         activity = gesture.activity
         activity.setCancellationActive(shouldHandleEscape())
@@ -856,6 +881,7 @@ final class TapContext {
         self.onSpeakSelection = onSpeakSelection
         self.onObservedSelectedKey = onObservedSelectedKey
         self.returnPoster = returnPoster
+        mouseDictationPresses = MouseDictationPresses(suppressed: suppressedMousePresses)
     }
 }
 
@@ -931,7 +957,7 @@ func hotkeyCallback(
         )
     }
     if isMouseHotkeyEvent {
-        action = ctx.mouseDictationPresses.pair(action, button: mouseButtonNumber)
+        action = ctx.mouseDictationPresses.pair(action, type: type, button: mouseButtonNumber)
     }
     // Track physical presses before main can process their queued gesture actions.
     if type == .keyUp { ctx.pressedKeycodes.remove(keycode) }
@@ -1008,6 +1034,7 @@ final class HotkeyManager {
     private var useModifierMode = HotkeyManager.defaultUsesModifierMode
 
     private let gesture: GestureStateMachine
+    private let suppressedMousePresses: SuppressedDictationMousePresses
 
     /// Retained context for the C callback — must live as long as the tap.
     private var tapContext: TapContext?
@@ -1028,10 +1055,12 @@ final class HotkeyManager {
     )
 
     init(gesture: GestureStateMachine, driver: HotkeyTapDriver = HotkeyTapDriver(),
+         suppressedMousePresses: SuppressedDictationMousePresses = SuppressedDictationMousePresses(),
          permissionProvider: @escaping () -> HotkeyPermissionStatus = HotkeyManager.currentPermissionStatus) {
         self.driver = driver
         self.permissionProvider = permissionProvider
         self.gesture = gesture
+        self.suppressedMousePresses = suppressedMousePresses
         onKeyDown = { gesture.handleKeyDown() }
         onKeyUp = { gesture.handleKeyUp() }
         onMouseDown = { gesture.handleMouseButtonDown() }
@@ -1213,7 +1242,8 @@ final class HotkeyManager {
             onPasteLastTranscript: onPasteLastTranscript,
             onSpeakSelection: onSpeakSelection,
             onObservedSelectedKey: onObservedSelectedKey,
-            shouldHandleEscape: shouldHandleEscape
+            shouldHandleEscape: shouldHandleEscape,
+            suppressedMousePresses: suppressedMousePresses
         )
     }
 
