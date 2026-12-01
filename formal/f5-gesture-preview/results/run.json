@@ -16,7 +16,7 @@
     "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "31a294ee0c5d3a2bf234f0ff0a5934dcd4ca7e42d9390412bb78a5bb1621ce5a",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "14c610fdbc6bf114df7d6318f557e4dda1da49bd20bba13020b23b67bf56b4c5",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "34e5ec7426a3b6d52c3ea534061ad5cb1ad66d4f8fd0d83cccaf2b31d1b4e005",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

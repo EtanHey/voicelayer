@@ -364,46 +364,67 @@ final class NotchThresholdMotionTests: XCTestCase {
         if let drawer = h.surface.drawer, case .settings = drawer { XCTFail("the missing destination cannot open") }
     }
 
-    /// N17: the independent release hint fades in and out while History retains its resize control.
-    func testTheReleaseHintAppearsAlongsideTheGripAndFadesOnReversal() throws {
+    func testTheArmedReleaseHintReplacesTheResizeTargetAndRestoresItOnReversal() throws {
         var identities: [UUID] = []
         var phases: [CGFloat] = []
-        NotchPullHintProbe.observer = { id, p in identities.append(id); phases.append(p) }
-        defer { NotchPullHintProbe.observer = nil }
+        var hintFrame: CGRect?
+        NotchPullHintProbe.observer = { id, phase in identities.append(id); phases.append(phase) }
+        NotchPullHintProbe.rectObserver = { hintFrame = $0 }
+        defer {
+            NotchPullHintProbe.observer = nil
+            NotchPullHintProbe.rectObserver = nil
+        }
+
         let harness = makeHarness()
         openDrawer(harness, .openHistory)
         let hint = NotchHistoryPresentation.settingsPullHintIdentifier
+        let grip = "notch-history-extend-handle"
         let gripLabel = NotchHistoryPresentation.extendHandleLabel
         let restingGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
+        let restingHint = try XCTUnwrap(hintFrame)
+        func resizeTarget(in view: NSView) -> NSView? {
+            if view.toolTip == "Drag to resize" { return view }
+            return view.subviews.lazy.compactMap { resizeTarget(in: $0) }.first
+        }
 
-        // Press History's body and pull past open until the hint arms (window space is unflipped).
+        XCTAssertTrue(visible(harness).contains(grip))
+        XCTAssertFalse(visible(harness).contains(hint))
+        let nativeGrip = try XCTUnwrap(resizeTarget(in: harness.host))
+        let nativeCenter = nativeGrip.convert(
+            NSPoint(x: nativeGrip.bounds.midX, y: nativeGrip.bounds.midY), to: nativeGrip.superview
+        )
+        XCTAssertTrue(nativeGrip.hitTest(nativeCenter) === nativeGrip)
+
+        // Window space is unflipped: drag the body down across the existing Settings threshold.
         let start = bodyPoint(harness, fromTop: 120)
         try send(.leftMouseDown, at: start, to: harness.panel)
         drain()
-        harness.frames.reset()
         var dy: CGFloat = 0
         while !visible(harness).contains(hint), dy < 400 {
             dy += 12
             try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - dy), to: harness.panel)
             drain(0.02)
         }
-        XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
-        XCTAssertTrue(visible(harness).contains("notch-history-extend-handle"), "the grip remains mounted")
         drain(0.4)
-        let armedGrip = try XCTUnwrap(point(labelled: gripLabel, harness))
-        XCTAssertEqual(restingGrip.y - armedGrip.y, 16, accuracy: 1, "the grip follows the stretched edge")
+        XCTAssertFalse(visible(harness).contains(grip), "the armed footer drops the resize accessibility target")
+        XCTAssertNil(resizeTarget(in: harness.host), "the armed footer drops the native resize hit target")
+        XCTAssertNil(nativeGrip.hitTest(nativeCenter), "an allocated native adapter must pass presses through while armed")
+        XCTAssertTrue(visible(harness).contains(hint), "pulling past open arms the Settings hint")
+        let armedHint = try XCTUnwrap(hintFrame)
+        XCTAssertEqual(armedHint.midX, restingGrip.x, accuracy: 1, "the prompt takes the grip’s horizontal center")
+        XCTAssertEqual(armedHint.midY - restingHint.midY, 8, accuracy: 1, "the prompt follows half the stretch")
 
-        // Back above the threshold: the hint fades out rather than vanishing in the next frame.
-        harness.frames.reset()
-        try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - 6), to: harness.panel)
+        let reversal = NSPoint(x: start.x, y: start.y - 6)
+        try send(.leftMouseDragged, at: reversal, to: harness.panel)
         drain(0.6)
-        XCTAssertFalse(visible(harness).contains(hint), "and then it is gone")
-        try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y - 6), to: harness.panel)
+        XCTAssertFalse(visible(harness).contains(hint))
+        XCTAssertTrue(visible(harness).contains(grip))
+        try send(.leftMouseUp, at: reversal, to: harness.panel)
         drain(0.5)
-
-        XCTAssertTrue(phases.contains(1), "the actual armed drag reaches the full capsule")
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed))
+        XCTAssertNotNil(resizeTarget(in: harness.host), "the grip takes presses again after release")
         XCTAssertEqual(Set(identities).count, 1, "the hint survives the threshold and reversal")
-        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the actual drag moves the same hint through intermediate progress")
+        XCTAssertTrue(phases.contains { $0 > 0 && $0 < 1 }, "the same hint still fades in during the pull")
     }
 
 }

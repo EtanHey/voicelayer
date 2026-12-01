@@ -1720,7 +1720,7 @@ public struct BarView: View {
                     notchDrawerContent(showsSettings: showsSettings)
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
-                notchDrawerDragBar
+                notchDrawerFooter
             }
             .modifier(NotchHistoryRowsMorph(progress: historyFrozenProgress ?? historyProgress,
                                             keepsPointer: drawerHoldsPointer))
@@ -1792,8 +1792,19 @@ public struct BarView: View {
         }
     }
 
-    private var notchDrawerDragBar: some View {
-        NotchDragBar(tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag) {
+    private var notchDrawerFooter: some View {
+        let stretch = historyMorphInput.map {
+            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
+        } ?? 0
+        let isHistoryFooter = settingsTabShown == nil
+        // The resize band follows the edge. The prompt rides halfway into the stretch.
+        return NotchDragBar(
+            tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag,
+            settingsHint: isHistoryFooter ? NotchSettingsPullHint(
+                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
+            ) : nil,
+            isResizable: !isHistoryFooter || !isSettingsPullArmed
+        ) {
             if settingsTabShown != nil {
                 Color.clear
                     .accessibilityElement()
@@ -1816,18 +1827,7 @@ public struct BarView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .overlay(alignment: .trailing) {
-            if settingsTabShown == nil {
-                // The drawer-body pull owns this hint. Its noninteractive trailing slot
-                // leaves the centered resize control mounted and the list above both.
-                NotchSettingsPullHint(ink: notchPalette.primary.color, progress: settingsHintProgress)
-                    .padding(.trailing, NotchHistoryMorph.listHorizontalInset + 10)
-            }
-        }
-        // The list stays put during the pull, but the footer follows the glass edge.
-        .offset(y: historyMorphInput.map {
-            max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
-        } ?? 0)
+        .offset(y: stretch)
     }
 
     private var settingsHintProgress: CGFloat {
