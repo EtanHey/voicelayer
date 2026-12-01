@@ -222,12 +222,15 @@ struct NotchSettingsDrawer: View {
     }
 
     private func tabBar(width: CGFloat) -> some View {
-        NotchGlassTabBar(
+        let metrics = NotchTabLayout.metrics(width: width)
+        let bar = NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
-            metrics: NotchTabLayout.metrics(width: width), colors: .notch(palette),
+            metrics: metrics, colors: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
-        .frame(width: width, height: NotchSettingsDrawerPresentation.tabBarHeight)
+        return NotchTabBarHost(content: AnyView(bar), focus: nil)
+            .frame(width: width, height: metrics.height)
+            .frame(height: NotchSettingsDrawerPresentation.tabBarHeight)
     }
 }
 

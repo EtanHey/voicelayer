@@ -1,8 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The selector has a distinct native focus subtree: a SwiftUI button reached by Tab must not be confused
-/// with the Settings tab bar, which otherwise shares BarView's outer hosting view.
+/// Only the History selector belongs to the focus subtree that handles category arrow keys.
 final class NotchHistorySelectorFocus {
     weak var host: NSView?
     func owns(_ responder: NSResponder?) -> Bool {
@@ -11,25 +10,38 @@ final class NotchHistorySelectorFocus {
     }
 }
 
-struct NotchHistorySelectorHost: NSViewRepresentable {
+extension EnvironmentValues {
+    /// Attach the drawer pull inside the AppKit host that receives the tab row's mouse events.
+    @Entry var notchTabBarDrawerPull: AnyGesture<DragGesture.Value>? = nil
+}
+
+/// The drawer’s NSHostingView inside VoiceBarGlassMaterial refuses the first mouse-down over the Settings tabs.
+/// Give the row its own first-mouse host so the click reaches its gesture while the panel stays non-key.
+struct NotchTabBarHost: NSViewRepresentable {
     let content: AnyView
-    let focus: NotchHistorySelectorFocus
+    let focus: NotchHistorySelectorFocus?
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.notchTabBarDrawerPull) private var drawerPull
 
     func makeNSView(context: Context) -> Host {
         let view = Host(rootView: hostedContent)
-        view.isFocusEnabled = isEnabled
-        view.identifier = NSUserInterfaceItemIdentifier("history-selector-keyboard-host")
-        focus.host = view
+        view.isFocusEnabled = isEnabled && focus != nil
+        if let focus {
+            view.identifier = NSUserInterfaceItemIdentifier("history-selector-keyboard-host")
+            focus.host = view
+        }
         return view
     }
     func updateNSView(_ view: Host, context: Context) {
-        view.isFocusEnabled = isEnabled
+        view.isFocusEnabled = isEnabled && focus != nil
         view.rootView = hostedContent
-        focus.host = view
+        focus?.host = view
     }
-    // Keep the nested buttons disabled with their pane.
-    private var hostedContent: AnyView { AnyView(content.disabled(!isEnabled)) }
+    private var hostedContent: AnyView {
+        if isEnabled, let drawerPull { return AnyView(content.simultaneousGesture(drawerPull)) }
+        // Keep the nested buttons disabled with their pane.
+        return AnyView(content.disabled(!isEnabled))
+    }
 
     static func dismantleNSView(_ view: Host, coordinator: ()) {
         view.releaseOwnedFocus()

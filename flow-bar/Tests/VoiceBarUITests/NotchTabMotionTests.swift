@@ -649,7 +649,7 @@ final class NotchTabMotionTests: XCTestCase {
     func testHostedHistorySelectorHonorsFocusAndSolidPillEnvironment() throws {
         let focus = NotchHistorySelectorFocus()
         var drewSolidPill = false
-        let selector = NotchHistorySelectorHost(
+        let selector = NotchTabBarHost(
             content: AnyView(SolidPillEnvironmentProbe { drewSolidPill = $0 }), focus: focus
         )
         .disabled(true)

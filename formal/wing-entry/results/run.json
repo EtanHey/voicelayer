@@ -10,7 +10,7 @@
     "formal/wing-entry/MutantNeverShown.cfg": "56b4efafae276e1e35853f246f6539a78eacdfcea57d106bb9603010c5b60d19",
     "formal/wing-entry/Fixed.cfg": "3a763fbb97949a53f53a61118671ffa6922d82965ab867722b1c42e918d2937c",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMotion.swift": "cdca08070327ddeede0e2de8145e2eb2a578ccc31d5038831b95482c2f6f24ef",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "34e5ec7426a3b6d52c3ea534061ad5cb1ad66d4f8fd0d83cccaf2b31d1b4e005",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "f7e5bc1536734496419a9b4cd9493c6f0f9772b395101da081bcb7f0224ef95f",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
