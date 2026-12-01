@@ -89,13 +89,13 @@ enum NotchTabLayout {
               at time: Double, historyEdge: NotchSettingsEdgeSwipe? = nil) -> Bool {
         let wasSwiping = axis.isSwiping
         guard let step = axis.move(dx: dx, dy: dy) else { return false }
-        if !wasSwiping, let historyEdge, historyEdge.canGrab,
+        if !wasSwiping, pager.phase != .settling, let historyEdge, historyEdge.canGrab(movingBy: step),
            (step > 0 && pager.progress <= 0 || step < 0 && pager.progress >= Double(pager.lastIndex)) {
             edgeSwipe = historyEdge
             edgeGeneration = historyEdge.fence.generation
         }
         if let edgeSwipe {
-            // An explicit outer tab pick cancels the stream. Eat its remaining deltas without moving either row.
+            // After an outer tab pick, the fence stops these deltas from driving either pager while History owns them.
             if canForward {
                 drive(step, grab: !wasSwiping, stride: edgeSwipe.stride, pager: edgeSwipe.pager, at: time)
             }
@@ -210,8 +210,11 @@ struct NotchSettingsEdgeSwipe {
     let stride: CGFloat
     let historyIndex: Int
 
-    @MainActor var canGrab: Bool {
-        pager.committed == historyIndex && pager.selection == historyIndex && pager.phase != .tracking
+    @MainActor func canGrab(movingBy step: CGFloat) -> Bool {
+        guard pager.committed == historyIndex, pager.selection == historyIndex, pager.phase != .tracking else {
+            return false
+        }
+        return step > 0 ? historyIndex > 0 : historyIndex < pager.lastIndex
     }
 }
 
