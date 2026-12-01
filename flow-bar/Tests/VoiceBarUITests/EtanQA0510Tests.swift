@@ -118,7 +118,12 @@ final class EtanQA0510Tests: XCTestCase {
                 // the black drawer (CI run 42689942140). The real NotchHistoryPanel uses the notch palette.
                 history: { AnyView(Text("QA history row").font(.system(size: 13)).foregroundStyle(.white)) }, onSelectTab: { _ in })
             let (text, host) = try Self.paintedText(drawer, expecting: expectedSetting[tab]!)
-            XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
+            // The tab labels sit in the native glass control on macOS 26 and later. A host whose cacheDisplay dims
+            // glass content (GlassTextCapability; the hosted macOS 26 runner measures contrast 0) cannot OCR them,
+            // so this fixture check runs only where glass text is readable. The pane checks below always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
+            }
             print("[N1] \(tab.title) painted=\(text.prefix(160))")
             XCTAssertFalse(text.contains("all settings") || text.contains("open \(tab.title.lowercased()) settings"),
                            "[N1] \(tab.title) still hands off to the window")
