@@ -156,6 +156,19 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         XCTAssertEqual(archive.selectedScope, .recording)
     }
 
+    func testPullFromSelectedHistoryCategoryClosesWithSidewaysWobble() throws {
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        let h = makeHarness(historyArchive: archive)
+        try openHistory(h)
+        XCTAssertEqual(archive.selectedScope, .recording)
+        let point = try historyCategoryPoint(in: h, scope: .recording)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2)
+        XCTAssertFalse(h.panel.isKeyWindow)
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertEqual(archive.selectedScope, .recording)
+    }
+
     private func openSettings(_ tab: SettingsTab, in h: Harness) {
         h.surface.send(.openSettings(tab))
         wait { h.model.isHistoryPanelOpen }
@@ -172,13 +185,18 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         return probe.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
     }
 
-    private func historyCategoryPoint(in h: Harness) throws -> NSPoint {
+    private func historyCategoryPoint(in h: Harness, scope: SettingsHistoryScope = .ask) throws -> NSPoint {
         func find(_ view: NSView) -> NSView? {
             if view.identifier?.rawValue == "history-selector-keyboard-host" { return view }
             return view.subviews.lazy.compactMap(find).first
         }
         let row = try XCTUnwrap(find(h.host))
-        return row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        let scopes = SettingsHistoryScope.allCases
+        let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
+        let index = try XCTUnwrap(scopes.firstIndex(of: scope))
+        let metrics = NotchTabLayout.historyMetrics(width: row.bounds.width)
+        let slot = metrics.slotFrames(tabs)[index]
+        return row.convert(NSPoint(x: slot.midX, y: row.bounds.midY), to: nil)
     }
 
     private func firstClick(_ point: NSPoint, in h: Harness,
