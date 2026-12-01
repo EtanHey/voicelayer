@@ -111,7 +111,7 @@ struct NotchHistoryCategoryPanel: View {
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )
         // Give AppKit the strip's actual bounds so its key-view proxies and SwiftUI's tooltips share an origin.
-        return NotchHistorySelectorHost(content: AnyView(bar), focus: selectorFocus)
+        return NotchTabBarHost(content: AnyView(bar), focus: selectorFocus)
             .frame(width: track.width, height: track.height)
             .frame(width: width, height: NotchHistoryPresentation.categorySelectorHeight)
     }
