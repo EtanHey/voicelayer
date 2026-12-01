@@ -105,13 +105,17 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         let h = makeHarness()
         openSettings(.general, in: h)
         let point = try settingsTabPoint(.history, in: h)
-        let row = try XCTUnwrap(h.host.hitTest(point) as? NotchTabBarHost.Host)
+        let hit = try XCTUnwrap(h.host.hitTest(point))
+        let row = try XCTUnwrap(sequence(first: hit, next: \.superview).lazy
+            .compactMap { $0 as? NotchTabBarHost.Host }.first)
         XCTAssertFalse(row.canBecomeKeyView)
         XCTAssertFalse(row.acceptsFirstResponder)
         try firstClick(point, in: h)
         wait({ h.surface.drawer == .settings(.history) }, seconds: 1)
         XCTAssertEqual(h.surface.drawer, .settings(.history))
-        XCTAssertFalse(h.panel.firstResponder === row)
+        if let responder = h.panel.firstResponder as? NSView {
+            XCTAssertFalse(responder === row || responder.isDescendant(of: row))
+        }
     }
 
     func testPullFromUnselectedSettingsTabClosesWithoutChangingSelection() throws {
