@@ -641,7 +641,7 @@ final class NotchTabMotionTests: XCTestCase {
         pager.onNeedsFrames = { _ in }
         XCTAssertEqual(Set(built), Set(SettingsTab.allCases), "every pane is laid out up front")
         built = []
-        pager.select(4, at: CACurrentMediaTime()) // a click on General, three tabs away
+        pager.select(4, at: CACurrentMediaTime()) // a click on History, three tabs away
         var time = CACurrentMediaTime()
         for _ in 0 ..< 120 where pager.phase != .resting {
             time += frame
@@ -650,7 +650,7 @@ final class NotchTabMotionTests: XCTestCase {
             if pager.phase != .resting { XCTAssertEqual(selected, [], "not committed mid-motion") }
         }
         XCTAssertEqual(built, [], "no pane is built while the panes move")
-        XCTAssertEqual(selected, [.general], "committed once, at rest")
+        XCTAssertEqual(selected, [.history], "committed once, at rest")
     }
 
     func testOffViewportSettingsControlsCannotBecomeFirstResponder() throws {
@@ -665,7 +665,7 @@ final class NotchTabMotionTests: XCTestCase {
         let host = hostView(drawer.frame(width: 404, height: 360), size: NSSize(width: 404, height: 360))
         let window = try XCTUnwrap(host.window)
         let viewport = host.bounds.insetBy(dx: NotchSettingsDrawerPresentation.horizontalInset, dy: 0)
-        let fieldValues = Set(SettingsTab.allCases.dropFirst().map { "\($0.title) field" })
+        let fieldValues = Set(SettingsTab.allCases.filter { $0 != .history }.map { "\($0.title) field" })
         func fields(in view: NSView) -> [NSTextField] {
             let controls = view.subviews.flatMap { fields(in: $0) }
             guard let field = view as? NSTextField, fieldValues.contains(field.stringValue) else { return controls }
@@ -739,7 +739,7 @@ final class NotchTabMotionTests: XCTestCase {
     }
 
     func testLeavingDictationDuringHistorySwipeCancelsItAndReenablesRowActions() throws {
-        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count)
+        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count, selection: 4)
         let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let entry = RecentTranscriptionEntry(text: "Synthetic dictation.")
@@ -788,14 +788,14 @@ final class NotchTabMotionTests: XCTestCase {
 
         try clickSettingsTab(.speech)
         var time = CACurrentMediaTime()
-        for _ in 0 ..< 30 where settingsPager.progress <= 0.55 {
+        for _ in 0 ..< 30 where settingsPager.progress >= 3.45 {
             time += frame
             settingsPager.tick(at: time)
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         render(host)
-        XCTAssertGreaterThan(settingsPager.progress, 0.5)
-        XCTAssertEqual(settingsPager.committed, 0, "Dictation is still the committed Settings tab when the fingers lift")
+        XCTAssertLessThan(settingsPager.progress, 3.5)
+        XCTAssertEqual(settingsPager.committed, 4, "History is still the committed Settings tab when the fingers lift")
         XCTAssertFalse(historyMonitor.canInteract, "the outgoing pane has already lost interaction")
         XCTAssertFalse(try swipeEvent(4), "the disabled monitor no longer receives the release")
 
@@ -817,7 +817,7 @@ final class NotchTabMotionTests: XCTestCase {
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         render(host)
-        XCTAssertEqual(settingsPager.committed, 0)
+        XCTAssertEqual(settingsPager.committed, 4)
         XCTAssertTrue(historyMonitor.canInteract)
         XCTAssertEqual(archive.selectedScope, .recording)
         XCTAssertEqual(historyPager.phase, .resting)
@@ -886,13 +886,16 @@ final class NotchTabMotionTests: XCTestCase {
         guard #available(macOS 26.0, *) else {
             throw XCTSkip("testing glass requires macOS 26 or newer")
         }
-        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count)
-        let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count)
+        let settingsStart = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: .history))
+        let historyStart = try XCTUnwrap(SettingsHistoryScope.allCases.firstIndex(of: .speech))
+        let settingsPager = GlassTabPager(count: SettingsTab.allCases.count, selection: settingsStart)
+        let historyPager = GlassTabPager(count: SettingsHistoryScope.allCases.count, selection: historyStart)
+        let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+        archive.selectedScope = .speech
         let history = NotchHistoryCategoryPanel(
             dictations: NotchHistoryPanel(entries: [], activeRetranscriptionPath: nil, palette: .resolve(for: .dark),
                                           onCopy: { _ in true }, onPaste: { _ in }, onRetranscribe: { _ in }),
-            archive: NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] }),
-            pager: historyPager
+            archive: archive, pager: historyPager
         )
         let width = 78 * CGFloat(SettingsTab.allCases.count) + 2 * NotchSettingsDrawerPresentation.horizontalInset
         var styles: [Bool] = []
@@ -923,14 +926,16 @@ final class NotchTabMotionTests: XCTestCase {
         )
         _ = try settingsMonitor.route(event(1, dx: 0), in: window, at: settingsPoint)
         _ = try historyMonitor.route(event(1, dx: 0), in: window, at: historyPoint)
-        for translation: Int32 in [-24, -48, -72] {
-            let step = try event(2, dx: -24)
+        for translation: Int32 in [24, 48, 72] {
+            let step = try event(2, dx: 24)
             XCTAssertTrue(settingsMonitor.route(step, in: window, at: settingsPoint))
             XCTAssertTrue(historyMonitor.route(step, in: window, at: historyPoint))
             XCTAssertEqual(settingsPager.phase, .tracking)
             XCTAssertEqual(historyPager.phase, .tracking)
-            XCTAssertEqual(settingsPager.progress, historyPager.progress, accuracy: 1e-9)
-            XCTAssertGreaterThan(settingsPager.progress, 0, "both pages follow the swipe at \(translation) pt")
+            let settingsTravel = Double(settingsStart) - settingsPager.progress
+            let historyTravel = Double(historyStart) - historyPager.progress
+            XCTAssertGreaterThan(settingsTravel, 0, "both pages follow the swipe at \(translation) pt")
+            XCTAssertEqual(settingsTravel, historyTravel, accuracy: 1e-9, "relative pill travel at \(translation) pt")
         }
     }
 
