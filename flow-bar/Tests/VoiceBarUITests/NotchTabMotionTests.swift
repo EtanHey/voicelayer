@@ -295,6 +295,10 @@ final class NotchTabMotionTests: XCTestCase {
 
     func testBothMountedRowsKeepOneGlassSelectionAcrossDragAndSettle() throws {
         guard #available(macOS 26.0, *) else { throw XCTSkip("Liquid Glass requires macOS 26") }
+        // This proves the full-motion lift. GitHub's hosted runner has Reduce Motion ON, where the held lens keeps its
+        // resting profile by design, so pin the setting this test proves (see ReduceMotionOverride).
+        let restoreReduceMotion = ReduceMotionOverride.pin(false)
+        defer { restoreReduceMotion() }
         for (tabs, metrics) in [(historyTabs, historyMetrics()),
                                 (NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))] {
             let pager = GlassTabPager(count: tabs.count)

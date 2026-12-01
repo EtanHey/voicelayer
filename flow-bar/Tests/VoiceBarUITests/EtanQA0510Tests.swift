@@ -23,7 +23,11 @@ final class EtanQA0510Tests: XCTestCase {
             let drawer = NotchSettingsDrawer(selectedTab: tab, appearance: .dark, context: Self.settingsPaneContext(),
                                              onSelectTab: { _ in })
             let (text, _) = try Self.paintedText(drawer)
-            XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
+            // As in N1: the selected tab's label sits under the native glass lens on macOS 26 and later, which a host
+            // whose cacheDisplay dims glass content (GlassTextCapability) cannot OCR. The prose checks always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
+            }
             for phrase in prose {
                 XCTAssertFalse(text.contains(phrase), "[N2] explanatory prose '\(phrase)' painted in \(tab.title)")
             }
