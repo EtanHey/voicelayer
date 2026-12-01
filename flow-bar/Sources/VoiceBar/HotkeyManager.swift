@@ -701,21 +701,34 @@ func sequenceAwareHotkeyAction(
     return action
 }
 
-/// L105 (Codex r1 on #980): pairs a dictation button's release with the button that owns the accepted press. A
-/// second dictation button pressed while the first is down is consumed (no gesture), and so is its release.
-func pairMouseDictationAction(_ action: HotkeyAction, button: Int64, owner: inout Int64?) -> HotkeyAction {
-    switch action {
-    case .keyDown:
-        if let current = owner, current != button { return .consume }
-        owner = button
-        return action
-    case .keyUp:
-        guard let current = owner else { return action }
-        guard current == button else { return .consume }
+/// Keeps a consumed press paired with its release independently of the current gesture.
+struct MouseDictationPresses {
+    private(set) var owner: Int64?
+    private var suppressed: Set<Int64> = []
+
+    mutating func pair(_ action: HotkeyAction, button: Int64) -> HotkeyAction {
+        switch action {
+        case .keyDown:
+            if suppressed.contains(button) { return .consume }
+            if let owner, owner != button {
+                suppressed.insert(button)
+                return .consume
+            }
+            owner = button
+            return action
+        case .keyUp:
+            if suppressed.remove(button) != nil { return .consume }
+            guard let owner else { return action }
+            guard owner == button else { return .consume }
+            self.owner = nil
+            return action
+        default:
+            return action
+        }
+    }
+
+    mutating func clearOwner() {
         owner = nil
-        return action
-    default:
-        return action
     }
 }
 
@@ -778,7 +791,9 @@ final class TapContext {
     func invalidate() { VoiceBarHotkeyAtomicStore(activeStorage, 0) }
     deinit { VoiceBarHotkeyAtomicDestroy(activeStorage) }
 
-    let targetKeycodes: Set<Int64>
+    var targetKeycodes: Set<Int64>
+    let selectedKey: VoiceBarHotkeyBindings.Key?
+    var observedSelectedKey = false
     let targetMouseButtons: Set<Int64>
     let enterMouseButtons: Set<Int64>
     let useModifierMode: Bool
@@ -789,17 +804,14 @@ final class TapContext {
     let onCancel: () -> Void
     let onPasteLastTranscript: () -> Void
     let onSpeakSelection: () -> Void
+    let onObservedSelectedKey: (VoiceBarHotkeyBindings.Key) -> Void
     let returnPoster: HotkeyReturnKeyPoster
     var pressedKeycodes: Set<Int64> = []
-    var pressedMouseButtons: Set<Int64> = []
-    /// L105 (Codex r1 on #980): with two side buttons bound to dictation, the button whose press was accepted owns the
-    /// release; the other button's press and release are swallowed, so its release can never end the first's hold.
-    var dictationMouseOwner: Int64?
-    var hasPendingPress: Bool { !pressedKeycodes.isEmpty || !pressedMouseButtons.isEmpty }
+    var mouseDictationPresses = MouseDictationPresses()
+    var hasPendingPress: Bool { !pressedKeycodes.isEmpty || mouseDictationPresses.owner != nil }
     func clearPendingPresses() {
         pressedKeycodes.removeAll()
-        pressedMouseButtons.removeAll()
-        dictationMouseOwner = nil
+        mouseDictationPresses.clearOwner()
     }
     var readModifierFlags: () -> CGEventFlags = { CGEventSource.flagsState(.hidSystemState) }
     var reenableTap: (() -> Void)?
@@ -816,6 +828,7 @@ final class TapContext {
         mouseButtons: Set<Int64>,
         enterMouseButtons: Set<Int64>,
         modifierMode: Bool,
+        selectedKey: VoiceBarHotkeyBindings.Key? = nil,
         onKeyDown: @escaping () -> Void,
         onKeyUp: @escaping () -> Void,
         onMouseDown: @escaping () -> Void,
@@ -823,12 +836,14 @@ final class TapContext {
         onCancel: @escaping () -> Void,
         onPasteLastTranscript: @escaping () -> Void,
         onSpeakSelection: @escaping () -> Void = {},
+        onObservedSelectedKey: @escaping (VoiceBarHotkeyBindings.Key) -> Void = { _ in },
         shouldHandleEscape: @escaping () -> Bool,
         returnPoster: HotkeyReturnKeyPoster = .live
     ) {
         activity = gesture.activity
         activity.setCancellationActive(shouldHandleEscape())
         targetKeycodes = keycodes
+        self.selectedKey = selectedKey
         targetMouseButtons = mouseButtons
         self.enterMouseButtons = enterMouseButtons
         useModifierMode = modifierMode
@@ -839,6 +854,7 @@ final class TapContext {
         self.onCancel = onCancel
         self.onPasteLastTranscript = onPasteLastTranscript
         self.onSpeakSelection = onSpeakSelection
+        self.onObservedSelectedKey = onObservedSelectedKey
         self.returnPoster = returnPoster
     }
 }
@@ -885,9 +901,13 @@ func hotkeyCallback(
     let activity = ctx.activity.value
     let isMouseHotkeyEvent = type == .otherMouseDown || type == .otherMouseUp
     let gestureIsActive = activity & 1 != 0 || ctx.hasPendingPress
+    let pendingKeyDown = type == .keyDown && autorepeat == 0 && !gestureIsActive
+        && ctx.selectedKey?.keycode == keycode && !ctx.targetKeycodes.contains(keycode)
+        && flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
+    let matchingKeycodes: Set<Int64> = pendingKeyDown ? [keycode] : ctx.targetKeycodes
     // Preserve the hardware Command fallback only for the exceptional modifier-mode down.
     let modifierFlags = ctx.useModifierMode && type == .keyDown && autorepeat == 0
-        && ctx.targetKeycodes.contains(keycode) && !flags.contains(.maskCommand)
+        && matchingKeycodes.contains(keycode) && !flags.contains(.maskCommand)
         ? ctx.readModifierFlags() : flags
     var action: HotkeyAction = if isMouseHotkeyEvent {
         mouseHotkeyAction(
@@ -902,7 +922,7 @@ func hotkeyCallback(
             keycode: keycode,
             flags: event.flags,
             autorepeat: autorepeat,
-            targetKeycodes: ctx.targetKeycodes,
+            targetKeycodes: matchingKeycodes,
             useModifierMode: ctx.useModifierMode,
             currentModifierFlags: modifierFlags,
             gestureIsActive: gestureIsActive,
@@ -911,15 +931,11 @@ func hotkeyCallback(
         )
     }
     if isMouseHotkeyEvent {
-        action = pairMouseDictationAction(action, button: mouseButtonNumber, owner: &ctx.dictationMouseOwner)
+        action = ctx.mouseDictationPresses.pair(action, button: mouseButtonNumber)
     }
     // Track physical presses before main can process their queued gesture actions.
     if type == .keyUp { ctx.pressedKeycodes.remove(keycode) }
-    if type == .otherMouseUp { ctx.pressedMouseButtons.remove(mouseButtonNumber) }
-    if action == .keyDown {
-        if isMouseHotkeyEvent { ctx.pressedMouseButtons.insert(mouseButtonNumber) }
-        else { ctx.pressedKeycodes.insert(keycode) }
-    }
+    if !isMouseHotkeyEvent, action == .keyDown { ctx.pressedKeycodes.insert(keycode) }
     if action == .sendEnter {
         ctx.returnPoster.enqueue(timestamp: event.timestamp, isCurrent: { ctx.isActive })
         return nil
@@ -928,9 +944,22 @@ func hotkeyCallback(
         HotkeyDiagnostics.log("[HotkeyManager] Debounced repeated keyDown for keycode \(keycode)")
         return nil
     }
+    let observedKey: VoiceBarHotkeyBindings.Key?
+    if !isMouseHotkeyEvent, action == .keyDown, let selected = ctx.selectedKey,
+       selected.keycode == keycode, !ctx.observedSelectedKey {
+        ctx.observedSelectedKey = true
+        // Switch on the tap thread so the first press and its release use the same tap.
+        ctx.targetKeycodes = selected.keycodes
+        observedKey = selected
+    } else {
+        observedKey = nil
+    }
     dispatchHotkeyAction(
         action,
-        onKeyDown: { isMouseHotkeyEvent ? ctx.onMouseDown() : ctx.onKeyDown() },
+        onKeyDown: {
+            if let observedKey { ctx.onObservedSelectedKey(observedKey) }
+            isMouseHotkeyEvent ? ctx.onMouseDown() : ctx.onKeyDown()
+        },
         onKeyUp: { isMouseHotkeyEvent ? ctx.onMouseUp() : ctx.onKeyUp() },
         onCancel: ctx.onCancel,
         onPasteLastTranscript: ctx.onPasteLastTranscript,
@@ -970,6 +999,7 @@ final class HotkeyManager {
     /// Keycodes to listen for.
     /// F18 relay = 79, F5 standard = 96.
     private var targetKeycodes = HotkeyManager.defaultTargetKeycodes
+    private var selectedKey: VoiceBarHotkeyBindings.Key?
     private var targetMouseButtons = HotkeyManager.defaultTargetMouseButtons
     private var enterMouseButtons = HotkeyManager.defaultEnterMouseButtons
 
@@ -990,6 +1020,7 @@ final class HotkeyManager {
     var onCancel: () -> Void
     var onPasteLastTranscript: () -> Void = {}
     var onSpeakSelection: () -> Void = {}
+    var onObservedSelectedKey: (VoiceBarHotkeyBindings.Key) -> Void = { _ in }
     var shouldHandleEscape: () -> Bool = { false }
     private(set) var permissionStatus = HotkeyPermissionStatus(
         listenEventGranted: false,
@@ -1064,22 +1095,7 @@ final class HotkeyManager {
             CGEventMask(1 << CGEventType.otherMouseDown.rawValue) |
             CGEventMask(1 << CGEventType.otherMouseUp.rawValue)
 
-        // Create context for the C callback
-        let ctx = TapContext(
-            gesture: gesture,
-            keycodes: targetKeycodes,
-            mouseButtons: targetMouseButtons,
-            enterMouseButtons: enterMouseButtons,
-            modifierMode: useModifierMode,
-            onKeyDown: onKeyDown,
-            onKeyUp: onKeyUp,
-            onMouseDown: onMouseDown,
-            onMouseUp: onMouseUp,
-            onCancel: onCancel,
-            onPasteLastTranscript: onPasteLastTranscript,
-            onSpeakSelection: onSpeakSelection,
-            shouldHandleEscape: shouldHandleEscape
-        )
+        let ctx = makeTapContext()
         tapContext = ctx
         let ctxPtr = Unmanaged.passUnretained(ctx).toOpaque()
 
@@ -1167,17 +1183,38 @@ final class HotkeyManager {
         if wasRunning { stop() }
         gesture.reset()
         targetKeycodes = keycodes
+        selectedKey = nil
         self.useModifierMode = useModifierMode
         if wasRunning { _ = start() }
     }
 
-    /// L105: the dictation key and the mouse side buttons' roles, set before `start()` (the listener lifecycle builds
-    /// a fresh manager for every start, so a changed binding takes effect on the next start). Only which events match
-    /// changes; gestures, consumption rules and capture are untouched.
-    func apply(_ bindings: VoiceBarHotkeyBindings) {
+    /// Apply the confirmed key and current mouse roles before starting the tap. A different selected key
+    /// keeps the confirmed key live until the tap accepts a press of the selection.
+    func apply(_ bindings: VoiceBarHotkeyBindings, selectedKey: VoiceBarHotkeyBindings.Key? = nil) {
         targetKeycodes = bindings.keycodes
+        self.selectedKey = selectedKey ?? bindings.key
         targetMouseButtons = bindings.dictationMouseButtons
         enterMouseButtons = bindings.returnMouseButtons
+    }
+
+    func makeTapContext() -> TapContext {
+        TapContext(
+            gesture: gesture,
+            keycodes: targetKeycodes,
+            mouseButtons: targetMouseButtons,
+            enterMouseButtons: enterMouseButtons,
+            modifierMode: useModifierMode,
+            selectedKey: selectedKey,
+            onKeyDown: onKeyDown,
+            onKeyUp: onKeyUp,
+            onMouseDown: onMouseDown,
+            onMouseUp: onMouseUp,
+            onCancel: onCancel,
+            onPasteLastTranscript: onPasteLastTranscript,
+            onSpeakSelection: onSpeakSelection,
+            onObservedSelectedKey: onObservedSelectedKey,
+            shouldHandleEscape: shouldHandleEscape
+        )
     }
 
     /// What the tap will match, for tests.

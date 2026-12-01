@@ -37,8 +37,8 @@ public enum SettingsSetupFix: Equatable, Sendable {
         case let .permission(action):
             if case .requestMicrophone = action { return "Allow…" }
             return "Open System Settings"
-        case .checkF5: return "Test F5"
-        case .restartF5Listener: return "Restart F5 listener"
+        case .checkF5: return "Test dictation key"
+        case .restartF5Listener: return "Restart dictation listener"
         case .manageVoice: return "Manage"
         case .startVoiceEngine: return "Start engine"
         }
@@ -69,9 +69,9 @@ public struct SettingsGeneralSetup: Equatable, Sendable {
     /// Every step in spec order, healthy ones included. Only `steps` is shown.
     public let allSteps: [SettingsSetupStep]
     /// What General shows: the broken steps that have a fix, in spec order. A pending step (a voice engine loading
-    /// or recovering) fixes itself and a done step needs nothing, so neither shows. F5 off while a permission is
-    /// missing has no fix of its own (the permission row is the fix), so it waits until the permissions are on and
-    /// then offers "Restart F5 listener".
+    /// or recovering) fixes itself and a done step needs nothing, so neither shows. A listener with a missing
+    /// permission has no fix of its own (the permission row is the fix), so it waits until the permissions are on and
+    /// then offers "Restart dictation listener".
     public let steps: [SettingsSetupStep]
 
     public init(
@@ -85,7 +85,7 @@ public struct SettingsGeneralSetup: Equatable, Sendable {
         var ordered = permissions.compactMap { Self.step(for: $0) }
         let permissionsDone = permissions.allSatisfy(\.isGranted)
         ordered.append(SettingsSetupStep(
-            id: .f5Key, title: "F5 key",
+            id: .f5Key, title: "Dictation listener",
             description: Self.f5Description(listenerActive: hotkeyListenerActive, permissionsDone: permissionsDone,
                                             checkedAt: f5CheckedAt, now: now, calendar: calendar),
             isDone: hotkeyListenerActive,
@@ -104,7 +104,7 @@ public struct SettingsGeneralSetup: Equatable, Sendable {
     public var header: String? { isHealthy ? nil : "Finish setup" }
     /// The Setup section exists only while something is broken, whatever restart feedback is pending.
     public var showsSection: Bool { !isHealthy }
-    /// The last "Restart F5 listener" line (a failure keeps its Copy row) shows only while something is still broken.
+    /// The last restart result (a failure keeps its Copy row) shows only while something is still broken.
     public func visibleRestartLine(_ line: HotkeyListenerRestartLine?) -> HotkeyListenerRestartLine? {
         isHealthy ? nil : line
     }
@@ -141,8 +141,8 @@ public struct SettingsGeneralSetup: Equatable, Sendable {
         case .inputMonitoring:
             return SettingsSetupStep(
                 id: .inputMonitoring, title: "Input Monitoring",
-                description: row.isGranted ? "Lets F5 and the mouse side button start dictation."
-                    : "Off. VoiceBar needs this to hear F5 and the mouse side button.",
+                description: row.isGranted ? "Lets your dictation key and mouse side buttons start dictation."
+                    : "Off. VoiceBar needs this to detect your dictation key and mouse side buttons.",
                 isDone: row.isGranted, fix: fix)
         }
     }
@@ -150,7 +150,7 @@ public struct SettingsGeneralSetup: Equatable, Sendable {
     static func f5Description(listenerActive: Bool, permissionsDone: Bool, checkedAt: Date?,
                               now: Date, calendar: Calendar) -> String {
         guard listenerActive else {
-            return permissionsDone ? "Off. Restart the F5 listener to pick up the new permissions."
+            return permissionsDone ? "Off. Restart the dictation listener to pick up the new permissions."
                 : "Off. Turn on the permissions above first."
         }
         guard let checkedAt else { return "Works." }

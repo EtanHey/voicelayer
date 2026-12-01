@@ -118,7 +118,8 @@ final class SettingsGeneralSetupTests: XCTestCase {
         let broken = setup(listener: false)
         XCTAssertEqual(broken.steps.map(\.id), [.f5Key])
         XCTAssertEqual(broken.steps[0].fix, .restartF5Listener)
-        XCTAssertEqual(broken.steps[0].fix?.title, "Restart F5 listener")
+        XCTAssertEqual(broken.steps[0].title, "Dictation listener")
+        XCTAssertEqual(broken.steps[0].fix?.title, "Restart dictation listener")
     }
 
     func testF5OffWithAPermissionMissingPointsAtThePermissionInstead() {

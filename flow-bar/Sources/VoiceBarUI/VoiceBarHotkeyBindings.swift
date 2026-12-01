@@ -11,6 +11,10 @@ public struct VoiceBarHotkeyBindings: Codable, Equatable, Sendable {
 
         public var label: String { rawValue.uppercased() }
 
+        public var keycodes: Set<Int64> {
+            self == .f5 ? [VoiceBarHotkeyBindings.relayKeycode, keycode] : [keycode]
+        }
+
         /// The virtual keycode the event tap matches (Carbon kVK_F*).
         public var keycode: Int64 {
             switch self {
@@ -34,7 +38,7 @@ public struct VoiceBarHotkeyBindings: Codable, Equatable, Sendable {
 
     /// What a mouse side button does.
     public enum MouseRole: String, Codable, CaseIterable, Sendable {
-        /// Acts exactly like the dictation key (tap, hold, double-tap).
+        /// Click to start or stop hands-free dictation, or hold to talk.
         case dictation
         /// Sends Return.
         case returnKey
@@ -63,9 +67,7 @@ public struct VoiceBarHotkeyBindings: Codable, Equatable, Sendable {
     public static let defaults = VoiceBarHotkeyBindings()
 
     /// The keycodes the tap treats as the dictation key.
-    public var keycodes: Set<Int64> {
-        key == .f5 ? [Self.relayKeycode, key.keycode] : [key.keycode]
-    }
+    public var keycodes: Set<Int64> { key.keycodes }
 
     /// Mouse buttons that act like the dictation key.
     public var dictationMouseButtons: Set<Int64> { buttons(for: .dictation) }
@@ -117,11 +119,16 @@ public struct VoiceBarHotkeyBindings: Codable, Equatable, Sendable {
 @MainActor
 public final class HotkeyBindingsModel: ObservableObject {
     @Published public private(set) var bindings: VoiceBarHotkeyBindings
+    @Published public private(set) var confirmedKey: VoiceBarHotkeyBindings.Key
+    @Published public private(set) var observedKey: VoiceBarHotkeyBindings.Key?
+    public var pendingKey: VoiceBarHotkeyBindings.Key? {
+        bindings.key == confirmedKey ? nil : bindings.key
+    }
     /// A change is being applied to the tap; the pickers wait for it.
     @Published public private(set) var isApplying = false
     /// Why the last change failed, in words for the person who made it; nil after a success.
     @Published public private(set) var error: String?
-    /// Bumps whenever the bound key changes, so a shortcut check started for the old key is dropped.
+    /// Bumps whenever the selected key changes, so a shortcut check started for the old key is dropped.
     @Published public private(set) var keyGeneration = 0
     /// Why the pickers are locked right now (a recording or a held key); nil when a change is allowed.
     public let disabledReason: () -> String?
@@ -131,6 +138,7 @@ public final class HotkeyBindingsModel: ObservableObject {
     public init(bindings: VoiceBarHotkeyBindings, disabledReason: @escaping () -> String? = { nil },
                 apply: @escaping (VoiceBarHotkeyBindings, @escaping (String?) -> Void) -> Void) {
         self.bindings = bindings
+        confirmedKey = bindings.key
         self.disabledReason = disabledReason
         self.apply = apply
     }
@@ -145,11 +153,25 @@ public final class HotkeyBindingsModel: ObservableObject {
         isApplying = true
         apply(next) { [weak self] failure in
             guard let self else { return }
-            isApplying = false
+            defer { isApplying = false }
             error = failure
             guard failure == nil else { return }
             bindings = next
-            if next.key != previous.key { keyGeneration += 1 }
+            if next.key != previous.key {
+                observedKey = nil
+                keyGeneration += 1
+            }
         }
+    }
+
+    /// Called after the active native tap accepts a press of the selected key.
+    public func observe(_ key: VoiceBarHotkeyBindings.Key) {
+        guard key == bindings.key else { return }
+        confirmedKey = key
+        observedKey = key
+    }
+
+    public func clearObservation() {
+        observedKey = nil
     }
 }

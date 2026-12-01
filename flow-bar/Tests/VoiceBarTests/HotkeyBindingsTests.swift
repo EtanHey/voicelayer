@@ -76,15 +76,15 @@ final class HotkeyBindingsTests: XCTestCase {
     /// The shortcut check names the bound key, and the F5-only 🎤 relay never blocks another key.
     func testShortcutCheckFollowsTheBoundKey() {
         XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: true, missingPermissions: [], relayReady: true,
-                                                     relaySummary: "ok"), SettingsShortcutCheck.readyMessage)
+                                                     relaySummary: "ok", observedPress: true), SettingsShortcutCheck.readyMessage)
         XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: true, missingPermissions: [], relayReady: false,
-                                                     relaySummary: "Relay not installed", key: "F6"),
+                                                     relaySummary: "Relay not installed", key: "F6", observedPress: true),
                        "Shortcut ready: F6 listener is active.")
         XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: false, missingPermissions: [], relayReady: false,
                                                      relaySummary: "Relay not installed", key: "F6"),
                        "Shortcut needs attention: F6 listener unavailable.")
         XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: true, missingPermissions: [], relayReady: false,
-                                                     relaySummary: "Relay not installed"),
+                                                     relaySummary: "Relay not installed", observedPress: true),
                        "Shortcut needs attention: Relay not installed.")
         XCTAssertTrue(SettingsShortcutCheck.feedback(message: "Shortcut ready: F6 listener is active.",
                                                      checkedAt: Date()).hasPrefix("Checked ✓"))
@@ -133,8 +133,144 @@ final class HotkeyBindingsTests: XCTestCase {
         XCTAssertEqual(app.hotkeyListener.start(), .started)
         app.applyHotkeyBindings(VoiceBarHotkeyBindings(key: .f6)) { success = .some($0) }
         XCTAssertEqual(success, .some(nil))
-        XCTAssertEqual(app.hotkeyBindings.key, .f6)
-        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store).key, .f6, "saved only after the new tap is live")
+        XCTAssertEqual(app.hotkeyBindings.key, .f5)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store).key, .f5,
+                       "a started tap still needs the new key to be pressed")
+    }
+
+    @MainActor
+    func testUnreachablePendingKeyKeepsWorkingKeyWithNoDictationMouse() throws {
+        let suite = "voicebar.tests.pending-key.\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let confirmed = VoiceBarHotkeyBindings(forward: .returnKey, back: .nothing)
+        confirmed.save(to: store)
+        let app = AppDelegate()
+        app.hotkeyBindingsStore = store
+        let taps = ScriptedTaps(answers: [true, true])
+        app.hotkeyListener = HotkeyListenerLifecycle { taps.make() }
+        XCTAssertEqual(app.hotkeyListener.start(), .started)
+
+        app.hotkeyBindingsModel.update { $0.key = .f19 }
+
+        let matches = app.makeHotkeyManager().matchSetsForTesting
+        XCTAssertTrue(matches.mouse.isEmpty)
+        XCTAssertEqual(hotkeyAction(type: .keyDown, keycode: 96, flags: [], autorepeat: 0,
+                                    targetKeycodes: matches.keycodes, useModifierMode: false,
+                                    currentModifierFlags: []), .keyDown, "F5 still starts dictation")
+        XCTAssertEqual(app.hotkeyBindings, confirmed)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store), confirmed, "relaunch uses the last confirmed key")
+        XCTAssertEqual(app.hotkeyBindingsModel.bindings.key, .f19, "the picker shows the requested key")
+        XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: true, missingPermissions: [], relayReady: false,
+                                                     relaySummary: "", key: "F19"),
+                       "Waiting for a press of F19.")
+    }
+
+    @MainActor
+    func testFirstAcceptedPressConfirmsPendingKeyAndSwitchesTheSameTap() throws {
+        let suite = "voicebar.tests.confirm-key.\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let app = AppDelegate()
+        app.hotkeyBindingsStore = store
+        let taps = ScriptedTaps(answers: [true, true])
+        app.hotkeyListener = HotkeyListenerLifecycle { taps.make() }
+        XCTAssertEqual(app.hotkeyListener.start(), .started)
+        app.hotkeyBindingsModel.update { $0.key = .f19 }
+        XCTAssertEqual(app.hotkeyBindingsModel.pendingKey, .f19)
+        XCTAssertNil(app.hotkeyBindingsModel.observedKey)
+
+        let manager = app.makeHotkeyManager()
+        var downs = 0, ups = 0
+        manager.onKeyDown = { downs += 1 }
+        manager.onKeyUp = { ups += 1 }
+        let context = manager.makeTapContext()
+        let pointer = Unmanaged.passUnretained(context).toOpaque()
+        func send(_ key: CGKeyCode, down: Bool, flags: CGEventFlags = [], repeatCount: Int64 = 0) throws -> Bool {
+            let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: key, keyDown: down))
+            event.flags = flags
+            event.setIntegerValueField(.keyboardEventAutorepeat, value: repeatCount)
+            return hotkeyCallback(OpaquePointer(pointer), type: down ? .keyDown : .keyUp,
+                                  event: event, userInfo: pointer) == nil
+        }
+        XCTAssertFalse(try send(80, down: true, flags: .maskShift), "a chord is not a confirmation")
+        XCTAssertFalse(try send(80, down: true, repeatCount: 1), "an autorepeat is not a confirmation")
+        context.activity.setGestureActive(true)
+        XCTAssertFalse(try send(80, down: true), "confirmation does not interrupt a live gesture")
+        context.activity.setGestureActive(false)
+        XCTAssertEqual(context.targetKeycodes, [79, 96])
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store).key, .f5)
+
+        XCTAssertTrue(try send(80, down: true))
+        XCTAssertFalse(try send(96, down: true), "the previous key passes through after confirmation")
+        XCTAssertFalse(try send(79, down: true), "the previous F5 relay passes through as well")
+        XCTAssertTrue(try send(80, down: false), "the new release reaches the same tap")
+        let delivered = expectation(description: "native callback delivers the observation and both edges")
+        DispatchQueue.main.async { delivered.fulfill() }
+        wait(for: [delivered], timeout: 2)
+
+        XCTAssertEqual(downs, 1)
+        XCTAssertEqual(ups, 1)
+        XCTAssertEqual(app.hotkeyBindingsModel.observedKey, .f19)
+        XCTAssertNil(app.hotkeyBindingsModel.pendingKey)
+        XCTAssertEqual(app.hotkeyBindings.key, .f19)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store).key, .f19)
+        XCTAssertEqual(taps.made, 2, "observation does not rebuild the tap")
+    }
+
+    @MainActor
+    func testFailedRestorationReportsListenerOutage() throws {
+        let suite = "voicebar.tests.rebind-outage.\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let app = AppDelegate()
+        app.hotkeyBindingsStore = store
+        let taps = ScriptedTaps(answers: [true, false, false])
+        app.hotkeyListener = HotkeyListenerLifecycle { taps.make() }
+        XCTAssertEqual(app.hotkeyListener.start(), .started)
+        app.hotkeyBindingsModel.update { $0.key = .f6 }
+        XCTAssertEqual(taps.made, 3)
+        XCTAssertEqual(taps.live, 0)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store), .defaults)
+        XCTAssertTrue(try XCTUnwrap(app.hotkeyBindingsModel.error).contains("listener is off"))
+    }
+
+    func testSuppressedButtonReleaseAfterOwnerEndsIsStillConsumed() {
+        var presses = MouseDictationPresses()
+        XCTAssertEqual(presses.pair(.keyDown, button: 4), .keyDown)
+        XCTAssertEqual(presses.pair(.keyDown, button: 3), .consume)
+        XCTAssertEqual(presses.pair(.keyUp, button: 4), .keyUp)
+        XCTAssertEqual(presses.pair(.keyUp, button: 3), .consume)
+    }
+
+    @MainActor
+    func testSuppressedButtonReleaseCannotEndALaterKeyboardHold() {
+        let gesture = GestureStateMachine()
+        var hold: DispatchWorkItem?
+        gesture.schedule = { delay, work in
+            if delay == GestureStateMachine.holdThresholdMs { hold = work }
+        }
+        var now = 10.0
+        gesture.clock = { now }
+        var stops = 0
+        gesture.onHoldEnd = { stops += 1 }
+        var presses = MouseDictationPresses()
+        if presses.pair(.keyDown, button: 4) == .keyDown { gesture.handleMouseButtonDown() }
+        hold?.perform()
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertEqual(presses.pair(.keyDown, button: 3), .consume)
+        if presses.pair(.keyUp, button: 4) == .keyUp { gesture.handleMouseButtonUp() }
+        XCTAssertEqual(stops, 1)
+
+        now += 1
+        gesture.handleKeyDown()
+        hold?.perform()
+        XCTAssertEqual(gesture.state, .holding)
+        if presses.pair(.keyUp, button: 3) == .keyUp { gesture.handleMouseButtonUp() }
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertEqual(stops, 1)
+        gesture.handleKeyUp()
+        XCTAssertEqual(stops, 2)
     }
 
     private final class ScriptedTaps {
@@ -193,18 +329,18 @@ final class HotkeyBindingsTests: XCTestCase {
     /// (4) Two buttons bound to dictation: the second button's press and release are swallowed while the first owns
     /// the press, so its release cannot end the first's hold.
     func testOverlappingDictationButtonsPairEachReleaseWithItsOwner() {
-        var owner: Int64?
-        XCTAssertEqual(pairMouseDictationAction(.keyDown, button: 4, owner: &owner), .keyDown)
-        XCTAssertEqual(pairMouseDictationAction(.keyDown, button: 3, owner: &owner), .consume, "second button: no gesture")
-        XCTAssertEqual(pairMouseDictationAction(.keyUp, button: 3, owner: &owner), .consume, "its release ends nothing")
-        XCTAssertEqual(owner, 4)
-        XCTAssertEqual(pairMouseDictationAction(.keyUp, button: 4, owner: &owner), .keyUp, "the owner's release ends it")
-        XCTAssertNil(owner)
-        XCTAssertEqual(pairMouseDictationAction(.keyDown, button: 3, owner: &owner), .keyDown, "then either may start")
-        XCTAssertEqual(pairMouseDictationAction(.keyUp, button: 3, owner: &owner), .keyUp)
-        var none: Int64?
-        XCTAssertEqual(pairMouseDictationAction(.keyUp, button: 4, owner: &none), .keyUp,
+        var presses = MouseDictationPresses()
+        XCTAssertEqual(presses.pair(.keyDown, button: 4), .keyDown)
+        XCTAssertEqual(presses.pair(.keyDown, button: 3), .consume, "second button: no gesture")
+        XCTAssertEqual(presses.pair(.keyUp, button: 3), .consume, "its release ends nothing")
+        XCTAssertEqual(presses.owner, 4)
+        XCTAssertEqual(presses.pair(.keyUp, button: 4), .keyUp, "the owner's release ends it")
+        XCTAssertNil(presses.owner)
+        XCTAssertEqual(presses.pair(.keyDown, button: 3), .keyDown, "then either may start")
+        XCTAssertEqual(presses.pair(.keyUp, button: 3), .keyUp)
+        var none = MouseDictationPresses()
+        XCTAssertEqual(none.pair(.keyUp, button: 4), .keyUp,
                        "a release with no recorded press keeps today's behaviour")
-        XCTAssertEqual(pairMouseDictationAction(.sendEnter, button: 3, owner: &none), .sendEnter)
+        XCTAssertEqual(none.pair(.sendEnter, button: 3), .sendEnter)
     }
 }

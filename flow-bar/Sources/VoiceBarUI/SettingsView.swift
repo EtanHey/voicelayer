@@ -395,17 +395,23 @@ struct SettingsHistoryLoadFence {
 public enum SettingsShortcutCheck {
     static let readyMessage = "Shortcut ready: F5 listener and relay are active."
 
+    static func waitingMessage(key: String) -> String { "Waiting for a press of \(key)." }
+
     /// `key` is the bound dictation key (L105). The 🎤 relay feeds F5 only, so it counts only while F5 is the key.
     public static func message(
         hotkeyEnabled: Bool,
         missingPermissions: [HotkeyPermission],
         relayReady: Bool,
         relaySummary: String,
-        key: String = "F5"
+        key: String = "F5",
+        observedPress: Bool = false
     ) -> String {
         let relayApplies = key == "F5"
-        if hotkeyEnabled, missingPermissions.isEmpty, relayReady || !relayApplies {
-            return relayApplies ? readyMessage : "Shortcut ready: \(key) listener is active."
+        if hotkeyEnabled, missingPermissions.isEmpty {
+            guard observedPress else { return waitingMessage(key: key) }
+            if relayReady || !relayApplies {
+                return relayApplies ? readyMessage : "Shortcut ready: \(key) listener is active."
+            }
         }
         var problems: [String] = []
         if !hotkeyEnabled { problems.append("\(key) listener unavailable") }
@@ -428,6 +434,32 @@ public enum SettingsShortcutCheck {
         let phrase = ["Just now", "Yesterday"].contains(when) ? when.lowercased() : when
         return "\(message.hasPrefix("Shortcut ready") ? "Checked ✓" : "Checked") \(phrase) · \(message)"
     }
+}
+
+/// A Settings window can leave General while a check is pending. Its feedback and
+/// disabled state always belong to the key generation that started the check.
+struct SettingsShortcutCheckState {
+    struct Feedback {
+        let message: String
+        let checkedAt: Date
+    }
+
+    private var generation: Int?
+    private var result: Feedback?
+
+    mutating func start(for generation: Int) {
+        self.generation = generation
+        result = nil
+    }
+
+    mutating func finish(_ message: String, for started: Int, current: Int, at now: Date = Date()) {
+        guard started == current, generation == started else { return }
+        result = Feedback(message: message, checkedAt: now)
+    }
+
+    func isRunning(for current: Int) -> Bool { generation == current && result == nil }
+
+    func feedback(for current: Int) -> Feedback? { generation == current ? result : nil }
 }
 
 /// R4 UI pass #14: "Hidden" didn't say when VoiceBar comes back.
@@ -658,8 +690,12 @@ public struct SettingsView: View {
         result: SettingsRelaySetupResult?
     )?
     @State private var relaySetupRunning = false
-    @State private var shortcutCheckRunning = false
-    @State private var shortcutCheckFeedback: (message: String, checkedAt: Date)?
+    @State private var shortcutCheck = SettingsShortcutCheckState()
+    private var shortcutCheckGeneration: Int { hotkeyBindings?.keyGeneration ?? 0 }
+    private var shortcutCheckRunning: Bool { shortcutCheck.isRunning(for: shortcutCheckGeneration) }
+    private var shortcutCheckFeedback: SettingsShortcutCheckState.Feedback? {
+        shortcutCheck.feedback(for: shortcutCheckGeneration)
+    }
     @State private var isAdvancedExpanded = false
     @State private var hoveredMicrophoneIndex: Int?
     @Environment(\.settingsHoverPreview) private var settingsHoverPreview
@@ -916,7 +952,7 @@ public struct SettingsView: View {
         _isAdvancedExpanded = State(initialValue: initialAdvancedExpanded)
         _relaySetupFeedback = State(initialValue: initialRelaySetupFeedback)
         _hotkeyListenerRestartLine = State(initialValue: initialHotkeyListenerRestart
-            .map(HotkeyListenerRestartLine.init))
+            .map { HotkeyListenerRestartLine(outcome: $0, listener: "dictation listener") })
         _microphoneDrag = State(initialValue: initialMicrophoneDrag)
         // The list is there on the first frame instead of flashing "No known input devices" until onAppear.
         _microphoneSnapshot = State(initialValue: prioritySnapshot())
@@ -978,10 +1014,20 @@ public struct SettingsView: View {
     }
 
     public var body: some View {
-        if let notchEmbeddedTab {
-            notchPane(notchEmbeddedTab)
-        } else {
-            windowBody
+        withHotkeyBindings { bindings, model in
+            Group {
+                if let notchEmbeddedTab {
+                    notchPane(notchEmbeddedTab)
+                } else {
+                    windowBody
+                }
+            }
+            .onChange(of: model?.observedKey) { _, key in
+                if key == bindings.key,
+                   shortcutCheckFeedback?.message == SettingsShortcutCheck.waitingMessage(key: bindings.keyLabel) {
+                    perform(.checkF5)
+                }
+            }
         }
     }
 
@@ -1312,7 +1358,7 @@ public struct SettingsView: View {
                     HStack(alignment: .top) {
                         HotkeyListenerRestartLineView(line: hotkeyListenerRestartLine)
                         if !hotkeyListenerRestartLine.succeeded {
-                            SettingsCopyButton(text: hotkeyListenerRestartLine.text, label: "F5 listener error")
+                            SettingsCopyButton(text: hotkeyListenerRestartLine.text, label: "dictation listener error")
                         }
                     }
                 }
@@ -1353,16 +1399,15 @@ public struct SettingsView: View {
             )
         case .checkF5:
             guard hotkeyBindings?.isApplying != true else { return }
-            // L105 (Codex r1 on #980): a result that lands after the key changed is for the old key; drop it.
-            let generation = hotkeyBindings?.keyGeneration
-            shortcutCheckRunning = true
+            let generation = shortcutCheckGeneration
+            shortcutCheck.start(for: generation)
             onCheckShortcut { result in
-                guard hotkeyBindings?.keyGeneration == generation else { return }
-                shortcutCheckFeedback = (result, Date())
-                shortcutCheckRunning = false
+                shortcutCheck.finish(result, for: generation, current: shortcutCheckGeneration)
             }
         case .restartF5Listener:
-            hotkeyListenerRestartLine = HotkeyListenerRestartLine(outcome: onRestartHotkeyListener())
+            hotkeyListenerRestartLine = HotkeyListenerRestartLine(
+                outcome: onRestartHotkeyListener(), listener: "dictation listener"
+            )
         case .manageVoice, .startVoiceEngine:
             selectedTab = .speech
         }
@@ -1420,8 +1465,12 @@ public struct SettingsView: View {
                             .buttonStyle(.bordered)
                             .settingsControlFrame("dictation-key-check")
                             .disabled(shortcutCheckRunning || model?.isApplying == true)
-                            .accessibilityLabel("Check shortcut")
+                            .accessibilityLabel("Test \(key) shortcut")
                     }
+                }
+                if let model, let pending = model.pendingKey {
+                    SettingsRowLabel(title: "Press \(pending.label) to confirm",
+                                     description: "\(model.confirmedKey.label) still starts dictation.")
                 }
                 // L105 (Codex r1 on #980): a switch the tap could not make is said here; the key stays as it was.
                 if let error = model?.error {
@@ -1451,12 +1500,6 @@ public struct SettingsView: View {
                     }
                 }
             }
-        }
-        // L105 (Codex r1 on #980): a check result belongs to the key it checked; a key change clears it.
-        .onReceive(hotkeyBindings?.$keyGeneration.dropFirst().eraseToAnyPublisher()
-            ?? Empty<Int, Never>().eraseToAnyPublisher()) { _ in
-            shortcutCheckFeedback = nil
-            shortcutCheckRunning = false
         }
     }
 

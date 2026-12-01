@@ -452,7 +452,7 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(
             SettingsShortcutCheck.message(
                 hotkeyEnabled: true, missingPermissions: [], relayReady: true,
-                relaySummary: "Relay ready"
+                relaySummary: "Relay ready", observedPress: true
             ),
             "Shortcut ready: F5 listener and relay are active."
         )
@@ -466,11 +466,43 @@ final class SettingsViewTests: XCTestCase {
         let checkCase = try XCTUnwrap(perform.range(of: "case .checkF5:"))
         let nextCase = try XCTUnwrap(perform[checkCase.upperBound...].range(of: "case .restartF5Listener:"))
         let check = perform[checkCase.upperBound..<nextCase.lowerBound]
-        let start = try XCTUnwrap(check.range(of: "shortcutCheckRunning = true"))
+        let start = try XCTUnwrap(check.range(of: "shortcutCheck.start(for: generation)"))
         let invoke = try XCTUnwrap(check.range(of: "onCheckShortcut {"))
         XCTAssertLessThan(start.lowerBound, invoke.lowerBound)
         let bindingGuard = try XCTUnwrap(check.range(of: "guard hotkeyBindings?.isApplying != true else { return }"))
         XCTAssertLessThan(bindingGuard.lowerBound, start.lowerBound)
+    }
+
+    @MainActor
+    func testWindowCheckStateAcrossDictionaryAndNotchKeyEdits() throws {
+        let bindings = HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        for completedBeforeLeaving in [false, true] {
+            var window = SettingsShortcutCheckState()
+            let before = bindings.keyGeneration
+            window.start(for: before)
+            if completedBeforeLeaving {
+                window.finish("Old result", for: before, current: before)
+                XCTAssertEqual(window.feedback(for: before)?.message, "Old result")
+            } else {
+                XCTAssertTrue(window.isRunning(for: before))
+            }
+
+            // The Settings window remains alive on Dictionary while the notch edits its shared model.
+            bindings.update { $0.key = $0.key == .f5 ? .f6 : .f5 }
+            let returned = bindings.keyGeneration
+            XCTAssertFalse(window.isRunning(for: returned))
+            XCTAssertNil(window.feedback(for: returned))
+            window.start(for: returned)
+            window.finish("Late old result", for: before, current: returned)
+            XCTAssertTrue(window.isRunning(for: returned))
+            XCTAssertNil(window.feedback(for: returned))
+            window.finish("Current result", for: returned, current: returned)
+            XCTAssertEqual(window.feedback(for: returned)?.message, "Current result")
+        }
+
+        let source = try settingsViewSource()
+        XCTAssertTrue(source.contains("shortcutCheck.isRunning(for: shortcutCheckGeneration)"))
+        XCTAssertTrue(source.contains("shortcutCheck.feedback(for: shortcutCheckGeneration)"))
     }
 
     /// Fold 2 review S2: the visible-first fix goes through the same reorder path as the arrows.

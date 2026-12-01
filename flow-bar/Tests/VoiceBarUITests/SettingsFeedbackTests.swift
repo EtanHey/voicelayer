@@ -21,7 +21,7 @@ final class SettingsFeedbackTests: XCTestCase {
 
     func testACheckSaysWhenItRanAndWhetherItPassed() {
         let ready = SettingsShortcutCheck.message(
-            hotkeyEnabled: true, missingPermissions: [], relayReady: true, relaySummary: ""
+            hotkeyEnabled: true, missingPermissions: [], relayReady: true, relaySummary: "", observedPress: true
         )
         XCTAssertEqual(
             SettingsShortcutCheck.feedback(message: ready, checkedAt: now, now: now),
@@ -44,7 +44,7 @@ final class SettingsFeedbackTests: XCTestCase {
     /// #163 review: "Checked sep 18" lowercased the month. Only the relative words are lowercased.
     func testOlderChecksKeepTheDateCapitalised() {
         let ready = SettingsShortcutCheck.message(
-            hotkeyEnabled: true, missingPermissions: [], relayReady: true, relaySummary: ""
+            hotkeyEnabled: true, missingPermissions: [], relayReady: true, relaySummary: "", observedPress: true
         )
         XCTAssertEqual(
             SettingsShortcutCheck.feedback(message: ready, checkedAt: now.addingTimeInterval(-3 * 86400),
