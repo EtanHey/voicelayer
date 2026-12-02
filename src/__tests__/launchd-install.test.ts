@@ -68,6 +68,78 @@ describe("MCP daemon LaunchAgent install contract", () => {
     expect(installScript).not.toContain("plutil -lint");
   });
 
+  test("repo no longer ships the retired golems TTS daemon LaunchAgent template", () => {
+    expect(existsSync(join(repoRoot, "com.golems.tts-daemon.plist"))).toBe(false);
+  });
+
+  test.each([
+    ["already absent", "absent", true],
+    ["successful asynchronous unload", "loaded", true],
+    ["failed unload leaves TTS loaded", "stuck", false],
+    ["unreadable service state", "unknown", false],
+  ])("TTS retirement: %s", (_, initialState, shouldRetire) => {
+    const tempHome = fixtureHome("launchd-install-retire-");
+    const binDir = join(tempHome, "bin");
+    const agents = join(tempHome, "Library", "LaunchAgents");
+    const launchctlLog = join(tempHome, "launchctl.log");
+    const state = join(tempHome, "launchctl.state");
+    const uid = process.getuid!();
+    const mcp = "com.voicelayer.mcp-daemon";
+    const tts = "com.golems.tts-daemon";
+    const kept = "com.voicelayer.voicebar";
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(agents, { recursive: true });
+    for (const label of [mcp, tts, kept]) {
+      writeFileSync(join(agents, `${label}.plist`), "<plist/>\n");
+    }
+    writeFileSync(state, initialState);
+    writeFileSync(join(binDir, "launchctl"), [
+      "#!/bin/bash",
+      'printf "%s %s\n" "$1" "$2" >> "$FIXTURE_LAUNCHCTL_LOG"',
+      `[[ "$2" == "gui/${uid}/${mcp}" && "$1" == bootout ]] && exit 3`,
+      `[[ "$2" == "gui/${uid}/${tts}" ]] || exit 99`,
+      'case "$1:$(cat "$FIXTURE_LAUNCHCTL_STATE")" in',
+      '  bootout:loaded) printf draining > "$FIXTURE_LAUNCHCTL_STATE"; exit 0 ;;',
+      '  bootout:*) exit 3 ;;',
+      '  print:draining) printf absent > "$FIXTURE_LAUNCHCTL_STATE"; exit 0 ;;',
+      '  print:absent) exit 113 ;;',
+      '  print:loaded|print:stuck) exit 0 ;;',
+      '  print:unknown) exit 1 ;;',
+      '  *) exit 99 ;;',
+      'esac',
+    ].join("\n") + "\n", { mode: 0o755 });
+    const env = {
+      ...process.env,
+      HOME: tempHome,
+      ...stubInstallerTransport(tempHome, `${binDir}:${process.env.PATH ?? ""}`),
+      FIXTURE_LAUNCHCTL_LOG: launchctlLog,
+      FIXTURE_LAUNCHCTL_STATE: state,
+    };
+
+    const result = Bun.spawnSync(
+      ["bash", join(repoRoot, "launchd", "install.sh")],
+      { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env },
+    );
+    expect(result.exitCode).toBe(shouldRetire ? 0 : 1);
+    expect(existsSync(join(agents, `${tts}.plist`))).toBe(!shouldRetire);
+    expect(existsSync(join(agents, `${kept}.plist`))).toBe(true);
+    const success = "VoiceBar.app now owns the clone TTS daemon on port 8880";
+    if (shouldRetire) {
+      expect(result.stdout.toString()).toContain(success);
+      expect(existsSync(join(agents, `${mcp}.plist`))).toBe(false);
+      expect(readFileSync(state, "utf8")).toBe("absent");
+    } else {
+      expect(result.stdout.toString()).not.toContain(success);
+      expect(result.stderr.toString()).toContain(tts);
+    }
+    const calls = readFileSync(launchctlLog, "utf8");
+    expect(calls).toContain(`print gui/${uid}/${tts}`);
+    expect(calls).not.toMatch(/bootstrap|load|kickstart/);
+    if (initialState === "loaded") {
+      expect(calls.match(/^print /gm)?.length).toBeGreaterThanOrEqual(2);
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
   test("installer leaves the disable flag under explicit caller control", () => {
     expect(installScript).toContain("/tmp/.voicelayer-daemon-disabled");
     expect(installScript).not.toContain('rm -f "$DAEMON_DISABLE_FLAG"');
