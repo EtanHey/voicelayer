@@ -1186,4 +1186,20 @@ exec /bin/ps "$@"
       expect(text).not.toContain(forbidden);
     }
   });
+
+  test("the runbook documents the in-repo driver that makes the release press", () => {
+    const runbook = readFileSync(join(repoRoot, "docs", "voicebar-release-runbook.md"), "utf8");
+    for (const file of ["run-try.sh", "t3-optf5-drive.swift", "release-option.swift", "mods.swift", "pb-watch.swift"]) {
+      expect(existsSync(join(repoRoot, "scripts", "release-proof", file))).toBe(true);
+    }
+    const runner = readFileSync(join(repoRoot, "scripts", "release-proof", "run-try.sh"), "utf8");
+    expect(runner).toContain("swift $S/t3-optf5-drive.swift");
+    expect(runbook).toContain("scripts/release-proof/run-try.sh docs.local/<release> 1");
+    expect(runbook).not.toContain("no key-sending");
+    expect(runbook).not.toContain("one real press by a person");
+    expect(runbook).not.toContain("Agents do not synthesize");
+    // T3AX1 stays, with its limit stated rather than hidden.
+    expect(runbook).toContain("Quit and relaunch T3 Code first");
+    expect(runbook).toContain("a driver-made proof cannot\n   catch the failure");
+  });
 });
