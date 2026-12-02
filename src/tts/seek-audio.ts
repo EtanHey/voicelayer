@@ -17,8 +17,10 @@ export async function prepareSeekSlice(file: string, offsetMs: number, signal: A
     const ffmpeg = await resolveBinaryAsync("ffmpeg");
     throwIfAbortedSafe(signal);
     if (!ffmpeg) throw new Error("ffmpeg unavailable for seek");
-    await runAudioCommand([ffmpeg, "-nostdin", "-y", "-ss", String(offsetMs / 1000),
-      "-i", file, "-vn", "-c:a", "pcm_s16le", slice], signal);
+    // Trim decoded audio so MP3 gapless delay and seek-table rounding cannot
+    // shift the cut away from the published word coordinate.
+    await runAudioCommand([ffmpeg, "-nostdin", "-y", "-i", file, "-ss", String(offsetMs / 1000),
+      "-vn", "-c:a", "pcm_s16le", slice], signal);
     return slice;
   } catch (error) {
     disposeSeekSlice(slice);

@@ -67,7 +67,7 @@ describe("seek protocol", () => {
       expect(seek(300)).toMatchObject({ outcome: "accept", offset_ms: 300 });
       const first = await trims.at(0);
       expect(players.values).toHaveLength(1);
-      expect(first.argv.indexOf("-ss")).toBeLessThan(first.argv.indexOf("-i"));
+      expect(first.argv.indexOf("-ss")).toBeGreaterThan(first.argv.indexOf("-i"));
       expect(first.argv[first.argv.indexOf("-ss") + 1]).toBe("0.3");
       expect(first.argv[first.argv.indexOf("-i") + 1]).toBe(source);
       writeFileSync(first.argv.at(-1), "slice"); first.exit.resolve(0);
