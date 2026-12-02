@@ -72,52 +72,71 @@ describe("MCP daemon LaunchAgent install contract", () => {
     expect(existsSync(join(repoRoot, "com.golems.tts-daemon.plist"))).toBe(false);
   });
 
-  test("installer boots out and removes both retired LaunchAgents, idempotently", () => {
+  test.each([
+    ["already absent", "absent", true],
+    ["successful asynchronous unload", "loaded", true],
+    ["failed unload leaves TTS loaded", "stuck", false],
+    ["unreadable service state", "unknown", false],
+  ])("TTS retirement: %s", (_, initialState, shouldRetire) => {
     const tempHome = fixtureHome("launchd-install-retire-");
     const binDir = join(tempHome, "bin");
     const agents = join(tempHome, "Library", "LaunchAgents");
     const launchctlLog = join(tempHome, "launchctl.log");
+    const state = join(tempHome, "launchctl.state");
+    const uid = process.getuid!();
+    const mcp = "com.voicelayer.mcp-daemon";
+    const tts = "com.golems.tts-daemon";
+    const kept = "com.voicelayer.voicebar";
     mkdirSync(binDir, { recursive: true });
     mkdirSync(agents, { recursive: true });
-    writeFileSync(
-      join(binDir, "launchctl"),
-      '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$VOICEBAR_TEST_LAUNCHCTL_LOG"\nexit 3\n',
-      { mode: 0o755 },
-    );
-    const retired = ["com.voicelayer.mcp-daemon", "com.golems.tts-daemon"];
-    const kept = "com.voicelayer.voicebar.plist";
-    for (const label of retired) {
+    for (const label of [mcp, tts, kept]) {
       writeFileSync(join(agents, `${label}.plist`), "<plist/>\n");
     }
-    writeFileSync(join(agents, kept), "<plist/>\n");
+    writeFileSync(state, initialState);
+    writeFileSync(join(binDir, "launchctl"), [
+      "#!/bin/bash",
+      'printf "%s %s\n" "$1" "$2" >> "$FIXTURE_LAUNCHCTL_LOG"',
+      `[[ "$2" == "gui/${uid}/${mcp}" && "$1" == bootout ]] && exit 3`,
+      `[[ "$2" == "gui/${uid}/${tts}" ]] || exit 99`,
+      'case "$1:$(cat "$FIXTURE_LAUNCHCTL_STATE")" in',
+      '  bootout:loaded) printf draining > "$FIXTURE_LAUNCHCTL_STATE"; exit 0 ;;',
+      '  bootout:*) exit 3 ;;',
+      '  print:draining) printf absent > "$FIXTURE_LAUNCHCTL_STATE"; exit 0 ;;',
+      '  print:absent) exit 113 ;;',
+      '  print:loaded|print:stuck) exit 0 ;;',
+      '  print:unknown) exit 1 ;;',
+      '  *) exit 99 ;;',
+      'esac',
+    ].join("\n") + "\n", { mode: 0o755 });
     const env = {
       ...process.env,
       HOME: tempHome,
       ...stubInstallerTransport(tempHome, `${binDir}:${process.env.PATH ?? ""}`),
-      VOICEBAR_TEST_LAUNCHCTL_LOG: launchctlLog,
+      FIXTURE_LAUNCHCTL_LOG: launchctlLog,
+      FIXTURE_LAUNCHCTL_STATE: state,
     };
 
-    // A second run with nothing left to retire must also succeed.
-    for (const run of [1, 2]) {
-      const result = Bun.spawnSync(
-        ["bash", join(repoRoot, "launchd", "install.sh")],
-        { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env },
-      );
-      expect(result.exitCode).toBe(0);
-      const stdout = result.stdout.toString();
-      expect(stdout).toContain("com.golems.tts-daemon");
-      expect(stdout).toContain("Retired. VoiceBar.app now owns the MCP daemon child process.");
-      expect(stdout).toContain("VoiceBar.app now owns the clone TTS daemon on port 8880");
-      for (const label of retired) {
-        expect(existsSync(join(agents, `${label}.plist`))).toBe(false);
-      }
-      expect(existsSync(join(agents, kept))).toBe(true);
-      const calls = readFileSync(launchctlLog, "utf-8").trim().split("\n");
-      expect(calls).toHaveLength(2 * run);
-      for (const label of retired) {
-        expect(calls.filter((c) => /^bootout gui\/\d+\//.test(c) && c.endsWith(`/${label}`))).toHaveLength(run);
-      }
-      expect(calls.join("\n")).not.toMatch(/bootstrap|load|kickstart/);
+    const result = Bun.spawnSync(
+      ["bash", join(repoRoot, "launchd", "install.sh")],
+      { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env },
+    );
+    expect(result.exitCode).toBe(shouldRetire ? 0 : 1);
+    expect(existsSync(join(agents, `${tts}.plist`))).toBe(!shouldRetire);
+    expect(existsSync(join(agents, `${kept}.plist`))).toBe(true);
+    const success = "VoiceBar.app now owns the clone TTS daemon on port 8880";
+    if (shouldRetire) {
+      expect(result.stdout.toString()).toContain(success);
+      expect(existsSync(join(agents, `${mcp}.plist`))).toBe(false);
+      expect(readFileSync(state, "utf8")).toBe("absent");
+    } else {
+      expect(result.stdout.toString()).not.toContain(success);
+      expect(result.stderr.toString()).toContain(tts);
+    }
+    const calls = readFileSync(launchctlLog, "utf8");
+    expect(calls).toContain(`print gui/${uid}/${tts}`);
+    expect(calls).not.toMatch(/bootstrap|load|kickstart/);
+    if (initialState === "loaded") {
+      expect(calls.match(/^print /gm)?.length).toBeGreaterThanOrEqual(2);
     }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 

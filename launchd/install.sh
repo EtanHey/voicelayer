@@ -40,8 +40,28 @@ vl_update_gate "$ROOT_DIR" bash "$ROOT_DIR/launchd/install.sh" "$@"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
 rm -f "$PLIST_DST"
-launchctl bootout "gui/$(id -u)/$TTS_LABEL" 2>/dev/null || true
-rm -f "$TTS_PLIST_DST"
+retire_tts_agent() {
+    local target="gui/$(id -u)/$TTS_LABEL"
+    local bootout_status=0 print_status attempt
+
+    launchctl bootout "$target" >/dev/null 2>&1 || bootout_status=$?
+    # bootout can finish asynchronously. ECANCELED/permission/domain errors from
+    # print are not evidence of absence. Only launchd's service-not-found (113) is.
+    for ((attempt = 1; attempt <= 10; attempt++)); do
+        print_status=0
+        launchctl print "$target" >/dev/null 2>&1 || print_status=$?
+        case "$print_status" in
+            113) rm -f "$TTS_PLIST_DST"; return ;;
+            0) if ((attempt < 10)); then sleep 0.2; fi ;;
+            *) printf 'ERROR: cannot verify %s is unloaded (launchctl print exit %s)\n' "$target" "$print_status" >&2
+               return 1 ;;
+        esac
+    done
+    printf 'ERROR: %s is still loaded (launchctl bootout exit %s)\n' "$target" "$bootout_status" >&2
+    return 1
+}
+
+retire_tts_agent
 
 printf 'Retired. VoiceBar.app now owns the MCP daemon child process.\n'
 printf 'Retired %s. VoiceBar.app now owns the clone TTS daemon on port 8880.\n' "$TTS_LABEL"
