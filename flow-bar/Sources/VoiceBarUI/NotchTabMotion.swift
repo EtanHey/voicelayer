@@ -12,19 +12,49 @@ import SwiftUI
 /// 2. Every page stays built and laid out. Only the small `NotchTabPage` wrapper observes the pager, so a frame of
 ///    motion re-runs that wrapper's body (an offset), never a page's.
 
-/// Common layout for the two notch tab rows. The five Settings slots fill the drawer. History centers three
-/// slots of the same width, so a page moving the same distance moves either pill by the same amount.
+/// The two selectors have the same inset, type and page stride. Settings spans the cards and History hugs its labels.
 enum NotchTabLayout {
-    static let rowHeight: CGFloat = 46
+    static let settingsRowHeight: CGFloat = 46
     // Grouped Settings forms overhang their viewport on each side. Use the same stride for the History pages.
     private static let pageGap = 2 * NotchSettingsDrawerPresentation.groupedFormInset
 
     static func metrics(width: CGFloat) -> GlassTabMetrics {
+        var metrics = baseMetrics(width: width)
+        metrics.height = settingsRowHeight - 8
+        metrics.fillsWidth = true
+        let tabs = NotchSettingsDrawer.glassTabs
+        if let segment = metrics.slotWidths(tabs).first {
+            // AppKit adds its own edge and inline-icon spacing inside each segment. Keep the
+            // labels taller at narrow widths by condensing them before scaling the point size.
+            let labelSpace = segment - 22
+            if tabs.map(metrics.labelWidth).contains(where: { $0 > labelSpace }) {
+                metrics.titleWidth = .condensed
+            }
+            if let widest = tabs.map(metrics.labelWidth).max() {
+                let scale = min(1, max(0.65, labelSpace / widest))
+                metrics.fontSize *= scale
+                metrics.symbolSize *= scale
+                metrics.symbolGap *= scale
+            }
+        }
+        return metrics
+    }
+
+    static var historyPillHeight: CGFloat {
+        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
+        return ceil(font.ascender - font.descender + font.leading) + 12
+    }
+
+    static func historyMetrics(width: CGFloat) -> GlassTabMetrics {
+        var metrics = baseMetrics(width: width)
+        metrics.height = historyPillHeight
+        return metrics
+    }
+
+    private static func baseMetrics(width: CGFloat) -> GlassTabMetrics {
         var metrics = GlassTabMetrics()
         metrics.fontSize = 10
-        metrics.height = rowHeight - 8
-        metrics.inset = 0
-        metrics.fixedSlotWidth = width / CGFloat(SettingsTab.allCases.count)
+        metrics.maxWidth = width
         return metrics
     }
 
@@ -35,6 +65,11 @@ enum NotchTabLayout {
 /// SwiftUI to rebuild the row.
 @MainActor final class NotchTabGesture {
     private(set) var axis = NotchHistoryCategoryPager()
+    private var edgeSwipe: NotchSettingsEdgeSwipe?
+    private var edgeGeneration = 0
+
+    var isForwardingScroll: Bool { edgeSwipe != nil }
+    private var canForward: Bool { edgeSwipe?.fence.generation == edgeGeneration }
     /// When the last sideways swipe let go (the `CACurrentMediaTime` clock): a click just after one is not a row click.
     private(set) var endedAt: Double = -.infinity
 
@@ -45,21 +80,35 @@ enum NotchTabLayout {
     func begin(at time: Double) {
         if axis.isSwiping { endedAt = time }
         axis.begin()
+        edgeSwipe = nil
     }
 
     /// A two-finger step of `dx`/`dy` points over pages `stride` points apart. Returns whether it is a tab swipe (the
     /// event is then kept from the list).
-    func move(dx: CGFloat, dy: CGFloat, stride: CGFloat, pager: GlassTabPager, at time: Double) -> Bool {
+    func move(dx: CGFloat, dy: CGFloat, stride: CGFloat, pager: GlassTabPager,
+              at time: Double, historyEdge: NotchSettingsEdgeSwipe? = nil) -> Bool {
         let wasSwiping = axis.isSwiping
         guard let step = axis.move(dx: dx, dy: dy) else { return false }
-        drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
+        if !wasSwiping, pager.phase != .settling, let historyEdge, historyEdge.canGrab(movingBy: step),
+           (step > 0 && pager.progress <= 0 || step < 0 && pager.progress >= Double(pager.lastIndex)) {
+            edgeSwipe = historyEdge
+            edgeGeneration = historyEdge.fence.generation
+        }
+        if let edgeSwipe {
+            // After an outer tab pick, the fence stops these deltas from driving either pager while History owns them.
+            if canForward {
+                drive(step, grab: !wasSwiping, stride: edgeSwipe.stride, pager: edgeSwipe.pager, at: time)
+            }
+        } else {
+            drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
+        }
         return true
     }
 
     /// A pointer drag's whole translation so far.
     func drag(to translation: CGSize, stride: CGFloat, pager: GlassTabPager, at time: Double) {
         let wasSwiping = axis.isSwiping
-        guard let step = axis.move(to: translation) else { return }
+        guard edgeSwipe == nil, let step = axis.move(to: translation) else { return }
         drive(step, grab: !wasSwiping, stride: stride, pager: pager, at: time)
     }
 
@@ -67,19 +116,33 @@ enum NotchTabLayout {
     func release(pager: GlassTabPager, at time: Double) {
         guard axis.end() else { return }
         endedAt = time
-        pager.release(at: time)
+        finishScroll(on: pager)?.release(at: time)
+    }
+
+    /// Only a pointer gesture may finish here. Scroll terminal events stay with the AppKit monitor.
+    func releasePointer(pager: GlassTabPager, at time: Double) {
+        guard edgeSwipe == nil else { return }
+        release(pager: pager, at: time)
     }
 
     /// The system cancelled the gesture: settle back on the tab it started from, so a cancel never changes tab.
     func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true) {
         guard axis.end() else { return }
         endedAt = suppressRowActions ? time : -.infinity
-        pager.cancel(at: time)
+        finishScroll(on: pager)?.cancel(at: time)
+    }
+
+    private func finishScroll(on pager: GlassTabPager) -> GlassTabPager? {
+        guard let edgeSwipe else { return pager }
+        defer { self.edgeSwipe = nil }
+        return canForward ? edgeSwipe.pager : nil
     }
 
     /// A click or key chose a tab: the rest of the gesture in progress moves nothing.
     func interrupt(at time: Double) {
         if axis.isSwiping { endedAt = time }
+        if canForward { edgeSwipe?.pager.cancel(at: time) }
+        edgeSwipe = nil
         axis.interrupt()
     }
 
@@ -140,6 +203,25 @@ final class NotchTabSwipeFence {
     var generation = 0
 }
 
+/// The outer pager offered to History for a scroll that starts by moving past a category edge.
+struct NotchSettingsEdgeSwipe {
+    let pager: GlassTabPager
+    let fence: NotchTabSwipeFence
+    let stride: CGFloat
+    let historyIndex: Int
+
+    @MainActor func canGrab(movingBy step: CGFloat) -> Bool {
+        guard pager.committed == historyIndex, pager.selection == historyIndex, pager.phase != .tracking else {
+            return false
+        }
+        return step > 0 ? historyIndex > 0 : historyIndex < pager.lastIndex
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var notchSettingsEdgeSwipe: NotchSettingsEdgeSwipe? = nil
+}
+
 /// The notch tab rows' per-tab controls, laid over the bar at its fixed slots: a transparent plain button per tab, with
 /// its tooltip, its own identifier (UI tests click it by frame) and the selected trait. They keep what the old tab
 /// buttons gave: a key-view stop and an accessibility button per tab, whose press goes through the same pager path as
@@ -154,7 +236,8 @@ struct NotchTabSlots: View {
 
     var body: some View {
         let frames = metrics.slotFrames(tabs)
-        ZStack(alignment: .topLeading) {
+        let track = metrics.trackFrame(tabs)
+        return ZStack(alignment: .topLeading) {
             ForEach(tabs.indices, id: \.self) { index in
                 Button { onSelect(index) } label: {
                     Color.clear.frame(width: frames[index].width, height: metrics.height)
@@ -164,10 +247,10 @@ struct NotchTabSlots: View {
                 .accessibilityLabel(tabs[index].spokenLabel)
                 .accessibilityIdentifier(identifier(index) ?? "")
                 .accessibilityAddTraits(pager.selection == index ? .isSelected : [])
-                .offset(x: frames[index].minX)
+                .offset(x: frames[index].minX, y: frames[index].minY)
             }
         }
-        .frame(width: frames.last?.maxX ?? 0, height: metrics.height, alignment: .topLeading)
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 }
@@ -197,20 +280,10 @@ struct NotchGlassTabBar: View {
 }
 
 extension GlassTabColors {
-    /// BrainBar's tint and rim keep the glass capsule visible on the dark notch. Offscreen renders and older
-    /// macOS use the original solid selection fill.
+    /// Offscreen renders and older macOS use the notch's solid selection fill.
     static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabColors {
-        let tint = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.26) : .white
-        }
-        let rim = NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-                ? NSColor(white: 1, alpha: 0.22)
-                : NSColor(white: 0, alpha: 0.10)
-        }
-        return GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color, track: .clear,
-                              pill: palette.primary.color.opacity(0.14), pillRim: .clear, pillShadow: .clear,
-                              countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color,
-                              glassTint: Color(nsColor: tint), glassRim: Color(nsColor: rim))
+        GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color,
+                       pill: palette.primary.color.opacity(0.14),
+                       countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color)
     }
 }

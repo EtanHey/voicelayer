@@ -30,6 +30,7 @@ struct NotchHistoryCategoryPanel: View {
     /// False while the panel is built but not shown (the Settings drawer keeps every tab's page laid out): it reads no
     /// archive and takes no gestures or keys.
     @Environment(\.notchHistorySurfacePresented) private var isPresented
+    @Environment(\.notchSettingsEdgeSwipe) private var settingsEdgeSwipe
 
     /// The list's overlay scroll indicator sits just outside the visible list.
     private static let scrollIndicatorInset: CGFloat = 6
@@ -65,12 +66,15 @@ struct NotchHistoryCategoryPanel: View {
             }
             .background(NotchHistorySwipeMonitor(
                 onBegin: { gesture.begin(at: CACurrentMediaTime()) },
-                onMove: { dx, dy, time in gesture.move(dx: dx, dy: dy, stride: stride, pager: tabs, at: time) },
+                onMove: { dx, dy, time in
+                    gesture.move(dx: dx, dy: dy, stride: stride, pager: tabs, at: time, historyEdge: settingsEdgeSwipe)
+                },
                 onEnd: { time in gesture.release(pager: tabs, at: time) },
                 onCancel: { time in gesture.cancel(pager: tabs, at: time) },
                 onDeactivateSwipe: { time in gesture.cancel(pager: tabs, at: time, suppressRowActions: false) },
                 onStep: { select(tabs.selection + $0) },
-                cancellation: swipeCancellation, selectorFocus: selectorFocus, isActive: isPresented
+                cancellation: swipeCancellation, selectorFocus: selectorFocus, isActive: isPresented,
+                isForwardingScroll: { gesture.isForwardingScroll }
             ))
             .background(GlassTabPagerClock(pager: tabs))
             .onAppear {
@@ -102,8 +106,8 @@ struct NotchHistoryCategoryPanel: View {
 
     private func selector(width: CGFloat) -> some View {
         let tabs = Self.scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        let metrics = NotchTabLayout.metrics(width: width)
-        let selectorWidth = metrics.slotFrames(tabs).last?.maxX ?? 0
+        let metrics = NotchTabLayout.historyMetrics(width: width)
+        let track = metrics.trackFrame(tabs)
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
             metrics: metrics, colors: .notch(palette),
@@ -112,7 +116,7 @@ struct NotchHistoryCategoryPanel: View {
         )
         // Give AppKit the strip's actual bounds so its key-view proxies and SwiftUI's tooltips share an origin.
         return NotchTabBarHost(content: AnyView(bar), focus: selectorFocus)
-            .frame(width: selectorWidth, height: metrics.height)
+            .frame(width: track.width, height: track.height)
             .frame(width: width, height: NotchHistoryPresentation.categorySelectorHeight)
     }
 
@@ -142,7 +146,7 @@ struct NotchHistoryCategoryPanel: View {
                     guard isPresented, opened == nil else { return }
                     gesture.drag(to: value.translation, stride: stride, pager: tabs, at: CACurrentMediaTime())
                 }
-                .onEnded { _ in gesture.release(pager: tabs, at: CACurrentMediaTime()) },
+                .onEnded { _ in gesture.releasePointer(pager: tabs, at: CACurrentMediaTime()) },
             including: opened == nil ? .all : .subviews
         )
     }
@@ -276,12 +280,15 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
     var selectorFocus: NotchHistorySelectorFocus? = nil
     /// False while its History panel is built but not shown: it takes no swipes, keys or focus.
     var isActive = true
+    /// A stream handed to Settings can keep moving after the History page has slid out of focus range.
+    var isForwardingScroll: () -> Bool = { false }
     @Environment(\.isEnabled) private var isEnabled
 
     func makeNSView(context: Context) -> Probe { Probe() }
 
     func updateNSView(_ view: Probe, context: Context) {
         view.handlers = self
+        if !isActive { view.cancelTrackedSwipe() }
         view.canInteract = isActive && isEnabled
     }
 
@@ -294,13 +301,11 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
         var canInteract = false {
             didSet {
                 guard oldValue, !canInteract else { return }
-                // The outgoing Settings pane can lose interaction before the fingers lift.
-                if let handlers, isTracking, isSideways,
-                   trackingGeneration == (handlers.cancellation?.generation ?? 0) {
-                    handlers.onDeactivateSwipe(CACurrentMediaTime())
-                }
-                resetTracking()
                 if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+                // Keep only the existing Settings-bound stream when History slides out of the viewport.
+                guard handlers?.isActive != true || handlers?.isForwardingScroll() != true else { return }
+                cancelIfTracking()
+                resetTracking()
             }
         }
         private var monitor: Any?
@@ -338,7 +343,21 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            cancelIfTracking()
             resetTracking()
+        }
+
+        func cancelTrackedSwipe() {
+            guard isTracking else { return }
+            cancelIfTracking()
+            resetTracking()
+        }
+
+        private func cancelIfTracking() {
+            if let handlers, isTracking, isSideways,
+               trackingGeneration == (handlers.cancellation?.generation ?? 0) {
+                handlers.onDeactivateSwipe(CACurrentMediaTime())
+            }
         }
 
         private func resetTracking() {
@@ -393,7 +412,7 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
 
         /// `handle` with the event's window and place spelled out (a test's synthetic scroll event carries neither).
         func route(_ event: NSEvent, in eventWindow: NSWindow?, at location: NSPoint) -> Bool {
-            guard let window, eventWindow === window, canInteract, let handlers else { return false }
+            guard let window, eventWindow === window, let handlers else { return false }
             if trackingGeneration != (handlers.cancellation?.generation ?? 0) { resetTracking() }
             if !event.momentumPhase.isEmpty {
                 let swallow = swallowsMomentum
@@ -403,12 +422,13 @@ struct NotchHistorySwipeMonitor: NSViewRepresentable {
                 return swallow
             }
             let phase = event.phase
+            if phase.contains(.began) { swallowsMomentum = false }
+            guard canInteract || (handlers.isActive && isTracking && handlers.isForwardingScroll()) else { return false }
             if phase.contains(.began) {
                 // A replacement stream may be vertical even though the missing terminal event was horizontal.
                 if isTracking, isSideways { handlers.onCancel(Self.time(of: event)) }
-                swallowsMomentum = false
                 isSideways = false
-                isTracking = bounds.contains(convert(location, from: nil))
+                isTracking = canInteract && bounds.contains(convert(location, from: nil))
                     && !NotchTabGesture.beginsOverOwnHorizontalScroller(in: window, at: location)
                 if isTracking { handlers.onBegin() }
             }

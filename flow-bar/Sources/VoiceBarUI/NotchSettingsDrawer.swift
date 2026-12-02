@@ -20,7 +20,7 @@ public struct NotchSettingsDrawerContext {
 
 /// Copy and metrics for the drawer (unit-tested; no em dashes or double hyphens in anything user-visible).
 public enum NotchSettingsDrawerPresentation {
-    public static let tabBarHeight = NotchTabLayout.rowHeight
+    public static let tabBarHeight = NotchTabLayout.settingsRowHeight
     public static let horizontalInset: CGFloat = 8
     /// The grouped Form's own side inset (macOS draws its cards this far inside the scroll view). The drawer cancels
     /// it so a section card's edges are the tab bar's edges.
@@ -152,7 +152,8 @@ struct NotchSettingsDrawer: View {
                 ZStack(alignment: .topLeading) {
                     ForEach(Array(SettingsTab.allCases.enumerated()), id: \.element) { index, tab in
                         NotchTabPage(pager: tabs, index: index, stride: stride,
-                                     content: content(tab).frame(width: width).frame(maxHeight: .infinity, alignment: .top))
+                                     content: content(tab, index: index, stride: stride)
+                                        .frame(width: width).frame(maxHeight: .infinity, alignment: .top))
                     }
                 }
                 .frame(width: width, alignment: .topLeading)
@@ -190,12 +191,14 @@ struct NotchSettingsDrawer: View {
     }
 
     @ViewBuilder
-    private func content(_ tab: SettingsTab) -> some View {
+    private func content(_ tab: SettingsTab, index: Int, stride: CGFloat) -> some View {
         switch tab {
         case .history:
             // Built with the other panes, but it reads the History archive only while its tab is the one shown.
             history()
                 .environment(\.notchHistorySurfacePresented, selectedTab == .history)
+                .environment(\.notchSettingsEdgeSwipe,
+                             NotchSettingsEdgeSwipe(pager: tabs, fence: swipeFence, stride: stride, historyIndex: index))
         case .general:
             VStack(spacing: 0) {
                 pane(.general)

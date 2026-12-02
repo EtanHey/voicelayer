@@ -13,7 +13,8 @@ import SwiftUI
 /// - The tab reaches `onSelectTab` when the motion comes to rest, the same path a click takes.
 ///
 /// Precedence: the History tab's list has its own sideways pager (Dictations / Ask / Narration), so there only a
-/// gesture that begins over the tab bar swipes tabs. A gesture that begins over a text field or over something that
+/// gesture that begins over the tab bar is owned here. The History monitor owns scrolls that start in its panel,
+/// including outward swipes it forwards to the Settings pager. A gesture that begins over a text field or over something that
 /// scrolls sideways itself belongs to that view for its whole length.
 enum NotchSettingsTabSwipe {
     /// The tab `step` places from `tab` in on-screen order, clamped at the ends (no wrap).
