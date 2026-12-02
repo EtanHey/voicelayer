@@ -671,7 +671,15 @@ let fixtureBunDir: string | undefined;
 function fixtureBun(): string {
   fixtureBunDir ??= mkdtempSync(join(bundleFixtureRoot(), "t3bun-"));
   const bun = join(fixtureBunDir, "bun");
-  if (!existsSync(bun)) symlinkSync(process.execPath, bun);
+  if (!existsSync(bun)) {
+    symlinkSync(process.execPath, bun);
+    writeFileSync(join(fixtureBunDir, "swift"), [
+      "#!/bin/bash",
+      '[[ "$#" -eq 3 && "$1" == */t3-optf5-drive.swift && "$2" == --runtime-identity ]] || exit 99',
+      'exec cat "$3/Contents/runtime-fixture.json"',
+      "",
+    ].join("\n"), { mode: 0o755 });
+  }
   return bun;
 }
 
@@ -763,6 +771,9 @@ function producerFixture(app = installedApp) {
     CFBundleShortVersionString: "0.0.45",
     CFBundleVersion: "0.0.45",
   });
+  const t3Identity = { pid: 8123, launchedAt: 1_700_000_000_000, bundlePath: t3, executableInode: 12, plistChangedAt: 1_699_999_000_000, build: "T3 Code (Alpha) 0.0.45 (0.0.45)" };
+  const t3RuntimeFile = join(t3, "Contents", "runtime-fixture.json");
+  writeFileSync(t3RuntimeFile, JSON.stringify(t3Identity));
   // A complete, valid keypress from BEFORE start: it must never count.
   const earlier = Date.now() - 60_000;
   const log = join(dir, "voicebar-err.log");
@@ -773,22 +784,25 @@ function producerFixture(app = installedApp) {
   writeFileSync(expected, SYNTHETIC);
   const state = join(dir, "state.json");
   const out = join(dir, "proof.json");
-  return { installed: app, t3, log, history, expected, state, out };
+  return { installed: app, t3, t3Identity, t3RuntimeFile, log, history, expected, state, out };
+}
+
+function producerEnv(overrides: Record<string, string> = {}) {
+  // Pin local log parsing and always intercept Swift, even for PATH override tests.
+  return { TZ: "Etc/UTC", ...overrides, PATH: `${fixtureBunDir}:${overrides.PATH ?? process.env.PATH ?? ""}` };
 }
 
 function runProducer(args: string[], env: Record<string, string> = {}) {
-  // bun test runs in UTC; the producer parses VoiceBar's local-time log prefix, so pin both.
   const r = Bun.spawnSync([process.execPath, proofScript, ...args], {
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, TZ: "Etc/UTC", ...env },
+    env: { ...process.env, ...producerEnv(env) },
   });
   return { code: r.exitCode, out: r.stdout.toString(), err: r.stderr.toString() };
 }
 
-function start(f: ReturnType<typeof producerFixture>, env: Record<string, string> = {}) {
-  return runProducer([
-    "start",
+function startArgs(f: ReturnType<typeof producerFixture>) {
+  return [
     "--state", f.state,
     "--app", f.installed,
     "--t3-app", f.t3,
@@ -796,7 +810,11 @@ function start(f: ReturnType<typeof producerFixture>, env: Record<string, string
     "--history-file", f.history,
     "--expected-text-file", f.expected,
     ...HOST_ARGS,
-  ], env);
+  ];
+}
+
+function start(f: ReturnType<typeof producerFixture>, env: Record<string, string> = {}) {
+  return runProducer(["start", ...startArgs(f)], env);
 }
 
 function finish(f: ReturnType<typeof producerFixture>) {
@@ -896,11 +914,8 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
   test("run arms, waits for the operator's one press, and writes the same proof finish would", async () => {
     const f = producerFixture();
     const child = Bun.spawn([
-      process.execPath, proofScript, "run",
-      "--state", f.state, "--out", f.out,
-      "--app", f.installed, "--t3-app", f.t3,
-      "--voicebar-log", f.log, "--history-file", f.history, "--expected-text-file", f.expected, ...HOST_ARGS,
-    ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, TZ: "Etc/UTC" } });
+      process.execPath, proofScript, "run", ...startArgs(f), "--out", f.out,
+    ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...producerEnv() } });
     const deadline = Date.now() + 5_000;
     while (!existsSync(f.state) && Date.now() < deadline) sleepSync(50);
     expect(existsSync(f.out)).toBe(false);
@@ -908,6 +923,35 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stderr).text()).toBe("");
     expect(JSON.parse(readFileSync(f.out, "utf8"))).toMatchObject({ speakTextCommandId: UUID, receipt: "test", readError: false });
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  test("run publishes the live attempt's admission and classifies a failed capture without history", async () => {
+    const f = producerFixture();
+    const ready = join(dir, "driver-ready.json");
+    const child = Bun.spawn([
+      process.execPath, proofScript, "run", ...startArgs(f), "--out", f.out, "--driver-ready", ready,
+    ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...producerEnv() } });
+    try {
+      const deadline = Date.now() + 5000;
+      while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+      expect(existsSync(ready)).toBe(true);
+      expect(existsSync(`${ready}.pending`)).toBe(false);
+      expect(statSync(ready).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(ready, "utf8"))).toMatchObject({
+        collectorPid: child.pid,
+        receipt: "test",
+        expectedTextSha256: sha256(SYNTHETIC),
+        runtime: f.t3Identity,
+      });
+      simulateKeypress(f, { outcome: "capture_failed", ids: [] });
+      const exit = await Promise.race([child.exited, Bun.sleep(6500).then(() => null)]);
+      expect(exit).toBe(3);
+      expect(await new Response(child.stderr).text()).toContain("read error");
+      expect(existsSync(f.out)).toBe(false);
+    } finally {
+      if (child.exitCode === null) child.kill("SIGKILL");
+      await child.exited;
+    }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   test("the producer's proof refuses a candidate with equal plist identity but different contents", () => {
@@ -1180,10 +1224,72 @@ exec /bin/ps "$@"
     expect(start(f).code).not.toBe(0);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
+  test("collector refuses a running T3 process from a different bundle", () => {
+    const f = producerFixture();
+    writeFileSync(f.t3RuntimeFile, JSON.stringify({ ...f.t3Identity, bundlePath: join(dir, "Other T3.app") }));
+    const result = start(f);
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("configured T3 bundle");
+    expect(existsSync(f.state)).toBe(false);
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  test("collector refuses when the T3 process identity changes between arm and finish", () => {
+    const f = producerFixture();
+    expect(start(f).code).toBe(0);
+    simulateKeypress(f);
+    writeFileSync(f.t3RuntimeFile, JSON.stringify({ ...f.t3Identity, launchedAt: f.t3Identity.launchedAt + 100 }));
+    const result = finish(f);
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("T3 runtime changed");
+    expect(existsSync(f.out)).toBe(false);
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  test("driver uses one matching T3 runtime and rechecks the focused selection after the pasteboard wait", () => {
+    // Source guard only. No probes, screen access, or events in the test.
+    const driver = readFileSync(join(repoRoot, "scripts", "release-proof", "t3-optf5-drive.swift"), "utf8");
+    expect(driver).toContain("running.count == 1");
+    expect(driver).toContain("kAXFocusedWindowAttribute");
+    expect(driver).not.toContain("kAXWindowsAttribute");
+    const afterWait = driver.indexOf('print("pasteboard changeCount stable');
+    const keyPost = driver.indexOf("down.post(tap: .cghidEventTap)", afterWait);
+    expect(afterWait).toBeGreaterThan(0);
+    expect(keyPost).toBeGreaterThan(afterWait);
+    const beforeKey = driver.slice(afterWait, keyPost);
+    const recheck = beforeKey.indexOf("exactSelection(selectedText())");
+    expect(recheck).toBeGreaterThan(0);
+    expect(beforeKey.indexOf("requireSameFocus()", recheck)).toBeGreaterThan(recheck);
+    expect(beforeKey).toContain("requireAdmission()");
+  });
+
+  test("ordinary AX diagnostics contain no window titles or static text", () => {
+    const script = (name: string) => readFileSync(join(repoRoot, "scripts", "release-proof", name), "utf8");
+    const driver = script("t3-optf5-drive.swift");
+    expect(driver).not.toContain("kAXTitleAttribute");
+    expect(driver).not.toContain("--dump");
+    const axFind = script("t3-ax-find.swift");
+    expect(axFind).toContain("--raw-private");
+    expect(axFind).toMatch(/if rawPrivate \{[^}]*kAXTitleAttribute/s);
+    expect(axFind).toMatch(/if rawPrivate \{ print\("text:/);
+  });
+
   test("the producer never synthesizes a keypress", () => {
     const text = readFileSync(proofScript, "utf8");
     for (const forbidden of ["CGEvent", "osascript", "key code", "keystroke", "cliclick", "hidutil"]) {
       expect(text).not.toContain(forbidden);
     }
+  });
+
+  test("the runbook documents the in-repo driver that makes the release press", () => {
+    const runbook = readFileSync(join(repoRoot, "docs", "voicebar-release-runbook.md"), "utf8");
+    for (const file of ["run-try.sh", "run-try.py", "t3-optf5-drive.swift", "release-option.swift", "mods.swift", "pb-watch.swift"]) {
+      expect(existsSync(join(repoRoot, "scripts", "release-proof", file))).toBe(true);
+    }
+    expect(runbook).toContain("scripts/release-proof/run-try.sh docs.local/<release> 1");
+    expect(runbook).not.toContain("no key-sending");
+    expect(runbook).not.toContain("one real press by a person");
+    expect(runbook).not.toContain("Agents do not synthesize");
+    // T3AX1 stays, with its limit stated rather than hidden.
+    expect(runbook).toContain("Quit and relaunch T3 Code first");
+    expect(runbook).toContain("a driver-made proof cannot\n   catch the failure");
   });
 });
