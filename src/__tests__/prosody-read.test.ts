@@ -6,7 +6,7 @@ import { PROSODY_POLICY, planProsody, type ProsodySegment } from "../tts/prosody
 import { createProsodyRead, decodeAudioToPCM, encodePCMToMp3, isStructuredPlan, PROSODY_SAMPLE_RATE, sliceProjection, type ProsodyReadEngine } from "../tts/prosody-read";
 import { projectStructuredSpeech } from "../tts/structured-speech";
 import { ttsFilePath } from "../paths";
-import { unlinkSync } from "node:fs";
+import { rmSync, unlinkSync } from "node:fs";
 import { fixtureCheckpoint } from "./long-read-fixture-barriers";
 
 const RATE = PROSODY_SAMPLE_RATE;
@@ -212,6 +212,40 @@ describe("createProsodyRead", () => {
     const p = planProsody({ readText: structure.speechText, projection: projectSpeakableText(structure.speechText, [], "edge"), structure });
     expect(isStructuredPlan(p)).toBe(true);
     expect(p.chunks[0].text).toBe("Choose");
+  });
+  it("the first word starts within 1 ms of its coordinate after MP3 encoding", async () => {
+    const { engine } = fakeEngine();
+    const file = ttsFilePath(process.pid, 920000);
+    const nativeFile = file + ".wav";
+    const signal = new AbortController().signal;
+    engine.encode = async (pcm, signal) => {
+      await encodePCMToMp3(pcm, file, signal);
+      return file;
+    };
+    const read = createProsodyRead(plan(doc), engine, signal);
+    try {
+      const first = await read.chunk(0);
+      read.firstAudioStarted(first.audioFile);
+      const second = await read.chunk(1);
+      const expectFirstWordOnset = async (audioFile: string) => {
+        const decoded = await decodeAudioToPCM(audioFile, signal);
+        const firstWordSample = decoded.findIndex(sample => Math.abs(sample) > 0.03);
+        expect(firstWordSample).toBeGreaterThanOrEqual(0);
+        expect(Math.abs(firstWordSample * 1000 / RATE - second.words[0].offset_ms)).toBeLessThanOrEqual(1);
+      };
+      await expectFirstWordOnset(second.audioFile);
+      if (process.platform === "darwin") {
+        // Core Audio also checks the LAME tag CRC. Decode to disk without opening an audio device.
+        const converted = Bun.spawnSync(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEF32", second.audioFile, nativeFile],
+          { env: process.env });
+        expect(converted.exitCode).toBe(0);
+        await expectFirstWordOnset(nativeFile);
+      }
+    } finally {
+      await read.close();
+      rmSync(file, { force: true });
+      rmSync(nativeFile, { force: true });
+    }
   });
   it("S1 clone word coordinates and structural gaps survive final MP3 encoding", async () => {
     const text = "## Choose\n1. Red apple\n2. Green pear";
