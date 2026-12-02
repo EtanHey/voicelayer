@@ -218,7 +218,8 @@ Use `brain_search` before reading files. VoiceLayer history is indexed.
 ## MCP Daemon — VoiceBar.app is the SOLE owner
 - **Never install a second owner.** `com.voicelayer.mcp-daemon` is RETIRED: `launchd/install.sh`
   boots it out and deletes its plist, printing *"Retired. VoiceBar.app now owns the MCP daemon child
-  process."* A second owner is the double-owner bug that took five commits to fix.
+  process."* A second owner is the double-owner bug that took five commits to fix. The same run
+  retires `com.golems.tts-daemon` (a second owner of the clone TTS port 8880, which VoiceBar supervises).
 - Singleton daemon on `/tmp/voicelayer-mcp.sock` — replaces per-session `voicelayer-mcp` spawning.
 - `.mcp.json` config: `{ "command": "/absolute/path/to/bun", "args": ["/absolute/package/src/mcp-bridge.ts"] }`. Migration resolves and prints both paths; copy those exact values, never rely on client PATH or the bridge shebang.
 - The bridge keeps stdio open across daemon restarts and replays initialize, initialized, and the last acknowledged logging level before draining its bounded queue. The replacement daemon's initialize result is swallowed by design; the existing client retains its original capabilities/serverInfo. Interrupted requests return an error and are never retried; execution may already have occurred. It only connects; VoiceBar owns daemon startup.

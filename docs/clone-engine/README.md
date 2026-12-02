@@ -63,8 +63,9 @@ Start/Restart or the next app opening. Quit stops only the retained owned child.
   not mistaken for a live occupied endpoint. Probes never reserve the port.
   An occupied/unverified endpoint reports
   `failed/port_occupied` and waits for explicit Start/Restart. Never kill/reap an
-  unknown listener. The legacy `com.golems.tts-daemon` LaunchAgent (RunAtLoad=false)
-  can still be started manually; VoiceBar adopts it and cannot stop it by design.
+  unknown listener. The legacy `com.golems.tts-daemon` LaunchAgent is retired:
+  `launchd/install.sh` boots it out and deletes its plist. A listener started
+  outside VoiceBar is still adopted and never stopped, by design.
 - Restart delay: 1, 2, 4, 8, 16, 30 seconds (30-second cap). Reset after 60
   seconds of owned process uptime on a healthy poll. Startup deadline: 120 seconds before the first
   healthy response. A later missed health poll reports `failed/health_unavailable`

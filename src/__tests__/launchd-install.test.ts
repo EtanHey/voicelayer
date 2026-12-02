@@ -68,6 +68,59 @@ describe("MCP daemon LaunchAgent install contract", () => {
     expect(installScript).not.toContain("plutil -lint");
   });
 
+  test("repo no longer ships the retired golems TTS daemon LaunchAgent template", () => {
+    expect(existsSync(join(repoRoot, "com.golems.tts-daemon.plist"))).toBe(false);
+  });
+
+  test("installer boots out and removes both retired LaunchAgents, idempotently", () => {
+    const tempHome = fixtureHome("launchd-install-retire-");
+    const binDir = join(tempHome, "bin");
+    const agents = join(tempHome, "Library", "LaunchAgents");
+    const launchctlLog = join(tempHome, "launchctl.log");
+    mkdirSync(binDir, { recursive: true });
+    mkdirSync(agents, { recursive: true });
+    writeFileSync(
+      join(binDir, "launchctl"),
+      '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$VOICEBAR_TEST_LAUNCHCTL_LOG"\nexit 3\n',
+      { mode: 0o755 },
+    );
+    const retired = ["com.voicelayer.mcp-daemon", "com.golems.tts-daemon"];
+    const kept = "com.voicelayer.voicebar.plist";
+    for (const label of retired) {
+      writeFileSync(join(agents, `${label}.plist`), "<plist/>\n");
+    }
+    writeFileSync(join(agents, kept), "<plist/>\n");
+    const env = {
+      ...process.env,
+      HOME: tempHome,
+      ...stubInstallerTransport(tempHome, `${binDir}:${process.env.PATH ?? ""}`),
+      VOICEBAR_TEST_LAUNCHCTL_LOG: launchctlLog,
+    };
+
+    // A second run with nothing left to retire must also succeed.
+    for (const run of [1, 2]) {
+      const result = Bun.spawnSync(
+        ["bash", join(repoRoot, "launchd", "install.sh")],
+        { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env },
+      );
+      expect(result.exitCode).toBe(0);
+      const stdout = result.stdout.toString();
+      expect(stdout).toContain("com.golems.tts-daemon");
+      expect(stdout).toContain("Retired. VoiceBar.app now owns the MCP daemon child process.");
+      expect(stdout).toContain("VoiceBar.app now owns the clone TTS daemon on port 8880");
+      for (const label of retired) {
+        expect(existsSync(join(agents, `${label}.plist`))).toBe(false);
+      }
+      expect(existsSync(join(agents, kept))).toBe(true);
+      const calls = readFileSync(launchctlLog, "utf-8").trim().split("\n");
+      expect(calls).toHaveLength(2 * run);
+      for (const label of retired) {
+        expect(calls.filter((c) => /^bootout gui\/\d+\//.test(c) && c.endsWith(`/${label}`))).toHaveLength(run);
+      }
+      expect(calls.join("\n")).not.toMatch(/bootstrap|load|kickstart/);
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
   test("installer leaves the disable flag under explicit caller control", () => {
     expect(installScript).toContain("/tmp/.voicelayer-daemon-disabled");
     expect(installScript).not.toContain('rm -f "$DAEMON_DISABLE_FLAG"');
