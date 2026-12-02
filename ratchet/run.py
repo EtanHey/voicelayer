@@ -403,33 +403,18 @@ def wire_row(run, row):
             'console.error("[ratchet] frame_bytes="+Buffer.byteLength(JSON.stringify(frame)+"\\n")); broadcast(frame as any);}\n'
             'setTimeout(()=>{broadcast({type:"client_hello",role:"ratchet-2",pid:process.pid,accepts_commands:true} as any);\n'
             'console.error("[ratchet] sent=3");},1000);},100);\n')
-    listener.settimeout(30)
-    cap = run.daemon(bridge, row == "ndjson-partial-write")
-    # The shared parent watchdog caps K's daemon, including teardown, at 45 s.
+    cap = run.daemon(bridge, pressure)
+    # The shared parent watchdog caps each daemon, including teardown, at 45 s.
+    listener.settimeout(cap.budget(30) if pressure else 30)
     upstream, _ = listener.accept()
     if pressure:
         upstream.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
     upstream.settimeout(20)
     downstream = connect(app_path)
-    captured, errors, pressure_state = Wire(), [], {}
+    captured, errors = Wire(), []
 
     def forward():
         try:
-            # Real daemon serializer and socket.write meet a stalled kernel buffer.
-            if pressure:
-                # Observe the full kernel queue while the sender cannot drain it.
-                # Wait (bounded) until the daemon has broadcast both pressure frames;
-                # the existing frame/handled assertions below still judge a miss.
-                deadline = time.monotonic() + 10
-                while time.monotonic() < deadline and sum(
-                        line.startswith("[ratchet] frame_bytes=") for line in run.log("daemon").splitlines()) < 2:
-                    time.sleep(.05)
-                start = time.monotonic()
-                time.sleep(.5)
-                queued = array.array("i", [0])
-                fcntl.ioctl(upstream, termios.FIONREAD, queued, True)
-                pressure_state.update(queued=queued[0], stall=time.monotonic() - start,
-                                      buffer=upstream.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF))
             while True:
                 raw = upstream.recv(4093)
                 if not raw:
@@ -449,16 +434,33 @@ def wire_row(run, row):
         except Exception:
             pass  # teardown; forward and row deadlines detect missing traffic
 
-    thread = threading.Thread(target=forward, daemon=True)
-    reverse_thread = threading.Thread(target=reverse, daemon=True)
-    thread.start()
-    reverse_thread.start()
+    threads = []
     try:
-        wait(lambda: (run.root / "m.sock").exists() and (fixtures is None
-             or command_client_registered(run.log(), cap.proc.pid)))
-        if row == "ndjson-partial-write":
+        if pressure:
+            cap.wait(lambda: (run.root / "m.sock").exists(), 30)
+            # Keep the upstream unread through the burst witness and stall.
+            # A listening socket can precede fixture emission by several seconds.
             try:
-                wait(lambda: all("role: ratchet-" + str(i) + "," in run.log() for i in range(3)), 10)
+                cap.wait(lambda: sum(line.startswith("[ratchet] frame_bytes=")
+                                     for line in run.log("daemon").splitlines()) >= 2, 10)
+            except RuntimeError as error:
+                raise RuntimeError("pressure fixture did not reach the two burst markers") from error
+            stall_started = time.monotonic()
+            time.sleep(.5)
+            queued = array.array("i", [0])
+            fcntl.ioctl(upstream, termios.FIONREAD, queued, True)
+            stall = time.monotonic() - stall_started
+            buffer = upstream.getsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF)
+
+        for relay in (forward, reverse):
+            thread = threading.Thread(target=relay, daemon=True)
+            thread.start()
+            threads.append(thread)
+
+        if pressure:
+            # Measure frame handling from relay release, within the same daemon cap.
+            try:
+                cap.wait(lambda: all("role: ratchet-" + str(i) + "," in run.log() for i in range(3)), 10)
             except RuntimeError:
                 pass  # evaluate the real Bad JSON and missing handled-frame counts below
             assert "[ratchet] sent=3" in run.log("daemon"), "pressure fixture did not emit frames"
@@ -466,13 +468,14 @@ def wire_row(run, row):
             missing = sum("role: ratchet-" + str(i) + "," not in run.log() for i in range(3))
             sizes = [int(line.split("frame_bytes=", 1)[1]) for line in run.log("daemon").splitlines()
                      if line.startswith("[ratchet] frame_bytes=")]
-            evidence = pressure_evidence(captured.chunks, sizes, pressure_state.get("queued", 0),
-                                        pressure_state.get("stall", 0), pressure_state.get("buffer", 0))
+            evidence = pressure_evidence(captured.chunks, sizes, queued[0], stall, buffer)
             run.output.with_suffix(".wire.json").write_text(json.dumps({
                 "sent_frames": 3, "handled_frames": 3 - missing, "bad_json": bad_json,
                 "wire_bytes": sum(map(len, captured.chunks)), "errors": errors, "pressure": evidence}))
             require_pressure(evidence)
             return bad_json + missing
+        wait(lambda: (run.root / "m.sock").exists() and (fixtures is None
+             or command_client_registered(run.log(), cap.proc.pid)))
         if fixtures is not None:
             return recents_scenario(run, captured, fixtures)
         archive_id = "2026-08-20T10-11-12-000Z-abcd1234"
@@ -540,8 +543,8 @@ def wire_row(run, row):
         upstream.close()
         downstream.close()
         listener.close()
-        thread.join(2)
-        reverse_thread.join(2)
+        for thread in threads:
+            thread.join(2)
 
 
 def lock_violations(case):
