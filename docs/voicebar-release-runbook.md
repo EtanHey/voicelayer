@@ -56,11 +56,12 @@ the real app by `record` and again by promotion, which must be given the committ
 3. **Produce the proof** (below), with output muted.
 4. **Record, commit, tag.** In a checkout at the build commit:
    ```bash
-   bun scripts/t3-optf5-proof.ts record --proof docs.local/<release>/t3-optf5-proof.json \
+   bun scripts/t3-optf5-proof.ts record --proof "$PROOF_JSON" \
      --app /Applications/VoiceBar.app --out release-proofs/vX.Y.Z.json
    git add release-proofs/vX.Y.Z.json && git commit -m "release: vX.Y.Z installed-candidate proof"
    ```
-   `record` runs `check` against the app first. Land that commit (it may only add the file),
+   Set `PROOF_JSON` to the file named on the runner's `PASS` line, or to the collector's
+   `--out` file after a successful human press. `record` runs `check` against the app first. Land that commit (it may only add the file),
    then tag it with `scripts/tag-voicebar-release.sh X.Y.Z` (never `git tag` by hand). Push
    the tag it printed only when you mean to publish; CI's gate passes and publishes the npm
    package.
@@ -137,7 +138,7 @@ The gate refuses, with a non-zero exit and a message naming the problem, when:
 The proof runs on the M1 Pro, never on Etan's daily Mac (R3). The M1 runs the same signed,
 notarized candidate bundle as the M4, so the bundle digest it proves is the one users get.
 
-**Preconditions (all checked by the lead before anyone is asked to press):**
+**Preconditions (all checked by the lead before the press):**
 
 - The candidate is installed at `/Applications/VoiceBar.app` through the M1's update gate
   (`src/update-gate-installer.ts COMMAND`, the way candidates 9 and 10 were installed), only
@@ -147,8 +148,17 @@ notarized candidate bundle as the M4, so the bundle digest it proves is the one 
 - `scripts/voicelayer-deploy-check.sh` → `DEPLOYED`; exactly one VoiceBar.
 - VoiceBar has Accessibility and Input Monitoring on the M1 (General shows no broken step).
   No microphone is used: Option+F5 reads a selection aloud.
-- System output is muted by Etan (the proof needs the TTS history entry, not sound).
+- System output is muted (the proof needs the TTS history entry, not sound).
+- The process that runs the driver has Accessibility on the M1, and the screen is unlocked
+  (`swift scripts/release-proof/t3-windows.swift` prints the lock state).
+- The proof thread is reachable in the front T3 window: either the thread is open with the
+  sentence on screen, or its sidebar row is visible (pin the thread for the run and unpin it
+  after). The driver's sidebar fallback presses the one row whose title contains both
+  "dictation" and "lead", which is the VoiceLayer lead thread; a thread with another title must
+  already be open.
 - T3 Code on the M1 is `/Applications/T3 Code (Nightly).app` (`com.t3tools.t3code`).
+  Run one T3 process from that bundle for the entire proof, including a proof made with a
+  human press. If using `T3_APP` or `--t3-app`, point it at that running build.
 - The proof host is checked, not assumed: `run` (through `start`) and `record` refuse unless
   this Mac's `sysctl -n hw.model` and `sysctl -n machdep.cpu.brand_string` are listed in
   `release-proofs/proof-hosts.json` (today only the M1: `MacBookPro18,3`, `Apple M1 Pro`). The
@@ -161,8 +171,33 @@ notarized candidate bundle as the M4, so the bundle digest it proves is the one 
 
 1. Write the synthetic paragraph to `docs.local/<release>/synthetic.txt` (one short, plain,
    public sentence) and make it render in an assistant message of a T3 thread on the M1 (for
-   example, the lead answers with exactly that sentence).
-2. Start the collector as ONE background command (it sends no keys and ends by itself):
+   example, the lead answers with exactly that sentence and ends its turn).
+2. Run one try as ONE background command:
+   ```bash
+   scripts/release-proof/run-try.sh docs.local/<release> 1
+   ```
+   Run the command in the proving Mac's GUI session with Python 3, Bun and Swift on PATH.
+   The entire try has a 28-minute deadline inside the 30-minute harness cap. It waits
+   `PRE_SLEEP` (75 s) for the synthetic reply to finish, then admits load below `LOAD_MAX`
+   (12). These waits have about 3 minutes total with two attempts. It exits if load stays
+   high past that cutoff. `ATTEMPTS=1` reserves time for one attempt instead of two.
+
+   The collector has up to 120 seconds to arm each attempt. The driver starts only after
+   the live collector publishes a fresh ready file for that attempt. The driver has up to
+   90 seconds, inside the 10-minute capture and finish allowance. A pre-key refusal stops
+   and reaps the collector. The runner releases Option only after the driver reaches the
+   keyboard boundary, then waits for the collector. It waits 20 seconds before retrying a
+   failed capture after a confirmed press, provided the deadline still permits an attempt.
+   A collector admission or integrity refusal ends the try. On cancellation or deadline,
+   the runner stops its owned processes and gives post-key Option cleanup a short window.
+
+   Supply an existing release directory below this checkout's ignored `docs.local/`. Each
+   invocation makes a new owner-only `proof-try-<N>-<random>/` directory there. The watcher
+   writes `pbwatch.log`, and each `attempt-<A>/` holds its state, collector and driver logs,
+   any Option cleanup log, and any proof. Exit 0 and the `PASS` line identify the proof file.
+   Review private logs locally before sharing even an excerpt.
+   For a press by a person, start the collector below. The capture window is 9.5 minutes
+   after arming.
    ```bash
    bun scripts/t3-optf5-proof.ts run \
      --state docs.local/<release>/t3-proof-state.json \
@@ -170,36 +205,56 @@ notarized candidate bundle as the M4, so the bundle digest it proves is the one 
      --expected-text-file docs.local/<release>/synthetic.txt \
      --out docs.local/<release>/t3-optf5-proof.json
    ```
-   `run` is `start`, then a wait of up to 9.5 minutes for one `selection_capture` and one new
-   TTS history entry, then `finish`. The proof is written to
-   `docs.local/<release>/t3-optf5-proof.json`; exit 0 is PASS.
-3. After PASS: `record`, commit, tag (Order, step 4).
+3. Allow up to 3 tries (`run-try.sh docs.local/<release> 2`, then `3`). 2.4.8 and 2.4.9 both
+   passed on try 3. Diagnose a refusal before starting another try.
+   - A failed selection capture can leave `copy_resolution=clipboard_changed` in
+     `voicebar-err.log` after a fresh VoiceBar launch (the open AFTER-WEAVE 8 defect,
+     seen on 2.4.6 through 2.4.9). A failed capture or a capture window without a result
+     can be retried within the same try after a confirmed press.
+   - An unverified selection, changed focus, or missing or ambiguous sidebar row ends the
+     try before Option+F5. Check the front T3 window before another try.
+   - `swift scripts/release-proof/t3-ax-find.swift` reports counts only. Its `--raw-private`
+     mode exposes window titles and AX text from other threads. Only the operator should run
+     it, outside the runner, and any saved output belongs in an owner-only, ignored directory.
+     Keep raw output out of shared receipts. AX inspection can itself turn on Chromium AX.
+4. After PASS follow the record, commit and tag step above.
 
-**The steps that need Etan (one sitting at the M1, about 3 minutes):**
+**What the driver does.** The driver checks the proof host and live collector admission before
+activating T3. It verifies the expected file against the collector's hash and checks that exactly
+one T3 process matches the configured bundle and admitted process identity. It brings that process
+frontmost and enables Chromium accessibility (`AXManualAccessibility`). The focused window
+must contain the rendered sentence or the one proof-thread sidebar row. The driver can open that
+row by AXPress or a click. Use the sidebar because `t3-thread://` opens a Finder error
+dialog on the proof Mac. The driver uses the first and last character frames in that window for
+the HID drag and requires an exact AX selection from the rendered text's web area within 3 seconds.
 
-- **Relaunch T3 Code on the M1** (step 0 below, T3AX1). Agents never quit T3 Code, and every
-  agent thread on the M1, the lead's included, runs inside that T3, so this happens only when
-  the lead reports every M1 turn idle. Threads survive the relaunch.
-- **The press:** with output muted, select the synthetic paragraph in the rendered assistant
-  message and press Option+F5 once, within 9 minutes of the lead starting `run`.
+After the pasteboard stays unchanged for 1.5 seconds, the driver rechecks the T3 runtime, window
+focus, exact selection, and live admission immediately before one Option+F5 down/up at
+`.cghidEventTap`. It releases Option after the press. It reads pasteboard change counts and
+emits redacted diagnostics. Every pre-key refusal reports that no Option+F5 was posted.
+Never type or send a message through the driver.
 
-Agents do not synthesize the selection or the key: computer use is allowed only on the
-agent browser, and a script cannot open a T3 thread. A remote press over Screen Sharing is
-not proven to reach the F5 relay; use the M1's own keyboard.
+**The steps that need Etan:** none for the press. What is left is the T3 relaunch in step 0
+below (T3AX1). Agents never quit T3 Code, and every agent thread on the M1, the lead's
+included, runs inside that T3, so it happens only when the lead reports every M1 turn idle.
+Threads survive the relaunch. His own press at the M1's keyboard stays a valid alternative to
+the driver.
 
 ## Producing the proof
 
-The helper reads the resident's real artifacts only. It never presses keys. For a release
-proof the Option+F5 is **one real press by a person at the proving Mac's own keyboard**; no
-synthesized key event (CGEvent or otherwise) counts. The repository has no key-sending
-harness. A synthesized press is acceptable only in a non-release experiment, and its output
-is never recorded or committed; automated tests use the preload's fixture paths, whose proofs
-are `test` receipts that every verifier refuses.
+The collector reads the resident's real artifacts only and never sends input. The release
+proof's one Option+F5 is posted by the documented driver,
+`scripts/release-proof/t3-optf5-drive.swift` (run by `run-try.sh`), or pressed by a person at
+the proving Mac's own keyboard (orc ruling, 2026-12-02). Automated tests use the preload's
+fixture paths, whose proofs are `test` receipts that every verifier refuses.
 
 0. **Quit and relaunch T3 Code first** (RULINGS 2026-10-18T14:40:22Z). T3 is Electron, and
    Chromium keeps its accessibility tree off until an assistive client turns it on. A T3
    process whose tree an earlier AX inspection already enabled would hide exactly the
    Option+F5 failure this proof exists to catch (T3AX1).
+   **Open limit:** the driver turns that tree on itself (`AXManualAccessibility`) and reads it
+   to find and select the sentence before it posts Option+F5, so a driver-made proof cannot
+   catch the failure this step exists to catch, even right after a relaunch.
 1. Write a fresh synthetic paragraph to a file, and post the same paragraph so it renders in
    a T3 assistant message. Keep it to one short plain sentence with no markdown, so the TTS
    history text is the selection verbatim. Use only public text.
@@ -213,7 +268,8 @@ are `test` receipts that every verifier refuses.
    This records:
    - the installed `/Applications/VoiceBar.app` `GitCommit`, `BuildTimeUTC` and full-content
      digest;
-   - the T3 build;
+   - the build label of the unique running T3 process matching `--t3-app`, its process
+     identity, and the mapped executable that backs that label;
    - the current end of `~/Library/Logs/voicelayer/voicebar-err.log`;
    - the time.
 
@@ -225,8 +281,9 @@ are `test` receipts that every verifier refuses.
    have started after that script was installed or replaced. Process timestamps use C locale.
    So a bundle swapped under an old running
    VoiceBar, including a staged directory moved into place, cannot certify itself.
-3. With output muted, select the paragraph in the rendered assistant message (not the
-   composer) and press **Option+F5 once**. Let it finish.
+   The T3 identity probe reads process and bundle metadata without accessing AX.
+3. With output muted, the driver (or a person) selects the paragraph in the rendered
+   assistant message (not the composer) and posts **Option+F5 once**. Let it finish.
 4. Collect:
    ```bash
    bun scripts/t3-optf5-proof.ts finish \
@@ -234,7 +291,9 @@ are `test` receipts that every verifier refuses.
      --out docs.local/<release>/t3-optf5-proof.json
    ```
    The helper reads only what the resident wrote after `start`, and requires all of these:
-   - the bundle digest is unchanged since `start`;
+   - the bundle digest and the unique running T3 identity are unchanged since `start`;
+     for a human press, keep that T3 process running throughout because the resident capture
+     line carries the bundle ID;
    - exactly one `selection_capture`, logged by that same VoiceBar process, with
      `frontmostApp=com.t3tools.t3code` and `outcome=completed` (any other outcome is a read
      error);

@@ -6,8 +6,8 @@
 // halves of the gate:
 //
 //   start  — snapshot the installed app, T3 build, log offset and time BEFORE the keypress.
-//   finish — after the operator (one real press; no synthesized key) selects the synthetic paragraph in a rendered
-//            T3 assistant message and presses Option+F5, read only what the resident wrote
+//   finish — after a person or scripts/release-proof/t3-optf5-drive.swift selects the synthetic paragraph in a rendered
+//            T3 assistant message and posts one HID Option+F5 on a listed proof host, read what the resident wrote
 //            since `start` and write the proof JSON. This script never sends input itself.
 //   check  — called by scripts/verify-voicebar-release.sh before the cask bump. Refuses a
 //            missing, mismatched or stale proof. There is no bypass.
@@ -21,6 +21,7 @@ import { dlopen, FFIType, ptr } from "bun:ffi";
 import {
   closeSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdtempSync,
   mkdirSync,
@@ -32,6 +33,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
 } from "fs";
 import { homedir, tmpdir } from "os";
@@ -61,8 +63,8 @@ export function darwinProcessStartMs(pid: number): number {
 
 export const PROOF_SCHEMA = "voicelayer.t3-optf5-proof.v2";
 const T3_BUNDLE_ID = "com.t3tools.t3code";
-const STATE_SCHEMA = "voicelayer.t3-optf5-proof-state.v1";
-// The operator selects, presses and finishes in one sitting; a longer window cannot be
+const STATE_SCHEMA = "voicelayer.t3-optf5-proof-state.v2";
+// The person or HID driver selects, presses and finishes in one sitting; a longer window cannot be
 // attributed to one keypress.
 const MAX_WINDOW_MS = 10 * 60 * 1000;
 // speak_text is accepted, synthesized and added to history within seconds of the capture.
@@ -113,6 +115,7 @@ export function isProofHost(machine: unknown, hostsFile = PROOF_HOSTS_FILE): mac
 }
 
 class GateError extends Error {}
+class CaptureFailure extends GateError {}
 
 const sha256 = (text: string) => createHash("sha256").update(text, "utf8").digest("hex");
 
@@ -340,15 +343,45 @@ function readPlistString(plistPath: string, key: string): string {
   return m ? m[1].trim() : "";
 }
 
-function t3BuildOf(t3App: string): string {
-  const plist = `${t3App}/Contents/Info.plist`;
-  const bundleId = readPlistString(plist, "CFBundleIdentifier");
-  if (bundleId !== T3_BUNDLE_ID) fail(`${t3App} is '${bundleId}', not ${T3_BUNDLE_ID}`);
-  const name = readPlistString(plist, "CFBundleName") || t3App.replace(/^.*\//, "").replace(/\.app$/, "");
-  const short = readPlistString(plist, "CFBundleShortVersionString");
-  const build = readPlistString(plist, "CFBundleVersion");
-  if (!short && !build) fail(`${t3App} has no version`);
-  return `${name} ${short} (${build})`;
+interface T3Runtime {
+  pid: number;
+  launchedAt: number;
+  bundlePath: string;
+  executableInode: number;
+  plistChangedAt: number;
+  build: string;
+}
+
+function t3RuntimeOf(t3App: string): T3Runtime {
+  if (readPlistString(join(t3App, "Contents", "Info.plist"), "CFBundleIdentifier") !== T3_BUNDLE_ID) {
+    fail("configured T3 bundle has the wrong bundle identifier");
+  }
+  // This mode reads only process and bundle metadata. The driver and collector
+  // use the same LaunchServices identity without arming Chromium AX.
+  const probe = Bun.spawnSync([
+    "swift", join(import.meta.dir, "release-proof", "t3-optf5-drive.swift"),
+    "--runtime-identity", t3App,
+  ], { stdout: "pipe", stderr: "pipe", env: process.env, timeout: 45_000 });
+  if (probe.exitCode !== 0) fail("cannot verify one live process for the configured T3 bundle; check T3 is running from that bundle");
+  let runtime: Partial<T3Runtime>;
+  try {
+    runtime = JSON.parse(probe.stdout.toString());
+  } catch {
+    fail("could not decode the configured T3 bundle's running identity");
+  }
+  if (!runtime || !Number.isSafeInteger(runtime.pid) || runtime.pid! <= 1
+      || !Number.isFinite(runtime.launchedAt) || !Number.isFinite(runtime.plistChangedAt)
+      || runtime.launchedAt! <= runtime.plistChangedAt! || !Number.isSafeInteger(runtime.executableInode)
+      || runtime.executableInode! < 1 || runtime.bundlePath !== realpathSync(t3App)
+      || typeof runtime.build !== "string" || !runtime.build.trim()) {
+    fail("running identity does not match the configured T3 bundle");
+  }
+  return runtime as T3Runtime;
+}
+
+function sameT3(a: T3Runtime, b: T3Runtime): boolean {
+  return a.pid === b.pid && a.launchedAt === b.launchedAt && a.bundlePath === b.bundlePath
+    && a.executableInode === b.executableInode && a.plistChangedAt === b.plistChangedAt && a.build === b.build;
 }
 
 function installedIdentity(app: string) {
@@ -513,7 +546,7 @@ interface ProofState {
   buildTimeUTC: string;
   voiceBarPid: number;
   t3App: string;
-  t3Build: string;
+  t3Runtime: T3Runtime;
   voicebarLog: string;
   logOffset: number;
   historyFile: string;
@@ -562,7 +595,7 @@ function thisProofHost(args: Map<string, string>): ProofHost {
   return host;
 }
 
-function start(args: Map<string, string>) {
+function start(args: Map<string, string>): ProofState {
   const overrides = PATH_OVERRIDES.filter((flag) => args.has(flag));
   const testMode = underTestPreload();
   if (overrides.length > 0 && !testMode) {
@@ -578,17 +611,19 @@ function start(args: Map<string, string>) {
   if (!existsSync(voicebarLog)) fail(`VoiceBar log not found: ${voicebarLog}`);
   const identity = installedIdentity(app);
   const runtime = installedRuntime(app);
+  const bundleSha256 = bundleDigest(app);
+  const t3Runtime = t3RuntimeOf(t3App);
   const state: ProofState = {
     schema: STATE_SCHEMA,
     receipt: testMode ? "test" : "release",
-    bundleSha256: bundleDigest(app),
+    bundleSha256,
     startedAt: Date.now(),
     app,
     gitCommit: identity.gitCommit,
     buildTimeUTC: identity.buildTimeUTC,
     voiceBarPid: runtime.voiceBarPid,
-    t3App,
-    t3Build: t3BuildOf(t3App),
+    t3App: t3Runtime.bundlePath,
+    t3Runtime,
     voicebarLog,
     logOffset: statSync(voicebarLog).size,
     historyFile,
@@ -597,9 +632,10 @@ function start(args: Map<string, string>) {
     machine,
   };
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-  console.log(`[t3-optf5-proof] armed: VoiceBar ${state.gitCommit}, ${state.t3Build}`);
+  console.log(`[t3-optf5-proof] armed: VoiceBar ${state.gitCommit}, ${state.t3Runtime.build}`);
   console.log("[t3-optf5-proof] now select the synthetic paragraph in a rendered T3 assistant message,");
   console.log("[t3-optf5-proof] press Option+F5 once (output muted), wait for it to finish, then run finish.");
+  return state;
 }
 
 function finish(args: Map<string, string>) {
@@ -617,16 +653,20 @@ function finish(args: Map<string, string>) {
     fail(`the running VoiceBar changed since start (was process ${state.voiceBarPid})`);
   }
 
+  if (!sameT3(t3RuntimeOf(state.t3App), state.t3Runtime)) {
+    fail("T3 runtime changed since start; use one running T3 build through the press");
+  }
+
   const lines = readFrom(state.voicebarLog, state.logOffset).split("\n");
   const captures = lines
     .map((line, index) => ({ line, index }))
     .filter(({ line }) => line.includes("[VoiceBar][diag] selection_capture "));
-  if (captures.length === 0) fail("no selection_capture or speak_text since start: Option+F5 was not received");
+  if (captures.length === 0) throw new CaptureFailure("no selection_capture or speak_text since start: Option+F5 was not received");
   if (captures.length > 1) fail(`${captures.length} selection_capture events since start; one keypress per proof`);
   const capture = captures[0];
   const field = (name: string) => capture.line.match(new RegExp(`(?:^| )${name}=(\\S+)`))?.[1] ?? "";
   if (field("frontmostApp") !== T3_BUNDLE_ID) {
-    fail(`selection_capture came from '${field("frontmostApp")}', not T3 Code (${T3_BUNDLE_ID})`);
+    fail("selection_capture did not come from T3 Code");
   }
   const capturePid = Number(capture.line.match(/ VoiceBar\[(\d+):/)?.[1]);
   if (capturePid !== state.voiceBarPid) {
@@ -637,7 +677,7 @@ function finish(args: Map<string, string>) {
     fail("selection_capture time is missing or before start");
   }
   const readError = field("outcome") !== "completed";
-  if (readError) fail(`read error: selection_capture outcome=${field("outcome")} ax_read=${field("ax_read")}`);
+  if (readError) throw new CaptureFailure(`read error: selection_capture outcome=${field("outcome")} ax_read=${field("ax_read")}`);
   // Ties this capture to the synthetic paragraph without logging text. One trailing newline
   // (a triple-click selection) is tolerated; anything else is a different selection.
   const utf16 = Number(field("utf16_count"));
@@ -659,6 +699,7 @@ function finish(args: Map<string, string>) {
   const speakId = speaks[0].id;
 
   const entries = loadHistory(state.historyFile).filter((e) => e.timestamp >= state.startedAt);
+  if (entries.length === 0) throw new CaptureFailure("no new TTS history entry since start");
   if (entries.length !== 1) fail(`expected exactly one new TTS history entry since start, found ${entries.length}`);
   const entry = entries[0];
   if (entry.timestamp < captureMs || entry.timestamp - captureMs > MAX_CAPTURE_TO_HISTORY_MS) {
@@ -679,7 +720,7 @@ function finish(args: Map<string, string>) {
     },
     gitCommit: state.gitCommit,
     buildTimeUTC: state.buildTimeUTC,
-    t3Build: state.t3Build,
+    t3Build: state.t3Runtime.build,
     timestamp: new Date(entry.timestamp).toISOString(),
     expectedTextSha256: state.expectedTextSha256,
     historyTextSha256: sha256(entry.text),
@@ -818,18 +859,42 @@ function record(args: Map<string, string>) {
   console.log(`[t3-optf5-proof] recorded ${out}: commit only this file, then tag v${version} on that commit`);
 }
 
-// start, then wait (no keys sent) for the one Option+F5 the operator presses, then finish.
-// One background command for the lead; the operator only selects and presses.
+// start, then wait (no keys sent) for one Option+F5 from a person or the HID driver, then finish.
+// One background command for the lead; a person or the HID driver selects and presses once.
+function publishDriverAdmission(path: string, state: ProofState) {
+  const pending = `${path}.pending`;
+  writeFileSync(pending, JSON.stringify({
+    collectorPid: process.pid,
+    issuedAt: Date.now(),
+    receipt: state.receipt,
+    expectedTextSha256: state.expectedTextSha256,
+    runtime: state.t3Runtime,
+  }), { flag: "wx", mode: 0o600 });
+  try {
+    // Publish a complete file and refuse to replace any other attempt's signal.
+    linkSync(pending, path);
+  } finally {
+    unlinkSync(pending);
+  }
+}
+
 function run(args: Map<string, string>) {
-  start(args);
-  const state = JSON.parse(readFileSync(need(args, "--state"), "utf8")) as ProofState;
+  const state = start(args);
+  const admissionPath = args.get("--driver-ready");
+  if (admissionPath) publishDriverAdmission(admissionPath, state);
   const deadline = state.startedAt + MAX_WINDOW_MS - 30_000;
   while (Date.now() < deadline) {
     Bun.sleepSync(1000);
     let seen = false;
     try {
-      seen = readFrom(state.voicebarLog, state.logOffset).includes("[VoiceBar][diag] selection_capture ")
-        && loadHistory(state.historyFile).some((e) => e.timestamp >= state.startedAt);
+      const capture = readFrom(state.voicebarLog, state.logOffset)
+        .split("\n").find((line) => line.includes("[VoiceBar][diag] selection_capture "));
+      // Refused captures can have no history entry. Send them straight through
+      // finish's attribution checks instead of waiting out the capture window.
+      seen = Boolean(capture && (
+        / outcome=(?!completed(?: |$))\S+/.test(capture)
+        || loadHistory(state.historyFile).some((e) => e.timestamp >= state.startedAt)
+      ));
     } catch {
       // History is rewritten in place; a half-written file is read again next second.
     }
@@ -839,7 +904,9 @@ function run(args: Map<string, string>) {
       return;
     }
   }
-  fail("no Option+F5 capture with a new TTS history entry within the window; nothing recorded");
+  // Recheck attribution even when the window expires. A wrong or ambiguous
+  // capture is an integrity refusal, including when it never wrote history.
+  finish(args);
 }
 
 function need(args: Map<string, string>, flag: string): string {
@@ -862,6 +929,7 @@ const USAGE = `Usage:
                                        (--app/--voicebar-log/--history-file/--host-model/--host-chip: test preload only)
   bun scripts/t3-optf5-proof.ts finish --state FILE --out PROOF.json
   bun scripts/t3-optf5-proof.ts run    (start's arguments) --out PROOF.json   start, wait for the press, finish
+                                       (--driver-ready FILE: readiness signal for run-try.sh)
   bun scripts/t3-optf5-proof.ts check  --proof PROOF.json --app VoiceBar.app
   bun scripts/t3-optf5-proof.ts record --proof PROOF.json --app VoiceBar.app --out release-proofs/vX.Y.Z.json
   bun scripts/t3-optf5-proof.ts release-gate --tag vX.Y.Z [--repo DIR] [--before-tag HEAD]   (publish.yml; --before-tag: tag-voicebar-release.sh)
@@ -891,6 +959,6 @@ if (import.meta.main) {
         : command === "check" || command === "record" || command === "zip-matches-app" ? "REFUSED: T3 Option+F5 proof"
           : "FAIL";
     console.error(`[t3-optf5-proof] ${prefix}: ${error.message}`);
-    process.exit(1);
+    process.exit(command === "run" && rest.includes("--driver-ready") && error instanceof CaptureFailure ? 3 : 1);
   }
 }
