@@ -4,7 +4,7 @@ import SwiftUI
 import XCTest
 
 /// Owner r1 (2.4.3): no glyph in the notch wears an outline. Until this branch every band glyph, the drawer's tab
-/// glyphs and the transcribing spinner were drawn through `notchAdaptiveGlyphEdge`, four hard 0.75 pt shadows in the
+/// controls and the transcribing spinner were drawn through `notchAdaptiveGlyphEdge`, four hard 0.75 pt shadows in the
 /// opposite tone (white on the light band, black on the dark one), which read as a halo around every icon.
 ///
 /// The check is about the far side of the background. Ink drawn straight onto a flat band only ever blends towards
@@ -58,21 +58,26 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
         }
     }
 
-    func testSettingsDrawerTabGlyphsHaveNoEdgeInEitherAppearance() throws {
+    func testSettingsDrawerTabLabelsHaveNoEdgeInEitherAppearance() throws {
         for (appearance, label, backdrop) in Self.backdrops {
             let size = CGSize(width: 420, height: 120)
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
             let view = NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
                                            context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
                 .frame(width: size.width, height: size.height)
                 .background(Color(red: backdrop.red, green: backdrop.green, blue: backdrop.blue))
                 .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            let bitmap = try NotchDesignPixels.render(view, size: size)
-            // The tab bar is the drawer's top row: five glyphs over their titles.
-            let count = Self.edgePixels(bitmap, in: CGRect(x: 0, y: 0, width: size.width, height: 34),
-                                        appearance: appearance)
-            print("NO_EDGE drawer-tabs \(label) edge_pixels=\(count.edge) ink_pixels=\(count.ink)")
-            XCTAssertGreaterThan(count.ink, 80, "fixture: the drawer drew no tab glyphs on \(label)")
-            XCTAssertEqual(count.edge, 0, "the drawer's tab glyphs are outlined on \(label): \(count.edge) edge pixels")
+            let bitmap = try NotchDesignPixels.render(
+                view.environment(\.glassTabFrameAudit, true).onPreferenceChange(GlassTabFramesKey.self) { frames = $0 },
+                size: size
+            )
+            for tab in SettingsTab.allCases {
+                // Sample the ink and its immediate fill. The light pill intentionally sits above the track's luminance.
+                let frame = try XCTUnwrap(frames[.label(tab.title)]).insetBy(dx: -2, dy: 0)
+                let count = Self.edgePixels(bitmap, in: frame, appearance: appearance)
+                XCTAssertGreaterThan(count.ink, 8, "fixture: \(tab.title) did not paint on \(label)")
+                XCTAssertEqual(count.edge, 0, "\(tab.title) is outlined on \(label): \(count.edge) edge pixels")
+            }
         }
     }
 
@@ -122,10 +127,10 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
                              to: directory.appendingPathComponent("glyphs-\(label).png"))
             let tabs = NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
                                            context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-                .frame(width: 420, height: 40, alignment: .top).clipped()
+                .frame(width: 420, height: 53, alignment: .top).clipped()
                 .background(fill)
                 .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            try Self.savePNG(tabs, size: CGSize(width: 420, height: 40),
+            try Self.savePNG(tabs, size: CGSize(width: 420, height: 53),
                              to: directory.appendingPathComponent("tabs-\(label).png"))
         }
     }

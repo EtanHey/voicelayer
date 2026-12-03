@@ -25,12 +25,11 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a pointer click). Changed only by agreement of both leads, from measurements.
-- One look, `GlassTabStyle.a8`, drawn by the bar in SwiftUI: a dark capsule track with a thin light rim, no
-  dividers, and a lighter selected pill with a top-lit hairline, inset 2 pt. No AppKit bezel and no window glass, so
-  nothing follows the window's key state, and rest, press, swipe, focus and a non-key window draw the same bar. The
-  pill follows the page position through rest, pointer drag, swipe and settle, and swells to 1.03 on the shared spring
-  while held. The five Settings segments fill the section-card width. The History control wraps its three category
-  labels at the A8 metrics (11 pt labels in a 22 pt capsule).
+- VoiceBar draws `GlassTabStyle.reference` in SwiftUI with a 20 pt capsule track, a 16 pt pill, concentric 2 pt
+  inset, and no dividers. All three strips fit 11 pt regular labels with 12.5 pt from the track edge to the first
+  and last labels. The light pill is lighter than its track. The draw style is independent of the window's key
+  state. The pill follows the page position through rest, pointer drag, swipe and settle, and swells to 1.03
+  on the shared spring while held. The Settings window uses the same control with Left/Right and no paged content.
 
 ## Acceptance (both apps, on mains and on battery)
 

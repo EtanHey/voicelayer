@@ -221,18 +221,20 @@ struct NotchSettingsDrawer: View {
     // MARK: Tabs
 
     static var glassTabs: [GlassTab] {
-        SettingsTab.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title, symbol: $0.systemImage) }
+        SettingsTab.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
     }
 
     private func tabBar(width: CGFloat) -> some View {
-        let metrics = NotchTabLayout.metrics(width: width)
         let bar = NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
-            metrics: metrics, colors: .notch(palette), style: .notch(palette),
+            colors: .notch(palette), style: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
-        return NotchTabBarHost(content: AnyView(bar), focus: nil)
-            .frame(width: width, height: metrics.trackHeight)
+        // Keep the drawer-pull host the size of the previous track while the painted control hugs its labels.
+        let pullHostHeight: CGFloat = NotchSettingsDrawerPresentation.tabBarHeight - 4
+        let content = bar.frame(width: width, height: pullHostHeight).contentShape(Rectangle())
+        return NotchTabBarHost(content: AnyView(content), focus: nil)
+            .frame(width: width, height: pullHostHeight)
             .frame(height: NotchSettingsDrawerPresentation.tabBarHeight)
     }
 }

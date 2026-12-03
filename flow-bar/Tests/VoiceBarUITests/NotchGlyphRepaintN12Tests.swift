@@ -126,8 +126,7 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
     }
 
     /// SwiftUI's own image layers, in the real drawer. The warning triangle is a bitmap symbol on every macOS (the
-    /// General pane's "Needs attention" glyph, natively wiped on the M1 too); on macOS 27 the five tab glyphs are
-    /// image layers as well.
+    /// General pane's "Needs attention" glyph, natively wiped on the M1 too).
     func testNoDrawerImageLayerIsEmptiedByThePanelsPostLayoutPass() throws {
         let (host, window) = Self.hostedDrawer(selected: .general, appearance: .dark)
         defer { window.contentView = nil; window.close() }
@@ -144,9 +143,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
             + "glyph to the post-layout pass: " + emptied.map { "\($0.frame)" }.joined(separator: " "))
     }
 
-    /// What Etan sees: every tab glyph painted after the pass, whichever tab is selected, in both appearances. Red
-    /// before the fix on macOS 27 (the M4), where the tab glyphs are image layers; macOS 26 draws them as vectors.
-    func testEveryTabGlyphIsStillPaintedAfterThePanelsPostLayoutPass() throws {
+    /// Tab text remains painted after the same scale pass, in both appearances and for each selection.
+    func testEveryTabLabelIsStillPaintedAfterThePanelsPostLayoutPass() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             for selected in SettingsTab.allCases {
                 var frames: [GlassTabFramesKey.Part: CGRect] = [:]
@@ -159,9 +157,9 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
 
                 let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
                 for tab in SettingsTab.allCases {
-                    let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
-                    let inked = try EtanQA0510Tests.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
-                    XCTAssertGreaterThan(inked, 8, "[N12] the \(tab.title) glyph is gone after the post-layout pass "
+                    let label = try XCTUnwrap(frames[.label(tab.title)], "fixture: measured the \(tab.title) label")
+                    let inked = try EtanQA0510Tests.glyphInk(in: label, bitmap: bitmap, appearance: appearance)
+                    XCTAssertGreaterThan(inked, 8, "[N12] the \(tab.title) label is gone after the post-layout pass "
                         + "(\(selected.title) selected, \(appearance)); inked pixels=\(inked)")
                 }
             }

@@ -179,10 +179,11 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
     private func settingsTabPoint(_ tab: SettingsTab, in h: Harness) throws -> NSPoint {
         let probe = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: h.host))
-        let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
+        let metrics = GlassTabMetrics.reference
         let index = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: tab))
         let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[index]
-        return probe.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
+        let left = (probe.bounds.width - metrics.trackFrame(NotchSettingsDrawer.glassTabs).width) / 2
+        return probe.convert(NSPoint(x: left + slot.midX, y: NotchSettingsDrawerPresentation.tabBarHeight / 2), to: nil)
     }
 
     private func historyCategoryPoint(in h: Harness, scope: SettingsHistoryScope = .ask) throws -> NSPoint {
@@ -194,7 +195,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         let scopes = SettingsHistoryScope.allCases
         let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
         let index = try XCTUnwrap(scopes.firstIndex(of: scope))
-        let metrics = NotchTabLayout.historyMetrics(width: row.bounds.width)
+        let metrics = GlassTabMetrics.reference
         let slot = metrics.slotFrames(tabs)[index]
         return row.convert(NSPoint(x: slot.midX, y: row.bounds.midY), to: nil)
     }

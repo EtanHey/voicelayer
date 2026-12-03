@@ -92,10 +92,8 @@ public enum NotchHistoryPresentation {
     }
 
     /// The selector's height and the gap under it; the list gives up this much, the drawer's height does not change.
-    public static let categorySelectorHeight = NotchTabLayout.historyMetrics(width: .infinity).trackHeight
-    /// The room under the category capsule equals the room above it in the Settings drawer: the Settings row's padding
-    /// plus the list's top inset (QA 1203 VB-6).
-    public static let categorySelectorGap = NotchTabLayout.settingsRowPadding + NotchHistoryMorph.listTopInset
+    public static let categorySelectorHeight = GlassTabMetrics.reference.trackHeight
+    public static let categorySelectorGap: CGFloat = 32 - categorySelectorHeight
     public static let categorySelectorLabel = "History category"
     public static let emptyRowIdentifier = "history-empty-row"
 

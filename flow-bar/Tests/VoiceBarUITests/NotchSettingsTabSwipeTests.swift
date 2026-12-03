@@ -119,7 +119,7 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
         _ = try route(1, probe, in: window, at: bar)
         XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
-        let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
+        let metrics = GlassTabMetrics.reference
         let tabs = NotchSettingsDrawer.glassTabs
         let history = try XCTUnwrap(metrics.slotFrames(tabs).last)
         let left = (probe.bounds.width - metrics.trackFrame(tabs).width) / 2

@@ -17,13 +17,11 @@ import SwiftUI
 //
 // VoiceBar copy: ported from brainlayer main d7f08eff (brain-bar/Sources/BrainBar/NewDesign/GlassTabPager.swift, PR
 // #1896). The spring and the clock are shared. VoiceBar's changes (see docs/tab-swipe.md):
-// - `GlassTab.symbol`: the notch Settings tabs draw a glyph beside the title.
 // - `GlassTabStyle`: the bar draws one capsule itself, the same in every state (rest, press, swipe, key or not): a
 //   dark track with a thin light rim, no dividers, a lighter selected pill. No AppKit bezel and no window glass, whose
 //   look follows the window's key state. An AppKit surface takes button-down and the first drag directly, so the
 //   pill follows fractional progress from swipe, pointer press-drag and settle without SwiftUI gesture slop.
 // - `GlassTabMetrics` gives the moving thumb and the track concentric corners and equal insets.
-// - `GlassTabMetrics.titleWeight` and `symbolSize`/`symbolGap`: the notch's own type sizes.
 // - `GlassTabBar.handlesKeyboard`: VoiceBar's Left/Right come from its own focus-gated monitor, and SwiftUI
 //   `.focusable()` once aborted the hosted notch panel on close, so the notch bars opt out of the bar's own focus.
 // - `GlassTabPager.onPick`: a click during a two-finger swipe ends that swipe (VoiceBar's monitor drops its tail).
@@ -332,29 +330,23 @@ struct GlassTab: Equatable {
     var title: String
     var count = 0
     var spokenLabel: String
-    /// VoiceBar: an SF Symbol drawn beside the title (the notch Settings tabs).
-    var symbol: String? = nil
 }
 
 /// The bar's measurements. The labels use one weight and the selection never changes a slot's width (spec 4).
 struct GlassTabMetrics: Equatable {
-    var fontSize: CGFloat = 13
-    var countFontSize: CGFloat = 11
-    var padding: CGFloat = 6
-    var height: CGFloat = 28
-    /// The pill's inset from the track.
-    var inset: CGFloat = 2
-    var countGap: CGFloat = 6
-    var maxWidth: CGFloat = .infinity
-    var fillsWidth = false
-    var titleWeight: NSFont.Weight = .medium
-    var titleWidth: NSFont.Width = .standard
-    var symbolSize: CGFloat = 13
-    var symbolGap: CGFloat = 3
+    static let reference = GlassTabMetrics()
 
-    /// One weight for every label, selected or not: the pill splits labels on colour only, never mid-word on weight.
-    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight, width: titleWidth) }
-    var countFont: NSFont { .monospacedDigitSystemFont(ofSize: countFontSize, weight: .semibold) }
+    let fontSize: CGFloat = 11
+    let padding: CGFloat = 10.5
+    let height: CGFloat = 16
+    let inset: CGFloat = 2
+    let titleWeight: NSFont.Weight = .regular
+    let countGap: CGFloat = 6
+
+    private init() {}
+
+    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight) }
+    var countFont: NSFont { .monospacedDigitSystemFont(ofSize: 11, weight: .semibold) }
 
     func countWidth(_ count: Int) -> CGFloat {
         guard count > 0 else { return 0 }
@@ -366,19 +358,11 @@ struct GlassTabMetrics: Equatable {
     func labelWidth(_ tab: GlassTab) -> CGFloat {
         let title = NSAttributedString(string: tab.title, attributes: [.font: titleFont]).size().width
         let textWidth = title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0)
-        return ceil(textWidth + (tab.symbol == nil ? 0 : symbolSize + symbolGap))
+        return textWidth
     }
 
     func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
-        let available = max(0, maxWidth - 2 * inset)
-        if fillsWidth, available.isFinite, !tabs.isEmpty {
-            return Array(repeating: available / CGFloat(tabs.count), count: tabs.count)
-        }
-        let labels = tabs.map(labelWidth)
-        let desired = labels.reduce(0, +) + 2 * padding * CGFloat(labels.count)
-        guard desired > 0 else { return [] }
-        let scale = min(1, available / desired)
-        return labels.map { ($0 + 2 * padding) * scale }
+        tabs.map { labelWidth($0) + 2 * padding }
     }
 
     /// Each slot's frame along the bar (x from the bar's leading edge).
@@ -434,7 +418,7 @@ struct GlassTabMetrics: Equatable {
 struct GlassTabFramesKey: PreferenceKey {
     enum Part: Hashable {
         case container(String)
-        case glyph(String)
+        case label(String)
     }
 
     static let defaultValue: [Part: CGRect] = [:]
@@ -500,13 +484,12 @@ struct GlassTabColors {
     var countText: Color = .primary
 }
 
-// MARK: - The A8 capsule (shared with BrainBar)
+// MARK: - The tab capsule
 
 /// The one look of a tab bar (QA 1203, "A8": BrainBar's range control at rest): a dark capsule track with a thin light
 /// rim, no dividers, and a lighter selected pill inset from the track, with a top-lit hairline. Every colour is fixed
 /// and nothing reads the window's key state, the pointer or the motion phase, so rest, press, swipe, focus and a
-/// non-key window all draw the same bar. Drawn with plain shapes, so an offscreen capture shows exactly what the
-/// screen does.
+/// non-key window use the same track and pill fills.
 struct GlassTabStyle: Equatable {
     var track: Color
     var trackRim: Color
@@ -517,18 +500,15 @@ struct GlassTabStyle: Equatable {
     var pillShadow: Color
     var rimWidth: CGFloat = 0.5
 
-    /// `ink` is the appearance's foreground (white on dark, near-black on light; nil picks those). Every layer is ink
-    /// over the surface, so the selected pill always carries more ink than the track and nothing is drawn away from the
-    /// ink (no light halo on a light band). Dark matches BrainBar's control at rest: the track 7 % over the surface,
-    /// the pill 12 % over the track, its top rim 26 % over the pill.
-    static func a8(dark: Bool, ink: Color? = nil) -> GlassTabStyle {
+    /// Dark keeps the A8 ink layers. Light uses a recessed track and a white pill over it.
+    static func reference(dark: Bool, ink: Color? = nil) -> GlassTabStyle {
         let ink = ink ?? (dark ? .white : .black)
         return dark
             ? GlassTabStyle(track: ink.opacity(0.07), trackRim: ink.opacity(0.10), pill: ink.opacity(0.12),
                             pillRimTop: ink.opacity(0.26), pillRimBottom: ink.opacity(0.06),
                             pillShadow: .black.opacity(0.35))
-            : GlassTabStyle(track: ink.opacity(0.05), trackRim: ink.opacity(0.09), pill: ink.opacity(0.10),
-                            pillRimTop: ink.opacity(0.16), pillRimBottom: ink.opacity(0.08),
+            : GlassTabStyle(track: ink.opacity(0.075), trackRim: ink.opacity(0.09), pill: .white.opacity(0.48),
+                            pillRimTop: .white.opacity(0.4), pillRimBottom: ink.opacity(0.08),
                             pillShadow: .black.opacity(0.08))
     }
 }
@@ -538,9 +518,9 @@ struct GlassTabStyledTrack: View {
     let style: GlassTabStyle
 
     var body: some View {
-        Capsule(style: .continuous)
+        Capsule(style: .circular)
             .fill(style.track)
-            .overlay(Capsule(style: .continuous).strokeBorder(style.trackRim, lineWidth: style.rimWidth))
+            .overlay(Capsule(style: .circular).strokeBorder(style.trackRim, lineWidth: style.rimWidth))
     }
 }
 
@@ -549,10 +529,10 @@ struct GlassTabStyledPill: View {
     let style: GlassTabStyle
 
     var body: some View {
-        Capsule(style: .continuous)
+        Capsule(style: .circular)
             .fill(style.pill)
             .overlay(
-                Capsule(style: .continuous).strokeBorder(
+                Capsule(style: .circular).strokeBorder(
                     LinearGradient(colors: [style.pillRimTop, style.pillRimBottom], startPoint: .top, endPoint: .bottom),
                     lineWidth: style.rimWidth
                 )
@@ -568,9 +548,9 @@ struct GlassTabBar: View {
     @ObservedObject var pager: GlassTabPager
     let tabs: [GlassTab]
     var accessibilityLabel: String
-    var metrics = GlassTabMetrics()
+    let metrics: GlassTabMetrics
     var colors = GlassTabColors()
-    /// nil: the A8 look for the colour scheme. Hosts with their own ink pass one (VoiceBar: `GlassTabStyle.notch`).
+    /// nil: uses the reference look for the colour scheme. Hosts with their own ink pass one (VoiceBar: `GlassTabStyle.notch`).
     var style: GlassTabStyle? = nil
     /// Time source for clicks and drags (tests replace it).
     var now: () -> Double = CACurrentMediaTime
@@ -590,7 +570,7 @@ struct GlassTabBar: View {
         let track = metrics.trackFrame(tabs)
         let pill = metrics.pillFrame(tabs, progress: pager.progress)
         let held = press?.onPill == true && !reduceMotion
-        let style = self.style ?? .a8(dark: colorScheme == .dark)
+        let style = self.style ?? .reference(dark: colorScheme == .dark)
         ZStack(alignment: .topLeading) {
             GlassTabStyledTrack(style: style)
                 .frame(width: track.width, height: track.height)
@@ -625,7 +605,7 @@ struct GlassTabBar: View {
             Picker(accessibilityLabel, selection: Binding(get: { pager.selection }, set: { pager.select($0, at: now()) })) {
                 ForEach(tabs.indices, id: \.self) { i in Text(tabs[i].spokenLabel).tag(i) }
             }
-            .pickerStyle(.segmented)
+            .pickerStyle(SegmentedPickerStyle()) // VoiceOver radio semantics; the representation does not paint.
         }
     }
 
@@ -672,27 +652,14 @@ struct GlassTabBar: View {
         .accessibilityHidden(true)
     }
 
-    @ViewBuilder private func label(_ tab: GlassTab, selected: Bool) -> some View {
-        if let symbol = tab.symbol {
-            HStack(spacing: metrics.symbolGap) {
-                Image(systemName: symbol)
-                    .font(.system(size: metrics.symbolSize, weight: .semibold))
-                    .foregroundStyle(selected ? colors.selectedText : colors.text)
-                    .glassTabFrame(.glyph(tab.title), when: frameAudit && !selected)
-                titleRow(tab, selected: selected)
-            }
-        } else {
-            titleRow(tab, selected: selected)
-        }
-    }
-
-    private func titleRow(_ tab: GlassTab, selected: Bool) -> some View {
+    private func label(_ tab: GlassTab, selected: Bool) -> some View {
         HStack(spacing: metrics.countGap) {
             Text(tab.title)
                 .font(Font(metrics.titleFont))
                 .foregroundStyle(selected ? colors.selectedText : colors.text)
                 .lineLimit(1)
                 .fixedSize()
+                .glassTabFrame(.label(tab.title), when: frameAudit && !selected)
             if tab.count > 0 {
                 Text(String(tab.count))
                     .font(Font(metrics.countFont))
@@ -706,7 +673,7 @@ struct GlassTabBar: View {
 
 /// NSView delivers button-down and the first mouseDragged directly. SwiftUI's DragGesture can wait for the
 /// recognizer to resolve even at minimumDistance zero. Scroll events still go through the host's scroll monitors.
-private struct GlassTabPointerSurface: NSViewRepresentable {
+struct GlassTabPointerSurface: NSViewRepresentable {
     var down: (CGPoint, Double) -> Void
     var drag: (CGPoint, Double) -> Void
     var up: (CGPoint, Double) -> Void
@@ -839,7 +806,7 @@ private struct PillCutout: View {
     let inverted: Bool
     var body: some View {
         Canvas { context, size in
-            var path = Path(roundedRect: pill, cornerRadius: radius, style: .continuous)
+            var path = Path(roundedRect: pill, cornerRadius: radius, style: .circular)
             if inverted {
                 var all = Path(CGRect(origin: .zero, size: size))
                 all.addPath(path)

@@ -438,9 +438,8 @@ final class EtanQA0510Tests: XCTestCase {
         XCTAssertEqual(TeleprompterA.footerState(isPaused: false, isPausedForDictation: false), "", "[T3] remove Reading prose")
     }
 
-    /// Render every tab selected in turn. A declaration of Image is not proof that its glyph painted.
-    /// This is a normal assertion: intermittent N3 must not be made artificially red on a good frame.
-    func testN3AllTabGlyphsPaintForEverySelection() throws {
+    /// Check that every text-only tab label paints with each selection and active state.
+    func testN3AllTabLabelsPaintForEverySelection() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
         for controlState in ControlActiveState.allCases {
         for selected in SettingsTab.allCases {
@@ -462,9 +461,9 @@ final class EtanQA0510Tests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.3))
             let bitmap = try Self.fixedScaleBitmap(host)
             for tab in SettingsTab.allCases {
-                let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
-                let ink = try Self.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
-                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
+                let label = try XCTUnwrap(frames[.label(tab.title)], "fixture: measured the \(tab.title) label")
+                let ink = try Self.glyphInk(in: label, bitmap: bitmap, appearance: appearance)
+                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) label absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
             }
         }
         }

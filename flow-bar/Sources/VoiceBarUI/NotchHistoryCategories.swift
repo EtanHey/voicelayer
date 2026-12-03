@@ -106,11 +106,10 @@ struct NotchHistoryCategoryPanel: View {
 
     private func selector(width: CGFloat) -> some View {
         let tabs = Self.scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        let metrics = NotchTabLayout.historyMetrics(width: width)
-        let track = metrics.trackFrame(tabs)
+        let track = GlassTabMetrics.reference.trackFrame(tabs)
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
-            metrics: metrics, colors: .notch(palette), style: .notch(palette),
+            colors: .notch(palette), style: .notch(palette),
             identifier: { NotchHistoryPresentation.categoryIdentifier(Self.scopes[$0]) },
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )

@@ -7,7 +7,7 @@ import XCTest
 /// QA 1203 (VB-2, VB-6): every notch tab row is one control with one look, the A8 capsule: a dark track with a thin
 /// light rim, no dividers, and a lighter selected pill inset 2 pt. These read the real bar (no solid-pill override),
 /// in key and non-key windows, from an offscreen bitmap.
-@MainActor final class NotchTabA8StyleTests: XCTestCase {
+@MainActor final class TabStripReferenceRenderTests: XCTestCase {
     private var windows: [NSWindow] = []
 
     override func tearDown() {
@@ -16,29 +16,46 @@ import XCTest
         super.tearDown()
     }
 
-    private static let background = NSColor(white: 0.09, alpha: 1)
     private var historyTabs: [GlassTab] { SettingsHistoryScope.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title) } }
-    private var rows: [(name: String, tabs: [GlassTab], metrics: GlassTabMetrics)] {
-        [("History", historyTabs, NotchTabLayout.historyMetrics(width: 404)),
-         ("Settings", NotchSettingsDrawer.glassTabs, NotchTabLayout.metrics(width: 388))]
+    private typealias Row = (name: String, tabs: [GlassTab], metrics: GlassTabMetrics)
+    private var rows: [Row] {
+        [("History", historyTabs, GlassTabMetrics.reference),
+         ("Settings", NotchSettingsDrawer.glassTabs, GlassTabMetrics.reference),
+         ("Window-History", historyTabs, GlassTabMetrics.reference)]
     }
 
     /// The offscreen guard (HYG2) refuses any test window that claims key state, so key versus non-key reaches the bar
     /// the way SwiftUI hands it to views: `controlActiveState` and `appearsActive`. AppKit's own key-state drawing is
     /// covered by `testNotchRowsMountNoAppKitSegmentedBezel`: no AppKit control is left in the row to read it.
 
-    private func host(_ tabs: [GlassTab], _ metrics: GlassTabMetrics, selection: Int, key: Bool) -> NSView {
-        let track = metrics.trackFrame(tabs)
+    private func host(_ row: Row, selection: Int, key: Bool, dark: Bool = true, state: String = "rest",
+                      frames: (([GlassTabFramesKey.Part: CGRect]) -> Void)? = nil) -> NSView {
+        let track = row.metrics.trackFrame(row.tabs)
         let size = NSSize(width: track.width + 8, height: track.height + 8)
-        let bar = NotchGlassTabBar(pager: GlassTabPager(count: tabs.count, selection: selection), tabs: tabs,
-                                   accessibilityLabel: tabs[0].title, metrics: metrics,
-                                   colors: .notch(.resolve(for: .dark)))
+        let pager = GlassTabPager(count: row.tabs.count, selection: selection)
+        if state == "mid-swipe" { pager.present(0.5) }
+        let slot = row.metrics.slotFrames(row.tabs)[selection]
+        let down = CGPoint(x: slot.midX, y: slot.midY)
+        let press = (state == "pressed" || state == "reduce-motion")
+            ? GlassTabPress.begin(at: down, pager: pager, tabs: row.tabs, metrics: row.metrics, time: 0)
+            : nil
+        let palette = VoiceBarNotchContrastPalette.resolve(for: dark ? .dark : .light)
+        let control = row.name == "Window-History"
+            ? AnyView(GlassTabBar(pager: pager, tabs: row.tabs, accessibilityLabel: "History scope",
+                                 metrics: GlassTabMetrics.reference, handlesKeyboard: true))
+            : AnyView(NotchGlassTabBar(pager: pager, tabs: row.tabs, accessibilityLabel: row.name,
+                                      colors: .notch(palette), style: .notch(palette)))
+        let bar = control
             .frame(width: track.width, height: track.height)
             .padding(4)
-            .background(Color(nsColor: Self.background))
-            .environment(\.colorScheme, .dark)
+            .background(Color(nsColor: NSColor(white: dark ? 0.09 : 0.90, alpha: 1)))
+            .environment(\.colorScheme, dark ? .dark : .light)
             .environment(\.controlActiveState, key ? .key : .inactive)
             .environment(\.appearsActive, key)
+            .environment(\.accessibilityReduceMotion, state == "reduce-motion")
+            .environment(\.glassTabPreviewPress, press)
+            .environment(\.glassTabFrameAudit, frames != nil)
+            .onPreferenceChange(GlassTabFramesKey.self) { frames?($0) }
         let view = NSHostingView(rootView: bar)
         view.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: false)
@@ -73,17 +90,17 @@ import XCTest
     }
 
     func testNotchRowsMountNoAppKitSegmentedBezel() throws {
-        for row in rows {
-            let view = host(row.tabs, row.metrics, selection: 0, key: false)
+        for row in rows where row.name != "Window-History" {
+            let view = host(row, selection: 0, key: false)
             XCTAssertNil(descendant(NSSegmentedControl.self, in: view),
                          "\(row.name): the row draws its own capsule; an AppKit bezel brings dividers and a key-state look")
         }
     }
 
     func testOneLookInKeyAndNonKeyWindows() throws {
-        for row in rows {
-            let key = try bitmap(host(row.tabs, row.metrics, selection: 1, key: true))
-            let other = try bitmap(host(row.tabs, row.metrics, selection: 1, key: false))
+        for row in rows where row.name != "Window-History" {
+            let key = try bitmap(host(row, selection: 1, key: true))
+            let other = try bitmap(host(row, selection: 1, key: false))
             XCTAssertEqual(key.pixelsWide, other.pixelsWide)
             assertDrawsTrack(key, row, unselected: 0)
             var worst: CGFloat = 0
@@ -100,7 +117,7 @@ import XCTest
 
     func testNoDividerBetweenUnselectedTabs() throws {
         for row in rows {
-            let rep = try bitmap(host(row.tabs, row.metrics, selection: 0, key: false))
+            let rep = try bitmap(host(row, selection: 0, key: false))
             let frames = row.metrics.slotFrames(row.tabs)
             let track = row.metrics.trackFrame(row.tabs)
             assertDrawsTrack(rep, row, unselected: 1)
@@ -121,7 +138,7 @@ import XCTest
     func testSelectedPillIsInsetTwoPointsFromTheDrawnTrack() throws {
         for row in rows {
             for selection in [0, row.tabs.count - 1] {
-                let rep = try bitmap(host(row.tabs, row.metrics, selection: selection, key: false))
+                let rep = try bitmap(host(row, selection: selection, key: false))
                 let track = row.metrics.trackFrame(row.tabs)
                 let slot = row.metrics.slotFrames(row.tabs)[selection]
                 let base = luma(rep, track.midX, -2)  // the background above the bar
@@ -151,31 +168,55 @@ import XCTest
         }
     }
 
-    /// VB-6: History's sub-row takes the A8 text metrics (11 pt in a 22 pt capsule) and has equal room above and below
-    /// inside the Settings drawer: from the Settings capsule's bottom edge to its top, and from its bottom to the list.
-    func testHistorySubRowUsesA8MetricsWithEqualSpaceAboveAndBelow() {
-        let history = NotchTabLayout.historyMetrics(width: 404)
-        XCTAssertEqual(history.fontSize, 11, "A8 label size")
-        XCTAssertEqual(history.trackHeight, 22, "A8 capsule height")
-        let settings = NotchTabLayout.metrics(width: 388)
-        let selectorPad = (NotchHistoryPresentation.categorySelectorHeight - history.trackHeight) / 2
-        let above = (NotchSettingsDrawerPresentation.tabBarHeight - settings.trackHeight) / 2
-            + NotchHistoryMorph.listTopInset + selectorPad
-        let below = selectorPad + NotchHistoryPresentation.categorySelectorGap
-        XCTAssertEqual(above, below, accuracy: 0.01, "space above the sub-row equals the space below it")
+    func testRenderedTrackAndLabelGeometryUsesReferenceMetrics() throws {
+        let metrics = GlassTabMetrics.reference
+        XCTAssertEqual(metrics.titleFont.pointSize, 11)
+        XCTAssertEqual(metrics.titleFont, NSFont.systemFont(ofSize: 11, weight: .regular))
+        XCTAssertEqual(metrics.trackRadius, 10)
+        XCTAssertEqual(metrics.pillRadius, 8)
+        XCTAssertEqual(NotchSettingsDrawerPresentation.tabBarHeight, 46)
+        XCTAssertEqual(NotchHistoryPresentation.categorySelectorHeight + NotchHistoryPresentation.categorySelectorGap, 32)
+        for row in rows {
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
+            let rep = try bitmap(host(row, selection: 1, key: false, dark: false) { frames = $0 })
+            let track = try XCTUnwrap(frames[.container(row.name == "Window-History" ? "History scope" : row.name)])
+            let first = try XCTUnwrap(frames[.label(row.tabs[0].title)])
+            let last = try XCTUnwrap(frames[.label(row.tabs[row.tabs.count - 1].title)])
+            let leading = first.minX - track.minX
+            let trailing = track.maxX - last.maxX
+            XCTAssertEqual(track.height, 20, accuracy: 0.5, row.name)
+            XCTAssertEqual(leading, trailing, accuracy: 0.5, row.name)
+            XCTAssertEqual(leading, 12.5, accuracy: 0.5, row.name)
+            let slots = metrics.slotFrames(row.tabs)
+            XCTAssertEqual(slots[1].height, 16)
+            let fillY = track.height / 2
+            XCTAssertGreaterThan(luma(rep, slots[1].minX + 5, fillY),
+                                 luma(rep, slots[0].minX + 5, fillY), row.name)
+        }
     }
 
-    /// Writes the rows, key and non-key, as PNGs for a before/after sheet. Runs only with
-    /// `VOICEBAR_TABS_A8_RENDER_DIR` set to an existing directory; fixture labels only.
+    /// Writes the candidate renders at 2× for comparison with main and the committed BrainBar references.
     func testRenderRowsForReview() throws {
-        guard let dir = ProcessInfo.processInfo.environment["VOICEBAR_TABS_A8_RENDER_DIR"], !dir.isEmpty else {
-            throw XCTSkip("set VOICEBAR_TABS_A8_RENDER_DIR to write the review renders")
+        guard let dir = ProcessInfo.processInfo.environment["VOICEBAR_TABS_COHERENCE_RENDER_DIR"], !dir.isEmpty else {
+            throw XCTSkip("set VOICEBAR_TABS_COHERENCE_RENDER_DIR to write the review renders")
         }
+        let output = URL(fileURLWithPath: dir, isDirectory: true)
         for row in rows {
-            for key in [true, false] {
-                let rep = try bitmap(host(row.tabs, row.metrics, selection: row.tabs.count - 1, key: key))
-                let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
-                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(row.name)-\(key ? "key" : "nonkey").png"))
+            for dark in [true, false] {
+                for key in [true, false] {
+                    let states = ["rest", "hover", "pressed", "mid-swipe", "reduce-motion"]
+                        .map { (name: $0, selection: 0) }
+                        + row.tabs.indices.map { (name: "selected-\($0)", selection: $0) }
+                    for state in states {
+                        let rep = try bitmap(host(row, selection: state.selection, key: key, dark: dark, state: state.name))
+                        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+                        let name = "\(row.name)-\(dark ? "dark" : "light")-\(key ? "key" : "nonkey")-\(state.name).png"
+                        try data.write(to: output.appendingPathComponent(name))
+                        windows.last?.contentView = nil
+                        windows.last?.close()
+                        windows.removeLast()
+                    }
+                }
             }
         }
     }

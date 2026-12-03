@@ -90,9 +90,8 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
         return (CGFloat(first) / scale)..<(CGFloat(last + 1) / scale)
     }
 
-    /// Item 3 ("the gutters on the sides are still huge"): a section card's left edge is the tab bar's left edge
-    /// (8 pt), in every grouped-Form tab. On 8e1d5352 the cards started 28 pt in.
-    func testSectionCardsLineUpWithTheTabBarEdges() async throws {
+    /// Keep the compact section-card gutters with the fitted tab strip centered above the cards.
+    func testSectionCardsKeepTheirGuttersUnderTheCenteredTabBar() async throws {
         let updates = await SettingsDrawerLaneSSnapshotTests.updates()
         let inset = NotchSettingsDrawerPresentation.horizontalInset
         for tab in [SettingsTab.general, .transcription] {
@@ -108,10 +107,9 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
             XCTAssertEqual(card.lowerBound, inset, accuracy: 1, "[S3] \(tab.title): card keeps its leading gutter")
             XCTAssertEqual(card.upperBound, bitmap.size.width - inset, accuracy: 1,
                            "[S3] \(tab.title): card keeps its trailing gutter")
-            XCTAssertEqual(container.minX, card.lowerBound, accuracy: 1,
-                           "[S3] \(tab.title): leading tab container and card edges")
-            XCTAssertEqual(container.maxX, card.upperBound, accuracy: 1,
-                           "[S3] \(tab.title): trailing tab container and card edges")
+            XCTAssertEqual(container.midX, (card.lowerBound + card.upperBound) / 2, accuracy: 1,
+                           "[S3] \(tab.title): center the fitted tab strip over the card")
+            XCTAssertLessThan(container.width, card.upperBound - card.lowerBound)
         }
     }
 
