@@ -361,6 +361,170 @@ private enum DictionaryCardLayout {
     static let headerHeight: CGFloat = 24
     /// UI pass #19: the pencil and trash were 10–12 pt targets.
     static let actionTarget: CGFloat = 24
+    /// Optical lift for the pencil glyph only; its hit target stays where it is.
+    static let pencilOpticalLift: CGFloat = -1
+}
+
+/// Etan QA 1203 (VB-3, VB-4): one text column for the Dictionary pane. The search glyph, the group chevrons and
+/// nothing else live in the glyph column; the query, the group titles and every term start on `textInset`.
+enum DictionaryListMetrics {
+    /// The field well's own leading padding (`NotchFieldWell`), which the chevrons repeat.
+    static let glyphLeading: CGFloat = 8
+    static let glyphColumn: CGFloat = 16
+    static let glyphSpacing: CGFloat = 6
+    static var textInset: CGFloat { glyphLeading + glyphColumn + glyphSpacing }
+    static let rowTrailing: CGFloat = 6
+    /// Equal space above and below a row's content inside its band.
+    static let bandPadding: CGFloat = 4
+    /// The list fades into the drawer's bottom edge over this height, like History's list.
+    static let bottomFade: CGFloat = 12
+}
+
+/// The one highlight a Dictionary row draws, following the macOS table convention: the selection shows while the
+/// list (or one of its row actions) has focus, the pointer gives a lighter hover, and nothing stays behind once
+/// both leave. A highlighted band hides the dividers on both its edges so it never rests on a line.
+enum DictionaryRowHighlight: Equatable {
+    case none, hover, selection
+
+    init(selected: Bool, listFocused: Bool, hovered: Bool) {
+        self = selected && listFocused ? .selection : hovered ? .hover : .none
+    }
+
+    var hidesNeighbouringDividers: Bool { self != .none }
+
+    /// Hover is half the selection's fill, so the focused selection still reads as the stronger state.
+    var fill: AnyShapeStyle {
+        switch self {
+        case .none: AnyShapeStyle(Color.clear)
+        case .hover: AnyShapeStyle(NotchInk.selection.opacity(0.5))
+        case .selection: AnyShapeStyle(NotchInk.selection)
+        }
+    }
+}
+
+/// Whether the Dictionary list shows its selection, from focus the view reports. The selection shows only while
+/// focus is on the list or one of a row's action stops AND the user put it there (click, arrow, Delete, or the
+/// focus return after a delete they confirmed). Focus AppKit assigns on its own, or focus coming back to the list
+/// after it left, shows nothing (round 2, VB-3 item 2). The view reports moves on the next run-loop turn, so a hop
+/// between two stops never reads as focus leaving (review round 1, finding 1).
+public struct DictionaryListFocus: Equatable {
+    public enum Stop: Equatable { case list, action, elsewhere }
+
+    public private(set) var stop: Stop = .elsewhere
+    public private(set) var userDriven = false
+
+    public init(stop: Stop = .elsewhere, userDriven: Bool = false) {
+        self.stop = stop
+        self.userDriven = userDriven
+    }
+
+    public mutating func userWorkedList() { userDriven = true }
+
+    public mutating func focusMoved(to newStop: Stop) {
+        stop = newStop
+        if newStop == .elsewhere { userDriven = false }
+    }
+
+    /// The confirmation held focus while the user decided; deleting puts focus back on the list as their own act
+    /// (review round 1, finding 2).
+    public mutating func returnedToListAfterDelete() {
+        stop = .list
+        userDriven = true
+    }
+
+    /// Backing out of the confirmation (Cancel, Space on Cancel, Escape) is the user's act too: focus and the band
+    /// come back to the row they chose to keep (Bugbot on #1023).
+    public mutating func returnedToListAfterCancel() { returnedToListAfterDelete() }
+
+    /// The hosting window resigned key (another window or app came forward). Focus there is no longer the user's
+    /// hold on the list: when the window comes back on its own, nothing shows until they work the list again
+    /// (review round 2, finding 2). A window that never became key never resigns, so the non-key notch drawer
+    /// keeps its band.
+    public mutating func windowResignedKey() { userDriven = false }
+
+    public var showsSelection: Bool { userDriven && stop != .elsewhere }
+}
+
+/// Calls `onResignKey` when the window hosting this view resigns key, and only for that window. A window that
+/// never becomes key (the notch drawer's panel, usually) never posts it.
+struct HostWindowResignKeyObserver: NSViewRepresentable {
+    let onResignKey: () -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.onResignKey = onResignKey }
+
+    final class Probe: NSView {
+        var onResignKey: () -> Void = {}
+        private var observer: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.onResignKey() }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
+}
+
+/// A Dictionary row: the term on the left, its actions on the right, both centred on the title's capital line, and
+/// the pair centred in the row so the band has equal space above and below (VB-3). `SettingsRowLayout` placed the
+/// text at the row's top and drew the actions above their reserved slot, which left both about 4 pt high.
+/// A wrapped (multi-line) term keeps its first line on the actions' centre and grows downwards.
+struct DictionaryRowLayout: Layout {
+    var spacing: CGFloat = 8
+    var textMinWidth: CGFloat = SettingsRowLabel.textMinWidth
+
+    private struct Plan { let wraps: Bool; let textSize: CGSize; let textY: CGFloat; let controls: CGSize
+        let controlsY: CGFloat; let height: CGFloat; let width: CGFloat }
+
+    private func plan(width proposed: CGFloat?, subviews: Subviews) -> Plan {
+        let controls = subviews[1].sizeThatFits(.unspecified)
+        let width = proposed ?? (subviews[0].sizeThatFits(.unspecified).width + spacing + controls.width)
+        let wraps = SettingsRowLayout.wrapsControls(width: width, controlsWidth: controls.width, spacing: spacing,
+                                                    textMinWidth: textMinWidth)
+        let textWidth = wraps ? width : width - controls.width - spacing
+        let dimensions = subviews[0].dimensions(in: ProposedViewSize(width: textWidth, height: nil))
+        let size = CGSize(width: textWidth, height: dimensions.height)
+        if wraps {
+            return Plan(wraps: true, textSize: size, textY: 0, controls: controls,
+                        controlsY: size.height + spacing / 2, height: size.height + spacing / 2 + controls.height,
+                        width: width)
+        }
+        let cap = dimensions[.settingsTitleCapCentre]
+        let below = size.height - cap
+        // One line: the band is symmetric about the capital line. More lines: the first line still meets the
+        // actions' centre, and the extra lines extend the row downwards.
+        let singleLine = below <= cap + 4
+        let centre = max(cap, controls.height / 2, singleLine ? below : 0)
+        let height = singleLine ? 2 * centre : max(centre + below, centre + controls.height / 2)
+        return Plan(wraps: false, textSize: size, textY: centre - cap, controls: controls,
+                    controlsY: centre - controls.height / 2, height: height, width: width)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let plan = plan(width: proposal.width, subviews: subviews)
+        return CGSize(width: plan.width, height: plan.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let plan = plan(width: bounds.width, subviews: subviews)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + plan.textY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: plan.textSize.width, height: nil))
+        let x = plan.wraps ? bounds.minX : bounds.maxX - plan.controls.width
+        subviews[1].place(at: CGPoint(x: x, y: bounds.minY + plan.controlsY), anchor: .topLeading,
+                          proposal: ProposedViewSize(plan.controls))
+    }
 }
 
 struct SettingsVocabularyRevisionObserver: ViewModifier {
@@ -632,6 +796,10 @@ public struct SettingsView: View {
     /// A term deleted from Your terms that Undo can still put back (4 s; spec Dictionary).
     @State private var pendingDeletion: DictionaryPendingDeletion?
     @State private var hoveredTermRowID: String?
+    /// True once the user works the list (click, arrow, Delete) and until focus leaves the list and its row actions.
+    /// Focus AppKit assigns on its own (the key-view loop, a window ordering front) never shows the selection
+    /// (round 2: macOS 27.2.1 handed the list focus at open and a remembered row drew a band, VB-3 item 2).
+    @State private var listFocus = DictionaryListFocus()
     private struct TermRemoval {
         let canonical: String
         let rowID: String
@@ -793,6 +961,7 @@ public struct SettingsView: View {
         initialIncludedTermsExpanded: Bool = false,
         initialYourTermsExpanded: Bool = true,
         initialSelectedTermRowID: String? = nil,
+        initialListFocus: DictionaryListFocus = DictionaryListFocus(),
         initialTermSheet: DictionaryTermEdit? = nil,
         onSelectedTabChange: @escaping (SettingsTab) -> Void = { _ in },
         historyPlayback: SettingsAudioPlayback? = nil,
@@ -916,6 +1085,7 @@ public struct SettingsView: View {
         _groupsBeforeSearch = State(initialValue: Self.dictionaryQuery(initialDictionarySearch).isEmpty ? nil
             : DictionaryGroupExpansion(your: initialYourTermsExpanded, included: initialIncludedTermsExpanded))
         _selectedTermRowID = State(initialValue: initialSelectedTermRowID)
+        _listFocus = State(initialValue: initialListFocus)
         _termSheet = State(initialValue: initialTermSheet)
         self.initialTermSheet = initialTermSheet
         _selectedHistoryScope = State(initialValue: initialHistoryScope)
@@ -2643,11 +2813,16 @@ public struct SettingsView: View {
                             matches: isSearching ? personal.count : nil,
                             loaded: hasLoadedDictionaryOnce
                         )
-                        SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded)
-                            .font(Self.dictionaryGroupFont)
-                        .foregroundStyle(NotchInk.primary)
-                            .help(yourTermsExpanded ? "Collapse your terms" : "Show your terms")
-                        if yourTermsExpanded {
+                        // VB-12 item 7: while searching, a group with no matches is not drawn at all.
+                        let showsYourTerms = !isSearching || !personal.isEmpty
+                        if showsYourTerms {
+                            SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded,
+                                                     glyphColumn: Self.dictionaryGlyphColumn)
+                                .font(Self.dictionaryGroupFont)
+                                .foregroundStyle(NotchInk.primary)
+                                .help(yourTermsExpanded ? "Collapse your terms" : "Show your terms")
+                        }
+                        if yourTermsExpanded && showsYourTerms {
                             switch Self.dictionaryPlaceholder(
                                 loaded: hasLoadedDictionaryOnce, personalIsEmpty: personal.isEmpty,
                                 searching: isSearching
@@ -2657,19 +2832,15 @@ public struct SettingsView: View {
                                     ProgressView().controlSize(.small)
                                     SettingsRowLabel(title: "Loading…", description: nil)
                                 }
-                                .padding(.horizontal, 6).padding(.vertical, 12)
+                                .padding(.leading, DictionaryListMetrics.textInset).padding(.vertical, 12)
                             case .empty:
                                 SettingsRowLabel(title: "No terms yet",
                                                  description: "Add names, products, and other preferred spellings.")
-                                    .padding(.horizontal, 6).padding(.vertical, 12)
+                                    .padding(.leading, DictionaryListMetrics.textInset).padding(.vertical, 12)
                             case nil:
                                 EmptyView()
                             }
-                            ForEach(personal, id: \.rowID) { row in
-                                dictionaryEntryCard(row.entry, rowID: row.rowID)
-                                    .id(row.rowID)
-                                DictionaryHairline()
-                            }
+                            dictionaryRows(personal.map { ($0.entry, $0.rowID) }, isEditable: true)
                         }
                         let includedHeader = Self.includedTermsHeader(
                             index: dictionaryDisplayIndex,
@@ -2677,33 +2848,36 @@ public struct SettingsView: View {
                             loaded: hasLoadedDictionaryOnce
                         )
                         // Nothing to open while loading, or for a list the daemon reports empty (UXP-1).
-                        SettingsDisclosureHeader(
-                            includedHeader.title, isExpanded: $includedTermsExpanded,
-                            isEnabled: includedHeader.showsChevron, hint: "Built-in terms are read-only"
-                        ) {
-                            includedTermsHeaderLabel(includedHeader)
-                        }
-                        .font(Self.dictionaryGroupFont)
-                        .foregroundStyle(NotchInk.primary)
-                        .help(includedTermsExpanded ? "Collapse included terms" : "Show included terms")
-                        .padding(.top, 18)
-                        if includedHeader.showsChevron, includedTermsExpanded, !isSearching {
-                            includedTermsSummary(expanded: includedTermsExpanded)
-                        }
-                        if includedTermsExpanded {
-                            ForEach(included, id: \.rowID) { row in
-                                dictionaryEntryCard(row.entry, rowID: row.rowID, isEditable: false)
-                                DictionaryHairline()
+                        if !isSearching || !included.isEmpty {
+                            SettingsDisclosureHeader(
+                                includedHeader.title, isExpanded: $includedTermsExpanded,
+                                isEnabled: includedHeader.showsChevron, hint: "Built-in terms are read-only",
+                                glyphColumn: Self.dictionaryGlyphColumn
+                            ) {
+                                includedTermsHeaderLabel(includedHeader)
+                            }
+                            .font(Self.dictionaryGroupFont)
+                            .foregroundStyle(NotchInk.primary)
+                            .help(includedTermsExpanded ? "Collapse included terms" : "Show included terms")
+                            .padding(.top, showsYourTerms ? 18 : 0)
+                            if includedHeader.showsChevron, includedTermsExpanded, !isSearching {
+                                includedTermsSummary(expanded: includedTermsExpanded)
+                            }
+                            if includedTermsExpanded {
+                                dictionaryRows(included.map { ($0.entry, $0.rowID) }, isEditable: false)
                             }
                         }
                     }
                     .padding(notchEmbeddedTab == nil ? EdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
                              : EdgeInsets(top: NotchSettingsDrawerPresentation.scrollEdgeFade + 2, leading: 0,
-                                          bottom: 12, trailing: 0))
+                                          bottom: DictionaryListMetrics.bottomFade + 4, trailing: 0))
                 }
-                // In the drawer, rows fade out under the toolbar instead of being cut through (lane S PR 3).
-                .modifier(NotchScrollEdgeFade(isActive: notchEmbeddedTab != nil))
+                // In the drawer, rows fade out under the toolbar instead of being cut through (lane S PR 3), and
+                // fade into the drawer's bottom edge above the grip instead of being cut there (VB-4).
+                .modifier(NotchScrollEdgeFade(isActive: notchEmbeddedTab != nil,
+                                              bottom: DictionaryListMetrics.bottomFade))
                 // GO-1126 W1: the rows span the toolbar's width, centred in the drawer (no legacy scroller gutter).
+                .scrollIndicators(notchEmbeddedTab != nil ? .never : .automatic)
                 .background { if notchEmbeddedTab != nil { NotchOverlayScroller() } }
                 // The list takes key focus like a macOS table: arrows move the selection, Delete/Backspace removes
                 // the selected term of your own (with Undo). The search field keeps its own text editing.
@@ -2713,12 +2887,17 @@ public struct SettingsView: View {
                 .onMoveCommand { direction in
                     let offset = direction == .up ? -1 : direction == .down ? 1 : 0
                     guard offset != 0 else { return }
+                    listFocus.userWorkedList()
                     selectedTermRowID = DictionaryDeletion.selection(
                         movingFrom: selectedTermRowID, by: offset, in: visibleTermRowIDs
                     )
                     if let rowID = selectedTermRowID { proxy.scrollTo(rowID) }
                 }
                 .onDeleteCommand { deleteSelectedTerm() }
+                .onChange(of: focusedEditorField) { reportListFocus() }
+                // Review round 2: another window coming forward ends the user's hold on the list.
+                .background { HostWindowResignKeyObserver { listFocus.windowResignedKey() } }
+                .onChange(of: focusedTermAction) { reportListFocus() }
                 .onChange(of: pendingScrollRowID) { _, rowID in
                     guard let rowID else { return }
                     // The saved row lands in the list on the same update; scroll once it has been laid out.
@@ -2738,11 +2917,11 @@ public struct SettingsView: View {
                     HStack(spacing: 6) {
                         Spacer()
                         let removalInk = NotchPaneInk(colorScheme: colorScheme)
-                        NotchDrawerButton(title: "Cancel", palette: removalInk.palette) { termRemoval = nil }
+                        NotchDrawerButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }
                             .keyboardShortcut(.cancelAction)
                             .focusable(interactions: .edit)
                             .focused($removalCancelFocused)
-                            .onKeyPress(.space) { termRemoval = nil; return .handled }
+                            .onKeyPress(.space) { cancelTermRemoval(); return .handled }
                         // Destructive: the palette's errorText on the prominent capsule, never system red on glass.
                         NotchDrawerButton(title: "Delete", palette: removalInk.palette, prominent: true,
                                           ink: removalInk.error) {
@@ -2759,14 +2938,14 @@ public struct SettingsView: View {
                 .onAppear {
                     removalCancelFocused = true
                     if notchEmbeddedTab != nil {
-                        NotchEscapeOwnership.shared.claim(removalEscapeClaim) { termRemoval = nil }
+                        NotchEscapeOwnership.shared.claim(removalEscapeClaim) { cancelTermRemoval() }
                     }
                 }
                 .onDisappear {
                     removalCancelFocused = false
                     NotchEscapeOwnership.shared.release(removalEscapeClaim)
                 }
-                .onExitCommand { termRemoval = nil }
+                .onExitCommand { cancelTermRemoval() }
                 .accessibilityIdentifier("dictionary-delete-confirmation")
             }
             if let pendingDeletion {
@@ -2879,9 +3058,10 @@ public struct SettingsView: View {
     }
 
     private var searchRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DictionaryListMetrics.glyphSpacing) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(NotchInk.note)
+                .frame(width: DictionaryListMetrics.glyphColumn)
             // The search is a plain TextField: normal macOS editing, Edit menu ⌘V, and P1's paste integration reach it
             // through `focusedEditorField == .search`. No paste path of its own.
             // Track D: the placeholder reads at the rows' note tier (drawn by dictionaryTextField, see its note).
@@ -2913,15 +3093,15 @@ public struct SettingsView: View {
         rowID: String,
         isEditable: Bool = true
     ) -> some View {
-        let isSelected = selectedTermRowID == rowID
+        let highlight = rowHighlight(rowID)
         return dictionaryEntryHeader(entry, rowID: rowID, isEditable: isEditable)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
+            .padding(.vertical, DictionaryListMetrics.bandPadding)
+            .padding(.leading, DictionaryListMetrics.textInset)
+            .padding(.trailing, DictionaryListMetrics.rowTrailing)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(flashingTermRowID == rowID ? AnyShapeStyle(NotchInk.flash)
-                        : isSelected ? AnyShapeStyle(NotchInk.selection) : AnyShapeStyle(Color.clear))
+                    .fill(flashingTermRowID == rowID ? AnyShapeStyle(NotchInk.flash) : highlight.fill)
             )
             .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: flashingTermRowID)
             .contentShape(Rectangle())
@@ -2934,9 +3114,48 @@ public struct SettingsView: View {
             .onTapGesture {
                 selectedTermRowID = rowID
                 focusedEditorField = .list
+                listFocus.userWorkedList()
             }
             .accessibilityAddTraits(selectedTermRowID == rowID ? .isSelected : [])
     }
+
+    /// Reports where focus is now to `listFocus`, one run-loop turn later: SwiftUI can deliver a move between two
+    /// stops as two changes, and the intermediate "nowhere" must not end the user's hold on the list.
+    private func reportListFocus() {
+        DispatchQueue.main.async {
+            let stop: DictionaryListFocus.Stop = focusedEditorField == .list ? .list
+                : focusedTermAction != nil ? .action : .elsewhere
+            listFocus.focusMoved(to: stop)
+        }
+    }
+
+    /// VB-3: the band a row draws now. A selection made earlier stays selected for the arrow keys and Delete, but
+    /// it only shows while the list or one of its row actions has focus.
+    private func rowHighlight(_ rowID: String) -> DictionaryRowHighlight {
+        DictionaryRowHighlight(selected: selectedTermRowID == rowID,
+                               listFocused: listFocus.showsSelection,
+                               hovered: hoveredTermRowID == rowID)
+    }
+
+    /// VB-4: rows with a divider between neighbours only, never after the last row, and none on either edge of a
+    /// highlighted band. A hidden divider keeps its point so the row pitch never moves.
+    private func dictionaryRows(_ rows: [(entry: STTDictionaryEntry, rowID: String)], isEditable: Bool) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.element.rowID) { index, row in
+            dictionaryEntryCard(row.entry, rowID: row.rowID, isEditable: isEditable)
+                .id(row.rowID)
+            if index < rows.count - 1 {
+                let hidden = rowHighlight(row.rowID).hidesNeighbouringDividers
+                    || rowHighlight(rows[index + 1].rowID).hidesNeighbouringDividers
+                DictionaryHairline().opacity(hidden ? 0 : 1)
+            }
+        }
+    }
+
+    /// The group chevrons sit in the search glyph's column, so group titles start on the query's text edge.
+    static let dictionaryGlyphColumn = SettingsDisclosureGlyphColumn(
+        leading: DictionaryListMetrics.glyphLeading, width: DictionaryListMetrics.glyphColumn,
+        spacing: DictionaryListMetrics.glyphSpacing
+    )
 
     /// A term's misheard spellings, as the row's description, only when it has some.
     static func variantSummary(_ variants: [String]) -> String {
@@ -2979,17 +3198,22 @@ public struct SettingsView: View {
         let isSelected = selectedTermRowID == rowID
         let label = Self.dictionaryTermLine(entry)
             .frame(minWidth: SettingsRowLabel.textMinWidth, maxWidth: .infinity, alignment: .leading)
-        return SettingsRowLayout(controlsFollowTitle: true) {
+        return DictionaryRowLayout {
             label
             HStack(spacing: 2) {
                 if isEditable {
                     Button { termSheet = DictionaryTermEdit(original: entry) } label: {
+                        // The pencil's ink sits low in its own box (a full point lower on macOS 26 than on 27), so
+                        // it is lifted one point to meet the title's capital centre; the ellipsis already does.
                         Image(systemName: "pencil")
+                            .offset(y: DictionaryCardLayout.pencilOpticalLift)
                             .frame(width: DictionaryCardLayout.actionTarget, height: DictionaryCardLayout.actionTarget)
                     }
                     .buttonStyle(.borderless)
                     .foregroundStyle(NotchInk.note)
                     .focusable(isSelected, interactions: .edit)
+                    // Both action stops report focus, so moving list → pencil → ellipsis keeps the row's band.
+                    .focused($focusedTermAction, equals: "edit:" + rowID)
                     .onKeyPress(.space) {
                         guard isSelected else { return .ignored }
                         termSheet = DictionaryTermEdit(original: entry)
@@ -3029,6 +3253,17 @@ public struct SettingsView: View {
         deleteTerm(removal.canonical, rowID: removal.rowID)
     }
 
+    /// The user kept the term: give the list back with its band, as a confirmed delete does (Bugbot on #1023). The
+    /// confirmation held focus, so without this the kept row would sit unmarked and keys might land nowhere.
+    private func cancelTermRemoval() {
+        guard termRemoval != nil else { return }
+        termRemoval = nil
+        if focusedEditorField != .search {
+            focusedEditorField = .list
+            listFocus.returnedToListAfterCancel()
+        }
+    }
+
     private func requestTermRemoval(_ canonical: String, rowID: String) {
         guard termRemoval == nil else { return }
         termRemoval = TermRemoval(canonical: canonical, rowID: rowID)
@@ -3048,6 +3283,8 @@ public struct SettingsView: View {
 
     /// Delete/Backspace: only a selected term of your own; an included row has nothing to delete.
     private func deleteSelectedTerm() {
+        // Only the Delete key reaches this: the user is working the list.
+        listFocus.userWorkedList()
         guard let rowID = selectedTermRowID,
               let row = dictionaryDisplayIndex.entries(source: "personal", matching: dictionarySearch)
                   .first(where: { $0.rowID == rowID })
@@ -3064,7 +3301,10 @@ public struct SettingsView: View {
         if selectedTermRowID == rowID { selectedTermRowID = nextSelection }
         if hoveredTermRowID == rowID { hoveredTermRowID = nil }
         // Keep keyboard focus in the list so the next Delete or ⌘Z lands where the user is.
-        if focusedEditorField != .search { focusedEditorField = .list }
+        if focusedEditorField != .search {
+            focusedEditorField = .list
+            listFocus.returnedToListAfterDelete()
+        }
     }
 
     private func undoDeletion() {
