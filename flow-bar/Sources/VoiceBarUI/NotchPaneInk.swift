@@ -47,6 +47,7 @@ struct NotchPaneInk {
     /// The fills note ink is drawn on, as opacities of the palette primary (see the fills below). The contrast tests
     /// walk every one.
     static let fieldFillOpacity = 0.08, selectionFillOpacity = 0.10, controlFillOpacity = 0.12
+    static let prominentControlFillOpacity = 0.20
     static let noteSurfaceFillOpacities: [Double] = [0, fieldFillOpacity, selectionFillOpacity, controlFillOpacity]
     /// Errors (a blocking conflict, a failed save).
     var error: Color { VoiceBarNotchContrastPalette.errorText(for: appearance).color }

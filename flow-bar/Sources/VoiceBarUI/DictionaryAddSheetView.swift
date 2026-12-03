@@ -159,11 +159,11 @@ public struct DictionaryAddSheetView: View {
 
             HStack(spacing: 6) {
                 Spacer()
-                NotchDrawerButton(title: "Cancel", palette: ink.palette) {
+                NotchCapsuleButton(title: "Cancel", palette: ink.palette) {
                     onCancel()
                 }
                 .keyboardShortcut(.cancelAction)
-                NotchDrawerButton(title: edit.isEditing ? "Save" : "Add", palette: ink.palette, prominent: true,
+                NotchCapsuleButton(title: edit.isEditing ? "Save" : "Add", palette: ink.palette, prominent: true,
                                   isEnabled: canSubmit) {
                     submit()
                 }

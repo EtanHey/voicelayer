@@ -1522,22 +1522,13 @@ public struct BarView: View {
 
     /// T6: the listening speed, a real control (each click steps 0.75× · 1× · 1.25× · 1.5× · 2×).
     private var readingSpeedChip: some View {
-        Button { state.cyclePlaybackSpeed() } label: {
-            Text(VoiceState.speedLabel(state.playbackSpeed))
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: VoiceBarPresentation.readingSpeedChipWidth, height: 18)
-                .background(Capsule().fill(notchPalette.subtleTrack.color))
-                .contentShape(Capsule())
+        let speed = VoiceState.speedLabel(state.playbackSpeed)
+        return NotchCapsuleButton(value: speed, width: VoiceBarPresentation.readingSpeedChipWidth,
+                                  title: "Playback speed", palette: notchPalette) {
+            state.cyclePlaybackSpeed()
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(notchPalette.secondary.color)
         .frame(height: VoiceBarNotchContract.material.compactControlSize)
-        .background(PillControlTooltip(text: "Playback speed"))
-        .accessibilityLabel("Playback speed")
-        .accessibilityValue(VoiceState.speedLabel(state.playbackSpeed))
+        .accessibilityValue(speed)
     }
 
     /// P16: Pause parks the read on its word. X1-34 (Etan QA 2026-11-10): the teleprompter stays as it was, readable;

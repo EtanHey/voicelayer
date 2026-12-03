@@ -115,11 +115,11 @@ final class TeleprompterFollowL3Tests: XCTestCase {
 
     /// R893 P3: Reduce Motion removes the press scale; the pill dims instead, so the press still reads.
     func testBackToReadingPressNeverScalesUnderReduceMotion() {
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: true, reduceMotion: true), 1)
-        XCTAssertLessThan(TeleprompterReturnPress.opacity(isPressed: true, reduceMotion: true), 1)
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: true, reduceMotion: false), 0.97)
-        XCTAssertEqual(TeleprompterReturnPress.opacity(isPressed: true, reduceMotion: false), 1)
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: false, reduceMotion: false), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: true, reduceMotion: true), 1)
+        XCTAssertLessThan(NotchCapsulePressStyle.opacity(isPressed: true, reduceMotion: true), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: true, reduceMotion: false), 0.97)
+        XCTAssertEqual(NotchCapsulePressStyle.opacity(isPressed: true, reduceMotion: false), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: false, reduceMotion: false), 1)
     }
 
     func testCatcherNeverTakesAClick() throws {

@@ -217,48 +217,12 @@ struct TeleprompterReturnToReadingButton: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "arrow.down.to.line")
-                    .font(.system(size: 9, weight: .semibold))
-                Text("Back to reading")
-                    .font(.system(size: 11, weight: .medium))
-            }
-            .foregroundStyle(palette.primary.color)
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .background(Capsule().fill(palette.subtleTrack.color))
-            .contentShape(Capsule())
-        }
-        .buttonStyle(TeleprompterReturnPressStyle())
-        .padding(.trailing, 2)
-        .padding(.bottom, 2)
-        .background(PillControlTooltip(text: "Follow the voice again"))
-        .accessibilityLabel("Back to reading")
-        .accessibilityHint("Scroll the teleprompter back to the word being read")
-        .accessibilityIdentifier("teleprompter-return-to-reading")
-    }
-}
-
-/// The Back to reading press cue. R893 P3: with Reduce Motion the pill never scales; it dims instead.
-enum TeleprompterReturnPress {
-    static func scale(isPressed: Bool, reduceMotion: Bool) -> CGFloat {
-        isPressed && !reduceMotion ? 0.97 : 1
-    }
-
-    static func opacity(isPressed: Bool, reduceMotion: Bool) -> Double {
-        isPressed && reduceMotion ? 0.7 : 1
-    }
-}
-
-private struct TeleprompterReturnPressStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .scaleEffect(TeleprompterReturnPress.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
-            .opacity(TeleprompterReturnPress.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+        NotchCapsuleButton(title: "Back to reading", palette: palette, systemImage: "arrow.down.to.line",
+                           tooltip: "Follow the voice again", action: action)
+            .padding(.trailing, 2)
+            .padding(.bottom, 2)
+            .accessibilityHint("Scroll the teleprompter back to the word being read")
+            .accessibilityIdentifier("teleprompter-return-to-reading")
     }
 }
 

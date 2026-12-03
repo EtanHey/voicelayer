@@ -45,8 +45,8 @@ final class NotchPaneInkTests: XCTestCase {
             let error = rgb(errorRGBA)
             for glass in glasses {
                 let bar = palette.surfaceTint.composited(over: grey(glass))
-                let prominent = palette.primary.alpha * NotchDrawerButton.fillOpacity(prominent: true)
-                let resting = palette.primary.alpha * NotchDrawerButton.fillOpacity(prominent: false)
+                let prominent = palette.primary.alpha * NotchCapsuleButton.fillOpacity(prominent: true)
+                let resting = palette.primary.alpha * NotchCapsuleButton.fillOpacity(prominent: false)
                 let stacks: [(String, VoiceBarRGB)] = [
                     // Dictionary's Delete: prominent capsule on the confirmation bar.
                     ("bar + prominent capsule", over(palette.primary, alpha: prominent, bar)),
@@ -104,8 +104,10 @@ final class NotchPaneInkTests: XCTestCase {
         let block = String(text[start.lowerBound...].prefix(2200))
         XCTAssertFalse(block.contains("Button(\"Cancel\")"))
         XCTAssertFalse(block.contains("Button(\"Delete\""))
-        XCTAssertTrue(block.contains("NotchDrawerButton(title: \"Cancel\""))
-        XCTAssertTrue(block.contains("NotchDrawerButton(title: \"Delete\""))
+        XCTAssertTrue(block.contains(#"NotchCapsuleButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }"#))
+        XCTAssertTrue(block.contains(".onKeyPress(.space) { cancelTermRemoval(); return .handled }"))
+        XCTAssertFalse(block.contains("termRemoval = nil"))
+        XCTAssertTrue(block.contains("NotchCapsuleButton(title: \"Delete\""))
         XCTAssertTrue(block.contains("ink: removalInk.error"))
         XCTAssertTrue(block.contains(".keyboardShortcut(.cancelAction)"))
         XCTAssertTrue(block.contains(".focused($removalCancelFocused)"))

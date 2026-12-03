@@ -238,7 +238,14 @@ struct NotchSettingsDrawer: View {
 }
 
 /// A compact capsule button that reads on the notch glass in both appearances.
-struct NotchDrawerButton: View {
+struct NotchCapsuleButton: View {
+    enum Metrics {
+        static let height: CGFloat = 24
+        static let horizontalPadding: CGFloat = 10
+        static let labelFont = Font.system(size: 11.5, weight: .medium)
+        static let glyphFont = Font.system(size: 10.5, weight: .semibold)
+    }
+
     let title: String
     let palette: VoiceBarNotchContrastPalette
     var prominent = false
@@ -247,35 +254,62 @@ struct NotchDrawerButton: View {
     var systemImage: String? = nil
     /// Ink for the label instead of the palette primary (Dictionary's Delete uses the palette's errorText).
     var ink: Color? = nil
+    var accessibilityTitle: String? = nil
+    var tooltip: String? = nil
+    var valueWidth: CGFloat? = nil
     let action: () -> Void
 
-    /// The capsule's fill, as an opacity of the palette primary.
-    static func fillOpacity(prominent: Bool) -> Double { prominent ? 0.2 : 0.12 }
+    static func fillOpacity(prominent: Bool) -> Double {
+        prominent ? NotchPaneInk.prominentControlFillOpacity : NotchPaneInk.controlFillOpacity
+    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let systemImage {
-                    Image(systemName: systemImage).font(.system(size: 10.5, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize()
+        Button(action: action) { label }
+            .buttonStyle(NotchCapsulePressStyle())
+            .disabled(!isEnabled)
+            .background(PillControlTooltip(text: tooltip ?? accessibilityTitle ?? title))
+            .accessibilityLabel(accessibilityTitle ?? title)
+    }
+
+    var label: some View {
+        HStack(spacing: 4) {
+            if let systemImage {
+                Image(systemName: systemImage).font(Metrics.glyphFont)
             }
-                .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent)))
-                )
-                .contentShape(Capsule())
+            Text(title)
+                .font(valueWidth == nil ? Metrics.labelFont : Metrics.labelFont.monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(valueWidth == nil ? 1 : 0.8)
+                .fixedSize(horizontal: valueWidth == nil, vertical: true)
         }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .background(PillControlTooltip(text: title))
-        .accessibilityLabel(title)
+        .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
+        .padding(.horizontal, valueWidth == nil ? Metrics.horizontalPadding : 0)
+        .frame(width: valueWidth, height: Metrics.height)
+        .background(Capsule().fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent))))
+        .contentShape(Capsule())
+    }
+}
+
+extension NotchCapsuleButton {
+    /// The reading wing reserves the entire width, including the plate, for the speed value.
+    init(value: String, width: CGFloat, title: String, palette: VoiceBarNotchContrastPalette,
+         action: @escaping () -> Void) {
+        self.init(title: value, palette: palette, ink: palette.secondary.color,
+                  accessibilityTitle: title, valueWidth: width, action: action)
+    }
+}
+
+struct NotchCapsulePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    static func scale(isPressed: Bool, reduceMotion: Bool) -> CGFloat { isPressed && !reduceMotion ? 0.97 : 1 }
+    static func opacity(isPressed: Bool, reduceMotion: Bool) -> Double { isPressed && reduceMotion ? 0.7 : 1 }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(Self.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
+            .opacity(Self.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -298,17 +332,17 @@ struct NotchSettingsVersionRow: View {
                 Spacer(minLength: 8)
                 if let version = updates.availableVersion {
                     if let url = NotchUpdateController.releaseNotesURL(version: version) {
-                        NotchDrawerButton(title: NotchSettingsDrawerPresentation.releaseNotes, palette: palette) {
+                        NotchCapsuleButton(title: NotchSettingsDrawerPresentation.releaseNotes, palette: palette) {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    NotchDrawerButton(title: NotchSettingsDrawerPresentation.updateButtonTitle(version),
-                                      palette: palette, prominent: true, isEnabled: updates.canUpdate) {
+                    NotchCapsuleButton(title: NotchSettingsDrawerPresentation.updateButtonTitle(version),
+                                       palette: palette, prominent: true, isEnabled: updates.canUpdate) {
                         updates.update()
                     }
                 } else {
-                    NotchDrawerButton(title: NotchSettingsDrawerPresentation.checkForUpdates, palette: palette,
-                                      isEnabled: updates.phase != .checking && updates.phase != .updating) {
+                    NotchCapsuleButton(title: NotchSettingsDrawerPresentation.checkForUpdates, palette: palette,
+                                       isEnabled: updates.phase != .checking && updates.phase != .updating) {
                         Task { await updates.checkForUpdates() }
                     }
                 }

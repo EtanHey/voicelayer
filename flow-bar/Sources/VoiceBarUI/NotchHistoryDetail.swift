@@ -218,24 +218,10 @@ struct NotchHistoryDetailView: View {
         let help = isCopied ? "Copied" : isPlaying ? "Stop" : action.help
         let symbol = isCopied ? VoiceBarActionSymbol.copied : isPlaying ? "stop.fill" : action.symbol
         let reason = unavailableReason(action)
-        return Button { perform(action) } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
-                Text(label).font(.system(size: NotchHistoryPresentation.rowMetaFontSize, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(palette.primary.color)
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .background(Capsule().fill(palette.primary.color.opacity(0.1)))
-            .contentShape(Capsule())
+        return NotchCapsuleButton(title: label, palette: palette, isEnabled: reason == nil,
+                                  systemImage: symbol, accessibilityTitle: help, tooltip: reason ?? help) {
+            perform(action)
         }
-        .buttonStyle(.plain)
-        .disabled(reason != nil)
-        .opacity(reason == nil ? 1 : 0.45)
-        .background(PillControlTooltip(text: reason ?? help))
-        .accessibilityLabel(help)
         .accessibilityHint(reason ?? "")
         .accessibilityIdentifier(Self.actionIdentifier(action))
     }

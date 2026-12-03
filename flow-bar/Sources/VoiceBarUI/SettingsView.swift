@@ -1697,7 +1697,7 @@ public struct SettingsView: View {
             if SettingsMicrophoneRowPresentation.offersMakeDefault(row, at: index) {
                 // Hover reveals it in space it always holds; VoiceOver and the keyboard keep the named action below.
                 // 2.4.6 track T (review rev-T): the notch capsule instead of a stock system button on the glass.
-                NotchDrawerButton(title: "Make default", palette: NotchPaneInk(colorScheme: colorScheme).palette,
+                NotchCapsuleButton(title: "Make default", palette: NotchPaneInk(colorScheme: colorScheme).palette,
                                   isEnabled: microphoneEditReason == nil) {
                     makeMicrophoneDefault(at: index)
                 }
@@ -2782,7 +2782,7 @@ public struct SettingsView: View {
                 // Reported 2026-11-11, video 299.8 s: search and Add term share one toolbar row.
                 HStack(alignment: .center, spacing: 8) {
                     searchRow
-                    NotchDrawerButton(title: "Add term", palette: NotchPaneInk(colorScheme: colorScheme).palette,
+                    NotchCapsuleButton(title: "Add term", palette: NotchPaneInk(colorScheme: colorScheme).palette,
                                       isEnabled: Self.addTermEnabled(loaded: hasLoadedDictionaryOnce),
                                       systemImage: "plus") {
                         termSheet = DictionaryTermEdit()
@@ -2917,13 +2917,13 @@ public struct SettingsView: View {
                     HStack(spacing: 6) {
                         Spacer()
                         let removalInk = NotchPaneInk(colorScheme: colorScheme)
-                        NotchDrawerButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }
+                        NotchCapsuleButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }
                             .keyboardShortcut(.cancelAction)
                             .focusable(interactions: .edit)
                             .focused($removalCancelFocused)
                             .onKeyPress(.space) { cancelTermRemoval(); return .handled }
                         // Destructive: the palette's errorText on the prominent capsule, never system red on glass.
-                        NotchDrawerButton(title: "Delete", palette: removalInk.palette, prominent: true,
+                        NotchCapsuleButton(title: "Delete", palette: removalInk.palette, prominent: true,
                                           ink: removalInk.error) {
                             confirmTermRemoval()
                         }
