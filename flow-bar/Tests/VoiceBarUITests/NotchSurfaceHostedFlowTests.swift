@@ -1424,3 +1424,43 @@ extension NotchSurfaceHostedFlowTests {
         return color.alphaComponent * (color.redComponent + color.greenComponent + color.blueComponent) / 3
     }
 }
+
+extension NotchSurfaceHostedFlowTests {
+    /// Etan QA 2026-12-03 (installed 2.4.9, rec2 6.5–10.5 s and 15.5–18.2 s): he pressed the bottom grip of the open
+    /// History drawer, and later of the Settings drawer, and pushed it up past the notch to the top of the screen,
+    /// once going down first and then up. The drawer stayed open every time. 0510 N4 had made exactly this push
+    /// close the drawer on release; 2.4.8 (5e25e2611) removed that close. Fails on 2.4.8, 2.4.9 and main until
+    /// the push-to-the-top close comes back.
+    func testEtanQA1203GripPushedToTheTopClosesEitherDrawer() throws {
+        for (settings, downFirst) in [(false, false), (false, true), (true, false), (true, true)] {
+            let harness = makeHarness()
+            try openHistory(harness)
+            var grip = try historyHandle(harness)
+            if settings {
+                // The gear swaps History for Settings on the same shell; the grip sits two rows lower.
+                try click(control(3, harness), in: harness.panel)
+                wait { harness.surface.drawer == .settings(.general) }
+                resize(harness)
+                drain(1.0)
+                grip.y -= NotchSettingsDrawerPresentation.lowerSurfaceHeight - NotchHistoryMorph.lowerSurfaceHeight(rows: 6)
+            }
+            let top = notchPoint(harness, fromTop: 1)
+            let label = "\(settings ? "Settings" : "History") grip pushed to the top\(downFirst ? " after a pull down" : "")"
+            try send(.leftMouseDown, at: grip, to: harness.panel)
+            drain()
+            var path: [CGFloat] = []
+            if downFirst { path += (1 ... 6).map { grip.y - CGFloat($0) * 15 } }
+            let from = path.last ?? grip.y
+            path += (1 ... 12).map { from + (top.y - from) * CGFloat($0) / 12 }
+            for y in path {
+                try send(.leftMouseDragged, at: NSPoint(x: grip.x, y: y), to: harness.panel)
+                drain(0.02)
+            }
+            try send(.leftMouseUp, at: top, to: harness.panel)
+            drain(0.8)
+            wait { harness.surface.drawer == nil }
+            XCTAssertNil(harness.surface.drawer, "[QA 1203] \(label) closes the drawer on release")
+            harness.panel.orderOut(nil)
+        }
+    }
+}
