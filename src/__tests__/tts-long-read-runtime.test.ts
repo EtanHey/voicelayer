@@ -122,6 +122,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         return { pid: 74000, exited: Promise.resolve(0), kill() {} };
       }
       if (argv[0] === "ffmpeg") {
+        if (argv.includes("pipe:0")) writeFileSync(argv.at(-1)!, "encoded audio");
         if (argv.includes("-af")) writeFileSync(argv.at(-1)!, "adjusted audio");
         if (argv.includes("-ss")) writeFileSync(argv.at(-1)!, "trimmed audio");
         if (argv.includes("concat") && failHistory) throw Object.assign(new Error("EBADARCH"), {code: "EBADARCH"});

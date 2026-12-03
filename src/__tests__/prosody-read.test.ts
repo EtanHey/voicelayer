@@ -4,9 +4,10 @@ import type { WordBoundary } from "../socket-protocol";
 import { projectSpeakableText } from "../speakable-text";
 import { PROSODY_POLICY, planProsody, type ProsodySegment } from "../tts/prosody";
 import { createProsodyRead, decodeAudioToPCM, encodePCMToMp3, isStructuredPlan, PROSODY_SAMPLE_RATE, sliceProjection, type ProsodyReadEngine } from "../tts/prosody-read";
+import { disposeSeekSlice, prepareSeekSlice } from "../tts/seek-audio";
 import { projectStructuredSpeech } from "../tts/structured-speech";
 import { ttsFilePath } from "../paths";
-import { unlinkSync } from "node:fs";
+import { rmSync, unlinkSync } from "node:fs";
 import { fixtureCheckpoint } from "./long-read-fixture-barriers";
 
 const RATE = PROSODY_SAMPLE_RATE;
@@ -212,6 +213,85 @@ describe("createProsodyRead", () => {
     const p = planProsody({ readText: structure.speechText, projection: projectSpeakableText(structure.speechText, [], "edge"), structure });
     expect(isStructuredPlan(p)).toBe(true);
     expect(p.chunks[0].text).toBe("Choose");
+  });
+  it("the first word starts within 1 ms of its coordinate after MP3 encoding", async () => {
+    const { engine } = fakeEngine();
+    const file = ttsFilePath(process.pid, 920000);
+    const nativeFile = file + ".wav";
+    const signal = new AbortController().signal;
+    engine.encode = async (pcm, signal) => {
+      await encodePCMToMp3(pcm, file, signal);
+      return file;
+    };
+    const read = createProsodyRead(plan(doc), engine, signal);
+    try {
+      const first = await read.chunk(0);
+      read.firstAudioStarted(first.audioFile);
+      const second = await read.chunk(1);
+      const expectFirstWordOnset = async (audioFile: string) => {
+        const decoded = await decodeAudioToPCM(audioFile, signal);
+        const firstWordSample = decoded.findIndex(sample => Math.abs(sample) > 0.03);
+        expect(firstWordSample).toBeGreaterThanOrEqual(0);
+        expect(Math.abs(firstWordSample * 1000 / RATE - second.words[0].offset_ms)).toBeLessThanOrEqual(1);
+      };
+      await expectFirstWordOnset(second.audioFile);
+      if (process.platform === "darwin") {
+        // Core Audio also checks the LAME tag CRC. Decode to disk without opening an audio device.
+        const converted = Bun.spawnSync(["/usr/bin/afconvert", "-f", "WAVE", "-d", "LEF32", second.audioFile, nativeFile],
+          { env: process.env });
+        expect(converted.exitCode).toBe(0);
+        await expectFirstWordOnset(nativeFile);
+      }
+    } finally {
+      await read.close();
+      rmSync(file, { force: true });
+      rmSync(nativeFile, { force: true });
+    }
+  });
+  it("a seek keeps the tone at each spliced MP3 word coordinate", async () => {
+    const { engine } = fakeEngine();
+    const file = ttsFilePath(process.pid, 920001);
+    const signal = new AbortController().signal;
+    engine.encode = async (pcm, signal) => {
+      await encodePCMToMp3(pcm, file, signal);
+      return file;
+    };
+    const read = createProsodyRead(plan(doc), engine, signal);
+    try {
+      read.firstAudioStarted((await read.chunk(0)).audioFile);
+      const chunk = await read.chunk(1);
+      const decoded = await decodeAudioToPCM(chunk.audioFile, signal);
+      expect(chunk.words.length).toBeGreaterThan(1);
+      for (const word of chunk.words) {
+        for (const deltaMs of [0, -5, 5]) {
+          const offsetMs = word.offset_ms + deltaMs;
+          const label = `${word.text} at ${offsetMs} ms (word starts at ${word.offset_ms} ms)`;
+          const slice = await prepareSeekSlice(chunk.audioFile, offsetMs, signal);
+          try {
+            expect(slice, label).toBeDefined();
+            const pcm = await decodeAudioToPCM(slice!, signal);
+            const onset = pcm.findIndex(sample => Math.abs(sample) > 0.03);
+            expect(onset, label).toBeGreaterThanOrEqual(0);
+            // The tone crosses the threshold within one sample. Allow 2 ms for
+            // codec edges, plus the intentional lead-in for the early seek.
+            expect(onset * 1000 / RATE, label).toBeLessThanOrEqual(Math.max(0, -deltaMs) + 2);
+            const opening = pcm.subarray(0, RATE * 0.02);
+            const rms = Math.sqrt(opening.reduce((sum, sample) => sum + sample ** 2, 0) / opening.length);
+            expect(rms, label).toBeGreaterThan(0.12);
+            // The full-decode suffix catches wrong offsets even inside adjacent tones.
+            const reference = decoded.subarray(Math.round(offsetMs * RATE / 1000));
+            expect(pcm.length, label).toBe(reference.length);
+            const peakError = pcm.reduce((peak, sample, i) => Math.max(peak, Math.abs(sample - reference[i])), 0);
+            expect(peakError, label).toBeLessThanOrEqual(1 / 32768); // one PCM16 step
+          } finally {
+            disposeSeekSlice(slice);
+          }
+        }
+      }
+    } finally {
+      await read.close();
+      rmSync(file, { force: true });
+    }
   });
   it("S1 clone word coordinates and structural gaps survive final MP3 encoding", async () => {
     const text = "## Choose\n1. Red apple\n2. Green pear";
