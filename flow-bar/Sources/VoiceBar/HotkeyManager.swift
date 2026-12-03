@@ -928,7 +928,7 @@ func hotkeyCallback(
     let isMouseHotkeyEvent = type == .otherMouseDown || type == .otherMouseUp
     let gestureIsActive = activity & 1 != 0 || ctx.hasPendingPress
     let pendingKeyDown = type == .keyDown && autorepeat == 0 && !gestureIsActive
-        && ctx.selectedKey?.keycode == keycode && !ctx.targetKeycodes.contains(keycode)
+        && ctx.selectedKey?.keycodes.contains(keycode) == true && !ctx.targetKeycodes.contains(keycode)
         && flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
     let matchingKeycodes: Set<Int64> = pendingKeyDown ? [keycode] : ctx.targetKeycodes
     // Preserve the hardware Command fallback only for the exceptional modifier-mode down.
@@ -972,7 +972,7 @@ func hotkeyCallback(
     }
     let observedKey: VoiceBarHotkeyBindings.Key?
     if !isMouseHotkeyEvent, action == .keyDown, let selected = ctx.selectedKey,
-       selected.keycode == keycode, !ctx.observedSelectedKey {
+       selected.keycodes.contains(keycode), !ctx.observedSelectedKey {
         ctx.observedSelectedKey = true
         // Switch on the tap thread so the first press and its release use the same tap.
         ctx.targetKeycodes = selected.keycodes

@@ -219,6 +219,79 @@ final class HotkeyBindingsTests: XCTestCase {
     }
 
     @MainActor
+    func testF18RelayPressMakesDefaultShortcutCheckReady() throws {
+        let suite = "voicebar.tests.observe-f5-relay.\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let app = AppDelegate()
+        app.hotkeyBindingsStore = store
+        let manager = app.makeHotkeyManager()
+        manager.onKeyDown = {}
+        let context = manager.makeTapContext()
+
+        XCTAssertNil(app.hotkeyBindingsModel.observedKey)
+        XCTAssertTrue(try sendRelayTestKey(79, to: context))
+        waitForRelayTestCallbacks()
+
+        let observed = app.hotkeyBindingsModel.observedKey
+        XCTAssertEqual(observed, .f5)
+        XCTAssertEqual(SettingsShortcutCheck.message(hotkeyEnabled: true, missingPermissions: [], relayReady: true,
+                                                     relaySummary: "ok", observedPress: observed == .f5),
+                       SettingsShortcutCheck.readyMessage)
+    }
+
+    @MainActor
+    func testF18RelayPressConfirmsPendingF5AndReplacesF6() throws {
+        let suite = "voicebar.tests.confirm-f5-relay.\(UUID().uuidString)"
+        let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let confirmed = VoiceBarHotkeyBindings(key: .f6, back: .dictation)
+        confirmed.save(to: store)
+        let app = AppDelegate()
+        app.hotkeyBindingsStore = store
+        let taps = ScriptedTaps(answers: [true, true])
+        app.hotkeyListener = HotkeyListenerLifecycle { taps.make() }
+        XCTAssertEqual(app.hotkeyListener.start(), .started)
+        app.hotkeyBindingsModel.update { $0.key = .f5 }
+        XCTAssertEqual(app.hotkeyBindingsModel.pendingKey, .f5)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store), confirmed)
+
+        let manager = app.makeHotkeyManager()
+        manager.onKeyDown = {}
+        manager.onKeyUp = {}
+        let context = manager.makeTapContext()
+        XCTAssertEqual(context.targetKeycodes, [97])
+
+        XCTAssertTrue(try sendRelayTestKey(79, to: context))
+        XCTAssertEqual(context.targetKeycodes, [79, 96])
+        XCTAssertTrue(try sendRelayTestKey(79, down: false, to: context))
+        XCTAssertFalse(try sendRelayTestKey(97, to: context))
+        waitForRelayTestCallbacks()
+
+        XCTAssertEqual(app.hotkeyBindingsModel.observedKey, .f5)
+        XCTAssertNil(app.hotkeyBindingsModel.pendingKey)
+        let rebound = VoiceBarHotkeyBindings(key: .f5, back: .dictation)
+        XCTAssertEqual(app.hotkeyBindings, rebound)
+        XCTAssertEqual(VoiceBarHotkeyBindings.load(from: store), rebound)
+        XCTAssertEqual(taps.made, 2, "confirmation switches the existing tap")
+    }
+
+    private func sendRelayTestKey(_ keycode: CGKeyCode, down: Bool = true, to context: TapContext) throws -> Bool {
+        let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: keycode, keyDown: down))
+        event.flags = []
+        let pointer = Unmanaged.passUnretained(context).toOpaque()
+        return hotkeyCallback(OpaquePointer(pointer), type: down ? .keyDown : .keyUp,
+                              event: event, userInfo: pointer) == nil
+    }
+
+    @MainActor
+    private func waitForRelayTestCallbacks() {
+        let delivered = expectation(description: "hotkey callback delivers its queued actions")
+        DispatchQueue.main.async { delivered.fulfill() }
+        wait(for: [delivered], timeout: 2)
+    }
+
+    @MainActor
     func testFailedRestorationReportsListenerOutage() throws {
         let suite = "voicebar.tests.rebind-outage.\(UUID().uuidString)"
         let store = try XCTUnwrap(UserDefaults(suiteName: suite))

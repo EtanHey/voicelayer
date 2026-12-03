@@ -13,7 +13,7 @@
     "formal/f5-gesture-preview/BriefHintMutant.cfg": "f7bb89b2f2c51a5b4affa775d6a5efb48c9be0d95ccd6082d5e068560da7b622",
     "formal/f5-gesture-preview/Fixed.cfg": "6c013dde2567e6138e2355049f1d98466bf47bfabfee6217cb129f39c2f2f74c",
     "formal/f5-gesture-preview/StaleShowMutant.cfg": "b87699b9abeb202829948576a8af5064b7e6917b871656638d458dba3b1c4e3e",
-    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "62ea03380d1fc4e253fc6316ed1542ad1963d3a189693a339304dd7483a9609d",
+    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "45b51821baf69bd54df9becba90ddcf387bf3b848baf0198d8e60b5e75ed488e",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "d4cc5534d6e44efa892693ffd7ccbf197e744a4c33c91e9ca3e0a9049c2c5c4d",
     "flow-bar/Sources/VoiceBarUI/BarView.swift": "f7e5bc1536734496419a9b4cd9493c6f0f9772b395101da081bcb7f0224ef95f",
