@@ -721,6 +721,10 @@ public struct SettingsView: View {
     /// A term deleted from Your terms that Undo can still put back (4 s; spec Dictionary).
     @State private var pendingDeletion: DictionaryPendingDeletion?
     @State private var hoveredTermRowID: String?
+    /// True once the user works the list (click, arrow, Delete) and until focus leaves the list and its row actions.
+    /// Focus AppKit assigns on its own (the key-view loop, a window ordering front) never shows the selection
+    /// (round 2: macOS 27.2.1 handed the list focus at open and a remembered row drew a band, VB-3 item 2).
+    @State private var listFocusIsUserDriven = false
     private struct TermRemoval {
         let canonical: String
         let rowID: String
@@ -2806,12 +2810,19 @@ public struct SettingsView: View {
                 .onMoveCommand { direction in
                     let offset = direction == .up ? -1 : direction == .down ? 1 : 0
                     guard offset != 0 else { return }
+                    listFocusIsUserDriven = true
                     selectedTermRowID = DictionaryDeletion.selection(
                         movingFrom: selectedTermRowID, by: offset, in: visibleTermRowIDs
                     )
                     if let rowID = selectedTermRowID { proxy.scrollTo(rowID) }
                 }
-                .onDeleteCommand { deleteSelectedTerm() }
+                .onDeleteCommand { listFocusIsUserDriven = true; deleteSelectedTerm() }
+                .onChange(of: focusedEditorField) { _, field in
+                    if field != .list && focusedTermAction == nil { listFocusIsUserDriven = false }
+                }
+                .onChange(of: focusedTermAction) { _, action in
+                    if action == nil && focusedEditorField != .list { listFocusIsUserDriven = false }
+                }
                 .onChange(of: pendingScrollRowID) { _, rowID in
                     guard let rowID else { return }
                     // The saved row lands in the list on the same update; scroll once it has been laid out.
@@ -3028,6 +3039,7 @@ public struct SettingsView: View {
             .onTapGesture {
                 selectedTermRowID = rowID
                 focusedEditorField = .list
+                listFocusIsUserDriven = true
             }
             .accessibilityAddTraits(selectedTermRowID == rowID ? .isSelected : [])
     }
@@ -3036,7 +3048,8 @@ public struct SettingsView: View {
     /// it only shows while the list or one of its row actions has focus.
     private func rowHighlight(_ rowID: String) -> DictionaryRowHighlight {
         DictionaryRowHighlight(selected: selectedTermRowID == rowID,
-                               listFocused: focusedEditorField == .list || focusedTermAction != nil,
+                               listFocused: listFocusIsUserDriven
+                                   && (focusedEditorField == .list || focusedTermAction != nil),
                                hovered: hoveredTermRowID == rowID)
     }
 

@@ -181,7 +181,12 @@ final class NotchPaneInkTests: XCTestCase {
     func testTheOpenSheetHidesEveryListRowInTheDrawer() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             let closed = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: nil), appearance)
-            XCTAssertTrue(closed.contains { $0.contains("kestrel") }, "fixture rows paint when closed")
+            // Every row the open sheet must hide paints while it is closed. Not "kestrel": since the rows share the
+            // group title's text edge (VB-3), Vision sometimes reads that first row with its title as one block and
+            // returns "estre" in light mode, although the row paints (round 2 render, 2026-12-03).
+            for row in ["tangelo", "wrenfield", "zephyrine"] {
+                XCTAssertTrue(closed.contains { $0.contains(row) }, "\(appearance): fixture row '\(row)' paints when closed")
+            }
             let open = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: DictionaryTermEdit()),
                                    appearance)
             for row in ["kestrel", "tangelo", "wrenfield", "zephyrine"] {

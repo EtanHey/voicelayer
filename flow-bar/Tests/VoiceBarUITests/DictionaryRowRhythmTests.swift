@@ -164,6 +164,38 @@ import XCTest
         XCTAssertEqual(bands, [], "no highlight band may remain on a row the pointer and focus are not on")
     }
 
+    /// M1 full run (macOS 27.2.1, round 2): with the selected row remembered, AppKit can hand the list or the
+    /// selected row's action first-responder status on its own when the window orders front. Focus the system
+    /// assigns is not the user working the list: no band may appear until the user clicks, arrows or deletes.
+    /// Here the key-view loop is walked on the ordered (never key) window to assign that focus deterministically.
+    func testSystemAssignedFocusDrawsNoBand() throws {
+        let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth, height: 360)
+        let framed = pane(selected: "BRAVO").frame(width: size.width, height: size.height)
+            .background(Color(white: 0.16)).environment(\.colorScheme, .dark)
+        let host = NSHostingView(rootView: framed)
+        host.appearance = NSAppearance(named: .darkAqua)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        VLOrderTestWindow(window)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        var responders: [String] = []
+        for _ in 0..<6 {
+            window.selectNextKeyView(nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.25))
+            let responder = window.firstResponder
+            responders.append(responder.map { String(describing: type(of: $0)) } ?? "nil")
+            let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
+            let bands = Pixels(bitmap).bands().filter { $0.lowerBound > 50 }
+            XCTAssertEqual(bands, [], "band drawn with system-assigned focus on \(responders.last!)")
+        }
+        print("RHYTHM key-view loop responders \(responders)")
+    }
+
     /// The macOS table convention, as data: selection while the list has focus, a lighter hover, nothing else.
     func testHighlightFollowsFocusAndPointer() {
         typealias H = DictionaryRowHighlight
