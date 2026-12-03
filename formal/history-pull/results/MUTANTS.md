@@ -6,4 +6,4 @@
 | NoGrabJump | MutantSeedFromTarget |
 | NoStalePress | MutantNoPendingCancel |
 | NoStrandedPanel | MutantNoCancel |
-| NoStrandedRows | MutantNoSnap, MutantWholeRow |
+| NoStrandedRows | MutantNoSnap, MutantWholeRow, MutantCloseNoSettle |

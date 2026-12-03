@@ -40,6 +40,9 @@ public enum NotchHistoryMorph {
     public static let rowHeight: CGFloat = 46
     /// The collapsed detent.
     public static let visibleRows = 6
+    /// Etan QA 1203 (restores 0510 N4): a drawer's grip pushed this many rows (58 pt) above the drawer's minimum
+    /// arms the close; releasing there closes the drawer. The edge itself stays at the minimum while held.
+    public static let gripCloseRows: CGFloat = 1.25
     /// The expanded detent: the extend handle settles on 6 or 8, never between.
     public static let maximumRows = 8
     /// How many dictations the list holds; past the visible rows it scrolls.
