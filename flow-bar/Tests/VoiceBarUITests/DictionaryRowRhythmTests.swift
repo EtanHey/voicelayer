@@ -233,6 +233,37 @@ import XCTest
         XCTAssertTrue(focus.showsSelection, "the successor row shows the band")
     }
 
+    /// Bugbot on #1023: arrow, Delete, then Cancel (or Space on Cancel, or Escape). Backing out is the user's act too:
+    /// the kept row gets focus and its band back, exactly as a confirmed delete returns them to the successor.
+    func testFocusModelReturnsTheBandAfterACancelledDelete() {
+        var focus = DictionaryListFocus()
+        focus.focusMoved(to: .list)
+        focus.userWorkedList()                // arrow, then Delete
+        focus.focusMoved(to: .elsewhere)      // the confirmation's Cancel takes focus
+        XCTAssertFalse(focus.showsSelection)
+        focus.returnedToListAfterCancel()     // Cancel / Space / Escape: cancelTermRemoval gives the list back
+        XCTAssertTrue(focus.showsSelection, "the kept row shows the band")
+        XCTAssertEqual(focus.stop, .list)
+    }
+
+    /// Every way out of the delete confirmation goes through `cancelTermRemoval()`, which hands the list back as
+    /// the user's. A bare `termRemoval = nil` inside the confirmation would leave the kept row unmarked.
+    func testEveryDeleteCancelPathGivesTheListBack() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoiceBarUI/SettingsView.swift"), encoding: .utf8)
+        let confirmation = try XCTUnwrap(source.components(separatedBy: "            if let removal = termRemoval {")
+            .dropFirst().first?.components(separatedBy: ".accessibilityIdentifier(\"dictionary-delete-confirmation\")").first)
+        XCTAssertFalse(confirmation.contains("termRemoval = nil"),
+                       "no cancel path inside the confirmation may drop it without giving the list back")
+        XCTAssertEqual(confirmation.components(separatedBy: "cancelTermRemoval()").count - 1, 4,
+                       "Cancel, Space on Cancel, the notch Escape claim and onExitCommand")
+        let cancel = try XCTUnwrap(source.components(separatedBy: "    private func cancelTermRemoval(").dropFirst().first?
+            .components(separatedBy: "    private func ").first)
+        XCTAssertTrue(cancel.contains("listFocus.returnedToListAfterCancel()"), "the return after a cancel is the user's")
+        XCTAssertTrue(cancel.contains("focusedEditorField = .list"), "focus goes back to the list")
+    }
+
     /// Review round 2, finding 2: the user arrowed to BRAVO, then another window came forward while Settings stayed
     /// visible. When the hosting window resigns key the band goes, and coming back to key on its own (no click,
     /// arrow or Delete) does not bring it back. The notifications are posted for the hosting window; it never

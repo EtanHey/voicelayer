@@ -430,6 +430,10 @@ public struct DictionaryListFocus: Equatable {
         userDriven = true
     }
 
+    /// Backing out of the confirmation (Cancel, Space on Cancel, Escape) is the user's act too: focus and the band
+    /// come back to the row they chose to keep (Bugbot on #1023).
+    public mutating func returnedToListAfterCancel() { returnedToListAfterDelete() }
+
     /// The hosting window resigned key (another window or app came forward). Focus there is no longer the user's
     /// hold on the list: when the window comes back on its own, nothing shows until they work the list again
     /// (review round 2, finding 2). A window that never became key never resigns, so the non-key notch drawer
@@ -2911,11 +2915,11 @@ public struct SettingsView: View {
                     HStack(spacing: 6) {
                         Spacer()
                         let removalInk = NotchPaneInk(colorScheme: colorScheme)
-                        NotchDrawerButton(title: "Cancel", palette: removalInk.palette) { termRemoval = nil }
+                        NotchDrawerButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }
                             .keyboardShortcut(.cancelAction)
                             .focusable(interactions: .edit)
                             .focused($removalCancelFocused)
-                            .onKeyPress(.space) { termRemoval = nil; return .handled }
+                            .onKeyPress(.space) { cancelTermRemoval(); return .handled }
                         // Destructive: the palette's errorText on the prominent capsule, never system red on glass.
                         NotchDrawerButton(title: "Delete", palette: removalInk.palette, prominent: true,
                                           ink: removalInk.error) {
@@ -2932,14 +2936,14 @@ public struct SettingsView: View {
                 .onAppear {
                     removalCancelFocused = true
                     if notchEmbeddedTab != nil {
-                        NotchEscapeOwnership.shared.claim(removalEscapeClaim) { termRemoval = nil }
+                        NotchEscapeOwnership.shared.claim(removalEscapeClaim) { cancelTermRemoval() }
                     }
                 }
                 .onDisappear {
                     removalCancelFocused = false
                     NotchEscapeOwnership.shared.release(removalEscapeClaim)
                 }
-                .onExitCommand { termRemoval = nil }
+                .onExitCommand { cancelTermRemoval() }
                 .accessibilityIdentifier("dictionary-delete-confirmation")
             }
             if let pendingDeletion {
@@ -3242,6 +3246,17 @@ public struct SettingsView: View {
         guard let removal = termRemoval else { return }
         termRemoval = nil
         deleteTerm(removal.canonical, rowID: removal.rowID)
+    }
+
+    /// The user kept the term: give the list back with its band, as a confirmed delete does (Bugbot on #1023). The
+    /// confirmation held focus, so without this the kept row would sit unmarked and keys might land nowhere.
+    private func cancelTermRemoval() {
+        guard termRemoval != nil else { return }
+        termRemoval = nil
+        if focusedEditorField != .search {
+            focusedEditorField = .list
+            listFocus.returnedToListAfterCancel()
+        }
     }
 
     private func requestTermRemoval(_ canonical: String, rowID: String) {
