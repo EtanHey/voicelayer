@@ -2816,7 +2816,7 @@ public struct SettingsView: View {
                     )
                     if let rowID = selectedTermRowID { proxy.scrollTo(rowID) }
                 }
-                .onDeleteCommand { listFocusIsUserDriven = true; deleteSelectedTerm() }
+                .onDeleteCommand { deleteSelectedTerm() }
                 .onChange(of: focusedEditorField) { _, field in
                     if field != .list && focusedTermAction == nil { listFocusIsUserDriven = false }
                 }
@@ -3183,6 +3183,8 @@ public struct SettingsView: View {
 
     /// Delete/Backspace: only a selected term of your own; an included row has nothing to delete.
     private func deleteSelectedTerm() {
+        // Only the Delete key reaches this: the user is working the list.
+        listFocusIsUserDriven = true
         guard let rowID = selectedTermRowID,
               let row = dictionaryDisplayIndex.entries(source: "personal", matching: dictionarySearch)
                   .first(where: { $0.rowID == rowID })
