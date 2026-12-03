@@ -38,7 +38,7 @@ Run: `bash formal/history-pull/check.sh` (needs a JDK on PATH, e.g.
 
 | Config | Expected | Result (2026-12-03, M1, OpenJDK 27) |
 | --- | --- | --- |
-| Fixed | PASS | 1069 distinct states (two detents; a grip released past the close line closes) |
+| Fixed | PASS | 1069 distinct states (two detents; rows settle when a grip release closes the drawer) |
 | Old (2.2.60: close unmounts at once) | `NoClippedPanel` fails | violated, 19 states |
 | MutantNoGeneration (any completion unmounts) | `NoClippedPanel` fails | violated, 104 states |
 | MutantNoSlop (a press moves before the slop) | `ClickNeverMoves` fails | violated, 7 states |
@@ -49,6 +49,15 @@ Run: `bash formal/history-pull/check.sh` (needs a JDK on PATH, e.g.
 | MutantNoPendingCancel (a press cancelled inside the slop stays pending) | `NoStalePress` fails | violated, 11 states |
 | MutantSeedFromTarget (a grab mid-spring starts from the target) | `NoGrabJump` fails | violated, 15 states |
 | MutantCloseNoSettle (QA 1203: a grip close leaves its rows mid-flight) | `NoStrandedRows` fails | violated, 476 states |
+
+The 58 pt close threshold is covered by the Swift
+`NotchSurfaceHostedFlowTests.testCanvasGripReleaseBackBelowCloseLineKeepsHistoryOpen` and
+`NotchSurfaceHostedFlowTests.testCanvasGripReleaseAcrossCloseLineClosesHistory`.
+TLC allows a close on any dragging release and checks that the rows settle when it happens.
+The model permits row settling to interleave with shell dismissal. The hosted
+`testGripCloseKeepsHistoryClampedUntilUnmountAndReopensExpanded` and
+`testGripCloseKeepsSettingsClampedUntilUnmountAndReopensAtSavedHeight`
+cases cover holding the visible row extent through the shell’s close.
 
 Swift guards: `NotchHistoryMorphTests` (pull state machine, release target, rubber band,
 spring values, handle hit strip, rows rubber band and two-detent snap, hit region = settled rows, session height), `NotchShellCentredTests.testTheOpenHistoryPanelIsOneFlushShapeWithFlaredTopCorners`.

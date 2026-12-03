@@ -1507,6 +1507,100 @@ extension NotchSurfaceHostedFlowTests {
         }
     }
 
+    func testCanvasGripReleaseBackBelowCloseLineKeepsHistoryOpen() throws {
+        try assertCanvasGripRelease(lastDrag: 70, release: 50, closes: false)
+    }
+
+    func testCanvasGripReleaseAcrossCloseLineClosesHistory() throws {
+        try assertCanvasGripRelease(lastDrag: 50, release: 70, closes: true)
+    }
+
+    private func assertCanvasGripRelease(lastDrag: CGFloat, release: CGFloat, closes: Bool,
+                                         file: StaticString = #filePath, line: UInt = #line) throws {
+        let harness = makeHarness()
+        try openHistory(harness)
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed), file: file, line: line)
+        let grip = try historyHandle(harness)
+        let nativeGrip = try XCTUnwrap(descendant(NotchDragBarPointer.HitView.self, in: harness.host))
+        // Route this offscreen press through SwiftUI. AppKit already samples mouse-up.
+        nativeGrip.resizeEnabled = false
+        var hint: [CGFloat] = []
+        NotchPullHintProbe.observer = { _, value in hint.append(value) }
+        defer { NotchPullHintProbe.observer = nil }
+
+        try send(.leftMouseDown, at: grip, to: harness.panel)
+        drain()
+        XCTAssertFalse(nativeGrip.isPressed, file: file, line: line)
+        for dy in stride(from: CGFloat(10), through: lastDrag, by: 10) {
+            try send(.leftMouseDragged, at: NSPoint(x: grip.x, y: grip.y + dy), to: harness.panel)
+            drain(0.02)
+        }
+        let progress = try XCTUnwrap(hint.last, "the canvas gesture drives the grip cue", file: file, line: line)
+        XCTAssertEqual(progress == 1, !closes, "arm state before mouse-up", file: file, line: line)
+
+        try send(.leftMouseUp, at: NSPoint(x: grip.x, y: grip.y + release), to: harness.panel)
+        drain(0.8)
+        XCTAssertEqual(harness.surface.drawer, closes ? nil : .history(.collapsed),
+                       "the drawer follows the mouse-up position", file: file, line: line)
+    }
+
+    func testGripCloseKeepsHistoryClampedUntilUnmountAndReopensExpanded() throws {
+        let harness = makeHarness()
+        try openHistory(harness)
+        harness.surface.send(.setHistoryDetent(.expanded))
+        resize(harness)
+        drain(1.0)
+        try assertGripCloseKeepsExtent(harness, from: 8, at: 6) {
+            harness.surface.send(.openHistory)
+        }
+        XCTAssertEqual(harness.surface.drawer, .history(.expanded), "the remembered detent reopens")
+        XCTAssertEqual(harness.model.historyRows, 8)
+    }
+
+    func testGripCloseKeepsSettingsClampedUntilUnmountAndReopensAtSavedHeight() throws {
+        let harness = makeHarness()
+        harness.surface.setSettingsRows(10)
+        openSettings(.general, in: harness)
+        try assertGripCloseKeepsExtent(harness, from: 10, at: 8) {
+            openSettings(.general, in: harness)
+        }
+        XCTAssertEqual(harness.surface.settingsRows, 10, "the grip close keeps the saved height")
+        XCTAssertEqual(harness.model.historyRows, 10)
+    }
+
+    private func assertGripCloseKeepsExtent(_ harness: Harness, from startingRows: CGFloat, at minimumRows: CGFloat,
+                                           file: StaticString = #filePath, line: UInt = #line,
+                                           reopen: () -> Void) throws {
+        let nativeGrip = try XCTUnwrap(descendant(NotchDragBarPointer.HitView.self, in: harness.host),
+                                       file: file, line: line)
+        let grip = nativeGrip.convert(NSPoint(x: nativeGrip.bounds.midX, y: nativeGrip.bounds.midY), to: nil)
+        let travel = (startingRows - minimumRows) * NotchHistoryMorph.rowHeight + 70
+        var mountedRowExtents: [CGFloat] = []
+        NotchHistoryRowsExtentProbe.observer = { mountedRowExtents.append($0) }
+        defer { NotchHistoryRowsExtentProbe.observer = nil }
+
+        try send(.leftMouseDown, at: grip, to: harness.panel)
+        drain()
+        let release = NSPoint(x: grip.x, y: grip.y + travel)
+        try send(.leftMouseDragged, at: release, to: harness.panel)
+        drain()
+        XCTAssertEqual(mountedRowExtents.last, minimumRows, "the held grip reaches the clamp", file: file, line: line)
+        mountedRowExtents.removeAll()
+
+        try send(.leftMouseUp, at: release, to: harness.panel)
+        XCTAssertNil(harness.surface.drawer, "release dismisses the drawer", file: file, line: line)
+        XCTAssertTrue(harness.model.isHistoryPanelOpen, "the shell is still mounted for the spring", file: file, line: line)
+        wait { !harness.model.isHistoryPanelOpen }
+        XCTAssertFalse(harness.model.isHistoryPanelOpen, file: file, line: line)
+        XCTAssertTrue(mountedRowExtents.isEmpty, "the closing shell changed its row extent: \(mountedRowExtents)",
+                      file: file, line: line)
+
+        reopen()
+        wait { mountedRowExtents.last == startingRows }
+        XCTAssertEqual(mountedRowExtents.last, startingRows, "reopening restores the remembered extent",
+                       file: file, line: line)
+    }
+
     /// QA 1203: Etan was dictating. A grip pushed to the top closes History during a recording, and the push
     /// sends nothing to the recorder.
     func testEtanQA1203GripPushedToTheTopClosesHistoryWhileRecording() throws {

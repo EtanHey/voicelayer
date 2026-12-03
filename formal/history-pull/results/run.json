@@ -17,7 +17,7 @@
     "formal/history-pull/MutantCloseNoSettle.cfg": "4157464e66c2579dfe873233c269a2d4411a5a50303093f732d2d8b8435b4afb",
     "formal/history-pull/MutantNoCancel.cfg": "357b152262aea12ebf2f57e912ae60887da0f0b557985172a8ef0d77b50e4314",
     "formal/history-pull/Fixed.cfg": "c6b2a0faf9545471c78f1e04cc2c7a9c126dc3397b13927903a16c43cce8b7e7",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "05d01c9b2636f282bdba4749cce6b811ac6b251cf74854170a410ed799ca33f2",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "af1966c049beaf37bc8fc805689bc0260c56213b9b527aaa5897497acef2a28e",
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "f244b8dd806b21dce8e6479d788b25a49bc5de41f676fb36693f867fe6056fa8",
     "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "6f943879440228b8f33e33e5ff5094baa8c2d590e6b225c9b9e81ff8182be6da",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
