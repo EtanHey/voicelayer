@@ -1,26 +1,28 @@
 import AppKit
-import QuartzCore
 import SwiftUI
 import XCTest
 
 @testable import VoiceBarUI
 
-/// Hosted Settings fixtures have one drawable History control.
+/// Finds the actual mounted native tab strip. The measuring twin has no superview.
 @MainActor enum HostedHistoryScopeBar {
-    static func surface(in view: NSView) -> GlassTabPointerSurface.Surface? {
-        if let surface = view as? GlassTabPointerSurface.Surface { return surface }
-        for child in view.subviews {
-            if let surface = Self.surface(in: child) { return surface }
+    static func surface(in root: NSView, label: String = "History scope") -> GlassTabSegmentedControl? {
+        if let bar = root as? GlassTabSegmentedControl, bar.accessibilityLabel() == label { return bar }
+        for child in root.subviews {
+            if let bar = surface(in: child, label: label) { return bar }
         }
         return nil
     }
 
-    static func click(_ segment: Int, in surface: GlassTabPointerSurface.Surface) {
-        let slot = GlassTabMetrics.reference.slotFrames(SettingsHistoryScopeTabs.tabs)[segment]
-        let point = CGPoint(x: slot.midX, y: slot.midY)
-        let time = CACurrentMediaTime()
-        surface.down?(point, time)
-        surface.up?(point, time)
+    static func click(_ segment: Int, in surface: GlassTabSegmentedControl) {
+        surface.selectedSegment = segment
+        surface.sendAction(surface.action, to: surface.target)
+    }
+
+    static func point(_ segment: Int, in surface: GlassTabSegmentedControl) throws -> NSPoint {
+        let frames = surface.segmentFrames()
+        let frame = try XCTUnwrap(frames.indices.contains(segment) ? frames[segment] : nil)
+        return surface.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
     }
 }
 

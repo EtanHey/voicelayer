@@ -4055,7 +4055,7 @@ private struct HistoryActionRow<Content: View>: View {
 
     var body: some View {
         GlassTabBar(pager: pager, tabs: Self.tabs, accessibilityLabel: "History scope",
-                    metrics: GlassTabMetrics.reference, handlesKeyboard: true)
+                    handlesKeyboard: true)
             .accessibilityIdentifier("history-scope-picker")
             .background(GlassTabPagerClock(pager: pager))
             .onAppear {

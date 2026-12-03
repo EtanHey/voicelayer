@@ -119,12 +119,9 @@ final class NotchSettingsTabSwipeTests: XCTestCase {
 
         _ = try route(1, probe, in: window, at: bar)
         XCTAssertTrue(try route(2, probe, in: window, at: bar, dx: -70))
-        let metrics = GlassTabMetrics.reference
-        let tabs = NotchSettingsDrawer.glassTabs
-        let history = try XCTUnwrap(metrics.slotFrames(tabs).last)
-        let left = (probe.bounds.width - metrics.trackFrame(tabs).width) / 2
-        let tabBarHeight = NotchSettingsDrawerPresentation.tabBarHeight
-        let point = probe.convert(NSPoint(x: left + history.midX, y: tabBarHeight / 2), to: nil)
+        let root = try XCTUnwrap(window.contentView)
+        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: root, label: "Settings tabs"))
+        let point = try HostedHistoryScopeBar.point(SettingsTab.allCases.count - 1, in: control)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: point, modifierFlags: [], timestamp: CACurrentMediaTime(),

@@ -227,7 +227,6 @@ struct NotchSettingsDrawer: View {
     private func tabBar(width: CGFloat) -> some View {
         let bar = NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
-            colors: .notch(palette), style: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
         // Keep the drawer-pull host the size of the previous track while the painted control hugs its labels.

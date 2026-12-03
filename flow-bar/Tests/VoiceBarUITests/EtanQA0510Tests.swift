@@ -438,35 +438,21 @@ final class EtanQA0510Tests: XCTestCase {
         XCTAssertEqual(TeleprompterA.footerState(isPaused: false, isPausedForDictation: false), "", "[T3] remove Reading prose")
     }
 
-    /// Check that every text-only tab label paints with each selection and active state.
-    func testN3AllTabLabelsPaintForEverySelection() throws {
+    /// Native selected-label paint is covered window-less in TabStripReferenceRenderTests.
+    func testN3NativeTabsKeepEachLabelForEverySelection() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
-        for controlState in ControlActiveState.allCases {
-        for selected in SettingsTab.allCases {
-            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
-            let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
-                context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
-                .environment(\.glassTabFrameAudit, true)
-                .onPreferenceChange(GlassTabFramesKey.self) { frames = $0 }
-                .environment(\.controlActiveState, controlState))
-            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
-                                  styleMask: .borderless, backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.contentView = host
-            defer { window.contentView = nil; window.close() }
-            VLOrderTestWindow(window)
-            XCTAssertFalse(window.isKeyWindow)
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-            let bitmap = try Self.fixedScaleBitmap(host)
-            for tab in SettingsTab.allCases {
-                let label = try XCTUnwrap(frames[.label(tab.title)], "fixture: measured the \(tab.title) label")
-                let ink = try Self.glyphInk(in: label, bitmap: bitmap, appearance: appearance)
-                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) label absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
+            for selected in SettingsTab.allCases {
+                let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
+                    context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
+                let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348))
+                host.frame = CGRect(x: 0, y: 0, width: 420, height: 348)
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+                let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
+                XCTAssertEqual(control.selectedSegment, try XCTUnwrap(SettingsTab.allCases.firstIndex(of: selected)))
+                XCTAssertEqual((0..<control.segmentCount).compactMap { control.label(forSegment: $0) },
+                               SettingsTab.allCases.map(\.title))
             }
-        }
-        }
         }
     }
 }

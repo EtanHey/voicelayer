@@ -92,7 +92,7 @@ public enum NotchHistoryPresentation {
     }
 
     /// The selector's height and the gap under it; the list gives up this much, the drawer's height does not change.
-    public static let categorySelectorHeight = GlassTabMetrics.reference.trackHeight
+    public static let categorySelectorHeight: CGFloat = 24
     public static let categorySelectorGap: CGFloat = 32 - categorySelectorHeight
     public static let categorySelectorLabel = "History category"
     public static let emptyRowIdentifier = "history-empty-row"

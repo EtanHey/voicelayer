@@ -188,67 +188,59 @@ extension EnvironmentValues {
 struct NotchTabSlots: View {
     @ObservedObject var pager: GlassTabPager
     let tabs: [GlassTab]
-    let metrics: GlassTabMetrics
+    let frames: [CGRect]
     var identifier: (Int) -> String? = { _ in nil }
     var tooltip: (Int) -> String? = { _ in nil }
     var onSelect: (Int) -> Void
 
     var body: some View {
-        let frames = metrics.slotFrames(tabs)
-        let track = metrics.trackFrame(tabs)
         return ZStack(alignment: .topLeading) {
-            ForEach(tabs.indices, id: \.self) { index in
+            ForEach(frames.indices, id: \.self) { index in
                 Button { onSelect(index) } label: {
-                    Color.clear.frame(width: frames[index].width, height: metrics.height)
+                    Color.clear.frame(width: frames[index].width, height: frames[index].height)
                 }
                 .buttonStyle(.plain)
                 .background(PillControlTooltip(text: tooltip(index)))
                 .accessibilityLabel(tabs[index].spokenLabel)
                 .accessibilityIdentifier(identifier(index) ?? "")
-                .accessibilityAddTraits(pager.selection == index ? .isSelected : [])
+                .accessibilityAddTraits(pager.committed == index ? .isSelected : [])
                 .offset(x: frames[index].minX, y: frames[index].minY)
             }
         }
-        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 }
 
-/// A notch tab bar: the reference capsule plus its accessible slots.
+/// The native control supplies the geometry for VoiceBar's existing accessibility slots.
 struct NotchGlassTabBar: View {
     let pager: GlassTabPager
     let tabs: [GlassTab]
     let accessibilityLabel: String
-    let colors: GlassTabColors
-    var style = GlassTabStyle.reference(dark: true)
     var identifier: (Int) -> String? = { _ in nil }
     var tooltip: (Int) -> String? = { _ in nil }
+    @StateObject private var pointer: GlassTabNotchPointer
+
+    init(pager: GlassTabPager, tabs: [GlassTab], accessibilityLabel: String,
+         identifier: @escaping (Int) -> String? = { _ in nil }, tooltip: @escaping (Int) -> String? = { _ in nil }) {
+        self.pager = pager
+        self.tabs = tabs
+        self.accessibilityLabel = accessibilityLabel
+        self.identifier = identifier
+        self.tooltip = tooltip
+        _pointer = StateObject(wrappedValue: GlassTabNotchPointer(pager: pager))
+    }
 
     var body: some View {
-        GlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: accessibilityLabel,
-                    metrics: GlassTabMetrics.reference, colors: colors, style: style, handlesKeyboard: false)
+        GlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: accessibilityLabel, handlesKeyboard: false,
+                    tooltips: tabs.indices.map(tooltip), pointer: pointer)
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
-                NotchTabSlots(pager: pager, tabs: tabs, metrics: .reference, identifier: identifier, tooltip: tooltip) {
+                NotchTabSlots(pager: pager, tabs: tabs, frames: pointer.frames, identifier: identifier, tooltip: tooltip) {
                     pager.select($0, at: CACurrentMediaTime())
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(accessibilityLabel)
-    }
-}
-
-extension GlassTabColors {
-    static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabColors {
-        GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color,
-                       countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color)
-    }
-}
-
-extension GlassTabStyle {
-    /// The reference capsule in the notch palette's ink (light ink means a dark notch).
-    static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabStyle {
-        let ink = palette.primary
-        return .reference(dark: ink.red > 0.5, ink: Color(red: ink.red, green: ink.green, blue: ink.blue))
     }
 }

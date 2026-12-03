@@ -58,28 +58,7 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
         }
     }
 
-    func testSettingsDrawerTabLabelsHaveNoEdgeInEitherAppearance() throws {
-        for (appearance, label, backdrop) in Self.backdrops {
-            let size = CGSize(width: 420, height: 120)
-            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
-            let view = NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
-                                           context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-                .frame(width: size.width, height: size.height)
-                .background(Color(red: backdrop.red, green: backdrop.green, blue: backdrop.blue))
-                .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            let bitmap = try NotchDesignPixels.render(
-                view.environment(\.glassTabFrameAudit, true).onPreferenceChange(GlassTabFramesKey.self) { frames = $0 },
-                size: size
-            )
-            for tab in SettingsTab.allCases {
-                // Sample the ink and its immediate fill. The light pill intentionally sits above the track's luminance.
-                let frame = try XCTUnwrap(frames[.label(tab.title)]).insetBy(dx: -2, dy: 0)
-                let count = Self.edgePixels(bitmap, in: frame, appearance: appearance)
-                XCTAssertGreaterThan(count.ink, 8, "fixture: \(tab.title) did not paint on \(label)")
-                XCTAssertEqual(count.edge, 0, "\(tab.title) is outlined on \(label): \(count.edge) edge pixels")
-            }
-        }
-    }
+    // Native tab label pixel contrast is checked with the window-less #1950 fixture in TabStripReferenceRenderTests.
 
     /// CodeRabbit on #936: the classifier itself must catch an outline on every band tone. A glyph wearing the old
     /// treatment (four hard 0.75 pt shadows in the opposite tone) is drawn on each backdrop; the dark-band-35 check

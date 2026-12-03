@@ -95,12 +95,15 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
         let updates = await SettingsDrawerLaneSSnapshotTests.updates()
         let inset = NotchSettingsDrawerPresentation.horizontalInset
         for tab in [SettingsTab.general, .transcription] {
-            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
             let view = SettingsDrawerLaneSSnapshotTests.drawer(tab, updates: tab == .general ? updates : nil)
-            let bitmap = try SettingsDrawerLaneSSnapshotTests.render(
-                view.environment(\.glassTabFrameAudit, true).onPreferenceChange(GlassTabFramesKey.self) { frames = $0 },
-                height: 470, name: "gutter-scratch")
-            let container = try XCTUnwrap(frames[.container("Settings tabs")], "fixture: measured the tab container")
+            let bitmap = try SettingsDrawerLaneSSnapshotTests.render(view, height: 470, name: "gutter-scratch")
+            let host = NSHostingView(rootView: view.frame(width: bitmap.size.width, height: 470))
+            host.frame = CGRect(x: 0, y: 0, width: bitmap.size.width, height: 470)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            host.layoutSubtreeIfNeeded()
+            let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
+            let container = control.convert(control.bounds, to: host)
             let lines = try Self.paintedLines(view, height: 470)
             let anchor = try Self.line(lines, containing: tab == .general ? "wireless mic" : "parakeet")
             let card = try XCTUnwrap(Self.paintedEdges(bitmap, atY: anchor.box.midY))

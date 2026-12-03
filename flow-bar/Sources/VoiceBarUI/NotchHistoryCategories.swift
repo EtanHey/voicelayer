@@ -106,16 +106,13 @@ struct NotchHistoryCategoryPanel: View {
 
     private func selector(width: CGFloat) -> some View {
         let tabs = Self.scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        let track = GlassTabMetrics.reference.trackFrame(tabs)
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
-            colors: .notch(palette), style: .notch(palette),
             identifier: { NotchHistoryPresentation.categoryIdentifier(Self.scopes[$0]) },
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )
         // Give AppKit the strip's actual bounds so its key-view proxies and SwiftUI's tooltips share an origin.
         return NotchTabBarHost(content: AnyView(bar), focus: selectorFocus)
-            .frame(width: track.width, height: track.height)
             .frame(width: width, height: NotchHistoryPresentation.categorySelectorHeight)
     }
 
