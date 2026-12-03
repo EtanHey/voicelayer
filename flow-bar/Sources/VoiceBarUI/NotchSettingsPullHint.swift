@@ -1,9 +1,13 @@
 import SwiftUI
 
-/// The single affordance at the center of History's resize band.
+/// The single affordance at the center of a drawer's resize band: "Release for Settings" on History's downward
+/// pull, "Release to close" on either drawer's grip pushed up past its minimum (Etan QA 1203).
 struct NotchSettingsPullHint: View {
+    enum Kind { case settings, close }
+
     let ink: Color
     var progress: CGFloat = 1
+    var kind: Kind = .settings
     var bottomClearance: CGFloat = 0
     var gripInk: Color?
     @State private var identity = UUID()
@@ -32,9 +36,10 @@ struct NotchSettingsPullHint: View {
         #endif
         .allowsHitTesting(false)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(NotchHistoryPresentation.settingsPullHint)
+        .accessibilityLabel(text)
         .accessibilityHidden(phase < 1)
-        .accessibilityIdentifier(NotchHistoryPresentation.settingsPullHintIdentifier)
+        .accessibilityIdentifier(kind == .close ? NotchHistoryPresentation.closePullHintIdentifier
+            : NotchHistoryPresentation.settingsPullHintIdentifier)
     }
 
     /// The pointer drives one silhouette. The label comes in after its background
@@ -97,10 +102,15 @@ struct NotchSettingsPullHint: View {
         }
     }
 
+    private var text: String {
+        kind == .close ? NotchHistoryPresentation.closePullHint : NotchHistoryPresentation.settingsPullHint
+    }
+
     private var label: some View {
         HStack(spacing: 4) {
-            Image(systemName: "gearshape")
-            Text(NotchHistoryPresentation.settingsPullHint)
+            // The symbol names where release takes you: Settings, or back up into the notch.
+            Image(systemName: kind == .close ? "chevron.up" : "gearshape")
+            Text(text)
         }
         .font(.system(size: 11, weight: .medium))
         .foregroundStyle(ink)

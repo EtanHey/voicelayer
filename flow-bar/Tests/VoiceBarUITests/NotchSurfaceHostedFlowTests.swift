@@ -1027,8 +1027,8 @@ extension NotchSurfaceHostedFlowTests {
         }
     }
 
-    /// The grip resizes either drawer to its minimum without dismissing it.
-    func testGripClampsEitherDrawerAtMinimumDuringAndAfterDrag() throws {
+    /// While held, the grip never shrinks either drawer below its minimum; released past the close line it closes it.
+    func testGripClampsEitherDrawerAtMinimumWhileHeldAndClosesOnRelease() throws {
         for (settings, steps) in [(false, 12), (false, 3), (true, 12), (true, 3)] {
             let harness = makeHarness()
             try openHistory(harness)
@@ -1050,9 +1050,9 @@ extension NotchSurfaceHostedFlowTests {
                 XCTAssertEqual(dragBarRect(in: harness)?.midY ?? .infinity, before, accuracy: 1,
                                "The edge stays at the minimum while the grip is held")
             }
-            XCTAssertEqual(harness.surface.drawer, expected, "A grip drag past minimum leaves the drawer open")
-            XCTAssertEqual(harness.model.historyRows, settings ? 8 : 6)
-            XCTAssertTrue(harness.model.isHistoryPanelOpen)
+            wait { harness.surface.drawer == nil }
+            XCTAssertNil(harness.surface.drawer, "QA 1203: released past the close line, the grip closes the drawer")
+            XCTAssertEqual(harness.surface.journal.last?.event, .dismiss(.dragUp), "the body pull's dismissal, not a second path")
             harness.panel.orderOut(nil)
         }
     }
@@ -1115,7 +1115,7 @@ extension NotchSurfaceHostedFlowTests {
                       "[N16] the hit region covers the drawer down to its grip")
     }
 
-    /// The height it was let go at is remembered, and the grip cannot shrink it below eight rows.
+    /// The height it was let go at is remembered. Pushed well above eight rows the grip closes the drawer (QA 1203).
     func testN16TheSettingsDrawerReopensAtTheHeightItWasLeftAt() throws {
         let harness = makeHarness()
         let eight = try openSettingsFromHistory(harness)
@@ -1138,8 +1138,9 @@ extension NotchSurfaceHostedFlowTests {
         XCTAssertEqual(harness.surface.drawer, .settings(.general))
 
         try drag(from: grip(eight, rows: 9), dy: 4 * NotchHistoryMorph.rowHeight, in: harness.panel)
-        XCTAssertEqual(harness.surface.drawer, .settings(.general))
-        XCTAssertEqual(harness.surface.settingsRows, 8, "the grip clamps to the minimum height")
+        wait { harness.surface.drawer == nil }
+        XCTAssertNil(harness.surface.drawer, "pushed 3 rows above eight the grip closes the drawer")
+        XCTAssertEqual(harness.surface.settingsRows, 9, "closing keeps the remembered height")
     }
 }
 
@@ -1462,5 +1463,67 @@ extension NotchSurfaceHostedFlowTests {
             XCTAssertNil(harness.surface.drawer, "[QA 1203] \(label) closes the drawer on release")
             harness.panel.orderOut(nil)
         }
+    }
+
+    /// QA 1203: the close arms only past the line. Pushed past it (the "Release to close" prompt reaches 1) and
+    /// brought back below it, the grip disarms and the drawer settles at its minimum, still open.
+    func testEtanQA1203GripCloseDisarmsWhenPulledBackBelowTheLine() throws {
+        for settings in [false, true] {
+            let harness = makeHarness()
+            try openHistory(harness)
+            var grip = try historyHandle(harness)
+            if settings {
+                try click(control(3, harness), in: harness.panel)
+                wait { harness.surface.drawer == .settings(.general) }
+                resize(harness)
+                drain(1.0)
+                grip.y -= NotchSettingsDrawerPresentation.lowerSurfaceHeight - NotchHistoryMorph.lowerSurfaceHeight(rows: 6)
+            }
+            let expected = harness.surface.drawer
+            var hint: [CGFloat] = []
+            NotchPullHintProbe.observer = { _, value in hint.append(value) }
+            defer { NotchPullHintProbe.observer = nil }
+            let line = NotchHistoryMorph.gripCloseRows * NotchHistoryMorph.rowHeight
+            try send(.leftMouseDown, at: grip, to: harness.panel)
+            drain()
+            // Window space is unflipped: up the screen is a larger y.
+            for y in stride(from: grip.y + 10, through: grip.y + line + 30, by: 10) {
+                try send(.leftMouseDragged, at: NSPoint(x: grip.x, y: y), to: harness.panel)
+                drain(0.02)
+            }
+            drain(0.1)
+            XCTAssertEqual(hint.last ?? 0, 1, accuracy: 0.001, "past the line the close prompt is armed")
+            for y in stride(from: grip.y + line + 30, through: grip.y + line / 2, by: -10) {
+                try send(.leftMouseDragged, at: NSPoint(x: grip.x, y: y), to: harness.panel)
+                drain(0.02)
+            }
+            drain(0.1)
+            XCTAssertLessThan(hint.last ?? 1, 1, "back below the line the prompt disarms")
+            try send(.leftMouseUp, at: NSPoint(x: grip.x, y: grip.y + line / 2), to: harness.panel)
+            drain(0.8)
+            XCTAssertEqual(harness.surface.drawer, expected, "released below the line, the drawer stays open")
+            XCTAssertEqual(harness.model.historyRows, settings ? 8 : 6, "and rests at its minimum")
+            harness.panel.orderOut(nil)
+        }
+    }
+
+    /// QA 1203: Etan was dictating. A grip pushed to the top closes History during a recording, and the push
+    /// sends nothing to the recorder.
+    func testEtanQA1203GripPushedToTheTopClosesHistoryWhileRecording() throws {
+        let harness = makeHarness()
+        try openHistory(harness)
+        enter(.recording, harness)
+        harness.surface.send(.recordingChanged(true))
+        resize(harness)
+        drain(1.0)
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed), "recording keeps the open drawer")
+        let commands = harness.router.commands.count
+        let grip = try historyHandle(harness)
+        let top = notchPoint(harness, fromTop: 1)
+        try drag(from: grip, dy: top.y - grip.y, in: harness.panel)
+        wait { harness.surface.drawer == nil }
+        XCTAssertNil(harness.surface.drawer, "[QA 1203] the grip push closes History while recording")
+        XCTAssertEqual(harness.router.commands.count, commands, "closing the drawer sends no recording command")
+        harness.panel.orderOut(nil)
     }
 }

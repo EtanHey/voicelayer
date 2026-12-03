@@ -1008,6 +1008,15 @@ public struct BarView: View {
         withTransaction(transaction) { historyRowsExtent = height / rowHeight }
     }
 
+    /// How far a held grip has been pushed above the drawer's minimum, toward the close line (0...1; 1 is armed).
+    /// The drawn edge stays at the minimum (#994); only the prompt follows the pointer. Moving back disarms it.
+    private var gripCloseProgress: CGFloat {
+        // Only a drag: a press still inside the slop carries no position (rawProgress 0) and is possibly a click.
+        guard case .dragging = historyRowsPull.phase, isHistoryPresented else { return 0 }
+        let past = CGFloat(drawerRowRange.minimum) - historyRowsPull.rawProgress
+        return min(1, max(0, past / NotchHistoryMorph.gripCloseRows))
+    }
+
     /// A drag on the open drawer (its body or the drag bar) owns the pointer.
     private var drawerHoldsPointer: Bool {
         isDrawerBodyDragActive || historyRowsPull.phase != .idle
@@ -1033,8 +1042,16 @@ public struct BarView: View {
     private func endHistoryRowsPull(cancelled: Bool) {
         guard admitsCurrentDrawerGesture() else { return }
         presentationModel?.setHistoryPullActive(false)
+        let closes = !cancelled && gripCloseProgress >= 1
         guard case let .settle(_, velocity) = historyRowsPull.release(progress: historyRowsExtent, cancelled: cancelled)
         else { return }
+        // Etan QA 1203 (restores 0510 N4): a grip released past the close line closes the drawer through the same
+        // dismissal as an upward body pull. The rows rest at their resting height for the next open.
+        if closes {
+            surface.send(.dismiss(.dragUp))
+            settleHistoryRowsExtent(to: historyRows, velocity: 0)
+            return
+        }
         let previous = historyRows
         if isSettingsDrawerOpen {
             // N16: the Settings drawer settles on the nearest whole row and remembers it.
@@ -1804,12 +1821,17 @@ public struct BarView: View {
             max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
         } ?? 0
         let isHistoryFooter = settingsTabShown == nil
-        // The resize band follows the edge. The prompt rides halfway into the stretch.
+        let closeProgress = gripCloseProgress
+        // The resize band follows the edge. The Settings prompt rides halfway into the stretch; the close prompt
+        // (QA 1203) grows from the grip in place, since the edge holds at its minimum.
+        let hint: NotchSettingsPullHint? = closeProgress > 0
+            ? NotchSettingsPullHint(ink: notchPalette.primary.color, progress: closeProgress, kind: .close)
+            : isHistoryFooter ? NotchSettingsPullHint(
+                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
+            ) : nil
         return NotchDragBar(
             tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag,
-            settingsHint: isHistoryFooter ? NotchSettingsPullHint(
-                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
-            ) : nil,
+            settingsHint: hint,
             isResizable: !isHistoryFooter || !isSettingsPullArmed
         ) {
             if settingsTabShown != nil {
