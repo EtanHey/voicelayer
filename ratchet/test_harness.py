@@ -9,7 +9,8 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 spec = importlib.util.spec_from_file_location("harness", Path(__file__).with_name("run.py"))
 harness = importlib.util.module_from_spec(spec)
@@ -17,6 +18,42 @@ spec.loader.exec_module(harness)
 
 
 class HarnessTests(unittest.TestCase):
+    def test_late_pressure_burst_gets_the_full_frame_handling_window(self):
+        # A connected fixture produces the two burst markers just before 10 s.
+        # Its third frame and handling arrive one second later, as in the preload.
+        # Simulated time keeps the ordering independent of runner scheduling.
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        def log(name="app"):
+            if name == "daemon":
+                return ("[ratchet] frame_bytes=5000\n" * 2 if elapsed >= 9.75 else "") + (
+                    "[ratchet] sent=3\n" if elapsed >= 10.75 else "")
+            return "role: ratchet-0, role: ratchet-1, role: ratchet-2," if elapsed >= 10.75 else ""
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("v.sock", "m.sock"):
+                (root / name).touch()
+            cap = Mock()
+            cap.budget.side_effect = lambda seconds: seconds
+            cap.wait.side_effect = harness.wait
+            run = SimpleNamespace(root=root, source=root, output=root / "row.build.log",
+                                  app=Mock(), daemon=Mock(return_value=cap), log=log)
+            listener = Mock()
+            listener.accept.return_value = (Mock(), None)
+            clock = SimpleNamespace(monotonic=lambda: elapsed, sleep=advance)
+            # The existing pressure oracle has its own tests. This test drives
+            # phase ordering only, with no network or product processes.
+            with patch.object(harness, "time", clock), patch.object(harness.socket, "socket", return_value=listener), \
+                    patch.object(harness, "connect"), patch.object(harness.threading, "Thread"), \
+                    patch.object(harness.fcntl, "ioctl"), \
+                    patch.object(harness, "pressure_evidence", return_value={"exercised": True}):
+                self.assertEqual(harness.wire_row(run, "ndjson-partial-write"), 0)
+
     def test_recents_readiness_requires_the_owned_daemon_registered_for_commands(self):
         hello = "[VoiceBar] Client hello (fd: 8, role: mcp-daemon, pid: 42, acceptsCommands: true)"
         self.assertTrue(harness.command_client_registered(hello, 42))

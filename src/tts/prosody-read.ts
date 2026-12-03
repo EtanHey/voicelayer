@@ -1,3 +1,4 @@
+import { open } from "node:fs/promises";
 import { throwIfAbortedSafe } from "../abort";
 import type { SpeakableText } from "../speakable-text";
 import type { ProjectionRange, TextRange } from "./structured-speech";
@@ -200,8 +201,55 @@ export async function decodeAudioToPCM(audioFile: string, signal: AbortSignal): 
   return new Float32Array(output.slice(0, output.byteLength - output.byteLength % 4));
 }
 
+/** Normalize the gapless tag in our own 24 kHz mono libmp3lame output. */
+async function writeMp3GaplessTag(audioFile: string, pcmSamples: number, signal: AbortSignal): Promise<void> {
+  const frameSamples = 576; // MPEG-2 Layer III
+  const encoderDelay = 576; // libmp3lame, excluding decoder delay
+  const xingOffset = 4 + 9; // MPEG header and mono MPEG-2 side information
+  const delayOffset = xingOffset + 141;
+  const crcOffset = xingOffset + 154;
+  const file = await open(audioFile, "r+");
+  try {
+    const id3 = Buffer.alloc(10);
+    if ((await file.read(id3, 0, id3.length, 0)).bytesRead !== id3.length) return;
+    const frameOffset = id3.toString("ascii", 0, 3) === "ID3"
+      ? id3.length + id3.subarray(6).reduce((size, byte) => (size << 7) | byte, 0)
+      : 0;
+    const tag = Buffer.alloc(crcOffset + 2);
+    if ((await file.read(tag, 0, tag.length, frameOffset)).bytesRead !== tag.length) return;
+    if (tag[0] !== 0xff || tag[1] !== 0xf3 || (tag[2] & 0x0c) !== 0x04 || (tag[3] & 0xc0) !== 0xc0) return;
+    const marker = tag.toString("ascii", xingOffset, xingOffset + 4);
+    if ((marker !== "Xing" && marker !== "Info") || tag.readUInt32BE(xingOffset + 4) !== 0x0f
+      || !/^Lav[cf]$/.test(tag.toString("ascii", xingOffset + 120, xingOffset + 124))) return;
+
+    // FFmpeg 9.1 splits priming across packets, but the muxer derives the delay from the first
+    // nonzero value alone. Derive end padding from the encoded frame count and exact input length.
+    const padding = tag.readUInt32BE(xingOffset + 8) * frameSamples - encoderDelay - pcmSamples;
+    if (padding < frameSamples || padding >= 2 * frameSamples) return;
+    tag.writeUIntBE((encoderDelay << 12) | padding, delayOffset, 3);
+
+    // LAME CRC-16 covers the MPEG header through the byte before the tag CRC. FFmpeg's fixed
+    // 190-byte span is for MPEG-1 stereo. Core Audio rejects that checksum on our shorter tag.
+    let crc = 0;
+    for (const byte of tag.subarray(0, crcOffset)) {
+      crc ^= byte;
+      for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xa001 : 0);
+    }
+    tag.writeUInt16BE(crc, crcOffset);
+    throwIfAbortedSafe(signal);
+    const update = tag.subarray(delayOffset);
+    if ((await file.write(update, 0, update.length, frameOffset + delayOffset)).bytesWritten !== update.length) {
+      throw new Error("Incomplete MP3 gapless tag write");
+    }
+  } finally {
+    await file.close();
+  }
+}
+
 /** Spliced PCM → MP3 at `audioFile`; never a WAV under an .mp3 name. */
 export async function encodePCMToMp3(pcm: Float32Array, audioFile: string, signal: AbortSignal): Promise<void> {
   await ffmpegChild(["-y", "-v", "error", "-f", "f32le", "-ar", String(PROSODY_SAMPLE_RATE), "-ac", "1", "-i", "pipe:0",
-    "-codec:a", "libmp3lame", "-q:a", "2", "-f", "mp3", audioFile], signal, pcm);
+    "-codec:a", "libmp3lame", "-q:a", "2", "-write_xing", "1", "-f", "mp3", audioFile], signal, pcm);
+  await writeMp3GaplessTag(audioFile, pcm.length, signal);
+  throwIfAbortedSafe(signal);
 }
