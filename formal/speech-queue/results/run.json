@@ -98,7 +98,7 @@
     "src/__tests__/socket-residency.test.ts": "c0dc8de0bcb0869ce0178f9538411805ac4b3a2b0d8d8a1653184db0a7e98fa5",
     "src/__tests__/test-safety-lifecycle.test.ts": "c21f6d539f68125c11a32aaf7916c0726353b87858257a8f927846734c368275",
     "src/__tests__/tts-chunking.test.ts": "5e3af40d4e638e585051552b47707d4979edea0d19d9edf52b32a779ead5fbd7",
-    "src/__tests__/tts-long-read-runtime.test.ts": "9f5b521d4ce260182e476e6b0c1e797f806a185278aa3096d25ea125d9feded1",
+    "src/__tests__/tts-long-read-runtime.test.ts": "a20f117b4832881341f72da4a4a9a334866bf00a4755575e4e65fd0aa74c6271",
     "src/__tests__/tts-pause.test.ts": "e100d2c83f322b50ef635192518182908fdaa3b23bad886d681a354ff0d94194",
     "src/__tests__/update-gate-installer-participant.test.ts": "b8c46d7bba767466c6e0315fb79d15d1e9f0db789f71f963c8c23a392cb89024",
     "src/__tests__/update-gate-installer-short-holder.test.ts": "f1743f964e5c6b5da5040e1beafc70231c06b20838c8078d538b8ffca8738c24",
