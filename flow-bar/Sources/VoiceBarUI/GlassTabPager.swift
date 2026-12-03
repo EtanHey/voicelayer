@@ -439,11 +439,13 @@ struct GlassTabBar: View {
     var handlesKeyboard = true
     var tooltips: [String?] = []
     var pointer: GlassTabNotchPointer?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.voiceBarReduceMotionOverride) private var reduceMotionOverride
     @State private var shown: Int?
     @State private var committed: Int?
 
     var body: some View {
+        let reduceMotion = reduceMotionOverride ?? systemReduceMotion
         GlassTabControl(labels: tabs.map { $0.count > 0 ? "\($0.title) \($0.count)" : $0.title },
                         symbols: tabs.map(\.symbol), selected: shown ?? pager.shownSelection,
                         accessibilityLabel: accessibilityLabel, size: .small, handlesKeyboard: handlesKeyboard,

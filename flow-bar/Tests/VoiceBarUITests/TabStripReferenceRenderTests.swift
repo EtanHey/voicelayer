@@ -24,7 +24,7 @@ import XCTest
         ]
     }
 
-    private let canvas = CGSize(width: 390, height: 56)
+    private let canvas = CGSize(width: VoiceBarNotchContract.historyBodyWidth, height: 56)
 
     func testSelectedSegmentLabelContrastsInBothAppearances() throws {
         for strip in strips {
@@ -77,7 +77,8 @@ import XCTest
                 for selection in strip.tabs.indices {
                     let root = host(strip, selection: selection, dark: dark)
                     try write(root, as: "\(strip.name)-\(mode)-selected-\(selection)", in: directory)
-                    let window = NSWindow(contentRect: root.frame, styleMask: .borderless, backing: .buffered, defer: false)
+                    let window = NSPanel(contentRect: root.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                         backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
                     window.appearance = root.appearance
                     window.contentView = root
@@ -86,13 +87,86 @@ import XCTest
                     XCTAssertFalse(window.isKeyWindow)
                     layout(root)
                     try write(root, as: "\(strip.name)-\(mode)-nonkey-selected-\(selection)", in: directory)
+                    if selection == 0 && !strip.keyboard {
+                        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: root, label: strip.name))
+                        let point = NSPoint(x: control.bounds.width / 8, y: control.bounds.midY)
+                        let cell = try XCTUnwrap(control.cell)
+                        if cell.startTracking(at: point, in: control) {
+                            defer { cell.stopTracking(last: point, current: point, in: control, mouseIsUp: false) }
+                            try write(root, as: "\(strip.name)-\(mode)-nonkey-press", in: directory)
+                        }
+                    }
                 }
-                for progress in [0.25, 0.50, 0.75] {
+                for progress in strip.keyboard ? [] : [0.25, 0.50, 0.75] {
                     let root = host(strip, selection: 0, dark: dark, progress: progress)
                     try write(root, as: "\(strip.name)-\(mode)-swipe-\(Int(progress * 100))", in: directory)
                 }
                 try write(host(strip, selection: 1, dark: dark, reduceMotion: true),
                           as: "\(strip.name)-\(mode)-reduce-motion", in: directory)
+            }
+        }
+    }
+
+    /// Site context in a real nonactivating panel. The four hosts use production views and an injected fixture archive.
+    func testRenderProductionPlacementsNonKey() throws {
+        guard let path = ProcessInfo.processInfo.environment["VOICEBAR_TABS_COHERENCE_RENDER_DIR"] else {
+            throw XCTSkip("Set VOICEBAR_TABS_COHERENCE_RENDER_DIR to write the placement renders")
+        }
+        let directory = URL(fileURLWithPath: path, isDirectory: true)
+        for dark in [false, true] {
+            let appearance: VoiceBarNotchAppearance = dark ? .dark : .light
+            let palette = VoiceBarNotchContrastPalette.resolve(for: appearance)
+            let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
+            let history = NotchHistoryCategoryPanel(
+                dictations: NotchHistoryPanel(
+                    entries: [RecentTranscriptionEntry(text: "A synthetic recording for the History fixture.")],
+                    activeRetranscriptionPath: nil, palette: palette, onCopy: { _ in true },
+                    onPaste: { _ in }, onRetranscribe: { _ in }
+                ), archive: archive
+            )
+            let recordings = SettingsHistoryPage(groups: [], hasMore: false)
+            let asks = SettingsAskHistoryPage(groups: [], hasMore: false)
+            let settings = SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] },
+                                        selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
+                                        vocabularyRevision: { 0 }, historyPage: { _ in recordings },
+                                        initialHistoryPage: recordings, askHistoryPage: { _ in asks },
+                                        historySearchPage: { _, _ in recordings }, askHistorySearchPage: { _, _ in asks },
+                                        searchPrewarm: {}, initialAskHistoryPage: asks, initialTab: .history)
+            for (placement, view, label) in [
+                ("settings-drawer", AnyView(NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
+                    context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })), "Settings tabs"),
+                ("history-drawer", AnyView(history), NotchHistoryPresentation.categorySelectorLabel),
+                ("settings-drawer-history", AnyView(NotchSettingsDrawer(selectedTab: .history, appearance: appearance,
+                    context: NotchSettingsDrawerContext(updates: nil), history: { AnyView(history) },
+                    onSelectTab: { _ in })), NotchHistoryPresentation.categorySelectorLabel),
+                ("settings-window-history", AnyView(settings), "History scope"),
+            ] {
+                let isSettingsWindow = placement == "settings-window-history"
+                let size = isSettingsWindow ? CGSize(width: 780, height: 620) : CGSize(width: 404, height: 262)
+                let root = view.frame(width: size.width, height: size.height, alignment: .top)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                    .environment(\.colorScheme, dark ? .dark : .light)
+                let host = NSHostingView(rootView: root)
+                host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                host.frame = CGRect(origin: .zero, size: size)
+                let panel = NSPanel(contentRect: host.frame, styleMask: [.borderless, .nonactivatingPanel],
+                                    backing: .buffered, defer: false)
+                panel.isReleasedWhenClosed = false
+                panel.appearance = host.appearance
+                panel.contentView = host
+                defer { panel.contentView = nil; panel.close() }
+                VLOrderTestWindow(panel)
+                XCTAssertFalse(panel.isKeyWindow)
+                layout(host)
+                let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: label))
+                let mode = dark ? "dark" : "light"
+                try write(host, as: "\(placement)-\(mode)-placement-nonkey", in: directory)
+                // NSSegmentedCell's synchronous tracking calls exercise press presentation without dispatching input.
+                let point = NSPoint(x: control.bounds.width / 8, y: control.bounds.midY)
+                if let cell = control.cell, cell.startTracking(at: point, in: control) {
+                    defer { cell.stopTracking(last: point, current: point, in: control, mouseIsUp: false) }
+                    try write(host, as: "\(placement)-\(mode)-placement-nonkey-press", in: directory)
+                }
             }
         }
     }
@@ -110,7 +184,7 @@ import XCTest
             .frame(width: canvas.width, height: canvas.height, alignment: .topLeading)
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light)
-            .environment(\.accessibilityReduceMotion, reduceMotion)
+            .environment(\.voiceBarReduceMotionOverride, reduceMotion)
         let view = NSHostingView(rootView: AnyView(root))
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.frame = CGRect(origin: .zero, size: canvas)

@@ -97,13 +97,7 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
         for tab in [SettingsTab.general, .transcription] {
             let view = SettingsDrawerLaneSSnapshotTests.drawer(tab, updates: tab == .general ? updates : nil)
             let bitmap = try SettingsDrawerLaneSSnapshotTests.render(view, height: 470, name: "gutter-scratch")
-            let host = NSHostingView(rootView: view.frame(width: bitmap.size.width, height: 470))
-            host.frame = CGRect(x: 0, y: 0, width: bitmap.size.width, height: 470)
-            host.layoutSubtreeIfNeeded()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-            host.layoutSubtreeIfNeeded()
-            let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
-            let container = control.convert(control.bounds, to: host)
+            let container = try nativeTabFrame(view, size: CGSize(width: bitmap.size.width, height: 470))
             let lines = try Self.paintedLines(view, height: 470)
             let anchor = try Self.line(lines, containing: tab == .general ? "wireless mic" : "parakeet")
             let card = try XCTUnwrap(Self.paintedEdges(bitmap, atY: anchor.box.midY))
@@ -114,6 +108,16 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
                            "[S3] \(tab.title): center the fitted tab strip over the card")
             XCTAssertLessThan(container.width, card.upperBound - card.lowerBound)
         }
+    }
+
+    private func nativeTabFrame(_ view: some View, size: CGSize) throws -> CGRect {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        host.frame = CGRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        host.layoutSubtreeIfNeeded()
+        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
+        return control.convert(control.bounds, to: host)
     }
 
     /// Item 2 (shot 3, "still very jumbled"): each shortcut's description starts on its title's left edge, under it,

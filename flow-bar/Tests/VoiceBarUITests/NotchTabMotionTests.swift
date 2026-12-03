@@ -46,14 +46,15 @@ final class NotchTabMotionTests: XCTestCase {
     private var historyTabs: [GlassTab] { SettingsHistoryScope.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title) } }
 
     func testMountedNotchRowsUseOneNativeControlAndFlipAtHalfway() throws {
+        let width = VoiceBarNotchContract.historyBodyWidth - 2 * NotchSettingsDrawerPresentation.horizontalInset
         for tabs in [historyTabs, NotchSettingsDrawer.glassTabs] {
             let pager = GlassTabPager(count: tabs.count)
             let host = hostView(NotchGlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: "Tabs"),
-                                size: NSSize(width: 374, height: 46))
+                                size: NSSize(width: width, height: 46))
             let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Tabs"))
             XCTAssertEqual(control.segmentDistribution, .fit)
             XCTAssertEqual(control.segmentCount, tabs.count)
-            XCTAssertLessThan(control.bounds.width, 374)
+            XCTAssertLessThan(control.bounds.width, width)
             XCTAssertLessThanOrEqual(control.bounds.height, 46)
             XCTAssertFalse(control.acceptsFirstResponder)
             XCTAssertTrue(control.acceptsFirstMouse(for: nil))

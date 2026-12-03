@@ -19,15 +19,11 @@ final class EtanQA0510Tests: XCTestCase {
     /// real Settings panes the app embeds (N1); descriptions may remain as tooltips.
     func testN2NoExplanatoryProsePaintedInDrawer() throws {
         let prose = ["local recognizer", "spell your way", "used on every dictation"]
-        for tab in [SettingsTab.transcription, .dictionary] {
+        for (tab, positive) in [(SettingsTab.transcription, "recognizer"), (.dictionary, "add term")] {
             let drawer = NotchSettingsDrawer(selectedTab: tab, appearance: .dark, context: Self.settingsPaneContext(),
                                              onSelectTab: { _ in })
-            let (text, _) = try Self.paintedText(drawer)
-            // As in N1: the selected tab's label sits under the native glass lens on macOS 26 and later, which a host
-            // whose cacheDisplay dims glass content (GlassTextCapability) cannot OCR. The prose checks always run.
-            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
-                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
-            }
+            let (text, _) = try Self.paintedText(drawer, expecting: positive)
+            XCTAssertTrue(text.contains(positive), "fixture: OCR reads the pane")
             for phrase in prose {
                 XCTAssertFalse(text.contains(phrase), "[N2] explanatory prose '\(phrase)' painted in \(tab.title)")
             }
@@ -122,12 +118,7 @@ final class EtanQA0510Tests: XCTestCase {
                 // the black drawer (CI run 42689942140). The real NotchHistoryPanel uses the notch palette.
                 history: { AnyView(Text("QA history row").font(.system(size: 13)).foregroundStyle(.white)) }, onSelectTab: { _ in })
             let (text, host) = try Self.paintedText(drawer, expecting: expectedSetting[tab]!)
-            // The tab labels sit in the native glass control on macOS 26 and later. A host whose cacheDisplay dims
-            // glass content (GlassTextCapability; the hosted macOS 26 runner measures contrast 0) cannot OCR them,
-            // so this fixture check runs only where glass text is readable. The pane checks below always run.
-            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
-                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
-            }
+            // The window-less native tab contrast test independently checks the labels. This fixture reads the pane.
             print("[N1] \(tab.title) painted=\(text.prefix(160))")
             XCTAssertFalse(text.contains("all settings") || text.contains("open \(tab.title.lowercased()) settings"),
                            "[N1] \(tab.title) still hands off to the window")

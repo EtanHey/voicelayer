@@ -45,9 +45,9 @@ import XCTest
             guard depth < 20, let element = root as? any NSAccessibilityProtocol else { return [] }
             return [element] + (element.accessibilityChildren() ?? []).flatMap { elements($0, depth: depth + 1) }
         }
-        func tabs() throws -> [any NSAccessibilityProtocol] {
-            let group = try XCTUnwrap(elements(host).first { $0.accessibilityRole() == .radioGroup })
-            XCTAssertEqual(group.accessibilityLabel(), "History scope")
+        func tabs(in control: GlassTabSegmentedControl) throws -> [any NSAccessibilityProtocol] {
+            let group = try XCTUnwrap(elements(control).first { $0.accessibilityRole() == .radioGroup })
+            XCTAssertEqual(control.accessibilityLabel(), "History scope")
             let radios = elements(group).filter { $0.accessibilityRole() == .radioButton }
             XCTAssertEqual(radios.compactMap { $0.accessibilityLabel() }, SettingsHistoryScope.allCases.map(\.title))
             return radios
@@ -60,7 +60,7 @@ import XCTest
             HostedHistoryScopeBar.click(index, in: surface)
             layout()
             XCTAssertEqual(selection, scope)
-            let radios = try tabs()
+            let radios = try tabs(in: surface)
             let tab = try XCTUnwrap(radios.first { $0.accessibilityLabel() == scope.title })
             let value = tab.accessibilityValue()
             XCTAssertTrue(tab.isAccessibilitySelected() || (value as? NSNumber)?.intValue == 1,
