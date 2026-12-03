@@ -361,6 +361,8 @@ private enum DictionaryCardLayout {
     static let headerHeight: CGFloat = 24
     /// UI pass #19: the pencil and trash were 10–12 pt targets.
     static let actionTarget: CGFloat = 24
+    /// Optical lift for the pencil glyph only; its hit target stays where it is.
+    static let pencilOpticalLift: CGFloat = -1
 }
 
 /// Etan QA 1203 (VB-3, VB-4): one text column for the Dictionary pane. The search glyph, the group chevrons and
@@ -3201,7 +3203,10 @@ public struct SettingsView: View {
             HStack(spacing: 2) {
                 if isEditable {
                     Button { termSheet = DictionaryTermEdit(original: entry) } label: {
+                        // The pencil's ink sits low in its own box (a full point lower on macOS 26 than on 27), so
+                        // it is lifted one point to meet the title's capital centre; the ellipsis already does.
                         Image(systemName: "pencil")
+                            .offset(y: DictionaryCardLayout.pencilOpticalLift)
                             .frame(width: DictionaryCardLayout.actionTarget, height: DictionaryCardLayout.actionTarget)
                     }
                     .buttonStyle(.borderless)
