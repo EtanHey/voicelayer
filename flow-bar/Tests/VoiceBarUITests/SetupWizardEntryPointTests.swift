@@ -174,8 +174,8 @@ final class SetupWizardEntryPointContractTests: XCTestCase {
             hotkeyListenerActive: false), listener: false))
         XCTAssertEqual(accessibility?.step, .accessibility)
         XCTAssertEqual(accessibility?.title, "Fix Accessibility…")
-        let f5 = MenuBarSetupAlert(setup: setup(.allGranted, listener: false))
-        XCTAssertEqual(f5?.step, .f5Key, "permissions back but listener off: Restart F5 listener")
-        XCTAssertEqual(f5?.title, "Fix F5 key…")
+        let listener = MenuBarSetupAlert(setup: setup(.allGranted, listener: false))
+        XCTAssertEqual(listener?.step, .f5Key, "permissions back but listener off: Restart dictation listener")
+        XCTAssertEqual(listener?.title, "Fix Dictation listener…")
     }
 }

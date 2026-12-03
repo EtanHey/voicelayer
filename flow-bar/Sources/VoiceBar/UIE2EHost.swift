@@ -664,6 +664,11 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
 final class UIE2EModel {
     static let transcript = "QA fixture transcript שלום 👋"
     let sandbox: UIE2ESandbox
+    // The native picker stills exercise the real Settings control with an in-memory binding and no event tap.
+    let hotkeyBindings: HotkeyBindingsModel? =
+        ProcessInfo.processInfo.environment["VOICEBAR_UIE2E_DICTATION_BINDINGS"] == "1"
+        ? HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        : nil
     let voice = VoiceState(recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
         recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in },
         transcriptionVocabularyLoader: { [] }, transcriptionVocabularyAliasLoader: { [] })
@@ -1079,7 +1084,9 @@ private struct UIE2ESettings: View {
     var notchRequest: SettingsTabRequest?
     var body: some View {
         let history = model.history, asks = model.askHistory
-        let settings = SettingsView(hotkeyEnabled: false, missingPermissions: model.missingPermissions,
+        let hasBindingFixture = model.hotkeyBindings != nil
+        let settings = SettingsView(hotkeyEnabled: hasBindingFixture,
+            missingPermissions: hasBindingFixture ? [] : model.missingPermissions,
             availableDevices: { [] }, selectedDeviceID: { nil }, prioritySnapshot: { model.microphone },
             onReorderPriority: {
                 model.microphoneOrder = $0; model.receipt("microphone-order")
@@ -1098,7 +1105,7 @@ private struct UIE2ESettings: View {
             onAddPromptTerm: { model.add($0) }, onRemovePromptTerm: { model.remove($0) },
             onCheckShortcut: { $0("QA shortcut failure\nSecond line"); model.receipt("check-shortcut") },
             onRestartHotkeyListener: { model.receipt("restart-listener"); return .failed(missing: []) },
-            microphoneAuthorization: { .denied },
+            microphoneAuthorization: { hasBindingFixture ? .granted : .denied },
             onOpenPermissionURL: { model.receipt("permission:" + $0.absoluteString) },
             isVoiceBarHidden: { model.hidden }, onHideVoiceBar: { model.hidden = true; model.receipt("hide") },
             onShowVoiceBar: { model.hidden = false; model.receipt("show") },
@@ -1112,6 +1119,7 @@ private struct UIE2ESettings: View {
             onRevealHistoryFile: { _ in model.receipt("history-finder") },
             footerPresentation: { .resolve(isConnected: model.voice.isConnected, mode: model.voice.mode, captureLive: false,
                                             errorMessage: nil, remoteSTTConfigured: false) },
+            hotkeyBindings: model.hotkeyBindings,
             tabRequest: notchTab == nil ? .init(tab: model.tab, focus: model.focus, historyDestination: model.historyDestination, id: model.requestID) : notchRequest,
             initialDictionaryPreview: model.preview,
             onSelectedTabChange: { if notchTab == nil { model.tab = $0 } },

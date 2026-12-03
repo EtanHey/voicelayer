@@ -8,11 +8,25 @@ protocol HotkeyListening: AnyObject {
     func stop()
     var missingPermissions: [HotkeyPermission] { get }
     var isEnabled: Bool { get }
+    /// Disables and removes the tap, then calls `teardown` on main once it can no longer consume an event.
+    func stop(teardown: @escaping () -> Void)
+}
+
+extension HotkeyListening {
+    /// Listeners whose `stop()` is synchronous are torn down when it returns.
+    func stop(teardown: @escaping () -> Void) {
+        stop()
+        teardown()
+    }
 }
 
 extension HotkeyManager: HotkeyListening {
     var missingPermissions: [HotkeyPermission] {
         permissionStatus.missingPermissions
+    }
+
+    func stop(teardown: @escaping () -> Void) {
+        stopTap(teardown: teardown)
     }
 }
 
@@ -21,6 +35,7 @@ extension HotkeyManager: HotkeyListening {
 final class HotkeyListenerLifecycle {
     private let makeListener: () -> HotkeyListening
     private var running: HotkeyListening?
+    private var rebindInProgress = false
 
     init(makeListener: @escaping () -> HotkeyListening) {
         self.makeListener = makeListener
@@ -32,6 +47,7 @@ final class HotkeyListenerLifecycle {
 
     /// At launch. A listener that fails to start is stopped before it is dropped, so no half-made tap survives.
     func start() -> HotkeyListenerRestartOutcome {
+        guard !rebindInProgress else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         stop()
         let listener = makeListener()
@@ -46,10 +62,28 @@ final class HotkeyListenerLifecycle {
     /// "Restart F5 listener": a running listener is left alone (never a second tap), and nothing starts while a
     /// recording is in progress.
     func restart(isRecording: Bool) -> HotkeyListenerRestartOutcome {
+        guard !rebindInProgress else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         if isRecording { return .refusedWhileRecording }
         stop() // Rebuild a disabled tap, never leave it behind as a second consumer.
         return start()
+    }
+
+    /// L105: a changed dictation key or mouse role. The tap is rebuilt from the new binding. The new tap is armed only
+    /// after the old one's teardown has finished on its own thread (Codex r1 on #980), so the two never consume at the
+    /// same time. Refused while a recording is in progress so a held or locked take never loses the key that ends it.
+    /// `completion` runs on main.
+    func rebind(isRecording: Bool, completion: @escaping (HotkeyListenerRestartOutcome) -> Void) {
+        if isRecording { completion(.refusedWhileRecording); return }
+        guard !rebindInProgress else { completion(.rebindInProgress); return }
+        guard let old = running else { completion(start()); return }
+        rebindInProgress = true
+        running = nil
+        old.stop(teardown: { [weak self] in
+            guard let self else { return }
+            self.rebindInProgress = false
+            completion(self.start())
+        })
     }
 
     func stop() {

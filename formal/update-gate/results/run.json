@@ -53,7 +53,7 @@
     "src/cli/voicelayer.sh": "bea02e4c22b23cd370ad5d6df850c7c6e21a8a7ed5a3c4f23dfe8a63fbc266e6",
     "flow-bar/build-app.sh": "ca44bdf9df26fa205672f32ab1909d4a38c8f78842a2c659dc0154819eae3089",
     "scripts/lib/qa-candidate-lifecycle.py": "2e4c8a850094e6fa397c13e42f5dff09a4646627b1d7481fe21cc862008d41eb",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "d4cc5534d6e44efa892693ffd7ccbf197e744a4c33c91e9ca3e0a9049c2c5c4d",
     "src/update-gate-owner.ts": "94a6efef3240dc751a8600e15630127fcbd67009cca314ca65eb8d60f29ee8ea",
     "flow-bar/Sources/VoiceBarUI/NativeUpdateGate.swift": "4a65b08844c2664fcae549ca641c03ec8e1efdb85c3fc06b595dd8e4ba5ced52",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
