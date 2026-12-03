@@ -6,7 +6,8 @@ import { synthesizeWithRetry } from "../tts-health";
 import { runAudioCommand, assembleLongReadHistory } from "../tts/long-read-audio";
 import * as qwen from "../tts/qwen3";
 import * as binaries from "../resolve-binary";
-import { prepareSeekSlice } from "../tts/seek-audio";
+import { decodeAudioToPCM, PROSODY_SAMPLE_RATE } from "../tts/prosody-read";
+import { disposeSeekSlice, prepareSeekSlice } from "../tts/seek-audio";
 
 // Real subprocesses: standalone p95 <= 147 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
@@ -217,6 +218,26 @@ describe("long-read synthesis adapters", () => {
 });
 
 describe("long-read replay audio with real ffmpeg, no speaker", () => {
+  it("seeks a PCM WAV to the exact requested sample", async () => {
+    const dir = mkdtempSync(join(TEST_TMP, "seek-wav-"));
+    const source = join(dir, "source.wav");
+    const signal = new AbortController().signal;
+    let slice: string | undefined;
+    try {
+      await runAudioCommand(["ffmpeg", "-nostdin", "-y", "-f", "lavfi", "-i",
+        `sine=frequency=440:sample_rate=${PROSODY_SAMPLE_RATE}:duration=1`, "-c:a", "pcm_s16le", source]);
+      const original = await decodeAudioToPCM(source, signal);
+      const offsetMs = 503;
+      slice = await prepareSeekSlice(source, offsetMs, signal);
+      expect(slice).toBeDefined();
+      const decoded = await decodeAudioToPCM(slice!, signal);
+      const requestedSample = offsetMs * PROSODY_SAMPLE_RATE / 1000;
+      expect(decoded).toEqual(original.subarray(requestedSample));
+    } finally {
+      disposeSeekSlice(slice);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
   it("keeps exactly the heard ranges after a seek, checked against decoded signal energy", async () => {
     const dir = mkdtempSync(join(TEST_TMP, "seek-history-"));
     try {
