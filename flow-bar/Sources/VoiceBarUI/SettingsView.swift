@@ -400,6 +400,34 @@ enum DictionaryRowHighlight: Equatable {
     }
 }
 
+/// Whether the Dictionary list shows its selection, from focus the view reports. The selection shows only while
+/// focus is on the list or one of a row's action stops AND the user put it there (click, arrow, Delete, or the
+/// focus return after a delete they confirmed). Focus AppKit assigns on its own, or focus coming back to the list
+/// after it left, shows nothing (round 2, VB-3 item 2). The view reports moves on the next run-loop turn, so a hop
+/// between two stops never reads as focus leaving (review round 1, finding 1).
+struct DictionaryListFocus: Equatable {
+    enum Stop: Equatable { case list, action, elsewhere }
+
+    private(set) var stop: Stop = .elsewhere
+    private(set) var userDriven = false
+
+    mutating func userWorkedList() { userDriven = true }
+
+    mutating func focusMoved(to newStop: Stop) {
+        stop = newStop
+        if newStop == .elsewhere { userDriven = false }
+    }
+
+    /// The confirmation held focus while the user decided; deleting puts focus back on the list as their own act
+    /// (review round 1, finding 2).
+    mutating func returnedToListAfterDelete() {
+        stop = .list
+        userDriven = true
+    }
+
+    var showsSelection: Bool { userDriven && stop != .elsewhere }
+}
+
 /// A Dictionary row: the term on the left, its actions on the right, both centred on the title's capital line, and
 /// the pair centred in the row so the band has equal space above and below (VB-3). `SettingsRowLayout` placed the
 /// text at the row's top and drew the actions above their reserved slot, which left both about 4 pt high.
@@ -724,7 +752,7 @@ public struct SettingsView: View {
     /// True once the user works the list (click, arrow, Delete) and until focus leaves the list and its row actions.
     /// Focus AppKit assigns on its own (the key-view loop, a window ordering front) never shows the selection
     /// (round 2: macOS 27.2.1 handed the list focus at open and a remembered row drew a band, VB-3 item 2).
-    @State private var listFocusIsUserDriven = false
+    @State private var listFocus = DictionaryListFocus()
     private struct TermRemoval {
         let canonical: String
         let rowID: String
@@ -2810,19 +2838,15 @@ public struct SettingsView: View {
                 .onMoveCommand { direction in
                     let offset = direction == .up ? -1 : direction == .down ? 1 : 0
                     guard offset != 0 else { return }
-                    listFocusIsUserDriven = true
+                    listFocus.userWorkedList()
                     selectedTermRowID = DictionaryDeletion.selection(
                         movingFrom: selectedTermRowID, by: offset, in: visibleTermRowIDs
                     )
                     if let rowID = selectedTermRowID { proxy.scrollTo(rowID) }
                 }
                 .onDeleteCommand { deleteSelectedTerm() }
-                .onChange(of: focusedEditorField) { _, field in
-                    if field != .list && focusedTermAction == nil { listFocusIsUserDriven = false }
-                }
-                .onChange(of: focusedTermAction) { _, action in
-                    if action == nil && focusedEditorField != .list { listFocusIsUserDriven = false }
-                }
+                .onChange(of: focusedEditorField) { reportListFocus() }
+                .onChange(of: focusedTermAction) { reportListFocus() }
                 .onChange(of: pendingScrollRowID) { _, rowID in
                     guard let rowID else { return }
                     // The saved row lands in the list on the same update; scroll once it has been laid out.
@@ -3039,17 +3063,26 @@ public struct SettingsView: View {
             .onTapGesture {
                 selectedTermRowID = rowID
                 focusedEditorField = .list
-                listFocusIsUserDriven = true
+                listFocus.userWorkedList()
             }
             .accessibilityAddTraits(selectedTermRowID == rowID ? .isSelected : [])
+    }
+
+    /// Reports where focus is now to `listFocus`, one run-loop turn later: SwiftUI can deliver a move between two
+    /// stops as two changes, and the intermediate "nowhere" must not end the user's hold on the list.
+    private func reportListFocus() {
+        DispatchQueue.main.async {
+            let stop: DictionaryListFocus.Stop = focusedEditorField == .list ? .list
+                : focusedTermAction != nil ? .action : .elsewhere
+            listFocus.focusMoved(to: stop)
+        }
     }
 
     /// VB-3: the band a row draws now. A selection made earlier stays selected for the arrow keys and Delete, but
     /// it only shows while the list or one of its row actions has focus.
     private func rowHighlight(_ rowID: String) -> DictionaryRowHighlight {
         DictionaryRowHighlight(selected: selectedTermRowID == rowID,
-                               listFocused: listFocusIsUserDriven
-                                   && (focusedEditorField == .list || focusedTermAction != nil),
+                               listFocused: listFocus.showsSelection,
                                hovered: hoveredTermRowID == rowID)
     }
 
@@ -3125,6 +3158,8 @@ public struct SettingsView: View {
                     .buttonStyle(.borderless)
                     .foregroundStyle(NotchInk.note)
                     .focusable(isSelected, interactions: .edit)
+                    // Both action stops report focus, so moving list → pencil → ellipsis keeps the row's band.
+                    .focused($focusedTermAction, equals: "edit:" + rowID)
                     .onKeyPress(.space) {
                         guard isSelected else { return .ignored }
                         termSheet = DictionaryTermEdit(original: entry)
@@ -3184,7 +3219,7 @@ public struct SettingsView: View {
     /// Delete/Backspace: only a selected term of your own; an included row has nothing to delete.
     private func deleteSelectedTerm() {
         // Only the Delete key reaches this: the user is working the list.
-        listFocusIsUserDriven = true
+        listFocus.userWorkedList()
         guard let rowID = selectedTermRowID,
               let row = dictionaryDisplayIndex.entries(source: "personal", matching: dictionarySearch)
                   .first(where: { $0.rowID == rowID })
@@ -3201,7 +3236,10 @@ public struct SettingsView: View {
         if selectedTermRowID == rowID { selectedTermRowID = nextSelection }
         if hoveredTermRowID == rowID { hoveredTermRowID = nil }
         // Keep keyboard focus in the list so the next Delete or ⌘Z lands where the user is.
-        if focusedEditorField != .search { focusedEditorField = .list }
+        if focusedEditorField != .search {
+            focusedEditorField = .list
+            listFocus.returnedToListAfterDelete()
+        }
     }
 
     private func undoDeletion() {

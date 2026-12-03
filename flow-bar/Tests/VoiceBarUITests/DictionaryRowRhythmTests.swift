@@ -196,6 +196,59 @@ import XCTest
         print("RHYTHM key-view loop responders \(responders)")
     }
 
+    // MARK: Keyboard paths (review round 1)
+    //
+    // SwiftUI keyboard focus cannot be driven offscreen: the offscreen policy never lets a test window become key,
+    // and `makeFirstResponder` on a row's buttons does not update SwiftUI's FocusState (measured at 97fd3782d: the
+    // band stayed while the unbound pencil held the responder). So the focus rule is a pure model the view drives
+    // (`DictionaryListFocus`), tested here on the exact event sequences, and the two wiring points are pinned in
+    // source like the pane's other pins (`DictionaryPaneTests`).
+
+    /// Finding 1: list → pencil → ellipsis keeps the band; leaving for the search field removes it. The view
+    /// reports focus moves on the next run-loop turn, so a hop between stops never passes through "no focus".
+    func testFocusModelKeepsTheBandAcrossTheRowsActionStops() {
+        var focus = DictionaryListFocus()
+        focus.userWorkedList()
+        focus.focusMoved(to: .list)
+        XCTAssertTrue(focus.showsSelection, "list")
+        focus.focusMoved(to: .action)
+        XCTAssertTrue(focus.showsSelection, "pencil")
+        focus.focusMoved(to: .action)
+        XCTAssertTrue(focus.showsSelection, "ellipsis")
+        focus.focusMoved(to: .elsewhere)
+        XCTAssertFalse(focus.showsSelection, "search field")
+        focus.focusMoved(to: .list)
+        XCTAssertFalse(focus.showsSelection, "focus coming back on its own is not the user working the list")
+    }
+
+    /// Finding 2: arrow, Delete, Tab to the confirmation's Delete, Space. The confirmation takes focus (the user's
+    /// hold on the list ends), then the delete hands focus back to the list as the user's own act.
+    func testFocusModelReturnsTheBandAfterAConfirmedDelete() {
+        var focus = DictionaryListFocus()
+        focus.focusMoved(to: .list)
+        focus.userWorkedList()                // arrow, then Delete
+        focus.focusMoved(to: .elsewhere)      // the confirmation's Cancel, then its Delete
+        XCTAssertFalse(focus.showsSelection)
+        focus.returnedToListAfterDelete()     // Space on Delete: deleteTerm puts focus back on the list
+        XCTAssertTrue(focus.showsSelection, "the successor row shows the band")
+    }
+
+    /// The wiring the model depends on: both of a row's action stops report focus, and the delete's focus return
+    /// is marked as the user's.
+    func testRowActionsAndDeleteReturnAreWiredToTheFocusModel() throws {
+        let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Sources/VoiceBarUI/SettingsView.swift"), encoding: .utf8)
+        let header = try XCTUnwrap(source.components(separatedBy: "    private func dictionaryEntryHeader(")
+            .dropFirst().first?.components(separatedBy: "    private func confirmTermRemoval()").first)
+        XCTAssertEqual(header.components(separatedBy: ".focused($focusedTermAction, equals:").count - 1, 2,
+                       "the pencil and the ellipsis both report focus")
+        let deleteTerm = try XCTUnwrap(source.components(separatedBy: "    private func deleteTerm(").dropFirst().first?
+            .components(separatedBy: "    private func ").first)
+        XCTAssertTrue(deleteTerm.contains("listFocus.returnedToListAfterDelete()"),
+                      "the focus return after a delete is the user's")
+    }
+
     /// The macOS table convention, as data: selection while the list has focus, a lighter hover, nothing else.
     func testHighlightFollowsFocusAndPointer() {
         typealias H = DictionaryRowHighlight
@@ -218,7 +271,8 @@ import XCTest
         let many = (1...30).map { STTDictionaryEntry(canonical: String(format: "TERM%02d", $0), variants: []) }
         let cases: [(String, AnyView, Bool)] = [
             ("unfiltered", AnyView(pane()), false),
-            ("filtered", AnyView(pane(search: "BRA")), false),
+            // Two matches (ALPHA, CHARLIE), so the filtered list has a row divider to measure.
+            ("filtered", AnyView(pane(search: "HA")), false),
             ("end", AnyView(pane(entries: many)), true),
         ]
         for (name, view, end) in cases {
@@ -227,6 +281,8 @@ import XCTest
             let pixels = Pixels(bitmap)
             let lines = pixels.hairlines()
             let toolbar = try XCTUnwrap(lines.first, "\(name): no line under the search row")
+            // Without this the span loop below passes vacuously on a list that draws no dividers at all.
+            XCTAssertGreaterThanOrEqual(lines.count - 1, 1, "\(name): at least one row divider is measured")
             let reference = pixels.span(of: toolbar)
             print("RHYTHM \(name) toolbar line \(toolbar) span \(reference); dividers \(lines.dropFirst().map { pixels.span(of: $0) })")
             for line in lines.dropFirst() {

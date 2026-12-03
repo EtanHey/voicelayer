@@ -181,15 +181,16 @@ final class NotchPaneInkTests: XCTestCase {
     func testTheOpenSheetHidesEveryListRowInTheDrawer() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             let closed = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: nil), appearance)
-            // Every row the open sheet must hide paints while it is closed. Not "kestrel": since the rows share the
-            // group title's text edge (VB-3), Vision sometimes reads that first row with its title as one block and
-            // returns "estre" in light mode, although the row paints (round 2 render, 2026-12-03).
-            for row in ["tangelo", "wrenfield", "zephyrine"] {
+            // One marker set for both halves: every marker must paint while the sheet is closed and none may paint
+            // through it once open. Not "kestrel": since the rows share the group title's text edge (VB-3), Vision
+            // reads that first row with the title as one block ("estre" in light mode) although the row paints.
+            let markers = ["marlowe grid", "orbitron", "quillfeather", "tangelo", "wrenfield", "zephyrine"]
+            for row in markers {
                 XCTAssertTrue(closed.contains { $0.contains(row) }, "\(appearance): fixture row '\(row)' paints when closed")
             }
             let open = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: DictionaryTermEdit()),
                                    appearance)
-            for row in ["kestrel", "tangelo", "wrenfield", "zephyrine"] {
+            for row in markers {
                 XCTAssertFalse(open.contains { $0.contains(row) }, "\(appearance): '\(row)' shows through the sheet")
             }
             XCTAssertTrue(open.contains { $0.contains("misheard as") }, "the sheet itself paints")
