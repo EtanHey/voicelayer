@@ -1568,6 +1568,42 @@ extension NotchSurfaceHostedFlowTests {
         XCTAssertEqual(harness.model.historyRows, 10)
     }
 
+    func testGripCloseAndHistoryOpenInSameUpdateRestoreRows() throws {
+        let harness = makeHarness()
+        harness.surface.setSettingsRows(10)
+        openSettings(.general, in: harness)
+        XCTAssertEqual(harness.model.historyRows, 10)
+        XCTAssertEqual(harness.surface.historyDetent, .collapsed)
+
+        let nativeGrip = try XCTUnwrap(descendant(NotchDragBarPointer.HitView.self, in: harness.host))
+        let grip = nativeGrip.convert(NSPoint(x: nativeGrip.bounds.midX, y: nativeGrip.bounds.midY), to: nil)
+        let release = NSPoint(x: grip.x, y: grip.y + 2 * NotchHistoryMorph.rowHeight + 70)
+        var drawnRows: CGFloat?
+        NotchHistoryRowsExtentProbe.observer = { drawnRows = $0 }
+        defer { NotchHistoryRowsExtentProbe.observer = nil }
+
+        try send(.leftMouseDown, at: grip, to: harness.panel)
+        drain()
+        try send(.leftMouseDragged, at: release, to: harness.panel)
+        drain()
+        XCTAssertEqual(drawnRows, 8, "Settings reaches its minimum while held")
+        try send(.leftMouseUp, at: release, to: harness.panel)
+        XCTAssertNil(harness.surface.drawer, "release dismisses Settings")
+        harness.surface.send(.openHistory)
+
+        wait { drawnRows == 6 }
+        XCTAssertEqual(harness.surface.drawer, .history(.collapsed))
+        XCTAssertTrue(harness.model.isHistoryPanelOpen)
+        XCTAssertEqual(harness.model.historyRows, 6)
+        XCTAssertEqual(drawnRows, 6, "History draws its collapsed detent after a same-update reopen")
+
+        drawnRows = nil
+        harness.surface.send(.setHistoryDetent(.expanded))
+        wait { drawnRows == 8 }
+        XCTAssertEqual(harness.model.historyRows, 8)
+        XCTAssertEqual(drawnRows, 8, "Later detent changes still reach the drawn extent")
+    }
+
     private func assertGripCloseKeepsExtent(_ harness: Harness, from startingRows: CGFloat, at minimumRows: CGFloat,
                                            file: StaticString = #filePath, line: UInt = #line,
                                            reopen: () -> Void) throws {

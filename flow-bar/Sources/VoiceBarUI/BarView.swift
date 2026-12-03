@@ -412,7 +412,7 @@ public struct BarView: View {
     /// The live, animated rows the shell and list draw while the handle is dragged or settling (6 or 8 at rest).
     @State private var teleprompterDragBodyHeight: CGFloat?
     @State private var historyRowsExtent = CGFloat(NotchHistoryMorph.visibleRows)
-    @State private var holdsRowsDuringGripClose = false
+    @State private var gripCloseDismissalGeneration: Int?
     private enum DrawerBodyDragSource { case body, tabRow }
     /// Only one recognizer owns the pull when both AppKit hosting views receive the same drag.
     @State private var drawerBodyDragSource: DrawerBodyDragSource?
@@ -633,16 +633,19 @@ public struct BarView: View {
             presentationModel?.setHistoryRows(rows)
             settleHistoryRowsExtent(to: rows)
         }
-        .onChange(of: isHistoryPresented) { _, isOpen in
+        // A close and reopen can land in one SwiftUI update with the shell still mounted.
+        .onChange(of: isHistoryPresented ? surface.dismissalGeneration : nil) { previous, current in
+            let isOpen = current != nil
+            if isOpen, gripCloseDismissalGeneration != nil {
+                gripCloseDismissalGeneration = nil
+                settleHistoryRowsExtent(to: historyRows, velocity: 0)
+            }
+            guard (previous != nil) != isOpen else { return }
             synchronizeLauncherRetention()
             // U2×U4 review: a renewed open intent cancels a waiting notch menu even when the panel is still
             // mounted (reopened during its close spring), where no mount change reaches the handoff.
             if isOpen {
                 historyBridge?.historyOpenRequested()
-                if holdsRowsDuringGripClose {
-                    holdsRowsDuringGripClose = false
-                    settleHistoryRowsExtent(to: historyRows, velocity: 0)
-                }
             }
             synchronizeHistoryDismissal(isOpen: isOpen)
             if !isOpen {
@@ -659,8 +662,8 @@ public struct BarView: View {
             else { animateHistory(toOpen: isOpen, velocity: velocity) }
         }
         .onChange(of: isHistoryMounted) { _, isMounted in
-            if !isMounted, holdsRowsDuringGripClose {
-                holdsRowsDuringGripClose = false
+            if !isMounted, gripCloseDismissalGeneration != nil {
+                gripCloseDismissalGeneration = nil
                 historyRowsExtent = CGFloat(historyRows)
             }
             synchronizeLauncherRetention()
@@ -1076,9 +1079,9 @@ public struct BarView: View {
         // dismissal as an upward body pull. Hold the clamped rows through that spring and restore the
         // remembered height once the shell unmounts or reopens.
         if closes {
-            holdsRowsDuringGripClose = true
             pendingHistoryRowsVelocity = 0
             surface.send(.dismiss(.dragUp))
+            gripCloseDismissalGeneration = surface.dismissalGeneration
             return
         }
         let previous = historyRows
@@ -1100,7 +1103,8 @@ public struct BarView: View {
 
     /// The extent springs to the drawer's resting rows (a detent change, a History/Settings swap) on THE spring.
     private func settleHistoryRowsExtent(to rows: Int, velocity: Double? = nil) {
-        guard historyRowsPull.phase == .idle, !holdsRowsDuringGripClose else { return }
+        guard historyRowsPull.phase == .idle else { return }
+        if !isHistoryPresented, gripCloseDismissalGeneration == surface.dismissalGeneration { return }
         let velocity = velocity ?? pendingHistoryRowsVelocity
         pendingHistoryRowsVelocity = 0
         guard abs(historyRowsExtent - CGFloat(rows)) > 0.001 else { return }
@@ -1283,7 +1287,7 @@ public struct BarView: View {
         historyRowsPull = NotchHistoryPull()
         historyFlight = nil
         historyRowsFlight = nil
-        holdsRowsDuringGripClose = false
+        gripCloseDismissalGeneration = nil
         drawerBodyDragSource = nil
         isSettingsPullArmed = false
         pendingHistoryReleaseVelocity = 0
