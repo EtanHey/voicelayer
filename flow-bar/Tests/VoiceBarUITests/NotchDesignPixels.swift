@@ -9,8 +9,7 @@ import XCTest
 @MainActor enum NotchDesignPixels {
     static func render(_ view: some View, size: CGSize, scale: CGFloat = 2) throws -> NSBitmapImageRep {
         // AppKit's offscreen bitmap capture cannot composite the SwiftUI glass material.
-        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
-            .environment(\.glassTabSolidPill, true))
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
         host.frame = CGRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host; VLOrderTestWindow(window)

@@ -56,8 +56,7 @@ final class NotchSettingsW1ShotsTests: XCTestCase {
         let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth,
                           height: NotchSettingsDrawerPresentation.lowerSurfaceHeight)
         let host = NSHostingView(rootView: Self.drawer(.dictionary, .dark).frame(width: size.width, height: size.height)
-            .background(DictionaryNotchTrackDShotsTests.backdrop(.dark)).environment(\.colorScheme, .dark)
-            .environment(\.glassTabSolidPill, true))
+            .background(DictionaryNotchTrackDShotsTests.backdrop(.dark)).environment(\.colorScheme, .dark))
         host.appearance = NSAppearance(named: .darkAqua)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
                               backing: .buffered, defer: false)

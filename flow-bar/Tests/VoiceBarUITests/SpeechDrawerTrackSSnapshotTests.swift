@@ -86,7 +86,6 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         let framed = view.frame(width: size.width, height: size.height)
             .background(glass(appearance))
             .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         host.appearance = NSAppearance(named: named)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,

@@ -822,7 +822,6 @@ final class NotchHistoryCategoriesTests: XCTestCase {
                     .font(.system(size: 9)).foregroundStyle(.gray).frame(height: 30)
             }
             .background(shot.light ? Color(white: 0.92) : Color(white: 0.1))
-            .environment(\.glassTabSolidPill, true)
             let host = NSHostingView(rootView: view)
             host.appearance = NSAppearance(named: shot.light ? .aqua : .darkAqua)
             host.frame = NSRect(origin: .zero, size: size)

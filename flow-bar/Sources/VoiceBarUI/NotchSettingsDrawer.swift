@@ -228,11 +228,11 @@ struct NotchSettingsDrawer: View {
         let metrics = NotchTabLayout.metrics(width: width)
         let bar = NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
-            metrics: metrics, colors: .notch(palette),
+            metrics: metrics, colors: .notch(palette), style: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
         return NotchTabBarHost(content: AnyView(bar), focus: nil)
-            .frame(width: width, height: metrics.height)
+            .frame(width: width, height: metrics.trackHeight)
             .frame(height: NotchSettingsDrawerPresentation.tabBarHeight)
     }
 }

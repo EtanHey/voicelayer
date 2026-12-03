@@ -75,7 +75,6 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         let framed = view.frame(width: size.width, height: size.height)
             .background(DictionaryNotchTrackDShotsTests.backdrop(appearance))
             .environment(\.colorScheme, scheme)
-            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         host.appearance = nsAppearance
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,

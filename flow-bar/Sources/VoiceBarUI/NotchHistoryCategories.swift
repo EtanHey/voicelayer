@@ -110,7 +110,7 @@ struct NotchHistoryCategoryPanel: View {
         let track = metrics.trackFrame(tabs)
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
-            metrics: metrics, colors: .notch(palette),
+            metrics: metrics, colors: .notch(palette), style: .notch(palette),
             identifier: { NotchHistoryPresentation.categoryIdentifier(Self.scopes[$0]) },
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )

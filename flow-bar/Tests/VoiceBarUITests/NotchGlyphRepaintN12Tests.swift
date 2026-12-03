@@ -185,7 +185,6 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
                 .frame(width: size.width, height: 30)
         }
         .background(appearance == .dark ? Color.black : Color.white)
-        .environment(\.glassTabSolidPill, true)
         .environment(\.glassTabFrameAudit, recordFrames != nil)
         .onPreferenceChange(GlassTabFramesKey.self) { recordFrames?($0) }
         let host = NSHostingView(rootView: drawer)
