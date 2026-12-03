@@ -405,27 +405,68 @@ enum DictionaryRowHighlight: Equatable {
 /// focus return after a delete they confirmed). Focus AppKit assigns on its own, or focus coming back to the list
 /// after it left, shows nothing (round 2, VB-3 item 2). The view reports moves on the next run-loop turn, so a hop
 /// between two stops never reads as focus leaving (review round 1, finding 1).
-struct DictionaryListFocus: Equatable {
-    enum Stop: Equatable { case list, action, elsewhere }
+public struct DictionaryListFocus: Equatable {
+    public enum Stop: Equatable { case list, action, elsewhere }
 
-    private(set) var stop: Stop = .elsewhere
-    private(set) var userDriven = false
+    public private(set) var stop: Stop = .elsewhere
+    public private(set) var userDriven = false
 
-    mutating func userWorkedList() { userDriven = true }
+    public init(stop: Stop = .elsewhere, userDriven: Bool = false) {
+        self.stop = stop
+        self.userDriven = userDriven
+    }
 
-    mutating func focusMoved(to newStop: Stop) {
+    public mutating func userWorkedList() { userDriven = true }
+
+    public mutating func focusMoved(to newStop: Stop) {
         stop = newStop
         if newStop == .elsewhere { userDriven = false }
     }
 
     /// The confirmation held focus while the user decided; deleting puts focus back on the list as their own act
     /// (review round 1, finding 2).
-    mutating func returnedToListAfterDelete() {
+    public mutating func returnedToListAfterDelete() {
         stop = .list
         userDriven = true
     }
 
-    var showsSelection: Bool { userDriven && stop != .elsewhere }
+    /// The hosting window resigned key (another window or app came forward). Focus there is no longer the user's
+    /// hold on the list: when the window comes back on its own, nothing shows until they work the list again
+    /// (review round 2, finding 2). A window that never became key never resigns, so the non-key notch drawer
+    /// keeps its band.
+    public mutating func windowResignedKey() { userDriven = false }
+
+    public var showsSelection: Bool { userDriven && stop != .elsewhere }
+}
+
+/// Calls `onResignKey` when the window hosting this view resigns key, and only for that window. A window that
+/// never becomes key (the notch drawer's panel, usually) never posts it.
+struct HostWindowResignKeyObserver: NSViewRepresentable {
+    let onResignKey: () -> Void
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ view: Probe, context: Context) { view.onResignKey = onResignKey }
+
+    final class Probe: NSView {
+        var onResignKey: () -> Void = {}
+        private var observer: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+            observer = nil
+            guard let window else { return }
+            observer = NotificationCenter.default.addObserver(
+                forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+            ) { [weak self] _ in self?.onResignKey() }
+        }
+
+        deinit {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
 }
 
 /// A Dictionary row: the term on the left, its actions on the right, both centred on the title's capital line, and
@@ -914,6 +955,7 @@ public struct SettingsView: View {
         initialIncludedTermsExpanded: Bool = false,
         initialYourTermsExpanded: Bool = true,
         initialSelectedTermRowID: String? = nil,
+        initialListFocus: DictionaryListFocus = DictionaryListFocus(),
         initialTermSheet: DictionaryTermEdit? = nil,
         onSelectedTabChange: @escaping (SettingsTab) -> Void = { _ in },
         historyPlayback: SettingsAudioPlayback? = nil,
@@ -1037,6 +1079,7 @@ public struct SettingsView: View {
         _groupsBeforeSearch = State(initialValue: Self.dictionaryQuery(initialDictionarySearch).isEmpty ? nil
             : DictionaryGroupExpansion(your: initialYourTermsExpanded, included: initialIncludedTermsExpanded))
         _selectedTermRowID = State(initialValue: initialSelectedTermRowID)
+        _listFocus = State(initialValue: initialListFocus)
         _termSheet = State(initialValue: initialTermSheet)
         self.initialTermSheet = initialTermSheet
         _selectedHistoryScope = State(initialValue: initialHistoryScope)
@@ -2846,6 +2889,8 @@ public struct SettingsView: View {
                 }
                 .onDeleteCommand { deleteSelectedTerm() }
                 .onChange(of: focusedEditorField) { reportListFocus() }
+                // Review round 2: another window coming forward ends the user's hold on the list.
+                .background { HostWindowResignKeyObserver { listFocus.windowResignedKey() } }
                 .onChange(of: focusedTermAction) { reportListFocus() }
                 .onChange(of: pendingScrollRowID) { _, rowID in
                     guard let rowID else { return }

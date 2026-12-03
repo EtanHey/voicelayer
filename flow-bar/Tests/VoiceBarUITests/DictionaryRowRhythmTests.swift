@@ -233,6 +233,51 @@ import XCTest
         XCTAssertTrue(focus.showsSelection, "the successor row shows the band")
     }
 
+    /// Review round 2, finding 2: the user arrowed to BRAVO, then another window came forward while Settings stayed
+    /// visible. When the hosting window resigns key the band goes, and coming back to key on its own (no click,
+    /// arrow or Delete) does not bring it back. The notifications are posted for the hosting window; it never
+    /// becomes key (offscreen policy).
+    func testBandGoesWhenTheWindowResignsKeyAndStaysGoneOnPassiveReturn() throws {
+        let rowID = STTDictionaryDisplayEntry(source: "personal", entry: STTDictionaryEntry(canonical: "BRAVO", variants: [])).rowID
+        let preview = STTVocabularyPreview(updatedAt: nil, entries: Self.fixture)
+        let view = SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] },
+            selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
+            vocabularyPreview: { preview }, vocabularyRevision: { 0 }, initialTab: .dictionary,
+            initialDictionaryPreview: preview, initialSelectedTermRowID: rowID,
+            initialListFocus: DictionaryListFocus(stop: .list, userDriven: true))
+            .notchDrawerPane(.dictionary)
+        let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth, height: 360)
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+            .background(Color(white: 0.16)).environment(\.colorScheme, .dark))
+        host.appearance = NSAppearance(named: .darkAqua)
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        VLOrderTestWindow(window)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        func bands() throws -> [ClosedRange<CGFloat>] {
+            Pixels(try EtanQA0510Tests.fixedScaleBitmap(host)).bands().filter { $0.lowerBound > 50 && $0.upperBound < 290 }
+        }
+        XCTAssertEqual(try bands(), [122...154], "the user's selection shows on BRAVO")
+        // Another window resigning key (the notch drawer's panel is usually never key) leaves this band alone.
+        let other = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        defer { other.close() }
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: other)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(try bands(), [122...154], "a resign for another window does not touch this list")
+        NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(try bands(), [], "the band goes when the hosting window resigns key")
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        XCTAssertEqual(try bands(), [], "coming back to key on its own does not bring the band back")
+    }
+
     /// The wiring the model depends on: both of a row's action stops report focus, and the delete's focus return
     /// is marked as the user's.
     func testRowActionsAndDeleteReturnAreWiredToTheFocusModel() throws {
