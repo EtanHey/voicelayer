@@ -89,8 +89,8 @@ final class DictionaryListOrderAndFocusTests: XCTestCase {
         let source = try settingsViewSource()
 
         XCTAssertTrue(source.contains("@State private var yourTermsExpanded"))
-        XCTAssertTrue(source.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded)"))
-        XCTAssertTrue(source.contains("if yourTermsExpanded {"))
+        XCTAssertTrue(source.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded,"))
+        XCTAssertTrue(source.contains("if yourTermsExpanded && showsYourTerms {"))
     }
 
     func testTheSavedTermIsScrolledToSelectedAndFlashed() throws {

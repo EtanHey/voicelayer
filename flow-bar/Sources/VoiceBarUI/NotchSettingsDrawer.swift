@@ -440,6 +440,8 @@ struct NotchFormScrollerInset: NSViewRepresentable {
 /// the fade.
 struct NotchScrollEdgeFade: ViewModifier {
     let isActive: Bool
+    /// A fade at the bottom edge too, over this height (0: none).
+    var bottom: CGFloat = 0
 
     func body(content: Content) -> some View {
         if isActive {
@@ -450,6 +452,10 @@ struct NotchScrollEdgeFade: ViewModifier {
                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                         .frame(height: 6)
                     Color.black
+                    if bottom > 0 {
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: bottom)
+                    }
                 }
             }
         } else {
@@ -469,6 +475,13 @@ struct NotchOverlayScroller: NSViewRepresentable {
 
     final class Probe: NSView {
         private var observer: Any?
+        /// The list tells SwiftUI it has no indicators (`.scrollIndicators(.never)`), so SwiftUI lays the rows out
+        /// at the clip's full width. With a mouse attached SwiftUI otherwise reserved a legacy scroller's 17 pt and
+        /// kept that width even after this probe turned the scroller overlay (measured: rows and dividers 403 pt in
+        /// a 420 pt clip, VB-4). This probe then gives the scroll view back an overlay scroller, which takes no
+        /// width, and re-asserts it whenever SwiftUI resets it.
+        private var observations: [NSKeyValueObservation] = []
+        private weak var observedScrollView: NSScrollView?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -494,7 +507,20 @@ struct NotchOverlayScroller: NSViewRepresentable {
 
         func apply() {
             guard let scrollView = NotchFormScrollerInset.Probe.scrollView(near: self) else { return }
+            Self.overlay(scrollView)
+            guard observedScrollView !== scrollView else { return }
+            observedScrollView = scrollView
+            let reassert: (NSScrollView) -> Void = { view in DispatchQueue.main.async { Self.overlay(view) } }
+            observations = [
+                scrollView.observe(\.scrollerStyle) { view, _ in if view.scrollerStyle != .overlay { reassert(view) } },
+                scrollView.observe(\.hasVerticalScroller) { view, _ in if !view.hasVerticalScroller { reassert(view) } },
+            ]
+        }
+
+        static func overlay(_ scrollView: NSScrollView) {
             if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+            if !scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = true }
+            if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
         }
     }
 }

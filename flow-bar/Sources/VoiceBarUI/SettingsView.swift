@@ -363,6 +363,95 @@ private enum DictionaryCardLayout {
     static let actionTarget: CGFloat = 24
 }
 
+/// Etan QA 1203 (VB-3, VB-4): one text column for the Dictionary pane. The search glyph, the group chevrons and
+/// nothing else live in the glyph column; the query, the group titles and every term start on `textInset`.
+enum DictionaryListMetrics {
+    /// The field well's own leading padding (`NotchFieldWell`), which the chevrons repeat.
+    static let glyphLeading: CGFloat = 8
+    static let glyphColumn: CGFloat = 16
+    static let glyphSpacing: CGFloat = 6
+    static var textInset: CGFloat { glyphLeading + glyphColumn + glyphSpacing }
+    static let rowTrailing: CGFloat = 6
+    /// Equal space above and below a row's content inside its band.
+    static let bandPadding: CGFloat = 4
+    /// The list fades into the drawer's bottom edge over this height, like History's list.
+    static let bottomFade: CGFloat = 12
+}
+
+/// The one highlight a Dictionary row draws, following the macOS table convention: the selection shows while the
+/// list (or one of its row actions) has focus, the pointer gives a lighter hover, and nothing stays behind once
+/// both leave. A highlighted band hides the dividers on both its edges so it never rests on a line.
+enum DictionaryRowHighlight: Equatable {
+    case none, hover, selection
+
+    init(selected: Bool, listFocused: Bool, hovered: Bool) {
+        self = selected && listFocused ? .selection : hovered ? .hover : .none
+    }
+
+    var hidesNeighbouringDividers: Bool { self != .none }
+
+    /// Hover is half the selection's fill, so the focused selection still reads as the stronger state.
+    var fill: AnyShapeStyle {
+        switch self {
+        case .none: AnyShapeStyle(Color.clear)
+        case .hover: AnyShapeStyle(NotchInk.selection.opacity(0.5))
+        case .selection: AnyShapeStyle(NotchInk.selection)
+        }
+    }
+}
+
+/// A Dictionary row: the term on the left, its actions on the right, both centred on the title's capital line, and
+/// the pair centred in the row so the band has equal space above and below (VB-3). `SettingsRowLayout` placed the
+/// text at the row's top and drew the actions above their reserved slot, which left both about 4 pt high.
+/// A wrapped (multi-line) term keeps its first line on the actions' centre and grows downwards.
+struct DictionaryRowLayout: Layout {
+    var spacing: CGFloat = 8
+    var textMinWidth: CGFloat = SettingsRowLabel.textMinWidth
+
+    private struct Plan { let wraps: Bool; let textSize: CGSize; let textY: CGFloat; let controls: CGSize
+        let controlsY: CGFloat; let height: CGFloat; let width: CGFloat }
+
+    private func plan(width proposed: CGFloat?, subviews: Subviews) -> Plan {
+        let controls = subviews[1].sizeThatFits(.unspecified)
+        let width = proposed ?? (subviews[0].sizeThatFits(.unspecified).width + spacing + controls.width)
+        let wraps = SettingsRowLayout.wrapsControls(width: width, controlsWidth: controls.width, spacing: spacing,
+                                                    textMinWidth: textMinWidth)
+        let textWidth = wraps ? width : width - controls.width - spacing
+        let dimensions = subviews[0].dimensions(in: ProposedViewSize(width: textWidth, height: nil))
+        let size = CGSize(width: textWidth, height: dimensions.height)
+        if wraps {
+            return Plan(wraps: true, textSize: size, textY: 0, controls: controls,
+                        controlsY: size.height + spacing / 2, height: size.height + spacing / 2 + controls.height,
+                        width: width)
+        }
+        let cap = dimensions[.settingsTitleCapCentre]
+        let below = size.height - cap
+        // One line: the band is symmetric about the capital line. More lines: the first line still meets the
+        // actions' centre, and the extra lines extend the row downwards.
+        let singleLine = below <= cap + 4
+        let centre = max(cap, controls.height / 2, singleLine ? below : 0)
+        let height = singleLine ? 2 * centre : max(centre + below, centre + controls.height / 2)
+        return Plan(wraps: false, textSize: size, textY: centre - cap, controls: controls,
+                    controlsY: centre - controls.height / 2, height: height, width: width)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard subviews.count == 2 else { return .zero }
+        let plan = plan(width: proposal.width, subviews: subviews)
+        return CGSize(width: plan.width, height: plan.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard subviews.count == 2 else { return }
+        let plan = plan(width: bounds.width, subviews: subviews)
+        subviews[0].place(at: CGPoint(x: bounds.minX, y: bounds.minY + plan.textY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: plan.textSize.width, height: nil))
+        let x = plan.wraps ? bounds.minX : bounds.maxX - plan.controls.width
+        subviews[1].place(at: CGPoint(x: x, y: bounds.minY + plan.controlsY), anchor: .topLeading,
+                          proposal: ProposedViewSize(plan.controls))
+    }
+}
+
 struct SettingsVocabularyRevisionObserver: ViewModifier {
     let revision: UInt64
     let onRefresh: () -> Void
@@ -2643,11 +2732,16 @@ public struct SettingsView: View {
                             matches: isSearching ? personal.count : nil,
                             loaded: hasLoadedDictionaryOnce
                         )
-                        SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded)
-                            .font(Self.dictionaryGroupFont)
-                        .foregroundStyle(NotchInk.primary)
-                            .help(yourTermsExpanded ? "Collapse your terms" : "Show your terms")
-                        if yourTermsExpanded {
+                        // VB-12 item 7: while searching, a group with no matches is not drawn at all.
+                        let showsYourTerms = !isSearching || !personal.isEmpty
+                        if showsYourTerms {
+                            SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded,
+                                                     glyphColumn: Self.dictionaryGlyphColumn)
+                                .font(Self.dictionaryGroupFont)
+                                .foregroundStyle(NotchInk.primary)
+                                .help(yourTermsExpanded ? "Collapse your terms" : "Show your terms")
+                        }
+                        if yourTermsExpanded && showsYourTerms {
                             switch Self.dictionaryPlaceholder(
                                 loaded: hasLoadedDictionaryOnce, personalIsEmpty: personal.isEmpty,
                                 searching: isSearching
@@ -2657,19 +2751,15 @@ public struct SettingsView: View {
                                     ProgressView().controlSize(.small)
                                     SettingsRowLabel(title: "Loading…", description: nil)
                                 }
-                                .padding(.horizontal, 6).padding(.vertical, 12)
+                                .padding(.leading, DictionaryListMetrics.textInset).padding(.vertical, 12)
                             case .empty:
                                 SettingsRowLabel(title: "No terms yet",
                                                  description: "Add names, products, and other preferred spellings.")
-                                    .padding(.horizontal, 6).padding(.vertical, 12)
+                                    .padding(.leading, DictionaryListMetrics.textInset).padding(.vertical, 12)
                             case nil:
                                 EmptyView()
                             }
-                            ForEach(personal, id: \.rowID) { row in
-                                dictionaryEntryCard(row.entry, rowID: row.rowID)
-                                    .id(row.rowID)
-                                DictionaryHairline()
-                            }
+                            dictionaryRows(personal.map { ($0.entry, $0.rowID) }, isEditable: true)
                         }
                         let includedHeader = Self.includedTermsHeader(
                             index: dictionaryDisplayIndex,
@@ -2677,33 +2767,36 @@ public struct SettingsView: View {
                             loaded: hasLoadedDictionaryOnce
                         )
                         // Nothing to open while loading, or for a list the daemon reports empty (UXP-1).
-                        SettingsDisclosureHeader(
-                            includedHeader.title, isExpanded: $includedTermsExpanded,
-                            isEnabled: includedHeader.showsChevron, hint: "Built-in terms are read-only"
-                        ) {
-                            includedTermsHeaderLabel(includedHeader)
-                        }
-                        .font(Self.dictionaryGroupFont)
-                        .foregroundStyle(NotchInk.primary)
-                        .help(includedTermsExpanded ? "Collapse included terms" : "Show included terms")
-                        .padding(.top, 18)
-                        if includedHeader.showsChevron, includedTermsExpanded, !isSearching {
-                            includedTermsSummary(expanded: includedTermsExpanded)
-                        }
-                        if includedTermsExpanded {
-                            ForEach(included, id: \.rowID) { row in
-                                dictionaryEntryCard(row.entry, rowID: row.rowID, isEditable: false)
-                                DictionaryHairline()
+                        if !isSearching || !included.isEmpty {
+                            SettingsDisclosureHeader(
+                                includedHeader.title, isExpanded: $includedTermsExpanded,
+                                isEnabled: includedHeader.showsChevron, hint: "Built-in terms are read-only",
+                                glyphColumn: Self.dictionaryGlyphColumn
+                            ) {
+                                includedTermsHeaderLabel(includedHeader)
+                            }
+                            .font(Self.dictionaryGroupFont)
+                            .foregroundStyle(NotchInk.primary)
+                            .help(includedTermsExpanded ? "Collapse included terms" : "Show included terms")
+                            .padding(.top, showsYourTerms ? 18 : 0)
+                            if includedHeader.showsChevron, includedTermsExpanded, !isSearching {
+                                includedTermsSummary(expanded: includedTermsExpanded)
+                            }
+                            if includedTermsExpanded {
+                                dictionaryRows(included.map { ($0.entry, $0.rowID) }, isEditable: false)
                             }
                         }
                     }
                     .padding(notchEmbeddedTab == nil ? EdgeInsets(top: 18, leading: 18, bottom: 18, trailing: 18)
                              : EdgeInsets(top: NotchSettingsDrawerPresentation.scrollEdgeFade + 2, leading: 0,
-                                          bottom: 12, trailing: 0))
+                                          bottom: DictionaryListMetrics.bottomFade + 4, trailing: 0))
                 }
-                // In the drawer, rows fade out under the toolbar instead of being cut through (lane S PR 3).
-                .modifier(NotchScrollEdgeFade(isActive: notchEmbeddedTab != nil))
+                // In the drawer, rows fade out under the toolbar instead of being cut through (lane S PR 3), and
+                // fade into the drawer's bottom edge above the grip instead of being cut there (VB-4).
+                .modifier(NotchScrollEdgeFade(isActive: notchEmbeddedTab != nil,
+                                              bottom: DictionaryListMetrics.bottomFade))
                 // GO-1126 W1: the rows span the toolbar's width, centred in the drawer (no legacy scroller gutter).
+                .scrollIndicators(notchEmbeddedTab != nil ? .never : .automatic)
                 .background { if notchEmbeddedTab != nil { NotchOverlayScroller() } }
                 // The list takes key focus like a macOS table: arrows move the selection, Delete/Backspace removes
                 // the selected term of your own (with Undo). The search field keeps its own text editing.
@@ -2879,9 +2972,10 @@ public struct SettingsView: View {
     }
 
     private var searchRow: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: DictionaryListMetrics.glyphSpacing) {
             Image(systemName: "magnifyingglass")
                 .foregroundStyle(NotchInk.note)
+                .frame(width: DictionaryListMetrics.glyphColumn)
             // The search is a plain TextField: normal macOS editing, Edit menu ⌘V, and P1's paste integration reach it
             // through `focusedEditorField == .search`. No paste path of its own.
             // Track D: the placeholder reads at the rows' note tier (drawn by dictionaryTextField, see its note).
@@ -2913,15 +3007,15 @@ public struct SettingsView: View {
         rowID: String,
         isEditable: Bool = true
     ) -> some View {
-        let isSelected = selectedTermRowID == rowID
+        let highlight = rowHighlight(rowID)
         return dictionaryEntryHeader(entry, rowID: rowID, isEditable: isEditable)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 6)
+            .padding(.vertical, DictionaryListMetrics.bandPadding)
+            .padding(.leading, DictionaryListMetrics.textInset)
+            .padding(.trailing, DictionaryListMetrics.rowTrailing)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(flashingTermRowID == rowID ? AnyShapeStyle(NotchInk.flash)
-                        : isSelected ? AnyShapeStyle(NotchInk.selection) : AnyShapeStyle(Color.clear))
+                    .fill(flashingTermRowID == rowID ? AnyShapeStyle(NotchInk.flash) : highlight.fill)
             )
             .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: flashingTermRowID)
             .contentShape(Rectangle())
@@ -2937,6 +3031,34 @@ public struct SettingsView: View {
             }
             .accessibilityAddTraits(selectedTermRowID == rowID ? .isSelected : [])
     }
+
+    /// VB-3: the band a row draws now. A selection made earlier stays selected for the arrow keys and Delete, but
+    /// it only shows while the list or one of its row actions has focus.
+    private func rowHighlight(_ rowID: String) -> DictionaryRowHighlight {
+        DictionaryRowHighlight(selected: selectedTermRowID == rowID,
+                               listFocused: focusedEditorField == .list || focusedTermAction != nil,
+                               hovered: hoveredTermRowID == rowID)
+    }
+
+    /// VB-4: rows with a divider between neighbours only, never after the last row, and none on either edge of a
+    /// highlighted band. A hidden divider keeps its point so the row pitch never moves.
+    private func dictionaryRows(_ rows: [(entry: STTDictionaryEntry, rowID: String)], isEditable: Bool) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.element.rowID) { index, row in
+            dictionaryEntryCard(row.entry, rowID: row.rowID, isEditable: isEditable)
+                .id(row.rowID)
+            if index < rows.count - 1 {
+                let hidden = rowHighlight(row.rowID).hidesNeighbouringDividers
+                    || rowHighlight(rows[index + 1].rowID).hidesNeighbouringDividers
+                DictionaryHairline().opacity(hidden ? 0 : 1)
+            }
+        }
+    }
+
+    /// The group chevrons sit in the search glyph's column, so group titles start on the query's text edge.
+    static let dictionaryGlyphColumn = SettingsDisclosureGlyphColumn(
+        leading: DictionaryListMetrics.glyphLeading, width: DictionaryListMetrics.glyphColumn,
+        spacing: DictionaryListMetrics.glyphSpacing
+    )
 
     /// A term's misheard spellings, as the row's description, only when it has some.
     static func variantSummary(_ variants: [String]) -> String {
@@ -2979,7 +3101,7 @@ public struct SettingsView: View {
         let isSelected = selectedTermRowID == rowID
         let label = Self.dictionaryTermLine(entry)
             .frame(minWidth: SettingsRowLabel.textMinWidth, maxWidth: .infinity, alignment: .leading)
-        return SettingsRowLayout(controlsFollowTitle: true) {
+        return DictionaryRowLayout {
             label
             HStack(spacing: 2) {
                 if isEditable {

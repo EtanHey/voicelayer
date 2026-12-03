@@ -1,0 +1,236 @@
+import AppKit
+import OffscreenTestSupport
+import SwiftUI
+import Vision
+
+@testable import VoiceBarUI
+import XCTest
+
+/// Etan QA 1203 VB-3 / VB-4 / VB-12: the notch Dictionary pane's row rhythm, measured on an offscreen render.
+/// Fixture terms only. Every measurement is in points on the 2x bitmap `SettingsDrawerLaneSSnapshotTests.render`
+/// returns.
+@MainActor final class DictionaryRowRhythmTests: XCTestCase {
+    private static let fixture = ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO"].map {
+        STTDictionaryEntry(canonical: $0, variants: [])
+    }
+
+    private func pane(search: String = "", selected: String? = nil,
+                      entries: [STTDictionaryEntry] = DictionaryRowRhythmTests.fixture) -> some View {
+        let preview = STTVocabularyPreview(updatedAt: nil, entries: entries)
+        return SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] },
+            selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
+            vocabularyPreview: { preview }, vocabularyRevision: { 0 }, initialTab: .dictionary,
+            initialDictionarySearch: search, initialDictionaryPreview: preview,
+            initialSelectedTermRowID: selected.map {
+                STTDictionaryDisplayEntry(source: "personal", entry: STTDictionaryEntry(canonical: $0, variants: [])).rowID
+            })
+            .notchDrawerPane(.dictionary)
+    }
+
+    // MARK: Pixel helpers
+
+    @MainActor private struct Pixels {
+        let bitmap: NSBitmapImageRep
+        var width: CGFloat { CGFloat(bitmap.pixelsWide) / 2 }
+        var height: CGFloat { CGFloat(bitmap.pixelsHigh) / 2 }
+        let background: CGFloat
+
+        init(_ bitmap: NSBitmapImageRep) {
+            self.bitmap = bitmap
+            var counts: [Int: Int] = [:]
+            let x = bitmap.pixelsWide - 2
+            for y in 0..<bitmap.pixelsHigh {
+                let v = Int(((bitmap.colorAt(x: x, y: y)?.redComponent ?? 0) * 255).rounded())
+                counts[v, default: 0] += 1
+            }
+            background = CGFloat(counts.max { $0.value < $1.value }!.key) / 255
+        }
+
+        func value(_ px: Int, _ py: Int) -> CGFloat { bitmap.colorAt(x: px, y: py)?.redComponent ?? 0 }
+
+        /// Pixel rows that are a flat fill different from the background across the quiet middle of the row
+        /// (between the term text and the actions). Returns runs in points: hairlines are 1 pt, bands are taller.
+        func flatRuns(from minX: CGFloat = 0.42, to maxX: CGFloat = 0.78) -> [ClosedRange<CGFloat>] {
+            let xs = Array(stride(from: Int(width * minX * 2), to: Int(width * maxX * 2), by: 3))
+            var rows: [Int] = []
+            for py in 0..<bitmap.pixelsHigh {
+                let values = xs.map { value($0, py) }
+                guard let lo = values.min(), let hi = values.max(), hi - lo < 0.012,
+                      abs((lo + hi) / 2 - background) > 0.02 else { continue }
+                rows.append(py)
+            }
+            var runs: [ClosedRange<CGFloat>] = []
+            var start: Int?
+            var last = -10
+            for py in rows {
+                if py != last + 1 {
+                    if let s = start { runs.append(CGFloat(s) / 2...CGFloat(last + 1) / 2) }
+                    start = py
+                }
+                last = py
+            }
+            if let s = start { runs.append(CGFloat(s) / 2...CGFloat(last + 1) / 2) }
+            return runs
+        }
+
+        func hairlines() -> [ClosedRange<CGFloat>] { flatRuns().filter { $0.upperBound - $0.lowerBound <= 1.01 } }
+        func bands() -> [ClosedRange<CGFloat>] { flatRuns().filter { $0.upperBound - $0.lowerBound > 3 } }
+
+        /// The horizontal extent of the fill on the given hairline.
+        func span(of line: ClosedRange<CGFloat>) -> ClosedRange<CGFloat> {
+            let py = Int(line.lowerBound * 2)
+            let lineValue = value(bitmap.pixelsWide / 2, py)
+            var lo = bitmap.pixelsWide / 2, hi = lo
+            while lo > 0, abs(value(lo - 1, py) - lineValue) < 0.012 { lo -= 1 }
+            while hi < bitmap.pixelsWide - 1, abs(value(hi + 1, py) - lineValue) < 0.012 { hi += 1 }
+            return CGFloat(lo) / 2...CGFloat(hi + 1) / 2
+        }
+
+        /// Bright ink (text and glyphs) bounds inside a rect, in points.
+        func ink(in rect: CGRect) -> CGRect? { NotchDesignPixels.inkBounds(bitmap, rect: rect) }
+    }
+
+    private func recognize(_ bitmap: NSBitmapImageRep) throws -> [(String, CGRect)] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
+        let w = CGFloat(bitmap.pixelsWide) / 2, h = CGFloat(bitmap.pixelsHigh) / 2
+        return (request.results ?? []).compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let box = observation.boundingBox
+            return (text, CGRect(x: box.minX * w, y: (1 - box.maxY) * h, width: box.width * w, height: box.height * h))
+        }
+    }
+
+    private func textBox(_ words: [(String, CGRect)], _ needle: String) throws -> CGRect {
+        try XCTUnwrap(words.first { $0.0.contains(needle) }?.1, "OCR found no \(needle) in \(words.map(\.0))")
+    }
+
+    // MARK: VB-3
+
+    /// Filtered to one term: the query text, the "Your terms" heading text and the row text share one left edge.
+    func testFilteredQueryHeadingAndRowTextShareOneLeftEdge() throws {
+        let bitmap = try SettingsDrawerLaneSSnapshotTests.render(pane(search: "BRA"), height: 300, name: "rhythm-left-edge")
+        let pixels = Pixels(bitmap)
+        // OCR may read the search glyph or a chevron as a leading character, so each needle is located by its own
+        // substring box, then its first ink column is measured inside that box.
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
+        var edges: [String: CGFloat] = [:]
+        for needle in ["BRA", "Your terms", "BRAVO"] {
+            let match = (request.results ?? []).compactMap { $0.topCandidates(1).first }.first { text in
+                guard let range = text.string.range(of: needle) else { return false }
+                return needle != "BRA" || !text.string[range.lowerBound...].hasPrefix("BRAVO")
+            }
+            let text = try XCTUnwrap(match, "OCR found no \(needle)")
+            let box = try XCTUnwrap(text.boundingBox(for: text.string.range(of: needle)!)).boundingBox
+            let rect = CGRect(x: box.minX * pixels.width - 2, y: (1 - box.maxY) * pixels.height,
+                              width: 10, height: box.height * pixels.height)
+            edges[needle] = try XCTUnwrap(pixels.ink(in: rect), "no ink for \(needle) in \(rect)").minX
+        }
+        print("RHYTHM left edges \(edges)")
+        let values = Array(edges.values)
+        XCTAssertLessThanOrEqual(values.max()! - values.min()!, 1.0,
+                                 "query, heading and row text must start on one left edge: \(edges)")
+    }
+
+    /// The term's capitals and its actions sit on the centre of the row's slot between its two dividers.
+    func testRowTextAndActionsCentreInTheirBand() throws {
+        let bitmap = try SettingsDrawerLaneSSnapshotTests.render(pane(), height: 360, name: "rhythm-centre")
+        let pixels = Pixels(bitmap)
+        let words = try recognize(bitmap)
+        let lines = pixels.hairlines()
+        let bravo = try textBox(words, "BRAVO")
+        let above = try XCTUnwrap(lines.last { $0.upperBound <= bravo.midY }, "no divider above BRAVO: \(lines)")
+        let below = try XCTUnwrap(lines.first { $0.lowerBound >= bravo.midY }, "no divider below BRAVO: \(lines)")
+        let slotMid = (above.upperBound + below.lowerBound) / 2
+        let title = try XCTUnwrap(pixels.ink(in: CGRect(x: 0, y: above.upperBound + 1, width: 120,
+                                                        height: below.lowerBound - above.upperBound - 2)))
+        let actions = try XCTUnwrap(pixels.ink(in: CGRect(x: pixels.width - 26, y: above.upperBound + 1, width: 26,
+                                                          height: below.lowerBound - above.upperBound - 2)))
+        print("RHYTHM slot \(above)…\(below) mid=\(slotMid) title=\(title) actions=\(actions)")
+        XCTAssertEqual(title.midY, slotMid, accuracy: 0.5, "title capitals centred in the row band")
+        XCTAssertEqual(actions.midY, slotMid, accuracy: 0.5, "actions centred in the row band")
+    }
+
+    /// A row selected earlier, with the list not focused and no pointer over it, draws no band.
+    func testNoHighlightBandWithoutFocusOrPointer() throws {
+        let bitmap = try SettingsDrawerLaneSSnapshotTests.render(pane(selected: "BRAVO"), height: 360,
+                                                                 name: "rhythm-stale-selection")
+        let bands = Pixels(bitmap).bands().filter { $0.lowerBound > 50 }
+        XCTAssertEqual(bands, [], "no highlight band may remain on a row the pointer and focus are not on")
+    }
+
+    /// The macOS table convention, as data: selection while the list has focus, a lighter hover, nothing else.
+    func testHighlightFollowsFocusAndPointer() {
+        typealias H = DictionaryRowHighlight
+        XCTAssertEqual(H(selected: true, listFocused: true, hovered: false), .selection)
+        XCTAssertEqual(H(selected: true, listFocused: true, hovered: true), .selection)
+        XCTAssertEqual(H(selected: true, listFocused: false, hovered: false), .none)
+        XCTAssertEqual(H(selected: false, listFocused: false, hovered: true), .hover)
+        XCTAssertEqual(H(selected: true, listFocused: false, hovered: true), .hover)
+        XCTAssertEqual(H(selected: false, listFocused: true, hovered: false), .none)
+        // A divider touching a highlighted band is hidden, so the band never rests on a line.
+        XCTAssertTrue(DictionaryRowHighlight.selection.hidesNeighbouringDividers)
+        XCTAssertTrue(DictionaryRowHighlight.hover.hidesNeighbouringDividers)
+        XCTAssertFalse(DictionaryRowHighlight.none.hidesNeighbouringDividers)
+    }
+
+    // MARK: VB-4
+
+    /// Every divider spans the same x positions as the line under the search row: unfiltered, filtered, at the end.
+    func testDividersSpanTheSearchRowLine() throws {
+        let many = (1...30).map { STTDictionaryEntry(canonical: String(format: "TERM%02d", $0), variants: []) }
+        let cases: [(String, AnyView, Bool)] = [
+            ("unfiltered", AnyView(pane()), false),
+            ("filtered", AnyView(pane(search: "BRA")), false),
+            ("end", AnyView(pane(entries: many)), true),
+        ]
+        for (name, view, end) in cases {
+            let bitmap = try SettingsDrawerLaneSSnapshotTests.render(view, height: 300, name: "rhythm-dividers-\(name)",
+                                                                     scrollToEnd: end)
+            let pixels = Pixels(bitmap)
+            let lines = pixels.hairlines()
+            let toolbar = try XCTUnwrap(lines.first, "\(name): no line under the search row")
+            let reference = pixels.span(of: toolbar)
+            print("RHYTHM \(name) toolbar line \(toolbar) span \(reference); dividers \(lines.dropFirst().map { pixels.span(of: $0) })")
+            for line in lines.dropFirst() {
+                let span = pixels.span(of: line)
+                XCTAssertEqual(span.lowerBound, reference.lowerBound, accuracy: 0.5, "\(name): divider at \(line) starts off")
+                XCTAssertEqual(span.upperBound, reference.upperBound, accuracy: 0.5, "\(name): divider at \(line) ends off")
+            }
+        }
+    }
+
+    /// Scrolled to the end, the last row ends the list: no divider is drawn after it, and its band clears the
+    /// pane's bottom fade (the grip lives below the pane).
+    func testLastRowEndsTheListClearOfTheBottom() throws {
+        let many = (1...30).map { STTDictionaryEntry(canonical: String(format: "TERM%02d", $0), variants: []) }
+        let bitmap = try SettingsDrawerLaneSSnapshotTests.render(pane(entries: many), height: 300,
+                                                                 name: "rhythm-end", scrollToEnd: true)
+        let pixels = Pixels(bitmap)
+        let words = try recognize(bitmap)
+        let last = try textBox(words, "TERM30")
+        let lines = pixels.hairlines()
+        let after = lines.filter { $0.lowerBound > last.maxY }
+        print("RHYTHM end last=\(last) pane=\(pixels.height) lines after=\(after)")
+        XCTAssertEqual(after, [], "no divider after the last row")
+        let ink = try XCTUnwrap(pixels.ink(in: CGRect(x: 0, y: last.minY - 6, width: 120, height: last.height + 12)))
+        XCTAssertLessThanOrEqual(ink.maxY, pixels.height - DictionaryListMetrics.bottomFade - 4,
+                                 "the last row is fully readable above the bottom fade")
+    }
+
+    // MARK: VB-12 item 7
+
+    /// While searching, a section with no matches is not drawn, so a one-term result is not followed by an
+    /// empty "Included terms (0 of N)" header and the void under it.
+    func testSearchHidesSectionsWithNoMatches() throws {
+        let bitmap = try SettingsDrawerLaneSSnapshotTests.render(pane(search: "BRA"), height: 300, name: "rhythm-filter")
+        let words = try recognize(bitmap)
+        XCTAssertNotNil(words.first { $0.0.contains("BRAVO") })
+        XCTAssertNil(words.first { $0.0.contains("Included terms") }, "zero-match section header drawn while searching")
+    }
+}
