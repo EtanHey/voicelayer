@@ -94,7 +94,7 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
                 HStack(spacing: 0) {
                     Text(sample.rawValue).frame(width: 140, alignment: .leading)
                     ForEach(Site.allCases, id: \.self) { site in
-                        cell(site, sample: sample, palette: palette)
+                        self.cell(site, sample: sample, palette: palette)
                             .frame(width: 118, height: 30)
                     }
                 }
