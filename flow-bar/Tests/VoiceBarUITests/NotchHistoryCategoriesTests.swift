@@ -731,29 +731,46 @@ final class NotchHistoryCategoriesTests: XCTestCase {
     }
 
     func testR901TabIntoSelectorOwnsArrowKeysWithoutAPointerClick() throws {
-        let harness=makeHarness()
-        open(harness,.openHistory)
-        func selectorHost(_ view:NSView)->NSView? {
+        let harness = makeHarness()
+        open(harness, .openHistory)
+        func selectorHost(_ view: NSView) -> NSView? {
             if view.identifier?.rawValue == "history-selector-keyboard-host" { return view }
             return view.subviews.lazy.compactMap(selectorHost).first
         }
-        let selector=try XCTUnwrap(selectorHost(harness.host),"the selector has its own keyboard focus subtree")
-        let previous=OtherFocus(frame:NSRect(x:0,y:0,width:8,height:8))
-        harness.host.addSubview(previous)
-        defer { previous.removeFromSuperview() }
-        previous.nextKeyView=selector
-        XCTAssertTrue(harness.panel.makeFirstResponder(previous))
-        harness.panel.selectNextKeyView(nil)
-        let responder=try XCTUnwrap(harness.panel.firstResponder as? NSView)
-        XCTAssertTrue(responder === selector || responder.isDescendant(of:selector),"Tab enters the selector")
-        let monitor=try XCTUnwrap(swipeMonitor(harness.host))
-        let right=try XCTUnwrap(NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:[],timestamp:0,
-            windowNumber:harness.panel.windowNumber,context:nil,characters:"",charactersIgnoringModifiers:"",isARepeat:false,keyCode:124))
-        XCTAssertTrue(monitor.routeKey(right,isKeyWindow:true),"selector keyboard focus owns Right without any click")
+        let selector = try XCTUnwrap(selectorHost(harness.host), "the selector has its own keyboard focus subtree")
+        let panel = harness.panel
+        panel.recalculateKeyViewLoop()
+        XCTAssertTrue(panel.makeFirstResponder(nil))
+
+        var visited = Set<ObjectIdentifier>()
+        var focusedSelector = false
+        while true {
+            panel.selectNextKeyView(nil)
+            guard let responder = panel.firstResponder, visited.insert(ObjectIdentifier(responder)).inserted else { break }
+            if let view = responder as? NSView, view === selector || view.isDescendant(of: selector) {
+                focusedSelector = true
+                break
+            }
+        }
+        guard focusedSelector else {
+            return XCTFail("Tab cycles through the panel without reaching the History category selector")
+        }
+
+        let monitor = try XCTUnwrap(swipeMonitor(harness.host))
+        func arrow(_ code: UInt16) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: panel.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "",
+                isARepeat: false, keyCode: code))
+        }
+        let right = try arrow(124)
+        XCTAssertTrue(monitor.routeKey(right, isKeyWindow: true), "the focused selector owns Right")
         drain(0.3)
-        XCTAssertEqual(shown(harness),[.ask])
-        XCTAssertTrue(harness.panel.makeFirstResponder(previous))
-        XCTAssertFalse(monitor.routeKey(right,isKeyWindow:true),"unrelated keyboard focus keeps its arrows")
+        XCTAssertEqual(shown(harness), [.ask])
+        XCTAssertTrue(monitor.routeKey(try arrow(123), isKeyWindow: true), "the focused selector owns Left")
+        drain(0.3)
+        XCTAssertEqual(shown(harness), [.recording])
+        XCTAssertTrue(panel.makeFirstResponder(nil))
+        XCTAssertFalse(monitor.routeKey(right, isKeyWindow: true), "unrelated keyboard focus keeps its arrows")
     }
 
     // MARK: Pictures (opt-in)
