@@ -135,13 +135,15 @@ final class OtherAppSelectionStructureTests: XCTestCase {
         let board = makeBoard()
         defer { board.releaseGlobally() }
         let foreign = "synthetic foreign copy"
+        var pollsScheduled = 0
         let result = run(makeCapture(host, board: board, ax: Self.bulletsAX, postCopy: {
             board.clearContents()
             board.setString(Self.bulletsCopy, forType: .string)
             board.clearContents()
             board.setString(foreign, forType: .string)
             return true
-        }))
+        }, schedule: { _, poll in pollsScheduled += 1; poll() }))
+        XCTAssertEqual(pollsScheduled, 1)
         XCTAssertEqual(result.outcome, .clipboardChanged)
         XCTAssertNil(result.text)
         XCTAssertEqual(board.string(forType: .string), foreign)

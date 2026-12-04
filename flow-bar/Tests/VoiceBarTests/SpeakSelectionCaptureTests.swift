@@ -68,6 +68,113 @@ final class SpeakSelectionCaptureTests: XCTestCase {
         }
     }
 
+    func testT3CopyBurstRestoresTheOriginalClipboard() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        for _ in 0..<max(0, 12 - board.changeCount) { board.clearContents() }
+        seed(board)
+        let original = contents(board)
+        XCTAssertEqual(board.changeCount, 13)
+        let selection = "First line\nSecond line"
+        var ax = clipboardFocus()
+        let app = SelectionFocusAX.AppIdentity(pid: 42, startTime: 1)
+        ax.frontmostApp = { app }
+        ax.bundleIdentifier = { _ in "com.t3tools.t3code" }
+        let capture = makeCapture(focusAX: ax, readAXSelection: { "First line Second line" },
+                                  pasteboard: board, postCopy: {
+            DispatchQueue.main.async {
+                for _ in 0..<33 { board.clearContents() }
+                XCTAssertTrue(board.setString(selection, forType: .string))
+                XCTAssertEqual(board.changeCount, 46)
+            }
+            return true
+        })
+        let done = expectation(description: "T3 Copy advances from generation 13 to 46")
+        capture.capture { result in
+            let details = result.diagnosticDetails
+            XCTAssertEqual(details["clipboard_start_count"], "13")
+            XCTAssertEqual(details["clipboard_after_copy_count"], "13")
+            XCTAssertEqual(details["clipboard_poll_count"], "46")
+            XCTAssertEqual(details["owner_evidence"], "ax_match")
+            XCTAssertEqual(result.outcome, .completed, "stage: \(details["clipboard_changed_at"] ?? "none")")
+            XCTAssertEqual(result.text, selection)
+            XCTAssertEqual(board.string(forType: .string), "original text")
+            XCTAssertEqual(self.contents(board), original)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
+
+    func testT3CopyBurstRejectsAForeignWriteDuringTheStabilityWindow() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        seed(board)
+        let start = board.changeCount
+        let selection = "our copied selection"
+        // A short matching fragment alone cannot authorize restoring over a longer foreign write.
+        let foreignText = "Another writer copied a longer string containing " + selection + " as a short excerpt."
+        var ax = clipboardFocus()
+        let app = SelectionFocusAX.AppIdentity(pid: 42, startTime: 1)
+        ax.frontmostApp = { app }
+        ax.bundleIdentifier = { _ in "com.t3tools.t3code" }
+        var pollsScheduled = 0
+        var time = 0.0
+        let capture = makeCapture(focusAX: ax, readAXSelection: { selection }, pasteboard: board, postCopy: {
+            board.clearContents()
+            board.clearContents()
+            return board.setString(selection, forType: .string)
+        }, schedule: { delay, poll in
+            time += delay
+            pollsScheduled += 1
+            if pollsScheduled == 1 {
+                board.clearContents()
+                XCTAssertTrue(board.setString(foreignText, forType: .string))
+            }
+            poll()
+        }, now: { time })
+        captureAndWait(capture, expectedResult: .clipboardChanged) { XCTAssertNil($0) }
+        XCTAssertEqual(pollsScheduled, 2, "the new generation must settle before it is read")
+        XCTAssertEqual(board.changeCount, start + 3)
+        XCTAssertEqual(board.string(forType: .string), foreignText)
+    }
+
+    func testT3CopyBurstWithNoAXSelectionNeedsTheSameFrontmostProcess() {
+        for switchesApp in [false, true] {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            seed(board)
+            let original = contents(board)
+            let selection = "our copied selection"
+            var ax = clipboardFocus()
+            var app = SelectionFocusAX.AppIdentity(pid: 42, startTime: 1)
+            ax.frontmostApp = { app }
+            ax.bundleIdentifier = { _ in "com.t3tools.t3code" }
+            var time = 0.0
+            let capture = makeCapture(focusAX: ax, readAXSelection: { nil }, pasteboard: board, postCopy: {
+                board.clearContents()
+                board.clearContents()
+                return board.setString(selection, forType: .string)
+            }, schedule: { delay, poll in
+                time += delay
+                if switchesApp { app.startTime += 1 }
+                poll()
+            }, now: { time })
+            let done = expectation(description: "burst with no AX text")
+            capture.capture { result in
+                XCTAssertEqual(result.outcome, switchesApp ? .clipboardChanged : .completed)
+                XCTAssertEqual(result.text, switchesApp ? nil : selection)
+                XCTAssertEqual(result.diagnosticDetails["owner_evidence"], switchesApp ? nil : "no_ax")
+                if switchesApp {
+                    XCTAssertEqual(board.string(forType: .string), selection)
+                } else {
+                    XCTAssertEqual(self.contents(board), original)
+                }
+                done.fulfill()
+            }
+            wait(for: [done], timeout: 2)
+        }
+    }
+
     func testSpacelessAXUsesCopyOnlyWhenItRestoresMatchingWordBoundaries() {
         for (axText, copied, repaired) in [
             ("andtherowshouldsayStopped", "and the row should say Stopped", true),

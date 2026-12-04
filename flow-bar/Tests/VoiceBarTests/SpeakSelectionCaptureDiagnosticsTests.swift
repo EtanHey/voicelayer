@@ -13,7 +13,8 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
 
     private enum Scenario: CaseIterable {
         case success, empty, timeout, copyFailed, restoreFailed
-        case preCopySnapshot, preCopyFocus, focusOnly, pollDelta, postRead, restore
+        case preCopySnapshot, preCopyFocus, focusOnly, postRead, restore
+        case burstContent, burstDeadline, burstFocus, burstMoved
     }
 
     private struct Observation {
@@ -37,8 +38,20 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
         assertFields(run(.preCopyFocus), branch: "pre_copy", offsets: ["pre_copy": 1])
     }
 
-    func testPollDeltaKeepsItsBranchWhenRestoreAlsoSeesTheChangedGeneration() {
-        assertFields(run(.pollDelta), branch: "poll_delta", offsets: ["after_copy": 2, "poll": 2, "restore": 2])
+    func testBurstRefusalDiagnosticsIdentifyTheCauseWithoutClaimingARestore() {
+        let cases: [(Scenario, String, [String: Int])] = [
+            (.burstContent, "burst_content_mismatch", ["after_copy": 2, "poll": 2, "read": 2, "post_read": 2]),
+            (.burstDeadline, "burst_deadline", ["after_copy": 2, "poll": 2]),
+            (.burstFocus, "burst_focus_changed", ["after_copy": 2, "poll": 2]),
+            (.burstMoved, "burst_generation_moved", ["after_copy": 2, "poll": 2, "read": 2, "post_read": 3]),
+        ]
+        for (scenario, label, offsets) in cases {
+            let observed = run(scenario)
+            assertFields(observed, branch: label, offsets: offsets)
+            XCTAssertNil(observed.event["owner_evidence"], "\(scenario)")
+            XCTAssertEqual(observed.restores, 0, "\(scenario)")
+            XCTAssertEqual(observed.bytes, observed.foreignBytes, "\(scenario)")
+        }
     }
 
     func testPostReadChangeKeepsItsBranchWhenRestoreAlsoSeesTheChangedGeneration() {
@@ -66,7 +79,8 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
     func testOutcomesAndRestorationBytesMatchBase() {
         for scenario in Scenario.allCases {
             let observed = run(scenario)
-            let changed = [.preCopySnapshot, .preCopyFocus, .pollDelta, .postRead, .restore].contains(scenario)
+            let changed = [.preCopySnapshot, .preCopyFocus, .postRead, .restore,
+                           .burstContent, .burstDeadline, .burstFocus, .burstMoved].contains(scenario)
             let outcome: SelectionCaptureResult.Outcome = changed ? .clipboardChanged
                 : scenario == .empty ? .copyEmpty : scenario == .timeout ? .copyTimedOut
                 : scenario == .copyFailed ? .copyFailed : scenario == .restoreFailed ? .clipboardRestoreFailed
@@ -84,7 +98,7 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
                 : [.success, .empty, .timeout, .copyFailed, .restore].contains(scenario) ? 1 : 0, "\(scenario)")
             let expectedDelta = scenario == .focusOnly ? 0
                 : [.preCopySnapshot, .preCopyFocus, .timeout, .copyFailed].contains(scenario) ? 1
-                : [.restore, .restoreFailed].contains(scenario) ? 3 : 2
+                : [.restore, .restoreFailed, .burstMoved].contains(scenario) ? 3 : 2
             XCTAssertEqual(observed.generationDelta, expectedDelta, "\(scenario)")
             XCTAssertEqual(observed.commands, scenario == .success ? 1 : 0, "\(scenario)")
         }
@@ -140,14 +154,21 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
         }, readAXSelection: { Self.axText }, pasteboard: board, postCopy: {
             copies += 1
             if scenario == .copyFailed { return false }
+            if [.burstDeadline, .burstFocus, .burstMoved].contains(scenario) { board.clearContents() }
             if scenario != .timeout { write(scenario == .empty ? "" : Self.copiedText) }
-            if scenario == .pollDelta { outsideWrite() }
+            if scenario == .burstContent { outsideWrite() }
+            if [.burstDeadline, .burstFocus].contains(scenario) { foreign = self.contents(board) }
             return true
         }, readCopiedString: {
             let text = board.string(forType: .string)
-            if scenario == .postRead { outsideWrite() }
+            if scenario == .postRead || scenario == .burstMoved { outsideWrite() }
             return text
-        }, schedule: { delay, work in time += delay; work() }, now: {
+        }, schedule: { delay, work in
+            time += delay
+            if scenario == .burstDeadline { time = 0.4 }
+            if scenario == .burstFocus { frontmost.startTime += 1 }
+            work()
+        }, now: {
             if scenario == .preCopyFocus || scenario == .focusOnly {
                 frontmost = .init(pid: 4243, startTime: 2)
                 if scenario == .preCopyFocus { outsideWrite() }
