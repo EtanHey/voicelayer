@@ -755,7 +755,7 @@ final class NotchTabMotionTests: XCTestCase {
         let host = hostView(drawer, size: NSSize(width: 404, height: 360))
         let window = try XCTUnwrap(host.window)
         let historyMonitor = try XCTUnwrap(descendant(NotchHistorySwipeMonitor.Probe.self, in: host))
-        let settingsMonitor = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: host))
+        _ = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: host))
         settingsPager.isLive = { true }
         settingsPager.onNeedsFrames = { _ in }
         historyPager.isLive = { true }

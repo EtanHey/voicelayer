@@ -1,4 +1,5 @@
 import AppKit
+import OffscreenTestSupport
 import SwiftUI
 import XCTest
 
@@ -33,8 +34,10 @@ import XCTest
         let host = NSHostingView(rootView: SettingsHistoryScopeTabs(selection: binding))
         host.frame = CGRect(x: 0, y: 0, width: 274, height: 40)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
         window.contentView = host
-        defer { window.contentView = nil }
+        defer { window.contentView = nil; window.close() }
+        VLOrderTestWindow(window)
 
         func layout() {
             host.layoutSubtreeIfNeeded()
@@ -46,7 +49,12 @@ import XCTest
             return [element] + (element.accessibilityChildren() ?? []).flatMap { elements($0, depth: depth + 1) }
         }
         func tabs(in control: GlassTabSegmentedControl) throws -> [any NSAccessibilityProtocol] {
-            let group = try XCTUnwrap(elements(control).first { $0.accessibilityRole() == .radioGroup })
+            let tree = elements(control)
+            let roles = tree.compactMap { $0.accessibilityRole()?.rawValue }
+            // AppKit exposes its tabs-role capsule as a tab group on macOS 27 and a radio group on older systems.
+            let group = try XCTUnwrap(tree.first {
+                $0.accessibilityRole() == .tabGroup || $0.accessibilityRole() == .radioGroup
+            }, "native roles: \(roles)")
             XCTAssertEqual(control.accessibilityLabel(), "History scope")
             let radios = elements(group).filter { $0.accessibilityRole() == .radioButton }
             XCTAssertEqual(radios.compactMap { $0.accessibilityLabel() }, SettingsHistoryScope.allCases.map(\.title))
@@ -65,7 +73,9 @@ import XCTest
             let value = tab.accessibilityValue()
             XCTAssertTrue(tab.isAccessibilitySelected() || (value as? NSNumber)?.intValue == 1,
                           "Selected radio AX state/value: \(scope.title)")
-            dump.append(["tab": scope.title, "groupRole": NSAccessibility.Role.radioGroup.rawValue,
+            dump.append(["tab": scope.title,
+                         "groupRole": elements(surface).compactMap { $0.accessibilityRole()?.rawValue }
+                             .first { $0 == NSAccessibility.Role.tabGroup.rawValue || $0 == NSAccessibility.Role.radioGroup.rawValue } ?? "nil",
                          "role": tab.accessibilityRole()?.rawValue ?? "nil",
                          "selectedValue": String(describing: value), "label": tab.accessibilityLabel() ?? "nil"])
         }

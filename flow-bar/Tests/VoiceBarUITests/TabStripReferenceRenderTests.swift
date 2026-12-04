@@ -75,8 +75,10 @@ import XCTest
             for dark in [false, true] {
                 let mode = dark ? "dark" : "light"
                 for selection in strip.tabs.indices {
-                    let root = host(strip, selection: selection, dark: dark)
-                    try write(root, as: "\(strip.name)-\(mode)-selected-\(selection)", in: directory)
+                    let windowless = host(strip, selection: selection, dark: dark)
+                    try write(windowless, as: "\(strip.name)-\(mode)-selected-\(selection)", in: directory)
+                    // AppKit caches the window-less paint. Mount a fresh control before its first layout.
+                    let root = host(strip, selection: selection, dark: dark, layoutImmediately: false)
                     let window = NSPanel(contentRect: root.frame, styleMask: [.borderless, .nonactivatingPanel],
                                          backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
@@ -172,7 +174,7 @@ import XCTest
     }
 
     private func host(_ strip: Strip, selection: Int, dark: Bool, progress: Double? = nil,
-                      reduceMotion: Bool = false) -> NSHostingView<AnyView> {
+                      reduceMotion: Bool = false, layoutImmediately: Bool = true) -> NSHostingView<AnyView> {
         let pager = GlassTabPager(count: strip.tabs.count, selection: selection)
         if let progress {
             pager.grab(at: 1)
@@ -188,7 +190,7 @@ import XCTest
         let view = NSHostingView(rootView: AnyView(root))
         view.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         view.frame = CGRect(origin: .zero, size: canvas)
-        layout(view)
+        if layoutImmediately { layout(view) }
         return view
     }
 
