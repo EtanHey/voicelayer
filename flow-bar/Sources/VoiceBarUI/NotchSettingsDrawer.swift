@@ -328,6 +328,7 @@ extension NotchCapsuleButton {
 
 struct NotchCapsulePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
 
     static func scale(isPressed: Bool, reduceMotion: Bool) -> CGFloat { isPressed && !reduceMotion ? 0.97 : 1 }
     static func opacity(isPressed: Bool, reduceMotion: Bool) -> Double { isPressed && reduceMotion ? 0.7 : 1 }
@@ -335,7 +336,8 @@ struct NotchCapsulePressStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(Self.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
-            .opacity(Self.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
+            // Match the plain button style's disabled dimming across the plate and its ink.
+            .opacity(isEnabled ? Self.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion) : 0.5)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }

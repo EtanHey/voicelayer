@@ -17,6 +17,53 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
         ("playing-copied", ["Play", "Copy"], "Stop", "Copied"),
     ]
 
+    #if !COHERENCE_CAPSULE_BASELINE
+    func testDisabledCapsulesDimPlateAndInkInBothAppearances() throws {
+        for (appearance, name) in Self.appearances {
+            let enabled = try capsuleContrast(appearance: appearance, prominent: false, enabled: true)
+            XCTAssertGreaterThan(enabled.plate, 0.03, "\(name) enabled plate must be visible")
+            XCTAssertGreaterThan(enabled.ink, 0.2, "\(name) enabled ink must be visible")
+
+            for prominent in [false, true] {
+                let disabled = try capsuleContrast(appearance: appearance, prominent: prominent, enabled: false)
+                let state = "\(name), prominent: \(prominent)"
+                XCTAssertLessThanOrEqual(disabled.plate, enabled.plate, "\(state) disabled plate")
+                XCTAssertLessThan(disabled.ink, enabled.ink, "\(state) disabled ink")
+            }
+        }
+    }
+
+    private func capsuleContrast(appearance: NSAppearance.Name, prominent: Bool, enabled: Bool) throws
+        -> (plate: CGFloat, ink: CGFloat)
+    {
+        let dark = appearance == .darkAqua
+        let palette = VoiceBarNotchContrastPalette.resolve(for: dark ? .dark : .light)
+        let view = NotchCapsuleButton(title: "Add", palette: palette, prominent: prominent,
+                                      isEnabled: enabled, valueWidth: 56) {}
+            .frame(width: 96, height: 40)
+            .background(Color(white: dark ? 0.16 : 0.80))
+        let host = CapsuleOffscreenHost(view, size: CGSize(width: 96, height: 40), appearance: appearance)
+        defer { host.close() }
+        let bitmap = try XCTUnwrap(host.image()?.representations.first as? NSBitmapImageRep)
+
+        func brightness(x: Int, y: Int) throws -> CGFloat {
+            let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB))
+            return (pixel.redComponent + pixel.greenComponent + pixel.blueComponent) / 3
+        }
+
+        // Sample the backing surface and the flat plate beside the text at the horizontal midline.
+        let backdrop = try brightness(x: 8, y: 40)
+        let plate = try brightness(x: 50, y: 40)
+        var inkContrast: CGFloat = 0
+        for y in 24..<56 {
+            for x in 66..<126 {
+                inkContrast = max(inkContrast, abs(try brightness(x: x, y: y) - plate))
+            }
+        }
+        return (abs(plate - backdrop), inkContrast)
+    }
+    #endif
+
     func testFullHistoryActionRowFitsProductionWidth() throws {
         let directory = ProcessInfo.processInfo.environment["VOICEBAR_CAPSULE_HISTORY_SHOTS_DIR"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -327,6 +374,7 @@ final class CapsuleOffscreenHost {
             host = NSHostingView(rootView: content)
             window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
         }
+        window.isReleasedWhenClosed = false
         host.appearance = NSAppearance(named: appearance)
         host.frame = frame
         window.appearance = host.appearance
