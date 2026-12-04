@@ -1524,10 +1524,9 @@ public struct BarView: View {
     private var readingSpeedChip: some View {
         let speed = VoiceState.speedLabel(state.playbackSpeed)
         return NotchCapsuleButton(value: speed, width: VoiceBarPresentation.readingSpeedChipWidth,
-                                  title: "Playback speed", palette: notchPalette) {
+                                  title: "Playback speed", palette: notchPalette, size: .compact) {
             state.cyclePlaybackSpeed()
         }
-        .frame(height: VoiceBarNotchContract.material.compactControlSize)
         .accessibilityValue(speed)
     }
 

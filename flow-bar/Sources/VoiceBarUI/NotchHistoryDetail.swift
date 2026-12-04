@@ -26,7 +26,7 @@ struct NotchHistoryDetail: Equatable {
     enum Action: Equatable, CaseIterable {
         case play, copy, paste, retranscribe, reveal
 
-        /// The button's own word; five of them fit the 404 pt bar at 11.5 pt without truncating.
+        /// The title on the capsule when the row has room for it.
         var label: String {
             switch self {
             case .play: "Play"
@@ -201,16 +201,24 @@ struct NotchHistoryDetailView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 4) {
-            ForEach(detail.actions, id: \.self) { action in
-                actionButton(action)
-            }
-            Spacer(minLength: 0)
+        ViewThatFits(in: .horizontal) {
+            actionButtons(showsAllTitles: true)
+            actionButtons(showsAllTitles: false)
         }
         .padding(.horizontal, NotchHistoryPresentation.rowLeadingPadding - 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func actionButton(_ action: NotchHistoryDetail.Action) -> some View {
+    private func actionButtons(showsAllTitles: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(detail.actions, id: \.self) { action in
+                actionButton(action, showsTitle: showsAllTitles || (action != .retranscribe && action != .reveal))
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func actionButton(_ action: NotchHistoryDetail.Action, showsTitle: Bool) -> some View {
         let isCopied = action == .copy && copyFeedback.isCopied(at: Date())
         let isPlaying = action == .play && actions.playback?.requestOwner == playbackOwner
             && actions.playback?.playingURL != nil
@@ -219,7 +227,8 @@ struct NotchHistoryDetailView: View {
         let symbol = isCopied ? VoiceBarActionSymbol.copied : isPlaying ? "stop.fill" : action.symbol
         let reason = unavailableReason(action)
         return NotchCapsuleButton(title: label, palette: palette, isEnabled: reason == nil,
-                                  systemImage: symbol, accessibilityTitle: help, tooltip: reason ?? help) {
+                                  systemImage: symbol, accessibilityTitle: help, tooltip: reason ?? help,
+                                  showsTitle: showsTitle) {
             perform(action)
         }
         .accessibilityHint(reason ?? "")

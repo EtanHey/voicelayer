@@ -239,6 +239,17 @@ struct NotchSettingsDrawer: View {
 
 /// A compact capsule button that reads on the notch glass in both appearances.
 struct NotchCapsuleButton: View {
+    enum Size {
+        case regular, compact
+
+        var height: CGFloat {
+            switch self {
+            case .regular: Metrics.height
+            case .compact: VoiceBarNotchContract.material.compactControlSize
+            }
+        }
+    }
+
     enum Metrics {
         static let height: CGFloat = 24
         static let horizontalPadding: CGFloat = 10
@@ -257,6 +268,8 @@ struct NotchCapsuleButton: View {
     var accessibilityTitle: String? = nil
     var tooltip: String? = nil
     var valueWidth: CGFloat? = nil
+    var size: Size = .regular
+    var showsTitle = true
     let action: () -> Void
 
     static func fillOpacity(prominent: Bool) -> Double {
@@ -276,15 +289,17 @@ struct NotchCapsuleButton: View {
             if let systemImage {
                 Image(systemName: systemImage).font(Metrics.glyphFont)
             }
-            Text(title)
-                .font(valueWidth == nil ? Metrics.labelFont : Metrics.labelFont.monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(valueWidth == nil ? 1 : 0.8)
-                .fixedSize(horizontal: valueWidth == nil, vertical: true)
+            if showsTitle {
+                Text(title)
+                    .font(valueWidth == nil ? Metrics.labelFont : Metrics.labelFont.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(valueWidth == nil ? 1 : 0.8)
+                    .fixedSize(horizontal: valueWidth == nil, vertical: true)
+            }
         }
         .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
         .padding(.horizontal, valueWidth == nil ? Metrics.horizontalPadding : 0)
-        .frame(width: valueWidth, height: Metrics.height)
+        .frame(width: valueWidth, height: size.height)
         .background(Capsule().fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent))))
         .contentShape(Capsule())
     }
@@ -293,9 +308,9 @@ struct NotchCapsuleButton: View {
 extension NotchCapsuleButton {
     /// The reading wing reserves the entire width, including the plate, for the speed value.
     init(value: String, width: CGFloat, title: String, palette: VoiceBarNotchContrastPalette,
-         action: @escaping () -> Void) {
+         size: Size = .regular, action: @escaping () -> Void) {
         self.init(title: value, palette: palette, ink: palette.secondary.color,
-                  accessibilityTitle: title, valueWidth: width, action: action)
+                  accessibilityTitle: title, valueWidth: width, size: size, action: action)
     }
 }
 

@@ -362,6 +362,11 @@ final class WingsU2HostTests: XCTestCase {
             XCTAssertEqual(frame.minX, rect.minX, accuracy: 0.5, "\(label) x", file: file, line: line)
             XCTAssertEqual(frame.width, rect.width, accuracy: 0.5, "\(label) width", file: file, line: line)
             XCTAssertEqual(frame.midY, rect.midY, accuracy: 0.5, "\(label) y", file: file, line: line)
+            if label == "Playback speed" {
+                XCTAssertEqual(rect.width, 30, accuracy: 0.01, file: file, line: line)
+                XCTAssertEqual(rect.height, 20, accuracy: 0.01, file: file, line: line)
+                XCTAssertEqual(frame.height, rect.height, accuracy: 0.5, "Speed plate height", file: file, line: line)
+            }
         }
     }
 

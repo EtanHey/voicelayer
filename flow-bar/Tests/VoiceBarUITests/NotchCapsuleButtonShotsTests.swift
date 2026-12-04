@@ -8,6 +8,44 @@ import XCTest
 /// After: run on the candidate with the same output directory. No input events are sent.
 @MainActor
 final class NotchCapsuleButtonShotsTests: XCTestCase {
+    private static let appearances: [(NSAppearance.Name, String)] = [(.aqua, "light"), (.darkAqua, "dark")]
+    private static let historyStates: [(name: String, clicks: [String], play: String, copy: String)] = [
+        ("rest", [], "Play", "Copy"),
+        ("playing", ["Play"], "Stop", "Copy"),
+        ("copied", ["Copy"], "Play", "Copied"),
+        ("playing-copied", ["Play", "Copy"], "Stop", "Copied"),
+    ]
+
+    func testFullHistoryActionRowFitsProductionWidth() throws {
+        let directory = ProcessInfo.processInfo.environment["VOICEBAR_CAPSULE_HISTORY_SHOTS_DIR"]
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
+        try checkHistoryActionRows(shotsDirectory: directory)
+    }
+
+    private func checkHistoryActionRows(shotsDirectory: URL?) throws {
+        let width = NotchHistoryMorph.bodyWidth - 2 * NotchHistoryMorph.listHorizontalInset
+        let inset = NotchHistoryPresentation.rowLeadingPadding - 4
+        for (appearance, name) in Self.appearances {
+            for (state, clicks, play, copy) in Self.historyStates {
+                let pane = CapsuleOffscreenHost.history(width: width, appearance: appearance)
+                defer { pane.close() }
+                for click in clicks { try pane.clickTooltip(click) }
+                let tooltips = [play, copy, "Paste into the app you were using", "Re-transcribe", "Show in Finder"]
+                let frames = try tooltips.map { try XCTUnwrap(pane.tooltipFrame($0), "\(name) / \(state): \($0)") }
+                if let directory = shotsDirectory {
+                    try pane.write(to: directory.appendingPathComponent("history-\(name)-\(state).png"))
+                }
+                let span = frames.dropFirst().reduce(frames[0]) { $0.union($1) }
+                print("HISTORY_ROW \(name) \(state): width=\(width) span=\(span.minX)...\(span.maxX) (\(span.width) pt)")
+                XCTAssertGreaterThanOrEqual(span.minX, inset - 0.5)
+                XCTAssertLessThanOrEqual(span.maxX, width - inset + 0.5, "\(name) / \(state) clips the action row")
+                for (left, right) in zip(frames, frames.dropFirst()) {
+                    XCTAssertLessThanOrEqual(left.maxX, right.minX + 0.5, "\(name) / \(state) overlaps action buttons")
+                }
+            }
+        }
+    }
+
     private enum Site: String, CaseIterable {
         case drawer = "Settings drawer"
         case history = "History detail"
@@ -63,10 +101,55 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
             Image(nsImage: baseline).resizable().frame(width: size.width, height: size.height)
             panel
         }
-        try CapsuleOffscreenHost(comparison, size: CGSize(width: size.width * 2, height: size.height),
-                                 appearance: .aqua)
-            .write(to: directory.appendingPathComponent("capsules-before-after.png"))
+        let target = directory.appendingPathComponent("capsules-before-after.png")
+        if let historyPath = ProcessInfo.processInfo.environment["VOICEBAR_CAPSULE_HISTORY_BASELINE_DIR"] {
+            let prior = URL(fileURLWithPath: historyPath, isDirectory: true)
+            let current = directory.appendingPathComponent("history-candidate", isDirectory: true)
+            try FileManager.default.createDirectory(at: current, withIntermediateDirectories: true)
+            try checkHistoryActionRows(shotsDirectory: current)
+            let history = try historyComparison(prior: prior, current: current, columnWidth: size.width)
+            let sheet = VStack(spacing: 0) {
+                comparison
+                history
+            }
+            try CapsuleOffscreenHost(sheet, size: CGSize(width: size.width * 2, height: size.height + 1_025),
+                                     appearance: .aqua).write(to: target)
+        } else {
+            try CapsuleOffscreenHost(comparison, size: CGSize(width: size.width * 2, height: size.height),
+                                     appearance: .aqua).write(to: target)
+        }
         #endif
+    }
+
+    private func historyComparison(prior: URL, current: URL, columnWidth: CGFloat) throws -> some View {
+        let historyWidth = NotchHistoryMorph.bodyWidth - 2 * NotchHistoryMorph.listHorizontalInset
+        let rows = try Self.appearances.flatMap { _, appearance in
+            try Self.historyStates.map { state in
+                let filename = "history-\(appearance)-\(state.name).png"
+                let before = try XCTUnwrap(NSImage(contentsOf: prior.appendingPathComponent(filename)), filename)
+                let after = try XCTUnwrap(NSImage(contentsOf: current.appendingPathComponent(filename)), filename)
+                return ("\(appearance.capitalized) · \(state.name)", before, after)
+            }
+        }
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 0) {
+                Text("History action row · round 1").frame(width: columnWidth)
+                Text("History action row · round 2").frame(width: columnWidth)
+            }
+            .font(.headline)
+            ForEach(rows.indices, id: \.self) { index in
+                Text(rows[index].0).frame(maxWidth: .infinity)
+                HStack(spacing: 0) {
+                    Image(nsImage: rows[index].1).resizable()
+                        .frame(width: historyWidth, height: 98).frame(width: columnWidth)
+                    Image(nsImage: rows[index].2).resizable()
+                        .frame(width: historyWidth, height: 98).frame(width: columnWidth)
+                }
+            }
+        }
+        .frame(height: 1_025, alignment: .top)
+        .background(Color(white: 0.9))
+        .foregroundStyle(.black)
     }
 
     private func appearancePanel(_ appearance: NSAppearance.Name) throws -> some View {
@@ -127,7 +210,7 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
         #else
         let button = site == .speed
             ? NotchCapsuleButton(value: site.title, width: VoiceBarPresentation.readingSpeedChipWidth,
-                                 title: site.rawValue, palette: palette) {}
+                                 title: site.rawValue, palette: palette, size: .compact) {}
             : NotchCapsuleButton(title: site.title, palette: palette, systemImage: site.symbol) {}
         var state = button
         state.isEnabled = sample != .disabled
@@ -186,18 +269,35 @@ final class CapsuleOffscreenHost {
     private let host: NSHostingView<AnyView>
     private let window: NSWindow
 
-    init(_ view: some View, size: CGSize, appearance: NSAppearance.Name) {
-        host = NSHostingView(rootView: AnyView(view.frame(width: size.width, height: size.height)))
+    init(_ view: some View, size: CGSize, appearance: NSAppearance.Name, sendsFixtureInput: Bool = false) {
+        let content = AnyView(view.frame(width: size.width, height: size.height))
         let frame = NSRect(origin: .zero, size: size)
-        window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        if sendsFixtureInput {
+            let pillHost = PillHostingView(rootView: content)
+            pillHost.frame = frame
+            let panel = FloatingPillPanel(content: pillHost)
+            panel.isPillDragEnabled = false
+            window = panel
+            host = pillHost
+        } else {
+            host = NSHostingView(rootView: content)
+            window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        }
         host.appearance = NSAppearance(named: appearance)
         host.frame = frame
         window.appearance = host.appearance
         window.contentView = host
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
+        if sendsFixtureInput { window.orderBack(nil) }
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.1))
         host.layoutSubtreeIfNeeded()
+    }
+
+    func close() {
+        window.orderOut(nil)
+        window.contentView = nil
+        window.close()
     }
 
     static func readingWing(speed: Double, appearance: NSAppearance.Name) -> CapsuleOffscreenHost {
@@ -218,6 +318,37 @@ final class CapsuleOffscreenHost {
         let backdrop = Color(white: appearance == .darkAqua ? 0.16 : 0.80)
         return CapsuleOffscreenHost(bar.environment(\.visualRenderTime, 1.25).background(backdrop),
                                     size: CGSize(width: 442, height: 40), appearance: appearance)
+    }
+
+    static func history(width: CGFloat, appearance: NSAppearance.Name) -> CapsuleOffscreenHost {
+        let dark = appearance == .darkAqua
+        let detail = NotchHistoryDetail.dictation(RecentTranscriptionEntry(
+            text: "Synthetic History detail with all five actions.",
+            recordingPath: #filePath, createdAt: Date(timeIntervalSinceReferenceDate: 1)
+        ))
+        // The source file stands in for an existing path. Playback is injected and never reads it.
+        var actions = NotchHistoryDetailActions.inert
+        actions.copy = { _ in true }
+        actions.playback = SettingsAudioPlayback(start: { _ in true }, stop: {})
+        let view = NotchHistoryDetailView(detail: detail, palette: .resolve(for: dark ? .dark : .light),
+                                          actions: actions, onBack: {})
+        return CapsuleOffscreenHost(view.background(Color(white: dark ? 0.16 : 0.80))
+            .environment(\.colorScheme, dark ? .dark : .light), size: CGSize(width: width, height: 98),
+            appearance: appearance, sendsFixtureInput: true)
+    }
+
+    func clickTooltip(_ title: String) throws {
+        let frame = try XCTUnwrap(tooltipFrame(title))
+        let point = host.convert(NSPoint(x: frame.midX, y: frame.midY), to: nil)
+        for eventType in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
+                with: eventType, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1,
+                pressure: eventType == .leftMouseUp ? 0 : 1
+            )))
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        host.layoutSubtreeIfNeeded()
     }
 
     func tooltipFrame(_ text: String) -> CGRect? {

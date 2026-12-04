@@ -77,6 +77,12 @@ final class TeleprompterFollowL3Tests: XCTestCase {
             return tooltips(host).contains("Follow the voice again")
         }, evaluatedWith: nil)
         wait(for: [shown], timeout: 3)
+        let button = try XCTUnwrap(descendants(host).first { $0.toolTip == "Follow the voice again" })
+        let buttonFrame = button.convert(button.bounds, to: nil)
+        let columnFrame = catcher.convert(catcher.bounds, to: nil)
+        XCTAssertEqual(buttonFrame.minY, columnFrame.minY, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(buttonFrame.maxY, columnFrame.minY + TeleprompterA.lineHeight + 0.5)
+        XCTAssertEqual(buttonFrame.maxX, columnFrame.maxX - 2, accuracy: 0.5)
     }
 
     // MARK: - R893 P2: a new read follows its own voice, even with identical text

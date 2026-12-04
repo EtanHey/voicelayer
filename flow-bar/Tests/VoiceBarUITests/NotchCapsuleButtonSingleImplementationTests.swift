@@ -57,7 +57,7 @@ final class NotchCapsuleButtonSingleImplementationTests: XCTestCase {
         ))
     }
 
-    func testAllFourSitesRenderAt24PointsAndSpeedKeepsIts30PointSlot() throws {
+    func testRegularCapsulesRenderAt24PointsAndSpeedFitsIts30By20PointSlot() throws {
         let palette = VoiceBarNotchContrastPalette.resolve(for: .dark)
         let detail = NotchHistoryDetail.dictation(RecentTranscriptionEntry(
             text: "Synthetic capsule fixture.", createdAt: Date(timeIntervalSinceReferenceDate: 1)
@@ -83,7 +83,7 @@ final class NotchCapsuleButtonSingleImplementationTests: XCTestCase {
         for speed in VoiceState.playbackSpeeds {
             let host = CapsuleOffscreenHost.readingWing(speed: speed, appearance: .darkAqua)
             let frame = try XCTUnwrap(host.tooltipFrame("Playback speed"))
-            XCTAssertEqual(frame.height, 24, accuracy: 0.01)
+            XCTAssertEqual(frame.height, 20, accuracy: 0.01)
             XCTAssertEqual(frame.width, 30, accuracy: 0.01)
             if let restingFrame { XCTAssertEqual(frame, restingFrame, "Speed \(speed) moved the wing slot") }
             restingFrame = frame
