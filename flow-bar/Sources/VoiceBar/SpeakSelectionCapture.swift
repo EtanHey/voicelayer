@@ -324,6 +324,80 @@ final class SpeakSelectionCapture {
         return String(normalized)
     }
 
+    private static func removingMarkdownLinkTargets(from text: String, axSelection: String) -> String {
+        var stripped = ""
+        var index = text.startIndex
+        var labelDepth = 0
+        var codeTicks: Int?
+        while index < text.endIndex {
+            let character = text[index]
+            let next = text.index(after: index)
+            if character == "`" {
+                let end = text[next...].firstIndex { $0 != "`" } ?? text.endIndex
+                let ticks = text.distance(from: index, to: end)
+                if codeTicks == ticks { codeTicks = nil }
+                else if codeTicks == nil { codeTicks = ticks }
+                stripped.append(contentsOf: text[index..<end])
+                index = end
+                continue
+            }
+            if codeTicks == nil {
+                switch character {
+                case "\\" where next < text.endIndex:
+                    let end = text.index(after: next)
+                    stripped.append(contentsOf: text[index..<end])
+                    index = end
+                    continue
+                case "[":
+                    labelDepth += 1
+                case "]" where labelDepth > 0:
+                    labelDepth -= 1
+                    if next < text.endIndex, text[next] == "(",
+                       let end = endOfMarkdownTarget(in: text, openingAt: next) {
+                        stripped.append(character)
+                        index = end
+                        continue
+                    }
+                case "<":
+                    let scheme = text[next...].prefix(8).lowercased()
+                    if scheme.hasPrefix("https://") || scheme.hasPrefix("http://"),
+                       let close = text[next...].firstIndex(where: { $0 == ">" || $0 == "<" || $0.isWhitespace }),
+                       text[close] == ">", !axSelection.contains(text[next..<close]) {
+                        index = text.index(after: close)
+                        continue
+                    }
+                default:
+                    break
+                }
+            }
+            stripped.append(character)
+            index = next
+        }
+        return stripped
+    }
+
+    private static func endOfMarkdownTarget(in text: String, openingAt opening: String.Index) -> String.Index? {
+        var depth = 1
+        var escaped = false
+        var index = text.index(after: opening)
+        while index < text.endIndex {
+            let character = text[index]
+            index = text.index(after: index)
+            if character.isNewline { return nil }
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "(" {
+                depth += 1
+            } else if character == ")" {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+        }
+        return nil
+    }
+
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
                                         axSelection: String?,
@@ -371,9 +445,8 @@ final class SpeakSelectionCapture {
             let observed = result.withPreflightDetails(clipboardDetails)
             completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: result.outcome) : observed)
         }
-        func refuseBurst(at stage: String) {
+        func refuseClipboardChange(at stage: String) {
             clipboardDetails["clipboard_changed_at"] = stage
-            clipboardDetails["clipboard_restore_count"] = String(pasteboard.changeCount)
             complete(.clipboardChanged)
         }
         func finish(_ result: SelectionCaptureResult, expectedChangeCount: Int) {
@@ -420,7 +493,8 @@ final class SpeakSelectionCapture {
             guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
             let expected = Self.lettersAndDigits(in: axSelection)
             guard !expected.isEmpty, let text else { return nil }
-            let copied = Self.lettersAndDigits(in: text)
+            let stripped = Self.removingMarkdownLinkTargets(from: text, axSelection: axSelection)
+            let copied = Self.lettersAndDigits(in: stripped)
             // Copy can include Markdown formatting omitted by AX.
             guard copied.contains(expected),
                   expected.unicodeScalars.count * 5 >= copied.unicodeScalars.count * 4 else { return nil }
@@ -433,8 +507,16 @@ final class SpeakSelectionCapture {
                 let isBurst = pendingBurstCount != nil || observedChangeCount > changeCount + 1
                 if isBurst {
                     let remaining = deadline - now()
-                    guard remaining > 0, observedChangeCount > changeCount + 1, burstAppIsFrontmost() else {
-                        refuseBurst(at: "poll_delta")
+                    guard remaining > 0 else {
+                        refuseClipboardChange(at: "burst_deadline")
+                        return
+                    }
+                    guard observedChangeCount > changeCount + 1 else {
+                        refuseClipboardChange(at: "burst_generation_moved")
+                        return
+                    }
+                    guard burstAppIsFrontmost() else {
+                        refuseClipboardChange(at: "burst_focus_changed")
                         return
                     }
                     if pendingBurstCount != observedChangeCount {
@@ -445,7 +527,7 @@ final class SpeakSelectionCapture {
                 }
                 if observedChangeCount != changeCount {
                     guard isBurst || observedChangeCount == changeCount + 1 else {
-                        refuseBurst(at: "poll_delta")
+                        refuseClipboardChange(at: "poll_delta")
                         return
                     }
                     clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
@@ -454,7 +536,7 @@ final class SpeakSelectionCapture {
                     clipboardDetails["clipboard_post_read_count"] = String(copiedChangeCount)
                     guard copiedChangeCount == observedChangeCount else {
                         if isBurst {
-                            refuseBurst(at: "post_read")
+                            refuseClipboardChange(at: "burst_generation_moved")
                             return
                         }
                         clipboardDetails["clipboard_changed_at"] = "post_read"
@@ -462,8 +544,12 @@ final class SpeakSelectionCapture {
                         return
                     }
                     if isBurst {
-                        guard burstAppIsFrontmost(), let evidence = burstOwnerEvidence(text) else {
-                            refuseBurst(at: "poll_delta")
+                        guard burstAppIsFrontmost() else {
+                            refuseClipboardChange(at: "burst_focus_changed")
+                            return
+                        }
+                        guard let evidence = burstOwnerEvidence(text) else {
+                            refuseClipboardChange(at: "burst_content_mismatch")
                             return
                         }
                         clipboardDetails["owner_evidence"] = evidence

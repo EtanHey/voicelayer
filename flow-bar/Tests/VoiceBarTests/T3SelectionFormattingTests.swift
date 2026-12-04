@@ -92,6 +92,43 @@ That completes the orchard route.
         }
     }
 
+    func testT3MarkdownLinkAndImageTargetsDoNotBlockBurstRestoration() {
+        let copied = #"""
+        ### Install guide
+
+        Read [the docs](https://example.test/guide(section(nested))) before running the tool.
+        ![Status diagram](https://example.test/image\(draft\).png) shows the flow.
+        Public reference <https://example.test/hidden> accompanies visible <https://example.test/visible>.
+
+        ```
+        run-tool --dry-run "[sample](literal)"
+        ```
+
+        | Mode | Result |
+        | ---- | ------ |
+        | Dry  | Ready  |
+        """#
+        let ax = """
+        Install guide Read the docs before running the tool.
+        Status diagram shows the flow.
+        Public reference accompanies visible https://example.test/visible.
+        run-tool --dry-run "[sample](literal)" Mode Result Dry Ready
+        """
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let original = contents(board)
+        let result = run(makeCapture(Host(), board: board, axText: ax, postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(copied, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46")
+        XCTAssertEqual(result.outcome, .completed)
+        XCTAssertEqual(result.text, copied)
+        XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match")
+        XCTAssertFalse(result.diagnosticDetails.values.contains { $0.contains("example.test") })
+        XCTAssertEqual(contents(board), original)
+    }
+
     func testOtherBundleIdentifiersKeepAXFirstWithoutSnapshotOrCopy() {
         for bundle: String? in ["com.t3tools.t3code.beta", "com.example.editor", nil] {
             let host = Host()
@@ -264,7 +301,8 @@ That completes the orchard route.
         }
     }
 
-    private func makeCapture(_ host: Host, board: NSPasteboard, snapshotFails: Bool = false,
+    private func makeCapture(_ host: Host, board: NSPasteboard,
+                             axText: String = T3SelectionFormattingTests.flattened, snapshotFails: Bool = false,
                              afterSnapshot: @escaping () -> Void = {}, postCopy: @escaping () -> Bool = {
                                  XCTFail("must not synthesize Copy"); return false
                              }, readCopiedString: (() -> String?)? = nil,
@@ -276,7 +314,7 @@ That completes the orchard route.
         return SpeakSelectionCapture(focusAX: host.ax, snapshotReader: {
             DispatchQueue.main.sync(execute: afterSnapshot)
             return snapshotFails ? nil : snapshot
-        }, readAXSelection: { Self.flattened }, pasteboard: board, postCopy: postCopy,
+        }, readAXSelection: { axText }, pasteboard: board, postCopy: postCopy,
            readCopiedString: readCopiedString, schedule: schedule, now: now)
     }
 
