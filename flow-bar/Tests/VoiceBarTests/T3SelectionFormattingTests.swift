@@ -129,6 +129,74 @@ That completes the orchard route.
         XCTAssertEqual(contents(board), original)
     }
 
+    func testT3BurstIgnoresFenceInfoMidAnswerAndKeepsCodeLiterals() {
+        for fence in ["```swift", "~~~python", "```bash title=\"deploy\""] {
+            let close = String(fence.prefix(3))
+            let code = """
+            - [x] literal
+            [guide]: https://example.test/code
+            print("[sample][guide] [^1]")
+            """
+            assertMarkdownBurst(copy: "Before\n\n\(fence)\n\(code)\n\(close)\n\nAfter `[literal][ref] [^2]`",
+                                ax: "Before\n\(code)\nAfter [literal][ref] [^2]")
+        }
+    }
+
+    func testT3BurstIgnoresFenceInfoForShortSnippet() {
+        assertMarkdownBurst(copy: "```swift\nprint(\"hi\")\n```", ax: "print(\"hi\")")
+    }
+
+    func testT3BurstMatchesAXThatIncludesFenceLanguage() {
+        assertMarkdownBurst(copy: "Example\n\n- [x] Ready\n\n```swift\nprint(\"hi\")\n```\n\nDone",
+                            ax: "Example Ready swift print(\"hi\") Done")
+    }
+
+    func testT3BurstIgnoresTaskMarkersAfterText() {
+        assertMarkdownBurst(copy: "Checklist\n\n- [x] Install\n- [ ] Run\n- [X] Report",
+                            ax: "Checklist Install Run Report")
+    }
+
+    func testT3BurstIgnoresReferenceLinkIDAndDefinition() {
+        assertMarkdownBurst(copy: "Read [the docs][docs] first.\n\n[docs]: https://example.test/install",
+                            ax: "Read the docs first.")
+    }
+
+    func testT3BurstIgnoresFootnoteMarkerAndDefinition() {
+        assertMarkdownBurst(copy: "Get started[^1] today.\n\n[^1]: This should not be in AX.",
+                            ax: "Get started today.")
+    }
+
+    func testT3BurstDoesNotUseSubsequenceMatching() {
+        let foreign = "Read the X docs before setup."
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let result = run(makeCapture(Host(), board: board, axText: "Read the docs before setup.", postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(foreign, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.outcome, .clipboardChanged)
+        XCTAssertEqual(result.diagnosticDetails["clipboard_changed_at"], "burst_content_mismatch")
+        XCTAssertNil(result.diagnosticDetails["clipboard_restore_count"])
+        XCTAssertEqual(board.changeCount, 46)
+        XCTAssertEqual(board.string(forType: .string), foreign)
+    }
+
+    private func assertMarkdownBurst(copy: String, ax: String, file: StaticString = #filePath, line: UInt = #line) {
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let original = contents(board)
+        let result = run(makeCapture(Host(), board: board, axText: ax, postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(copy, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.diagnosticDetails["clipboard_start_count"], "13", file: file, line: line)
+        XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46", file: file, line: line)
+        XCTAssertEqual(result.outcome, .completed, file: file, line: line)
+        XCTAssertEqual(result.text, copy, file: file, line: line)
+        XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match", file: file, line: line)
+        XCTAssertEqual(contents(board), original, file: file, line: line)
+    }
+
     func testOtherBundleIdentifiersKeepAXFirstWithoutSnapshotOrCopy() {
         for bundle: String? in ["com.t3tools.t3code.beta", "com.example.editor", nil] {
             let host = Host()

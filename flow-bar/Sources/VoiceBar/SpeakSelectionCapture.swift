@@ -324,12 +324,62 @@ final class SpeakSelectionCapture {
         return String(normalized)
     }
 
-    private static func removingMarkdownLinkTargets(from text: String, axSelection: String) -> String {
+    private static let markdownTaskPrefix = #/[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[[ xX]\](?=[ \t]|$)/#
+
+    private static func markdownFencePrefix(in line: Substring)
+        -> (marker: Character, count: Int, rest: Substring)? {
+        let content = line.drop(while: { $0 == " " })
+        guard line.distance(from: line.startIndex, to: content.startIndex) <= 3,
+              let marker = content.first, marker == "`" || marker == "~" else { return nil }
+        let run = content.prefix(while: { $0 == marker })
+        guard run.count >= 3 else { return nil }
+        return (marker, run.count, content[run.endIndex...])
+    }
+
+    private static func strippingMarkdownForBurstMatch(_ text: String, axSelection: String,
+                                                       keepFenceInfo: Bool) -> String {
         var stripped = ""
         var index = text.startIndex
         var labelDepth = 0
         var codeTicks: Int?
+        var fence: (marker: Character, count: Int)?
         while index < text.endIndex {
+            if codeTicks == nil, index == text.startIndex || text[text.index(before: index)].isNewline {
+                let lineEnd = text[index...].firstIndex(where: \.isNewline) ?? text.endIndex
+                let nextLine = lineEnd == text.endIndex ? lineEnd : text.index(after: lineEnd)
+                let line = text[index..<lineEnd]
+                let fencePrefix = markdownFencePrefix(in: line)
+                if let active = fence {
+                    if let fencePrefix, fencePrefix.marker == active.marker, fencePrefix.count >= active.count,
+                       fencePrefix.rest.allSatisfy(\.isWhitespace) {
+                        fence = nil
+                    }
+                    stripped.append(contentsOf: text[index..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                if let fencePrefix, fencePrefix.marker == "~" || !fencePrefix.rest.contains("`") {
+                    fence = (fencePrefix.marker, fencePrefix.count)
+                    stripped.append(contentsOf: text[(keepFenceInfo ? index : lineEnd)..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                let content = line.drop(while: { $0 == " " })
+                if line.distance(from: line.startIndex, to: content.startIndex) <= 3, content.first == "[",
+                   let end = endOfMarkdownLabel(in: text, openingAt: content.startIndex),
+                   end < lineEnd, text[end] == ":" {
+                    // Reference and footnote definitions are metadata, outside the rendered selection.
+                    stripped.append(contentsOf: text[lineEnd..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                if let task = line.prefixMatch(of: markdownTaskPrefix) {
+                    let markerStart = text.index(task.range.upperBound, offsetBy: -3)
+                    stripped.append(contentsOf: text[index..<markerStart])
+                    index = task.range.upperBound
+                    continue
+                }
+            }
             let character = text[index]
             let next = text.index(after: index)
             if character == "`" {
@@ -349,11 +399,22 @@ final class SpeakSelectionCapture {
                     index = end
                     continue
                 case "[":
+                    if next < text.endIndex, text[next] == "^",
+                       let end = endOfMarkdownLabel(in: text, openingAt: index),
+                       text[text.index(after: next)] != "]" {
+                        index = end
+                        continue
+                    }
                     labelDepth += 1
                 case "]" where labelDepth > 0:
                     labelDepth -= 1
-                    if next < text.endIndex, text[next] == "(",
-                       let end = endOfMarkdownTarget(in: text, openingAt: next) {
+                    let end: String.Index?
+                    switch next == text.endIndex ? nil : text[next] {
+                    case "(": end = endOfMarkdownTarget(in: text, openingAt: next)
+                    case "[": end = endOfMarkdownLabel(in: text, openingAt: next)
+                    default: end = nil
+                    }
+                    if let end {
                         stripped.append(character)
                         index = end
                         continue
@@ -374,6 +435,26 @@ final class SpeakSelectionCapture {
             index = next
         }
         return stripped
+    }
+
+    private static func endOfMarkdownLabel(in text: String, openingAt opening: String.Index) -> String.Index? {
+        var escaped = false
+        var index = text.index(after: opening)
+        while index < text.endIndex {
+            let character = text[index]
+            index = text.index(after: index)
+            if character.isNewline { return nil }
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "[" {
+                return nil
+            } else if character == "]" {
+                return index
+            }
+        }
+        return nil
     }
 
     private static func endOfMarkdownTarget(in text: String, openingAt opening: String.Index) -> String.Index? {
@@ -493,12 +574,17 @@ final class SpeakSelectionCapture {
             guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
             let expected = Self.lettersAndDigits(in: axSelection)
             guard !expected.isEmpty, let text else { return nil }
-            let stripped = Self.removingMarkdownLinkTargets(from: text, axSelection: axSelection)
-            let copied = Self.lettersAndDigits(in: stripped)
-            // Copy can include Markdown formatting omitted by AX.
-            guard copied.contains(expected),
-                  expected.unicodeScalars.count * 5 >= copied.unicodeScalars.count * 4 else { return nil }
-            return "ax_match"
+            // AX can include the fence language label. Each variant must satisfy both checks on its own.
+            for keepFenceInfo in [false, true] {
+                let stripped = Self.strippingMarkdownForBurstMatch(text, axSelection: axSelection,
+                                                                  keepFenceInfo: keepFenceInfo)
+                let copied = Self.lettersAndDigits(in: stripped)
+                if copied.contains(expected),
+                   expected.unicodeScalars.count * 5 >= copied.unicodeScalars.count * 4 {
+                    return "ax_match"
+                }
+            }
+            return nil
         }
         func poll() {
             Self.onMain { [self] in
