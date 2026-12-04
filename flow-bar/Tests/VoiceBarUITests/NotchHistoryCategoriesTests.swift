@@ -1,5 +1,6 @@
 import AppKit
 import OffscreenTestSupport
+import QuartzCore
 import SwiftUI
 @testable import VoiceBarUI
 import XCTest
@@ -466,6 +467,17 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         try send(.leftMouseUp, at: point, to: window)
         drain(0.02)
         XCTAssertEqual(copies, 1, "an intentional copy after the cooldown still works")
+    }
+
+    func testH2SyntheticFlickCommitsWhenReleaseDeliveryStalls() throws {
+        let harness = makeHarness()
+        open(harness, .openHistory)
+        wait { harness.archive.ask != nil }
+        let monitor = try XCTUnwrap(swipeMonitor(harness.host))
+        XCTAssertGreaterThan(NotchTabLayout.pageStride(width: monitor.bounds.width) / 2, 160,
+                             "the flick needs velocity to pick Ask")
+        XCTAssertEqual(try swipe(harness, dx: -160, settlesOn: .ask, releaseDeliveryDelay: 0.2), 8,
+                       "the monitor receives all eight sideways moves")
     }
 
     func testH2CategorySurvivesCloseReopenAcrossBothSurfaces() throws {
@@ -1107,6 +1119,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
     @discardableResult
     private func swipe(_ harness: Harness, dx: CGFloat, dy: CGFloat = 0, phased: Bool = true,
                        settlesOn expectedScope: SettingsHistoryScope? = nil,
+                       releaseDeliveryDelay: TimeInterval = 0,
                        file: StaticString = #filePath, line: UInt = #line) throws -> Int {
         let point = try XCTUnwrap(listPoint(harness), "a list is on screen", file: file, line: line)
         let monitor = try XCTUnwrap(swipeMonitor(harness.host), "the category swipe monitor is installed", file: file, line: line)
@@ -1116,10 +1129,17 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         if phased { events.append((0, 0, 1)) } // began
         events += Array(repeating: (dx / CGFloat(steps), dy / CGFloat(steps), phased ? 2 : 0), count: steps) // changed
         if phased { events.append((0, 0, 4)) } // ended
+        // A physical gesture carries its own sample times. Keep the synthetic gesture's cadence independent of
+        // run-loop stalls during delivery, with its last sample at the current monotonic time.
+        let sampleInterval: UInt64 = 10_000_000 // 10 ms, in CGEvent timestamp units
+        let lastTimestamp = UInt64(CACurrentMediaTime() * 1_000_000_000)
+        let firstTimestamp = lastTimestamp - UInt64(events.count - 1) * sampleInterval
         var kept = 0
-        for step in events {
+        for (index, step) in events.enumerated() {
+            if step.phase == 4, releaseDeliveryDelay > 0 { drain(releaseDeliveryDelay) }
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: phased ? 2 : 1,
                                            wheel1: Int32(step.dy), wheel2: Int32(step.dx), wheel3: 0))
+            cg.timestamp = firstTimestamp + UInt64(index) * sampleInterval
             if phased {
                 cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
                 cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: step.phase)
