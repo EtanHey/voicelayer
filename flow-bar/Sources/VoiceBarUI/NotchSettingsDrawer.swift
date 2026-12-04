@@ -270,6 +270,7 @@ struct NotchCapsuleButton: View {
     var valueWidth: CGFloat? = nil
     var size: Size = .regular
     var showsTitle = true
+    var alternateLabel: (title: String, symbol: String)? = nil
     let action: () -> Void
 
     static func fillOpacity(prominent: Bool) -> Double {
@@ -285,9 +286,25 @@ struct NotchCapsuleButton: View {
     }
 
     var label: some View {
+        ZStack {
+            if let alternateLabel {
+                contents(alternateLabel.title, symbol: alternateLabel.symbol)
+                    .hidden()
+                    .accessibilityHidden(true)
+            }
+            contents(title, symbol: systemImage)
+        }
+        .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
+        .padding(.horizontal, valueWidth == nil ? Metrics.horizontalPadding : 0)
+        .frame(width: valueWidth, height: size.height)
+        .background(Capsule().fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent))))
+        .contentShape(Capsule())
+    }
+
+    private func contents(_ title: String, symbol: String?) -> some View {
         HStack(spacing: 4) {
-            if let systemImage {
-                Image(systemName: systemImage).font(Metrics.glyphFont)
+            if let symbol {
+                Image(systemName: symbol).font(Metrics.glyphFont)
             }
             if showsTitle {
                 Text(title)
@@ -297,11 +314,6 @@ struct NotchCapsuleButton: View {
                     .fixedSize(horizontal: valueWidth == nil, vertical: true)
             }
         }
-        .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
-        .padding(.horizontal, valueWidth == nil ? Metrics.horizontalPadding : 0)
-        .frame(width: valueWidth, height: size.height)
-        .background(Capsule().fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent))))
-        .contentShape(Capsule())
     }
 }
 

@@ -201,34 +201,33 @@ struct NotchHistoryDetailView: View {
     }
 
     private var actionBar: some View {
-        ViewThatFits(in: .horizontal) {
-            actionButtons(showsAllTitles: true)
-            actionButtons(showsAllTitles: false)
+        HStack(spacing: 2) {
+            ForEach(detail.actions, id: \.self) { action in
+                actionButton(action)
+            }
         }
         .padding(.horizontal, NotchHistoryPresentation.rowLeadingPadding - 4)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func actionButtons(showsAllTitles: Bool) -> some View {
-        HStack(spacing: 2) {
-            ForEach(detail.actions, id: \.self) { action in
-                actionButton(action, showsTitle: showsAllTitles || (action != .retranscribe && action != .reveal))
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private func actionButton(_ action: NotchHistoryDetail.Action, showsTitle: Bool) -> some View {
+    private func actionButton(_ action: NotchHistoryDetail.Action) -> some View {
         let isCopied = action == .copy && copyFeedback.isCopied(at: Date())
         let isPlaying = action == .play && actions.playback?.requestOwner == playbackOwner
             && actions.playback?.playingURL != nil
-        let label = isCopied ? "Copied" : isPlaying ? "Stop" : action.label
-        let help = isCopied ? "Copied" : isPlaying ? "Stop" : action.help
-        let symbol = isCopied ? VoiceBarActionSymbol.copied : isPlaying ? "stop.fill" : action.symbol
+        let idle = (title: action.label, symbol: action.symbol)
+        let feedback: (title: String, symbol: String)? = switch action {
+        case .copy: ("Copied", VoiceBarActionSymbol.copied)
+        case .play: ("Stop", "stop.fill")
+        default: nil
+        }
+        let showingFeedback = isCopied || isPlaying
+        let visible = showingFeedback ? feedback ?? idle : idle
+        let help = showingFeedback ? visible.title : action.help
         let reason = unavailableReason(action)
-        return NotchCapsuleButton(title: label, palette: palette, isEnabled: reason == nil,
-                                  systemImage: symbol, accessibilityTitle: help, tooltip: reason ?? help,
-                                  showsTitle: showsTitle) {
+        // Measure both Play/Stop and Copy/Copied so feedback never moves the other actions.
+        return NotchCapsuleButton(title: visible.title, palette: palette, isEnabled: reason == nil,
+                                  systemImage: visible.symbol, accessibilityTitle: help, tooltip: reason ?? help,
+                                  showsTitle: action != .reveal, alternateLabel: showingFeedback ? idle : feedback) {
             perform(action)
         }
         .accessibilityHint(reason ?? "")

@@ -1,11 +1,12 @@
 import AppKit
 import SwiftUI
 @testable import VoiceBarUI
+import Vision
 import XCTest
 
 /// Before: copy this and the invariant test into the pinned main tree and compile with
 /// `-Xswiftc -DCOHERENCE_CAPSULE_BASELINE`.
-/// After: run on the candidate with the same output directory. No input events are sent.
+/// After: run on the candidate with the same output directory. History clicks stay in an offscreen test panel.
 @MainActor
 final class NotchCapsuleButtonShotsTests: XCTestCase {
     private static let appearances: [(NSAppearance.Name, String)] = [(.aqua, "light"), (.darkAqua, "dark")]
@@ -20,12 +21,43 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
         let directory = ProcessInfo.processInfo.environment["VOICEBAR_CAPSULE_HISTORY_SHOTS_DIR"]
             .map { URL(fileURLWithPath: $0, isDirectory: true) }
         try checkHistoryActionRows(shotsDirectory: directory)
+        if let directory { try writeHistorySheet(to: directory) }
+    }
+
+    private func writeHistorySheet(to directory: URL) throws {
+        let width = NotchHistoryMorph.bodyWidth - 2 * NotchHistoryMorph.listHorizontalInset
+        let images = try Self.historyStates.map { state in
+            try Self.appearances.map { _, appearance in
+                let file = "history-\(appearance)-\(state.name).png"
+                return try XCTUnwrap(NSImage(contentsOf: directory.appendingPathComponent(file)), file)
+            }
+        }
+        let sheet = VStack(spacing: 6) {
+            HStack(spacing: 12) {
+                Text("Light").frame(width: width)
+                Text("Dark").frame(width: width)
+            }
+            .font(.headline)
+            ForEach(images.indices, id: \.self) { index in
+                Text(["Rest", "Stop", "Copied", "Stop and Copied"][index])
+                HStack(spacing: 12) {
+                    Image(nsImage: images[index][0]).resizable().frame(width: width, height: 98)
+                    Image(nsImage: images[index][1]).resizable().frame(width: width, height: 98)
+                }
+            }
+        }
+        .foregroundStyle(.black)
+        .padding(12)
+        .background(Color(white: 0.90))
+        try CapsuleOffscreenHost(sheet, size: CGSize(width: 2 * width + 36, height: 558), appearance: .aqua)
+            .write(to: directory.appendingPathComponent("history-actions.png"))
     }
 
     private func checkHistoryActionRows(shotsDirectory: URL?) throws {
         let width = NotchHistoryMorph.bodyWidth - 2 * NotchHistoryMorph.listHorizontalInset
         let inset = NotchHistoryPresentation.rowLeadingPadding - 4
         for (appearance, name) in Self.appearances {
+            var restingFrames: [CGRect]?
             for (state, clicks, play, copy) in Self.historyStates {
                 let pane = CapsuleOffscreenHost.history(width: width, appearance: appearance)
                 defer { pane.close() }
@@ -41,6 +73,18 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
                 XCTAssertLessThanOrEqual(span.maxX, width - inset + 0.5, "\(name) / \(state) clips the action row")
                 for (left, right) in zip(frames, frames.dropFirst()) {
                     XCTAssertLessThanOrEqual(left.maxX, right.minX + 0.5, "\(name) / \(state) overlaps action buttons")
+                }
+                let ink = try pane.recognizedActionTitles()
+                for title in [play, copy, "Paste", "Re-transcribe"] {
+                    let expected = title.lowercased().filter(\.isLetter)
+                    XCTAssertTrue(ink.contains(expected), "\(name) / \(state) hides \(title): \(ink)")
+                }
+                XCTAssertFalse(ink.contains("finder"), "\(name) / \(state) draws a Finder title")
+                XCTAssertLessThan(frames[4].width, 40, "\(name) / \(state) Finder must fit a single glyph")
+                if let restingFrames {
+                    XCTAssertEqual(frames, restingFrames, "\(name) / \(state) moves the action capsules")
+                } else {
+                    restingFrames = frames
                 }
             }
         }
@@ -365,6 +409,20 @@ final class CapsuleOffscreenHost {
         let image = NSImage(size: host.bounds.size)
         image.addRepresentation(bitmap)
         return image
+    }
+
+    func recognizedActionTitles() throws -> String {
+        let image = try XCTUnwrap(bitmap()?.cgImage)
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        request.recognitionLanguages = ["en-US"]
+        request.regionOfInterest = CGRect(x: 0, y: 0, width: 1, height: 0.34)
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+            .joined().lowercased()
+            .replacingOccurrences(of: "\u{0441}", with: "c") // Vision can read the C in Copy as Cyrillic.
+            .filter(\.isLetter)
     }
 
     func write(to url: URL) throws {
