@@ -31,7 +31,8 @@ describe("VoiceBar custom symbols", () => {
     expect(files).toContain("flow-bar/Symbols/VoiceBarSymbols.xcassets/Contents.json");
     expect(files).toContain("flow-bar/Symbols/VoiceBarSymbols.xcassets/voicebar.history.take.symbolset/Contents.json");
     expect(files).toContain("flow-bar/Symbols/VoiceBarSymbols.xcassets/voicebar.history.take.symbolset/voicebar.history.take.svg");
-  });
+    // `npm pack --dry-run` walks the whole package: 2.9-4.3 s on hosted Linux main runs, past 5 s on #1026.
+  }, 30_000);
 
   const settings = readFileSync(join(repo, "flow-bar/Sources/VoiceBarUI/SettingsView.swift"), "utf8");
 
