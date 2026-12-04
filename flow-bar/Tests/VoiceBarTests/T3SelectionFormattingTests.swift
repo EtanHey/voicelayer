@@ -66,6 +66,32 @@ That completes the orchard route.
         }
     }
 
+    func testStructuredT3CopyBurstKeepsTheExactCopiedTextAndRestoresTheClipboard() {
+        for copied in [Self.structured, "```markdown\n" + Self.structured + "\n```"] {
+            let host = Host()
+            let board = makeBoard(generation: 13)
+            defer { board.releaseGlobally() }
+            let original = contents(board)
+            XCTAssertEqual(board.changeCount, 13)
+            var pollsScheduled = 0
+            let result = run(makeCapture(host, board: board, postCopy: {
+                DispatchQueue.main.async {
+                    for _ in 0..<33 { board.clearContents() }
+                    XCTAssertTrue(board.setString(copied, forType: .string))
+                }
+                return true
+            }, schedule: { _, poll in pollsScheduled += 1; poll() }))
+            XCTAssertEqual(pollsScheduled, 1)
+            XCTAssertEqual(result.diagnosticDetails["clipboard_after_copy_count"], "13")
+            XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46")
+            XCTAssertEqual(result.outcome, .completed)
+            XCTAssertEqual(result.text.map { Array($0.utf8) }, Array(copied.utf8))
+            XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match")
+            XCTAssertFalse(result.diagnosticDetails.values.contains { $0.contains("Orchard") })
+            XCTAssertEqual(contents(board), original)
+        }
+    }
+
     func testOtherBundleIdentifiersKeepAXFirstWithoutSnapshotOrCopy() {
         for bundle: String? in ["com.t3tools.t3code.beta", "com.example.editor", nil] {
             let host = Host()
@@ -262,8 +288,9 @@ That completes the orchard route.
         return result
     }
 
-    private func makeBoard(empty: Bool = false) -> NSPasteboard {
+    private func makeBoard(empty: Bool = false, generation: Int = 1) -> NSPasteboard {
         let board = NSPasteboard.withUniqueName()
+        for _ in 0..<max(0, generation - 1 - board.changeCount) { board.clearContents() }
         board.clearContents()
         if !empty {
             let first = NSPasteboardItem(), second = NSPasteboardItem()

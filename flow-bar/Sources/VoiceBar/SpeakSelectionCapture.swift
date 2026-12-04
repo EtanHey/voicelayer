@@ -246,7 +246,8 @@ final class SpeakSelectionCapture {
                 Self.onMain {
                     self.captureUsingPasteboard(copyExemptApp: preflight.copyExemptApp,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
-                                                    ? sourceApp : nil) { result in
+                                                    ? sourceApp : nil,
+                                                axSelection: selectedText) { result in
                         var observed = result.observed(axRead: axRead, path: .copy)
                         if repairsStructure, let selectedText {
                             observed = Self.resolveStructure(ax: selectedText, copy: observed,
@@ -310,8 +311,22 @@ final class SpeakSelectionCapture {
             && ax.filter { !$0.isWhitespace } == copy.filter { !$0.isWhitespace }
     }
 
+    private static func lettersAndDigits(in text: String) -> String {
+        var normalized = String.UnicodeScalarView()
+        for scalar in text.precomposedStringWithCanonicalMapping.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber:
+                normalized.append(scalar)
+            default:
+                break
+            }
+        }
+        return String(normalized)
+    }
+
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
+                                        axSelection: String?,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
         // Unlike the transcript-paste snapshot, keep dynamic and org.nspasteboard
         // types too. Fail closed if any advertised representation cannot be saved.
@@ -338,23 +353,30 @@ final class SpeakSelectionCapture {
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
-                                 intendedCopyApp: intendedCopyApp,
+                                 intendedCopyApp: intendedCopyApp, axSelection: axSelection,
                                  completion: complete)
             }
         }
     }
 
     private func copyAndPoll(snapshot: Snapshot, changeCount: Int, copyExemptApp: SelectionFocusAX.AppIdentity?,
-                             intendedCopyApp: SelectionFocusAX.AppIdentity?,
+                             intendedCopyApp: SelectionFocusAX.AppIdentity?, axSelection: String?,
                              completion: @escaping (SelectionCaptureResult) -> Void) {
         let deadline = now() + 0.4
+        let burstApp = intendedCopyApp ?? copyExemptApp
+        var pendingBurstCount: Int?
         var copyAttempted = false
         var clipboardDetails = ["clipboard_start_count": String(changeCount)]
+        func complete(_ result: SelectionCaptureResult) {
+            let observed = result.withPreflightDetails(clipboardDetails)
+            completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: result.outcome) : observed)
+        }
+        func refuseBurst(at stage: String) {
+            clipboardDetails["clipboard_changed_at"] = stage
+            clipboardDetails["clipboard_restore_count"] = String(pasteboard.changeCount)
+            complete(.clipboardChanged)
+        }
         func finish(_ result: SelectionCaptureResult, expectedChangeCount: Int) {
-            let complete = { (resolved: SelectionCaptureResult) in
-                let observed = resolved.withPreflightDetails(clipboardDetails)
-                completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: resolved.outcome) : observed)
-            }
             guard copyAttempted else {
                 let preCopyCount = pasteboard.changeCount
                 clipboardDetails["clipboard_pre_copy_count"] = String(preCopyCount)
@@ -389,15 +411,41 @@ final class SpeakSelectionCapture {
         let copyPosted = postCopy()
         clipboardDetails["clipboard_after_copy_count"] = String(pasteboard.changeCount)
         guard copyPosted else { finish(.copyFailed, expectedChangeCount: changeCount); return }
+        func burstAppIsFrontmost() -> Bool {
+            guard let burstApp else { return false }
+            return frontmostApp() == burstApp
+        }
+        func burstOwnerEvidence(_ text: String?) -> String? {
+            // An unavailable selection leaves only the pinned foreground process as evidence.
+            guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
+            let expected = Self.lettersAndDigits(in: axSelection)
+            guard !expected.isEmpty, let text else { return nil }
+            let copied = Self.lettersAndDigits(in: text)
+            // Copy can include Markdown formatting omitted by AX.
+            guard copied.contains(expected),
+                  expected.unicodeScalars.count * 5 >= copied.unicodeScalars.count * 4 else { return nil }
+            return "ax_match"
+        }
         func poll() {
             Self.onMain { [self] in
                 let observedChangeCount = pasteboard.changeCount
                 clipboardDetails["clipboard_poll_count"] = String(observedChangeCount)
+                let isBurst = pendingBurstCount != nil || observedChangeCount > changeCount + 1
+                if isBurst {
+                    let remaining = deadline - now()
+                    guard remaining > 0, observedChangeCount > changeCount + 1, burstAppIsFrontmost() else {
+                        refuseBurst(at: "poll_delta")
+                        return
+                    }
+                    if pendingBurstCount != observedChangeCount {
+                        pendingBurstCount = observedChangeCount
+                        schedule(min(0.02, remaining), poll)
+                        return
+                    }
+                }
                 if observedChangeCount != changeCount {
-                    // More than one ownership change before we can read is ambiguous.
-                    guard observedChangeCount == changeCount + 1 else {
-                        clipboardDetails["clipboard_changed_at"] = "poll_delta"
-                        finish(.clipboardChanged, expectedChangeCount: changeCount)
+                    guard isBurst || observedChangeCount == changeCount + 1 else {
+                        refuseBurst(at: "poll_delta")
                         return
                     }
                     clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
@@ -405,9 +453,20 @@ final class SpeakSelectionCapture {
                     let copiedChangeCount = pasteboard.changeCount
                     clipboardDetails["clipboard_post_read_count"] = String(copiedChangeCount)
                     guard copiedChangeCount == observedChangeCount else {
+                        if isBurst {
+                            refuseBurst(at: "post_read")
+                            return
+                        }
                         clipboardDetails["clipboard_changed_at"] = "post_read"
                         finish(.clipboardChanged, expectedChangeCount: observedChangeCount)
                         return
+                    }
+                    if isBurst {
+                        guard burstAppIsFrontmost(), let evidence = burstOwnerEvidence(text) else {
+                            refuseBurst(at: "poll_delta")
+                            return
+                        }
+                        clipboardDetails["owner_evidence"] = evidence
                     }
                     finish(text?.isEmpty == false ? .completed(text) : .copyEmpty, expectedChangeCount: copiedChangeCount)
                 } else if now() >= deadline {

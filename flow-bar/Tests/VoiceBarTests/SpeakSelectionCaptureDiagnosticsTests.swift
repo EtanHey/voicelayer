@@ -37,8 +37,9 @@ final class SpeakSelectionCaptureDiagnosticsTests: XCTestCase {
         assertFields(run(.preCopyFocus), branch: "pre_copy", offsets: ["pre_copy": 1])
     }
 
-    func testPollDeltaKeepsItsBranchWhenRestoreAlsoSeesTheChangedGeneration() {
-        assertFields(run(.pollDelta), branch: "poll_delta", offsets: ["after_copy": 2, "poll": 2, "restore": 2])
+    func testPollDeltaReportsTheGenerationOfARejectedForeignCopy() {
+        assertFields(run(.pollDelta), branch: "poll_delta",
+                     offsets: ["after_copy": 2, "poll": 2, "read": 2, "post_read": 2, "restore": 2])
     }
 
     func testPostReadChangeKeepsItsBranchWhenRestoreAlsoSeesTheChangedGeneration() {
