@@ -71,7 +71,9 @@ struct NotchHistoryCategoryPanel: View {
                 },
                 onEnd: { time in gesture.release(pager: tabs, at: time) },
                 onCancel: { time in gesture.cancel(pager: tabs, at: time) },
-                onDeactivateSwipe: { time in gesture.cancel(pager: tabs, at: time, suppressRowActions: false) },
+                onDeactivateSwipe: { time in
+                    gesture.cancel(pager: tabs, at: time, suppressRowActions: false, afterViewUpdate: true)
+                },
                 onStep: { select(tabs.selection + $0) },
                 cancellation: swipeCancellation, selectorFocus: selectorFocus, isActive: isPresented,
                 isForwardingScroll: { gesture.isForwardingScroll }

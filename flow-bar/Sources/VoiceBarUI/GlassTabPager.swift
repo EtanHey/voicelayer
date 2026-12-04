@@ -83,6 +83,7 @@ struct GlassTabSpring: Equatable {
     var onPick: ((Int) -> Void)?
 
     private var tracksPointer = false
+    private var grabGeneration = 0
     private var raw: Double = 0
     /// The selected tab at grab, where cancellation returns.
     private var gestureStart = 0
@@ -109,6 +110,7 @@ struct GlassTabSpring: Equatable {
 
     /// A gesture takes hold: from the presented position, interrupting any settle.
     func grab(at time: Double, pointer: Bool = false) {
+        grabGeneration += 1
         tracksPointer = pointer
         raw = unrubber(progress)
         gestureStart = selection
@@ -144,8 +146,18 @@ struct GlassTabSpring: Equatable {
     }
 
     /// The gesture was cancelled. Settle back to the tab captured by this grab.
-    func cancel(at time: Double, carryingVelocity: Bool = true) {
+    func cancel(at time: Double, carryingVelocity: Bool = true, afterViewUpdate: Bool = false) {
         guard phase == .tracking else { return }
+        if afterViewUpdate {
+            // SwiftUI can deactivate or detach a monitor during layout. Defer the observable
+            // writes, including the shown selection, and let a newer grab supersede this cancel.
+            let generation = grabGeneration
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.grabGeneration == generation else { return }
+                self.cancel(at: time, carryingVelocity: carryingVelocity)
+            }
+            return
+        }
         settle(to: gestureStart, velocity: carryingVelocity ? measuredVelocity(at: time) : 0, at: time)
     }
 
@@ -545,10 +557,10 @@ struct GlassTabBar: View {
         }
     }
 
-    func cancel() {
+    func cancel(afterViewUpdate: Bool = false) {
         guard let active = press else { return }
         press = nil
-        if active.slot != nil { pager.cancel(at: CACurrentMediaTime()) }
+        if active.slot != nil { pager.cancel(at: CACurrentMediaTime(), afterViewUpdate: afterViewUpdate) }
     }
 }
 
@@ -751,7 +763,7 @@ final class GlassTabSegmentedControl: NSSegmentedControl {
         super.viewDidMoveToWindow()
         if window == nil {
             if let point = nativePressPoint { endNativePress(at: point) }
-            notchPointer?.cancel()
+            notchPointer?.cancel(afterViewUpdate: true)
         }
         updateLook()
     }

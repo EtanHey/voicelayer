@@ -149,6 +149,20 @@ final class NotchTabMotionTests: XCTestCase {
         XCTAssertEqual(release(start: 2, steps: Array(repeating: -40, count: 30), pause: 0), 3, "never more than one tab")
     }
 
+    func testDeferredCancellationDoesNotCancelANewerGrab() {
+        let pager = GlassTabPager(count: 3)
+        pager.grab(at: 1)
+        pager.drag(to: 0.75, at: 1.05)
+        pager.cancel(at: 1.1, afterViewUpdate: true)
+        XCTAssertEqual(pager.shownSelection, 1, "Lifecycle cancellation defers the highlight change")
+
+        pager.grab(at: 1.15)
+        pager.drag(to: 0.8, at: 1.2)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(pager.phase, .tracking)
+        XCTAssertEqual(pager.progress, 0.8)
+    }
+
     // MARK: Spec 3: a click runs the same spring
 
     func testAClickIsTheSameSpringAsAReleaseFromThePresentedPosition() {

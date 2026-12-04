@@ -117,7 +117,7 @@ final class HistoryOpenAndScopeSwitchBenchmarkTests: XCTestCase {
             HostedHistoryScopeBar.click(segment, in: scopeBar)
             // A switch loads only if the scope has to; whether it did is part of the measurement.
             report("switch_\(label)", HistoryBenchSettle.settle(
-                after: clickedAt, expecting: .loadIfStarted(key), probe: probe, noLoadWindow: 0.75
+                after: clickedAt, expecting: .loadIfStarted(key), probe: probe
             ))
         }
     }

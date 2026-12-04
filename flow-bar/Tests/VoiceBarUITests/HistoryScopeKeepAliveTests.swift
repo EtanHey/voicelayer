@@ -238,8 +238,6 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
 
     private func select(_ surface: GlassTabSegmentedControl, _ segment: Int) {
         HostedHistoryScopeBar.click(segment, in: surface)
-        // Give even the deadline path time to commit before the next click or its assertions.
-        pause(0.7)
     }
 
     private func pause(_ seconds: TimeInterval = 0.4) {

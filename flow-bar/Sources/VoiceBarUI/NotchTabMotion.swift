@@ -85,10 +85,10 @@ enum NotchTabLayout {
     }
 
     /// The system cancelled the gesture: settle back on the tab it started from, so a cancel never changes tab.
-    func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true) {
+    func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true, afterViewUpdate: Bool = false) {
         guard axis.end() else { return }
         endedAt = suppressRowActions ? time : -.infinity
-        finishScroll(on: pager)?.cancel(at: time)
+        finishScroll(on: pager)?.cancel(at: time, afterViewUpdate: afterViewUpdate)
     }
 
     private func finishScroll(on pager: GlassTabPager) -> GlassTabPager? {

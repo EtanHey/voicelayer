@@ -28,6 +28,42 @@ import XCTest
 }
 
 @MainActor final class NativeFixScopeAXTests: XCTestCase {
+    /// Model an unobscured Settings window without displaying the test window on screen.
+    private final class UnobscuredWindow: NSWindow {
+        override var occlusionState: NSWindow.OcclusionState { .visible }
+    }
+
+    func testScopeClickCommitsWithin50Milliseconds() throws {
+        var selection = SettingsHistoryScope.recording
+        var committedAt: TimeInterval?
+        let binding = Binding(get: { selection }, set: {
+            selection = $0
+            committedAt = ProcessInfo.processInfo.systemUptime
+        })
+        let host = NSHostingView(rootView: SettingsHistoryScopeTabs(selection: binding))
+        let window = UnobscuredWindow(contentRect: NSRect(x: 0, y: 0, width: 274, height: 40),
+                                      styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        VLOrderTestWindow(window)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        XCTAssertTrue(window.isVisible)
+        let surface = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+
+        let clickedAt = ProcessInfo.processInfo.systemUptime
+        HostedHistoryScopeBar.click(1, in: surface)
+        XCTAssertEqual(selection, .ask, "The native click must commit in the same turn")
+        let deadline = clickedAt + 1
+        while committedAt == nil, ProcessInfo.processInfo.systemUptime < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
+        let elapsed = try XCTUnwrap(committedAt) - clickedAt
+        print("Settings History scope click-to-commit: \(elapsed * 1000) ms")
+        XCTAssertLessThan(elapsed, 0.05)
+    }
+
     func testEachTabExposesRadioRoleAndSelectedValue() throws {
         var selection = SettingsHistoryScope.recording
         let binding = Binding(get: { selection }, set: { selection = $0 })
@@ -66,8 +102,8 @@ import XCTest
         var dump: [[String: Any]] = []
         for (index, scope) in SettingsHistoryScope.allCases.enumerated() {
             HostedHistoryScopeBar.click(index, in: surface)
-            layout()
             XCTAssertEqual(selection, scope)
+            host.layoutSubtreeIfNeeded()
             let radios = try tabs(in: surface)
             let tab = try XCTUnwrap(radios.first { $0.accessibilityLabel() == scope.title })
             let value = tab.accessibilityValue()

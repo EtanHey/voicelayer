@@ -23,7 +23,8 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 - VoiceBar uses the system segmented control from BrainLayer #1950 for both notch strips and the Settings window’s
   History scope. The system paints the track, text and whole-segment selection. The highlight changes at halfway on
   an outward swipe and uses a 0.1-tab return threshold. Page offsets still follow the fingers continuously, and the
-  app commits the new scope only at rest. The Settings window uses native keyboard navigation and has no page strip.
+  notch commits the new scope at rest. The Settings window has no page strip and commits on the native click or arrow
+  key action.
 
 ## Acceptance (both apps, on mains and on battery)
 
@@ -51,14 +52,14 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
   a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs. AppKit sends the first
   horizontal mouse-drag event directly to the same pager, keeping the pointer's original grab offset. A release with under 3 pt of horizontal travel is a click.
-  An upward drawer pull returns the pill to the tab captured at grab.
+  An upward drawer pull returns the selection to the tab captured at grab.
 - `NotchTabGesture` feeds it from VoiceBar's scroll-event monitors with the existing axis lock
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
   Each event's own timestamp feeds the velocity.
 - Release picks the tab at the presented position plus the projected velocity. A swipe can move one tab from
   the nearest visible tab at grab. A press-drag can land on any tab. The ends stop with a rubber band. A cancelled
-  trackpad swipe or pill drag settles back on the selected tab captured at grab. A new History stream cancels an
+  trackpad swipe or press-drag settles back on the selected tab captured at grab. A new History stream cancels an
   unfinished History swipe, and detaching the Settings scroll monitor cancels its active sideways swipe.
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
   VoiceOver go through `GlassTabPager.select`, the same spring. A click or an external Settings tab change

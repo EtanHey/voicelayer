@@ -4039,7 +4039,7 @@ private struct HistoryActionRow<Content: View>: View {
     }
 }
 
-/// The window switches its scope at rest; it has no horizontally paged content to move with the pill.
+/// The Settings window commits scope changes immediately because it has no horizontally paged content.
 @MainActor struct SettingsHistoryScopeTabs: View {
     private static let scopes = SettingsHistoryScope.allCases
     static let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
@@ -4057,7 +4057,6 @@ private struct HistoryActionRow<Content: View>: View {
         GlassTabBar(pager: pager, tabs: Self.tabs, accessibilityLabel: "History scope",
                     handlesKeyboard: true)
             .accessibilityIdentifier("history-scope-picker")
-            .background(GlassTabPagerClock(pager: pager))
             .onAppear {
                 pager.onSelect = { [binding = $selection] index in
                     binding.wrappedValue = Self.scopes[index]
