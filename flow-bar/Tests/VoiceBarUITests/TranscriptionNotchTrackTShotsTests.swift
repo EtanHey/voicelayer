@@ -68,7 +68,8 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
 
     @discardableResult
     static func render(_ view: some View, appearance: VoiceBarNotchAppearance, name: String,
-                       height: CGFloat = NotchSettingsDrawerPresentation.lowerSurfaceHeight) throws -> NSBitmapImageRep {
+                       height: CGFloat = NotchSettingsDrawerPresentation.lowerSurfaceHeight,
+                       compositedTabStrip: Bool = false) throws -> NSBitmapImageRep {
         let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth, height: height)
         let scheme: ColorScheme = appearance == .dark ? .dark : .light
         let nsAppearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
@@ -83,10 +84,14 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         window.appearance = nsAppearance
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        VLOrderTestWindow(window)
+        if compositedTabStrip {
+            VLOrderCompositorTestWindow(window)
+        } else {
+            VLOrderTestWindow(window)
+        }
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(1.0))
-        let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
+        let bitmap = try DrawerGoldenTabStrip.render(host, captureFrom: compositedTabStrip ? window : nil)
         if let dir = ProcessInfo.processInfo.environment["VOICEBAR_TRACK_T_PNG_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
@@ -132,7 +137,8 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         let updates = await Self.updates()
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             for (id, view, height) in Self.scenes(appearance, updates: updates) where !id.contains("-full-") {
-                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height)
+                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height,
+                                             compositedTabStrip: true)
                 let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
                 let reference = references.appendingPathComponent("\(id).png")
                 if record { try png.write(to: reference) }
