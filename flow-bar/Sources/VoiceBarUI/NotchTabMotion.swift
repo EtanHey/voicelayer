@@ -12,51 +12,10 @@ import SwiftUI
 /// 2. Every page stays built and laid out. Only the small `NotchTabPage` wrapper observes the pager, so a frame of
 ///    motion re-runs that wrapper's body (an offset), never a page's.
 
-/// The two selectors have the same inset, type and page stride. Settings spans the cards and History hugs its labels.
 enum NotchTabLayout {
     static let settingsRowHeight: CGFloat = 46
     // Grouped Settings forms overhang their viewport on each side. Use the same stride for the History pages.
     private static let pageGap = 2 * NotchSettingsDrawerPresentation.groupedFormInset
-
-    static func metrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = baseMetrics(width: width)
-        metrics.height = settingsRowHeight - 8
-        metrics.fillsWidth = true
-        let tabs = NotchSettingsDrawer.glassTabs
-        if let segment = metrics.slotWidths(tabs).first {
-            // AppKit adds its own edge and inline-icon spacing inside each segment. Keep the
-            // labels taller at narrow widths by condensing them before scaling the point size.
-            let labelSpace = segment - 22
-            if tabs.map(metrics.labelWidth).contains(where: { $0 > labelSpace }) {
-                metrics.titleWidth = .condensed
-            }
-            if let widest = tabs.map(metrics.labelWidth).max() {
-                let scale = min(1, max(0.65, labelSpace / widest))
-                metrics.fontSize *= scale
-                metrics.symbolSize *= scale
-                metrics.symbolGap *= scale
-            }
-        }
-        return metrics
-    }
-
-    static var historyPillHeight: CGFloat {
-        let font = NSFont.systemFont(ofSize: 10, weight: .medium)
-        return ceil(font.ascender - font.descender + font.leading) + 12
-    }
-
-    static func historyMetrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = baseMetrics(width: width)
-        metrics.height = historyPillHeight
-        return metrics
-    }
-
-    private static func baseMetrics(width: CGFloat) -> GlassTabMetrics {
-        var metrics = GlassTabMetrics()
-        metrics.fontSize = 10
-        metrics.maxWidth = width
-        return metrics
-    }
 
     static func pageStride(width: CGFloat) -> CGFloat { width + pageGap }
 }
@@ -126,10 +85,10 @@ enum NotchTabLayout {
     }
 
     /// The system cancelled the gesture: settle back on the tab it started from, so a cancel never changes tab.
-    func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true) {
+    func cancel(pager: GlassTabPager, at time: Double, suppressRowActions: Bool = true, afterViewUpdate: Bool = false) {
         guard axis.end() else { return }
         endedAt = suppressRowActions ? time : -.infinity
-        finishScroll(on: pager)?.cancel(at: time)
+        finishScroll(on: pager)?.cancel(at: time, afterViewUpdate: afterViewUpdate)
     }
 
     private func finishScroll(on pager: GlassTabPager) -> GlassTabPager? {
@@ -229,61 +188,59 @@ extension EnvironmentValues {
 struct NotchTabSlots: View {
     @ObservedObject var pager: GlassTabPager
     let tabs: [GlassTab]
-    let metrics: GlassTabMetrics
+    let frames: [CGRect]
     var identifier: (Int) -> String? = { _ in nil }
     var tooltip: (Int) -> String? = { _ in nil }
     var onSelect: (Int) -> Void
 
     var body: some View {
-        let frames = metrics.slotFrames(tabs)
-        let track = metrics.trackFrame(tabs)
         return ZStack(alignment: .topLeading) {
-            ForEach(tabs.indices, id: \.self) { index in
+            ForEach(frames.indices, id: \.self) { index in
                 Button { onSelect(index) } label: {
-                    Color.clear.frame(width: frames[index].width, height: metrics.height)
+                    Color.clear.frame(width: frames[index].width, height: frames[index].height)
                 }
                 .buttonStyle(.plain)
                 .background(PillControlTooltip(text: tooltip(index)))
                 .accessibilityLabel(tabs[index].spokenLabel)
                 .accessibilityIdentifier(identifier(index) ?? "")
-                .accessibilityAddTraits(pager.selection == index ? .isSelected : [])
+                .accessibilityAddTraits(pager.committed == index ? .isSelected : [])
                 .offset(x: frames[index].minX, y: frames[index].minY)
             }
         }
-        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .allowsHitTesting(false)
     }
 }
 
-/// A notch tab bar: the glass bar plus its accessible slots.
+/// The native control supplies the geometry for VoiceBar's existing accessibility slots.
 struct NotchGlassTabBar: View {
     let pager: GlassTabPager
     let tabs: [GlassTab]
     let accessibilityLabel: String
-    let metrics: GlassTabMetrics
-    let colors: GlassTabColors
     var identifier: (Int) -> String? = { _ in nil }
     var tooltip: (Int) -> String? = { _ in nil }
+    @StateObject private var pointer: GlassTabNotchPointer
+
+    init(pager: GlassTabPager, tabs: [GlassTab], accessibilityLabel: String,
+         identifier: @escaping (Int) -> String? = { _ in nil }, tooltip: @escaping (Int) -> String? = { _ in nil }) {
+        self.pager = pager
+        self.tabs = tabs
+        self.accessibilityLabel = accessibilityLabel
+        self.identifier = identifier
+        self.tooltip = tooltip
+        _pointer = StateObject(wrappedValue: GlassTabNotchPointer(pager: pager))
+    }
 
     var body: some View {
-        GlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: accessibilityLabel, metrics: metrics, colors: colors,
-                    handlesKeyboard: false)
+        GlassTabBar(pager: pager, tabs: tabs, accessibilityLabel: accessibilityLabel, handlesKeyboard: false,
+                    tooltips: tabs.indices.map(tooltip), pointer: pointer)
             .accessibilityHidden(true)
             .overlay(alignment: .topLeading) {
-                NotchTabSlots(pager: pager, tabs: tabs, metrics: metrics, identifier: identifier, tooltip: tooltip) {
+                NotchTabSlots(pager: pager, tabs: tabs, frames: pointer.frames, identifier: identifier, tooltip: tooltip) {
                     pager.select($0, at: CACurrentMediaTime())
                 }
             }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(accessibilityLabel)
-    }
-}
-
-extension GlassTabColors {
-    /// Offscreen renders and older macOS use the notch's solid selection fill.
-    static func notch(_ palette: VoiceBarNotchContrastPalette) -> GlassTabColors {
-        GlassTabColors(text: palette.secondary.color, selectedText: palette.primary.color,
-                       pill: palette.primary.color.opacity(0.14),
-                       countFill: palette.primary.color.opacity(0.12), countText: palette.primary.color)
     }
 }

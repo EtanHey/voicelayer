@@ -4,7 +4,7 @@ import SwiftUI
 import XCTest
 
 /// Owner r1 (2.4.3): no glyph in the notch wears an outline. Until this branch every band glyph, the drawer's tab
-/// glyphs and the transcribing spinner were drawn through `notchAdaptiveGlyphEdge`, four hard 0.75 pt shadows in the
+/// controls and the transcribing spinner were drawn through `notchAdaptiveGlyphEdge`, four hard 0.75 pt shadows in the
 /// opposite tone (white on the light band, black on the dark one), which read as a halo around every icon.
 ///
 /// The check is about the far side of the background. Ink drawn straight onto a flat band only ever blends towards
@@ -58,23 +58,7 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
         }
     }
 
-    func testSettingsDrawerTabGlyphsHaveNoEdgeInEitherAppearance() throws {
-        for (appearance, label, backdrop) in Self.backdrops {
-            let size = CGSize(width: 420, height: 120)
-            let view = NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
-                                           context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-                .frame(width: size.width, height: size.height)
-                .background(Color(red: backdrop.red, green: backdrop.green, blue: backdrop.blue))
-                .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            let bitmap = try NotchDesignPixels.render(view, size: size)
-            // The tab bar is the drawer's top row: five glyphs over their titles.
-            let count = Self.edgePixels(bitmap, in: CGRect(x: 0, y: 0, width: size.width, height: 34),
-                                        appearance: appearance)
-            print("NO_EDGE drawer-tabs \(label) edge_pixels=\(count.edge) ink_pixels=\(count.ink)")
-            XCTAssertGreaterThan(count.ink, 80, "fixture: the drawer drew no tab glyphs on \(label)")
-            XCTAssertEqual(count.edge, 0, "the drawer's tab glyphs are outlined on \(label): \(count.edge) edge pixels")
-        }
-    }
+    // Native tab label pixel contrast is checked with the window-less #1950 fixture in TabStripReferenceRenderTests.
 
     /// CodeRabbit on #936: the classifier itself must catch an outline on every band tone. A glyph wearing the old
     /// treatment (four hard 0.75 pt shadows in the opposite tone) is drawn on each backdrop; the dark-band-35 check
@@ -122,10 +106,10 @@ final class NotchGlyphNoEdgeTests: XCTestCase {
                              to: directory.appendingPathComponent("glyphs-\(label).png"))
             let tabs = NotchSettingsDrawer(selectedTab: .general, appearance: appearance,
                                            context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-                .frame(width: 420, height: 40, alignment: .top).clipped()
+                .frame(width: 420, height: 53, alignment: .top).clipped()
                 .background(fill)
                 .environment(\.colorScheme, appearance == .dark ? .dark : .light)
-            try Self.savePNG(tabs, size: CGSize(width: 420, height: 40),
+            try Self.savePNG(tabs, size: CGSize(width: 420, height: 53),
                              to: directory.appendingPathComponent("tabs-\(label).png"))
         }
     }

@@ -178,25 +178,16 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     private func settingsTabPoint(_ tab: SettingsTab, in h: Harness) throws -> NSPoint {
-        let probe = try XCTUnwrap(descendant(NotchSettingsTabSwipeMonitor.Probe.self, in: h.host))
-        let metrics = NotchTabLayout.metrics(width: probe.bounds.width)
+        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: h.host, label: "Settings tabs"))
         let index = try XCTUnwrap(SettingsTab.allCases.firstIndex(of: tab))
-        let slot = metrics.slotFrames(NotchSettingsDrawer.glassTabs)[index]
-        return probe.convert(NSPoint(x: slot.midX, y: metrics.height / 2), to: nil)
+        return try HostedHistoryScopeBar.point(index, in: control)
     }
 
     private func historyCategoryPoint(in h: Harness, scope: SettingsHistoryScope = .ask) throws -> NSPoint {
-        func find(_ view: NSView) -> NSView? {
-            if view.identifier?.rawValue == "history-selector-keyboard-host" { return view }
-            return view.subviews.lazy.compactMap(find).first
-        }
-        let row = try XCTUnwrap(find(h.host))
-        let scopes = SettingsHistoryScope.allCases
-        let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        let index = try XCTUnwrap(scopes.firstIndex(of: scope))
-        let metrics = NotchTabLayout.historyMetrics(width: row.bounds.width)
-        let slot = metrics.slotFrames(tabs)[index]
-        return row.convert(NSPoint(x: slot.midX, y: row.bounds.midY), to: nil)
+        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: h.host,
+            label: NotchHistoryPresentation.categorySelectorLabel))
+        let index = try XCTUnwrap(SettingsHistoryScope.allCases.firstIndex(of: scope))
+        return try HostedHistoryScopeBar.point(index, in: control)
     }
 
     private func firstClick(_ point: NSPoint, in h: Harness,

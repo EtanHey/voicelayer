@@ -87,18 +87,18 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
             window.contentView = nil
         }
         XCTAssertTrue(settle { counter.count("dictations") >= 1 && counter.count("ask") >= 1 }, "open + Ask prefetch")
-        let segmented = try XCTUnwrap(firstHistoryScopeControl(in: host))
+        let scopeBar = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
 
-        select(segmented, 1)
+        select(scopeBar, 1)
         XCTAssertTrue(settle { counter.count("ask") >= 2 }, "the first Ask visit loads")
         pause()
         let (dictations, ask) = (counter.count("dictations"), counter.count("ask"))
 
-        select(segmented, 0)
+        select(scopeBar, 0)
         pause()
-        select(segmented, 1)
+        select(scopeBar, 1)
         pause()
-        select(segmented, 0)
+        select(scopeBar, 0)
         pause()
 
         XCTAssertEqual(counter.count("dictations"), dictations, "Dictations stayed mounted: no reload")
@@ -115,15 +115,15 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
             window.contentView = nil
         }
         XCTAssertTrue(settle { counter.count("ask") >= 1 })
-        let segmented = try XCTUnwrap(firstHistoryScopeControl(in: host))
+        let scopeBar = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
 
         playback.toggle(clip)
-        select(segmented, 1)
+        select(scopeBar, 1)
         XCTAssertTrue(settle { counter.count("ask") >= 2 })
         XCTAssertNil(playback.playingURL, "changing scopes stops a clip from Settings")
 
         playback.toggle([clip], owner: UUID())
-        select(segmented, 0)
+        select(scopeBar, 0)
         pause()
         XCTAssertEqual(playback.playingURL, clip, "changing scopes leaves notch playback running")
     }
@@ -139,8 +139,8 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
             window.contentView = nil
         }
         XCTAssertTrue(settle { counter.count("ask") >= 1 })
-        let segmented = try XCTUnwrap(firstHistoryScopeControl(in: host))
-        select(segmented, 1)
+        let scopeBar = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+        select(scopeBar, 1)
         XCTAssertTrue(settle { counter.count("ask") >= 2 })
         pause()
         let dictations = counter.count("dictations")
@@ -161,7 +161,7 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
         pause(0.6) // the reload's page lands and is applied while Dictations is still hidden
         let reloaded = counter.count("dictations")
 
-        select(segmented, 0)
+        select(scopeBar, 0)
         pause()
 
         XCTAssertEqual(counter.count("dictations"), reloaded, "switching back shows the kept list, no new load")
@@ -182,10 +182,10 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
             window.contentView = nil
         }
         XCTAssertTrue(settle { counter.count("ask") >= 1 })
-        let segmented = try XCTUnwrap(firstHistoryScopeControl(in: host))
-        select(segmented, 1)
+        let scopeBar = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+        select(scopeBar, 1)
         XCTAssertTrue(settle { counter.count("ask") >= 2 })
-        select(segmented, 0)
+        select(scopeBar, 0)
         pause()
 
         // Away to General (both lists unmount and stop listening) and back.
@@ -197,8 +197,8 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
         table.selectRowIndexes([history], byExtendingSelection: false)
         pause()
         let ask = counter.count("ask")
-        let segmentedAgain = try XCTUnwrap(firstHistoryScopeControl(in: host))
-        select(segmentedAgain, 1)
+        let scopeBarAgain = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+        select(scopeBarAgain, 1)
 
         XCTAssertTrue(settle { counter.count("ask") > ask }, "Ask missed changes while unmounted, so it reloads")
     }
@@ -236,9 +236,8 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
         return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
     }
 
-    private func select(_ segmented: NSSegmentedControl, _ segment: Int) {
-        segmented.selectedSegment = segment
-        _ = segmented.sendAction(segmented.action, to: segmented.target)
+    private func select(_ surface: GlassTabSegmentedControl, _ segment: Int) {
+        HostedHistoryScopeBar.click(segment, in: surface)
     }
 
     private func pause(_ seconds: TimeInterval = 0.4) {
@@ -251,16 +250,6 @@ final class HistoryScopeKeepAliveTests: XCTestCase {
             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
         }
         return condition()
-    }
-
-    private func firstHistoryScopeControl(in view: NSView) -> NSSegmentedControl? {
-        if let control = view as? NSSegmentedControl,
-           control.segmentCount == SettingsHistoryScope.allCases.count,
-           (0..<control.segmentCount).map({ control.label(forSegment: $0) }) == SettingsHistoryScope.allCases.map({ Optional($0.title) }) { return control }
-        for subview in view.subviews {
-            if let control = firstHistoryScopeControl(in: subview) { return control }
-        }
-        return nil
     }
 
     private func firstTable(in view: NSView) -> NSTableView? {

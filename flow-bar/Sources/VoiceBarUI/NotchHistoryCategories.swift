@@ -71,7 +71,9 @@ struct NotchHistoryCategoryPanel: View {
                 },
                 onEnd: { time in gesture.release(pager: tabs, at: time) },
                 onCancel: { time in gesture.cancel(pager: tabs, at: time) },
-                onDeactivateSwipe: { time in gesture.cancel(pager: tabs, at: time, suppressRowActions: false) },
+                onDeactivateSwipe: { time in
+                    gesture.cancel(pager: tabs, at: time, suppressRowActions: false, afterViewUpdate: true)
+                },
                 onStep: { select(tabs.selection + $0) },
                 cancellation: swipeCancellation, selectorFocus: selectorFocus, isActive: isPresented,
                 isForwardingScroll: { gesture.isForwardingScroll }
@@ -106,17 +108,13 @@ struct NotchHistoryCategoryPanel: View {
 
     private func selector(width: CGFloat) -> some View {
         let tabs = Self.scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-        let metrics = NotchTabLayout.historyMetrics(width: width)
-        let track = metrics.trackFrame(tabs)
         let bar = NotchGlassTabBar(
             pager: self.tabs, tabs: tabs, accessibilityLabel: NotchHistoryPresentation.categorySelectorLabel,
-            metrics: metrics, colors: .notch(palette),
             identifier: { NotchHistoryPresentation.categoryIdentifier(Self.scopes[$0]) },
             tooltip: { NotchHistoryPresentation.categoryTooltip(Self.scopes[$0]) }
         )
         // Give AppKit the strip's actual bounds so its key-view proxies and SwiftUI's tooltips share an origin.
         return NotchTabBarHost(content: AnyView(bar), focus: selectorFocus)
-            .frame(width: track.width, height: track.height)
             .frame(width: width, height: NotchHistoryPresentation.categorySelectorHeight)
     }
 
