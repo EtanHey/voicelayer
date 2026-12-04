@@ -232,7 +232,7 @@ final class TrackTNotchControlsTests: XCTestCase {
         XCTAssertTrue(picker.contains("palette: ink.palette, ink: ink.error"), "Delete is the palette errorText capsule")
         let settings = try String(contentsOf: root.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
         // The visible control is the notch capsule; VoiceOver keeps "Make default" as a named accessibility action.
-        XCTAssertTrue(settings.contains("NotchDrawerButton(title: \"Make default\""))
+        XCTAssertTrue(settings.contains("NotchCapsuleButton(title: \"Make default\""))
         XCTAssertFalse(settings.contains("Button(\"Make default\") {\n                    makeMicrophoneDefault"))
         XCTAssertTrue(settings.contains("Image(systemName: \"line.3.horizontal\")\n                .foregroundStyle(NotchInk.note)"))
     }

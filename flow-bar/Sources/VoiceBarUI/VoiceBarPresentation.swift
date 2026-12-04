@@ -431,7 +431,7 @@ public enum VoiceBarPresentation {
 
     /// Speed, Back, Pause/Play and Forward: four controls, counted from the core like every wing slot.
     public static let readingTransportSlotCount = 4
-    /// T6: "1×" up to "1.25×" at 10.5 pt; the outermost control, wider than a slot.
+    /// The speed capsule's fixed plate width, also used by the wing layout and the panel's hit rect.
     public static let readingSpeedChipWidth: CGFloat = 30
     public static let disabledTransportOpacity: Double = 0.4
     /// Three slots, then the chip; the wing keeps the fixed wings' 8 pt outer inset, inside the 130 pt morph canvas.

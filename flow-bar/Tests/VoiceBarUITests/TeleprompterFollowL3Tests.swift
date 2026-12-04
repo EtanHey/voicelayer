@@ -77,6 +77,12 @@ final class TeleprompterFollowL3Tests: XCTestCase {
             return tooltips(host).contains("Follow the voice again")
         }, evaluatedWith: nil)
         wait(for: [shown], timeout: 3)
+        let button = try XCTUnwrap(descendants(host).first { $0.toolTip == "Follow the voice again" })
+        let buttonFrame = button.convert(button.bounds, to: nil)
+        let columnFrame = catcher.convert(catcher.bounds, to: nil)
+        XCTAssertEqual(buttonFrame.minY, columnFrame.minY, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(buttonFrame.maxY, columnFrame.minY + TeleprompterA.lineHeight + 0.5)
+        XCTAssertEqual(buttonFrame.maxX, columnFrame.maxX - 2, accuracy: 0.5)
     }
 
     // MARK: - R893 P2: a new read follows its own voice, even with identical text
@@ -115,11 +121,11 @@ final class TeleprompterFollowL3Tests: XCTestCase {
 
     /// R893 P3: Reduce Motion removes the press scale; the pill dims instead, so the press still reads.
     func testBackToReadingPressNeverScalesUnderReduceMotion() {
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: true, reduceMotion: true), 1)
-        XCTAssertLessThan(TeleprompterReturnPress.opacity(isPressed: true, reduceMotion: true), 1)
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: true, reduceMotion: false), 0.97)
-        XCTAssertEqual(TeleprompterReturnPress.opacity(isPressed: true, reduceMotion: false), 1)
-        XCTAssertEqual(TeleprompterReturnPress.scale(isPressed: false, reduceMotion: false), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: true, reduceMotion: true), 1)
+        XCTAssertLessThan(NotchCapsulePressStyle.opacity(isPressed: true, reduceMotion: true), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: true, reduceMotion: false), 0.97)
+        XCTAssertEqual(NotchCapsulePressStyle.opacity(isPressed: true, reduceMotion: false), 1)
+        XCTAssertEqual(NotchCapsulePressStyle.scale(isPressed: false, reduceMotion: false), 1)
     }
 
     func testCatcherNeverTakesAClick() throws {

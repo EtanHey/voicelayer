@@ -26,7 +26,7 @@ struct NotchHistoryDetail: Equatable {
     enum Action: Equatable, CaseIterable {
         case play, copy, paste, retranscribe, reveal
 
-        /// The button's own word; five of them fit the 404 pt bar at 11.5 pt without truncating.
+        /// The title on the capsule when the row has room for it.
         var label: String {
             switch self {
             case .play: "Play"
@@ -201,41 +201,35 @@ struct NotchHistoryDetailView: View {
     }
 
     private var actionBar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             ForEach(detail.actions, id: \.self) { action in
                 actionButton(action)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, NotchHistoryPresentation.rowLeadingPadding - 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func actionButton(_ action: NotchHistoryDetail.Action) -> some View {
         let isCopied = action == .copy && copyFeedback.isCopied(at: Date())
         let isPlaying = action == .play && actions.playback?.requestOwner == playbackOwner
             && actions.playback?.playingURL != nil
-        let label = isCopied ? "Copied" : isPlaying ? "Stop" : action.label
-        let help = isCopied ? "Copied" : isPlaying ? "Stop" : action.help
-        let symbol = isCopied ? VoiceBarActionSymbol.copied : isPlaying ? "stop.fill" : action.symbol
-        let reason = unavailableReason(action)
-        return Button { perform(action) } label: {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).font(.system(size: 10.5, weight: .semibold))
-                Text(label).font(.system(size: NotchHistoryPresentation.rowMetaFontSize, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(palette.primary.color)
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .background(Capsule().fill(palette.primary.color.opacity(0.1)))
-            .contentShape(Capsule())
+        let idle = (title: action.label, symbol: action.symbol)
+        let feedback: (title: String, symbol: String)? = switch action {
+        case .copy: ("Copied", VoiceBarActionSymbol.copied)
+        case .play: ("Stop", "stop.fill")
+        default: nil
         }
-        .buttonStyle(.plain)
-        .disabled(reason != nil)
-        .opacity(reason == nil ? 1 : 0.45)
-        .background(PillControlTooltip(text: reason ?? help))
-        .accessibilityLabel(help)
+        let showingFeedback = isCopied || isPlaying
+        let visible = showingFeedback ? feedback ?? idle : idle
+        let help = showingFeedback ? visible.title : action.help
+        let reason = unavailableReason(action)
+        // Measure both Play/Stop and Copy/Copied so feedback never moves the other actions.
+        return NotchCapsuleButton(title: visible.title, palette: palette, isEnabled: reason == nil,
+                                  systemImage: visible.symbol, accessibilityTitle: help, tooltip: reason ?? help,
+                                  showsTitle: action != .reveal, alternateLabel: showingFeedback ? idle : feedback) {
+            perform(action)
+        }
         .accessibilityHint(reason ?? "")
         .accessibilityIdentifier(Self.actionIdentifier(action))
     }

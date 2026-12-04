@@ -114,7 +114,7 @@ public struct RecognizerPickerView: View {
             }
             if let engine = state.retryEngine {
                 // 2.4.6 track T (review rev-T): the notch's own capsule, never a stock system button on the glass.
-                NotchDrawerButton(title: engine == .whisper ? "Retry Whisper" : "Retry Parakeet", palette: ink.palette,
+                NotchCapsuleButton(title: engine == .whisper ? "Retry Whisper" : "Retry Parakeet", palette: ink.palette,
                                   isEnabled: !(state.isSelectionDisabled || onSelect == nil)) {
                     state.select(engine, send: onSelect)
                 }
@@ -126,7 +126,7 @@ public struct RecognizerPickerView: View {
                     Text(blocked.reason).font(.caption).foregroundStyle(ink.error)
                         .fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 8)
-                    NotchDrawerButton(title: "OK", palette: ink.palette) { blockedDelete = nil }
+                    NotchCapsuleButton(title: "OK", palette: ink.palette) { blockedDelete = nil }
                 }
                 .accessibilityIdentifier("recognizer-delete-blocked")
             }
@@ -150,9 +150,9 @@ public struct RecognizerPickerView: View {
             Text(Self.deleteMessage(state, engine)).font(.callout).foregroundStyle(ink.primary)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            NotchDrawerButton(title: "Cancel", palette: ink.palette) { deleting = nil }
+            NotchCapsuleButton(title: "Cancel", palette: ink.palette) { deleting = nil }
             // The destructive capsule: palette errorText ink, as Dictionary's Delete (track D).
-            NotchDrawerButton(title: bytes > 0 ? "Delete \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))" : "Delete",
+            NotchCapsuleButton(title: bytes > 0 ? "Delete \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file))" : "Delete",
                               palette: ink.palette, ink: ink.error) {
                 deleting = nil
                 // Eligibility is checked again now, against the current state, before anything is sent.
