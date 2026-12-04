@@ -1130,7 +1130,7 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         events += Array(repeating: (dx / CGFloat(steps), dy / CGFloat(steps), phased ? 2 : 0), count: steps) // changed
         if phased { events.append((0, 0, 4)) } // ended
         // A physical gesture carries its own sample times. Keep the synthetic gesture's cadence independent of
-        // run-loop stalls during delivery, with its last sample at the current monotonic time.
+        // run-loop stalls during delivery, with its last sample at the monotonic time the helper starts.
         let sampleInterval: UInt64 = 10_000_000 // 10 ms, in CGEvent timestamp units
         let lastTimestamp = UInt64(CACurrentMediaTime() * 1_000_000_000)
         let firstTimestamp = lastTimestamp - UInt64(events.count - 1) * sampleInterval
