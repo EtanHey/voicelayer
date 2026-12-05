@@ -15,23 +15,40 @@ export const PROSODY_POLICY = Object.freeze({
 export const PROSODY_MAX_CHARS = 400;
 /** First audio must not wait on a body-sized request. Atomic words stay whole. */
 export const STARTUP_CHUNK_MAX_CHARS = 100;
-export const CLONE_CHUNK_POLICY = Object.freeze({ synthMsPerChar: 48, playbackMsPerChar: 65, bodyMaxChars: 200, lookahead: 2 as const });
-export function createCloneChunkBudget(maxChars = PROSODY_MAX_CHARS, playbackSpeed = 1) {
+export const CLONE_CHUNK_POLICY = Object.freeze({
+  synthMsPerChar: 48, playbackMsPerChar: 65, bodyMaxChars: 200, lookahead: 2 as const,
+  // E1 measured 62.2 ms/character across the M1 body callbacks. During startup,
+  // reserve time for the first three serial body requests before playback has a buffer.
+  structuredRead: Object.freeze({ synthMsPerChar: 63, startupMarginMs: 1200, startupChunks: 3, minOpeningChars: 75 }),
+});
+export function createCloneChunkBudget(maxChars = PROSODY_MAX_CHARS, playbackSpeed = 1, { structured = false } = {}) {
+  const policy = CLONE_CHUNK_POLICY;
   const playbackStarts: number[] = [];
-  let playbackEnd = 0, synthesisEnd = 0, previousPauseMs = 0;
-  const synthesisStart = () => Math.max(synthesisEnd, playbackStarts.at(-CLONE_CHUNK_POLICY.lookahead) ?? 0);
+  let playbackEnd = 0, synthesisEnd = 0, previousPauseMs = 0, chunks = 0;
+  let synthMsPerChar: number = policy.synthMsPerChar;
+  let startupMarginMs = 0;
+  const synthesisStart = () => Math.max(synthesisEnd, playbackStarts.at(-policy.lookahead) ?? 0);
   return {
     chars() {
-      return playbackStarts.length === 0 ? Math.min(maxChars, STARTUP_CHUNK_MAX_CHARS) : Math.max(1, Math.min(maxChars, CLONE_CHUNK_POLICY.bodyMaxChars,
-        Math.floor((playbackEnd - synthesisStart()) / CLONE_CHUNK_POLICY.synthMsPerChar)));
+      if (chunks === 0) return Math.min(maxChars, STARTUP_CHUNK_MAX_CHARS);
+      const startupMargin = chunks <= policy.structuredRead.startupChunks ? chunks * startupMarginMs : 0;
+      const availableMs = playbackEnd - synthesisStart() - startupMargin;
+      return Math.max(1, Math.min(maxChars, policy.bodyMaxChars, Math.floor(availableMs / synthMsPerChar)));
     },
     append(chars: number, pauseMs = 0) {
-      if (playbackStarts.length) synthesisEnd = synthesisStart() + chars * CLONE_CHUNK_POLICY.synthMsPerChar;
+      if (chunks > 0) synthesisEnd = synthesisStart() + chars * synthMsPerChar;
+      // Short headings and labels have too little audio to fund the startup
+      // reserve. Preserve their existing cuts instead of making tiny requests.
+      else if (structured && chars >= policy.structuredRead.minOpeningChars) {
+        synthMsPerChar = policy.structuredRead.synthMsPerChar;
+        startupMarginMs = policy.structuredRead.startupMarginMs;
+      }
       const start = Math.max(playbackEnd, synthesisEnd);
-      playbackEnd = start + chars * CLONE_CHUNK_POLICY.playbackMsPerChar / playbackSpeed + previousPauseMs;
+      playbackEnd = start + chars * policy.playbackMsPerChar / playbackSpeed + previousPauseMs;
       previousPauseMs = pauseMs;
+      chunks++;
       playbackStarts.push(start);
-      if (playbackStarts.length > CLONE_CHUNK_POLICY.lookahead) playbackStarts.shift();
+      if (playbackStarts.length > policy.lookahead) playbackStarts.shift();
     },
   };
 }
@@ -305,7 +322,7 @@ export function planProsody(input: ProsodyInput): ProsodyPlan {
   // so a request after a short label or heading is ready before that audio ends. Cuts never fall
   // inside a token or an atomic replacement; an oversized replacement stays one whole request.
   let ahead = 0;
-  const cloneBudget = createCloneChunkBudget(maxChars, input.playbackSpeed);
+  const cloneBudget = createCloneChunkBudget(maxChars, input.playbackSpeed, { structured: true });
   // Plain plans are not played through the structural scheduler. Preserve their
   // canonical partition; the ordinary long-read chunker owns their startup cut.
   const startupLimit = segments.some(segment => segment.kind !== "prose" || segment.pauseMs > PROSODY_POLICY.pauses.sentence)

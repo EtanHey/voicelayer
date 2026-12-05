@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { splitClonePieces } from "../narration/engines";
 import { projectSpeakableText } from "../speakable-text";
 import { chunkTextForLongRead } from "../tts";
 import { runLongRead } from "../tts/long-read";
@@ -100,6 +101,79 @@ describe("R-GAPS audible clone pauses with Qwen request overhead", () => {
     } finally { controller.abort(); await clock.until(read.close()); }
     expect(files.size).toBe(0);
   });
+});
+
+// The E1 selection's first two chunks are a 100-character word run and the 40-character
+// remainder of its paragraph. The following paragraph spans two chunks on main.
+// Use neutral tokens with the same boundary geometry and retain only measured timings.
+const neutralWords = (lengths: number[]) => lengths.map(length => "x".repeat(length)).join(" ");
+const e1Opening = neutralWords([2, 7, 3, 8, 6, 2, 6, 3, 3, 8, 4, 3, 6, 2, 2, 3, 4, 5, 5]);
+const e1Second = neutralWords([4, 3, 5, 7, 4, 3, 8]) + ".";
+const e1NextParagraph = neutralWords([2, 3, 1, 5, 9, 2, 4, 2]) + " and " +
+  neutralWords([5, 1, 8, 2, 3, 6, 2, 5, 4, 5, 5, 7, 8, 3, 8, 2, 8, 3, 7, 7]) + ".";
+
+describe("M1 E1 clone startup timing at a zero-gap seam", () => {
+  for (const [capture, measured] of [
+    ["audible", { synthesisMs: [5831, 4085, 8028, 2768], audioMs: [6822, 2868, 8352, 1862] }],
+    ["muted", { synthesisMs: [9644, 4199, 9880, 3158], audioMs: [6902, 2781, 9302, 1931] }],
+  ] as const) {
+    it(`keeps every successor ready by the audio end in the ${capture} replay`, async () => {
+      const clock = new Clock(), signal = new AbortController().signal;
+      const structure = projectStructuredSpeech(`${e1Opening} ${e1Second}\n\n${e1NextParagraph}`);
+      const readText = structure.speechText;
+      const speakableText = projectSpeakableText(readText, [], "clone");
+      const plan = planProsody({ readText, structure, projection: speakableText,
+        engine: "clone", listNumbers: "inline", concurrency: 1 });
+      const texts = plan.chunks.map(chunk => chunk.text);
+      const ready: number[] = [], starts: number[] = [], ends: number[] = [];
+      const firstParagraphLengths = [e1Opening.length, e1Second.length];
+      let paragraphCursor = 0;
+
+      await clock.until(runLongRead(texts, "m1-e1", signal, {
+        async synthesize(_text, index) {
+          const segment = plan.segments[plan.chunks[index].first];
+          const length = segment.text.length;
+          let synthesisMs: number, audioMs: number;
+          if (index < firstParagraphLengths.length) {
+            expect(length).toBe(firstParagraphLengths[index]);
+            synthesisMs = measured.synthesisMs[index];
+            audioMs = measured.audioMs[index];
+          } else {
+            // Split the measured work between the new cuts. On main these are the exact
+            // recorded values. Redistribute variable time by text coverage and charge
+            // each actual T28 request its own startup cost when the partition changes.
+            const mainLength = 142;
+            const first = Math.max(0, Math.min(length, mainLength - paragraphCursor));
+            const last = length - first;
+            const requestOverheadMs = 1200;
+            const bodyMs = measured.synthesisMs[2] - 2 * requestOverheadMs;
+            synthesisMs = first * bodyMs / mainLength + last * (measured.synthesisMs[3] - requestOverheadMs) / 15
+              + splitClonePieces(segment.text).length * requestOverheadMs;
+            audioMs = first * measured.audioMs[2] / mainLength + last * measured.audioMs[3] / 15;
+            paragraphCursor += length + 1;
+          }
+          await clock.sleep(synthesisMs);
+          ready[index] = clock.now;
+          return { audioFile: String(index), durationMs: audioMs, wordBoundaries: [] };
+        },
+        play(chunk, _text, info) {
+          starts[info.chunk_index] = clock.now;
+          return { started: Promise.resolve(true), exited: clock.sleep(chunk.durationMs).then(() => {
+            ends[info.chunk_index] = clock.now;
+            return { status: "completed" as const, stopped_at_ms: chunk.durationMs };
+          }) };
+        },
+        async saveHistory() {},
+        dispose() {},
+      }, 2));
+
+      expect(texts.flatMap(text => text.split(/\s+/u))).toEqual(readText.trim().split(/\s+/u));
+      expect(starts[0]).toBe(measured.synthesisMs[0]);
+      const deltas = ready.slice(1).map((next, index) => Math.round(next - ends[index]));
+      console.info(JSON.stringify({ capture, chunks: texts.map(text => text.length), firstAudioMs: starts[0], deltas }));
+      expect(Math.max(...ready.slice(1).map((next, index) => next - ends[index]))).toBeLessThanOrEqual(0);
+    });
+  }
 });
 
 describe("S2 F3 clone startup and sequential prefetch", () => {
