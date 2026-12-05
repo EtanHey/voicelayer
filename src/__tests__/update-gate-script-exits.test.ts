@@ -64,7 +64,13 @@ function fixture(script: string, fault = "", managed = true, qa = false) {
     relocate("launchd/install.sh");
     for (const check of ["check-voicebar-qa-free.sh", "check-voicebar-test-free.sh", "check-voicebar-python-cache-free.sh"])
       writeFileSync(join(root, "scripts", check), '#!/bin/bash\necho bundle-check >> "$TEST_ROOT/calls"\n', { mode: 0o755 });
-    if (["build-success", "actool-failure"].includes(fault)) stub("swift", 'echo compiler >> "$TEST_ROOT/calls"; mkdir -p "$TEST_ROOT/built"; echo fixture > "$TEST_ROOT/built/VoiceBar"; [[ "$*" != *--show-bin-path* ]] || echo "$TEST_ROOT/built"');
+    if (["build-success", "actool-failure"].includes(fault)) stub("swift", `
+      echo compiler >> "$TEST_ROOT/calls"
+      mkdir -p "$TEST_ROOT/built"
+      echo fixture > "$TEST_ROOT/built/VoiceBar"
+      echo player-fixture > "$TEST_ROOT/built/VoiceLayerReadPlayer"
+      chmod +x "$TEST_ROOT/built/VoiceLayerReadPlayer"
+      [[ "$*" != *--show-bin-path* ]] || echo "$TEST_ROOT/built"`);
     stub("bun", readFileSync(join(bin, "bun"), "utf8") + `
       if [[ "$1" == install ]]; then
         mkdir -p "$TEST_APP/Contents/Resources/node_modules/zod" "$TEST_APP/Contents/Resources/node_modules/@modelcontextprotocol/sdk"
@@ -245,6 +251,9 @@ scriptTest("real resident-target build success restores the original QA bundle a
   expect(result.out).toContain(`[build-app] Done: ${f.app}`);
   expect(result.calls.match(/^xcrun actool /gm)).toHaveLength(1);
   expect(readFileSync(join(f.app, "Contents/Resources/Assets.car"), "utf8")).toBe("fixture\n");
+  const player = join(f.app, "Contents/MacOS/VoiceLayerReadPlayer");
+  expect(readFileSync(player, "utf8")).toBe("player-fixture\n");
+  expect(result.calls).toContain(`codesign --force --options runtime --timestamp --sign Developer ID Application: Fixture (PPN23G925Y) ${player}`);
   expect(readdirSync(join(f.root, ".build.noindex"))).toEqual([]);
   expect(result.out).toContain("the original bundle is restored on exit if the gate quit it");
   expect(result.running).toBe("202");

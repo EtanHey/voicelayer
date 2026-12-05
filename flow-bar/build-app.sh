@@ -1122,8 +1122,13 @@ swift build -c release --scratch-path "$REPO_ROOT/.build.noindex/swift" --packag
 # Find the built binary (reuses cached build, no rebuild)
 BIN_DIR="$(swift build -c release --scratch-path "$REPO_ROOT/.build.noindex/swift" --package-path "$PACKAGE_DIR" --show-bin-path)"
 BINARY="$BIN_DIR/VoiceBar"
+READ_PLAYER_BINARY="$BIN_DIR/VoiceLayerReadPlayer"
 if [ ! -f "$BINARY" ]; then
     echo "[build-app] ERROR: Binary not found at $BINARY"
+    exit 1
+fi
+if [ ! -x "$READ_PLAYER_BINARY" ]; then
+    echo "[build-app] ERROR: Read player binary not executable at $READ_PLAYER_BINARY"
     exit 1
 fi
 if [[ "${VOICEBAR_QA_BUILD:-0}" != "1" ]]; then
@@ -1164,7 +1169,7 @@ require_bundle_file() {
 
 cp "$BUNDLE_DIR/Info.plist" "$APP_DIR/Contents/"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/VoiceBar"
-cp "$BIN_DIR/VoiceLayerReadPlayer" "$APP_DIR/Contents/MacOS/VoiceLayerReadPlayer"
+cp "$READ_PLAYER_BINARY" "$APP_DIR/Contents/MacOS/VoiceLayerReadPlayer"
 cp "$symbol_stage/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 bundle_runtime_source
 require_bundle_file "package.json"
