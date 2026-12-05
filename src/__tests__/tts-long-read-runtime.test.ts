@@ -35,7 +35,7 @@ import { TEST_TMP } from "./setup/test-tmp";
 import { planProsody } from "../tts/prosody";
 import { projectSpeakableText } from "../speakable-text";
 import { PreparedReadStart } from "../tts/selection-read-preparation";
-import { playbackSessionViolations } from "../playback/ledger";
+import { playbackSessionViolations, resetPlaybackSessionLedger } from "../playback/ledger";
 import { narrationSource, setNarrationSource, type NarrationSource } from "../narration/source";
 import { createEngineNarrationSource, splitClonePieces, CLONE_PIECE_MAX_WORDS } from "../narration/engines";
 
@@ -74,6 +74,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
   let realNarration: NarrationSource | undefined;
   let assemblies: string[][] = [];
   beforeEach(() => {
+    resetPlaybackSessionLedger();
     // These fixtures prove the chunk lifecycle with one synthesizeCloned call per chunk. T28 splits a cloned chunk
     // over 24 words into pieces inside the engine adapter; that split is proven in clone-piece-bound.test.ts and in
     // "T28 a cloned read" below, which use the real source. Here clone requests go whole, as before T28.
@@ -152,6 +153,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
     stopPlayback(); for (const release of releaseAlignments) release(); for (const player of players) player.exit.resolve(143); for (const child of histories) child.exit.resolve(0); for (const h of handles) await h.done; await awaitCurrentPlayback();
     await flushSpeechArchives();
     await settleRecordingJobs();
+    resetPlaybackSessionLedger();
     for (const spy of spies) spy.mockRestore(); Bun.spawn = originalSpawn; Bun.spawnSync = originalSpawnSync;
     if (realNarration) setNarrationSource(realNarration);
     try { unlinkSync(TTS_HISTORY_FILE); } catch {}
