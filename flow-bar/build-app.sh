@@ -1164,6 +1164,7 @@ require_bundle_file() {
 
 cp "$BUNDLE_DIR/Info.plist" "$APP_DIR/Contents/"
 cp "$BINARY" "$APP_DIR/Contents/MacOS/VoiceBar"
+cp "$BIN_DIR/VoiceLayerReadPlayer" "$APP_DIR/Contents/MacOS/VoiceLayerReadPlayer"
 cp "$symbol_stage/Assets.car" "$APP_DIR/Contents/Resources/Assets.car"
 bundle_runtime_source
 require_bundle_file "package.json"
@@ -1261,6 +1262,7 @@ fi
 echo "[build-app] Entitlements: $VOICEBAR_ENTITLEMENTS"
 validate_signing_identity
 sign_nested_native_dependencies
+codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/MacOS/VoiceLayerReadPlayer"
 codesign --force --options runtime --entitlements "$VOICEBAR_ENTITLEMENTS" --timestamp --sign "$SIGN_IDENTITY" "$APP_DIR"
 
 echo "[build-app] Verifying signature..."

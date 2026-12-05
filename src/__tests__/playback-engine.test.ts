@@ -19,6 +19,7 @@ import { TTS_HISTORY_FILE } from "../paths";
 import { dirname, join } from "path";
 import { TEST_TMP } from "./setup/test-tmp";
 import { deferredFixture as deferred, fixtureBarrier, fixtureCheckpoint } from "./long-read-fixture-barriers";
+import { NativeReadPlayer } from "../tts/native-read-player";
 
 const T0 = new Date("2026-11-08T12:00:00.000Z").getTime();
 const at = (ms: number) => setSystemTime(new Date(T0 + ms));
@@ -711,6 +712,70 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     expect(sent.find(e => e.type === "playback_state")).toMatchObject({ state: "resumed" });
     expect(await handleSocketCommand({ cmd: "stop" })).toMatchObject({ outcome: "accept" });
     expect(await handleSocketCommand({ cmd: "resync_playback" })).toMatchObject({ outcome: "noop" });
+  });
+
+  it("publishes monotonic read-global offsets when resync lands on a natural chunk handoff", async () => {
+    const id = "handoff-read";
+    const chunkMs = 10_000.625;
+    const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/handoff-${index}.mp3`, {
+      text, voice: "test", durationMs: chunkMs, wordBoundaries: words, playbackOffsetMs: index * chunkMs,
+      longRead: { id, chunk_index: index, chunk_count: 2, chunk_start_ms: index * chunkMs },
+    });
+    enqueue(0);
+    const first = await players.at(0);
+    at(11_200); // The player still holds the file while its device/process is draining.
+    await handleSocketCommand({ cmd: "resync_playback" });
+    first.exit.resolve(0);
+    await fixtureCheckpoint();
+    enqueue(1);
+    await players.at(1);
+    const offsets = events.flatMap(event =>
+      event.state === "speaking" && event.long_read?.id === id && typeof event.playback_offset_ms === "number"
+        ? [event.playback_offset_ms]
+        : event.type === "playback_position" && event.chunk_start_ms !== undefined ? [event.offset_ms] : []);
+    expect(offsets).toEqual([0, 10_001, 10_001, 10_001]);
+    expect(events.find(event => event.state === "speaking" && event.long_read?.chunk_index === 1))
+      .toMatchObject({ long_read: { chunk_start_ms: 10_001 }, chunk_duration_ms: 10_000 });
+  });
+
+  it("admits only the adjacent clip before a shared player's device drain", async () => {
+    const native = new NativeReadPlayer("unused", true, null, []);
+    const clips = [0, 1].map(() => {
+      const drained = deferred<number>();
+      return { rendered: deferred<boolean>(), drained, kill: () => drained.resolve(143) };
+    });
+    const start = spyOn(native, "start");
+    for (const clip of clips) start.mockReturnValueOnce({
+      pid: 8000, started: Promise.resolve(true), rendered: clip.rendered.promise, exited: clip.drained.promise, kill: clip.kill,
+    });
+    const id = "native-handoff";
+    const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/native-${index}.mp3`, {
+      text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,
+      longRead: { id, chunk_index: index, chunk_count: 2, chunk_start_ms: index * 10_000 },
+      readPlayer: native, readySuccessorAudio: () => index === 0 ? `${TEST_TMP}/native-1.mp3` : undefined,
+    });
+    const first = enqueue(0);
+    await fixtureCheckpoint();
+    at(10_000);
+    clips[0].rendered.resolve(true);
+    expect(await first.exited).toMatchObject({ status: "completed" });
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    const second = enqueue(1);
+    await fixtureCheckpoint();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    clips[0].drained.resolve(0);
+    await first.playerExited;
+    clips[1].rendered.resolve(true);
+    await fixtureCheckpoint();
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    clips[1].drained.resolve(0);
+    expect(await second.exited).toMatchObject({ status: "completed" });
+    await second.playerExited;
+    const admission = tts.reserveCaptureAdmission();
+    expect(admission).toBeDefined();
+    admission?.release();
+    expect(playbackSessionViolations()).toEqual([]);
   });
 
   it("k03-21/k07-29: only a seek, resume or replay edge may move the client clock back (edges say why)", async () => {
