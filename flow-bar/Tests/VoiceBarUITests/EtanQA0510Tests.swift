@@ -19,11 +19,15 @@ final class EtanQA0510Tests: XCTestCase {
     /// real Settings panes the app embeds (N1); descriptions may remain as tooltips.
     func testN2NoExplanatoryProsePaintedInDrawer() throws {
         let prose = ["local recognizer", "spell your way", "used on every dictation"]
-        for (tab, positive) in [(SettingsTab.transcription, "recognizer"), (.dictionary, "add term")] {
+        for tab in [SettingsTab.transcription, .dictionary] {
             let drawer = NotchSettingsDrawer(selectedTab: tab, appearance: .dark, context: Self.settingsPaneContext(),
                                              onSelectTab: { _ in })
-            let (text, _) = try Self.paintedText(drawer, expecting: positive)
-            XCTAssertTrue(text.contains(positive), "fixture: OCR reads the pane")
+            let (text, _) = try Self.paintedText(drawer)
+            // As in N1: the selected tab's label sits under the native glass lens on macOS 26 and later, which a host
+            // whose cacheDisplay dims glass content (GlassTextCapability) cannot OCR. The prose checks always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR must read the selected tab")
+            }
             for phrase in prose {
                 XCTAssertFalse(text.contains(phrase), "[N2] explanatory prose '\(phrase)' painted in \(tab.title)")
             }
@@ -118,7 +122,12 @@ final class EtanQA0510Tests: XCTestCase {
                 // the black drawer (CI run 42689942140). The real NotchHistoryPanel uses the notch palette.
                 history: { AnyView(Text("QA history row").font(.system(size: 13)).foregroundStyle(.white)) }, onSelectTab: { _ in })
             let (text, host) = try Self.paintedText(drawer, expecting: expectedSetting[tab]!)
-            // The window-less native tab contrast test independently checks the labels. This fixture reads the pane.
+            // The tab labels sit in the native glass control on macOS 26 and later. A host whose cacheDisplay dims
+            // glass content (GlassTextCapability; the hosted macOS 26 runner measures contrast 0) cannot OCR them,
+            // so this fixture check runs only where glass text is readable. The pane checks below always run.
+            if case .success(let glass) = GlassTextCapability.current, glass.isReadable {
+                XCTAssertTrue(text.contains(tab.title.lowercased()), "fixture: OCR reads the tab bar")
+            }
             print("[N1] \(tab.title) painted=\(text.prefix(160))")
             XCTAssertFalse(text.contains("all settings") || text.contains("open \(tab.title.lowercased()) settings"),
                            "[N1] \(tab.title) still hands off to the window")
@@ -335,7 +344,8 @@ final class EtanQA0510Tests: XCTestCase {
             })
             let drawer = NotchSettingsDrawer(selectedTab: .general, appearance: .dark, context: context,
                                              request: request, onSelectTab: { _ in })
-            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black))
+            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 394).background(Color.black)
+                .environment(\.glassTabSolidPill, true))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 394), styleMask: .borderless,
                                   backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -429,21 +439,37 @@ final class EtanQA0510Tests: XCTestCase {
         XCTAssertEqual(TeleprompterA.footerState(isPaused: false, isPausedForDictation: false), "", "[T3] remove Reading prose")
     }
 
-    /// Native selected-label paint is covered window-less in TabStripReferenceRenderTests.
-    func testN3NativeTabsKeepEachLabelForEverySelection() throws {
+    /// Render every tab selected in turn. A declaration of Image is not proof that its glyph painted.
+    /// This is a normal assertion: intermittent N3 must not be made artificially red on a good frame.
+    func testN3AllTabGlyphsPaintForEverySelection() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
-            for selected in SettingsTab.allCases {
-                let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
-                    context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
-                let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348))
-                host.frame = CGRect(x: 0, y: 0, width: 420, height: 348)
-                host.layoutSubtreeIfNeeded()
-                RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-                let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
-                XCTAssertEqual(control.selectedSegment, try XCTUnwrap(SettingsTab.allCases.firstIndex(of: selected)))
-                XCTAssertEqual((0..<control.segmentCount).compactMap { control.label(forSegment: $0) },
-                               SettingsTab.allCases.map(\.title))
+        for controlState in ControlActiveState.allCases {
+        for selected in SettingsTab.allCases {
+            var frames: [GlassTabFramesKey.Part: CGRect] = [:]
+            let drawer = NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
+                context: NotchSettingsDrawerContext(updates: nil), onSelectTab: { _ in })
+            let host = NSHostingView(rootView: drawer.frame(width: 420, height: 348).background(appearance == .dark ? Color.black : Color.white)
+                .environment(\.glassTabSolidPill, true)
+                .environment(\.glassTabFrameAudit, true)
+                .onPreferenceChange(GlassTabFramesKey.self) { frames = $0 }
+                .environment(\.controlActiveState, controlState))
+            let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 348),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = host
+            defer { window.contentView = nil; window.close() }
+            VLOrderTestWindow(window)
+            XCTAssertFalse(window.isKeyWindow)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            let bitmap = try Self.fixedScaleBitmap(host)
+            for tab in SettingsTab.allCases {
+                let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
+                let ink = try Self.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
+                XCTAssertGreaterThan(ink, 8, "[N3] \(tab.title) glyph absent with \(selected.title) selected, control state=\(controlState); pixels=\(ink)")
             }
+        }
+        }
         }
     }
 }

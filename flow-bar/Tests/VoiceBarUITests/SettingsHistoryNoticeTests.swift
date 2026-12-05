@@ -253,7 +253,11 @@ final class SettingsHistoryNoticeTests: XCTestCase {
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         host.layoutSubtreeIfNeeded()
 
-        let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+        func scopeControl(_ view: NSView) -> NSSegmentedControl? {
+            if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return control }
+            return view.subviews.compactMap { scopeControl($0) }.first
+        }
+        let control = try XCTUnwrap(scopeControl(host))
         renderedPickerMinX = control.convert(control.bounds, to: host).minX * scale
 
         let bitmap = try XCTUnwrap(NSBitmapImageRep(

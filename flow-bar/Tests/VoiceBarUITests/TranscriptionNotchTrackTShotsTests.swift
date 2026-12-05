@@ -68,14 +68,14 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
 
     @discardableResult
     static func render(_ view: some View, appearance: VoiceBarNotchAppearance, name: String,
-                       height: CGFloat = NotchSettingsDrawerPresentation.lowerSurfaceHeight,
-                       compositedTabStrip: Bool = false) throws -> NSBitmapImageRep {
+                       height: CGFloat = NotchSettingsDrawerPresentation.lowerSurfaceHeight) throws -> NSBitmapImageRep {
         let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth, height: height)
         let scheme: ColorScheme = appearance == .dark ? .dark : .light
         let nsAppearance = NSAppearance(named: appearance == .dark ? .darkAqua : .aqua)
         let framed = view.frame(width: size.width, height: size.height)
             .background(DictionaryNotchTrackDShotsTests.backdrop(appearance))
             .environment(\.colorScheme, scheme)
+            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         host.appearance = nsAppearance
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
@@ -84,14 +84,10 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         window.appearance = nsAppearance
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        if compositedTabStrip {
-            VLOrderCompositorTestWindow(window)
-        } else {
-            VLOrderTestWindow(window)
-        }
+        VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(1.0))
-        let bitmap = try DrawerGoldenTabStrip.render(host, captureFrom: compositedTabStrip ? window : nil)
+        let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
         if let dir = ProcessInfo.processInfo.environment["VOICEBAR_TRACK_T_PNG_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
@@ -137,8 +133,7 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         let updates = await Self.updates()
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             for (id, view, height) in Self.scenes(appearance, updates: updates) where !id.contains("-full-") {
-                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height,
-                                             compositedTabStrip: true)
+                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height)
                 let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
                 let reference = references.appendingPathComponent("\(id).png")
                 if record { try png.write(to: reference) }

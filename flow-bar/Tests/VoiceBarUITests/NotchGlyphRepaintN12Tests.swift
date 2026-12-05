@@ -126,7 +126,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
     }
 
     /// SwiftUI's own image layers, in the real drawer. The warning triangle is a bitmap symbol on every macOS (the
-    /// General pane's "Needs attention" glyph, natively wiped on the M1 too).
+    /// General pane's "Needs attention" glyph, natively wiped on the M1 too); on macOS 27 the five tab glyphs are
+    /// image layers as well.
     func testNoDrawerImageLayerIsEmptiedByThePanelsPostLayoutPass() throws {
         let (host, window) = Self.hostedDrawer(selected: .general, appearance: .dark)
         defer { window.contentView = nil; window.close() }
@@ -143,20 +144,26 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
             + "glyph to the post-layout pass: " + emptied.map { "\($0.frame)" }.joined(separator: " "))
     }
 
-    /// The native titles and selected index stay installed after the backing-scale pass.
-    func testNativeTabLabelsSurviveThePanelsPostLayoutPass() throws {
+    /// What Etan sees: every tab glyph painted after the pass, whichever tab is selected, in both appearances. Red
+    /// before the fix on macOS 27 (the M4), where the tab glyphs are image layers; macOS 26 draws them as vectors.
+    func testEveryTabGlyphIsStillPaintedAfterThePanelsPostLayoutPass() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
-            for (index, selected) in SettingsTab.allCases.enumerated() {
-                let (host, window) = Self.hostedDrawer(selected: selected, appearance: appearance)
+            for selected in SettingsTab.allCases {
+                var frames: [GlassTabFramesKey.Part: CGRect] = [:]
+                let (host, window) = Self.hostedDrawer(selected: selected, appearance: appearance) { frames = $0 }
                 defer { window.contentView = nil; window.close() }
-                XCTAssertFalse(window.isKeyWindow)
+                XCTAssertFalse(window.isKeyWindow, "fixture: the notch panel is not key either")
+
                 VoiceBarBackingScaleSynchronizer.synchronize(host, to: 2)
                 Self.commit()
 
-                let control = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host, label: "Settings tabs"))
-                XCTAssertEqual(control.selectedSegment, index)
-                XCTAssertEqual((0..<control.segmentCount).compactMap { control.label(forSegment: $0) },
-                               SettingsTab.allCases.map(\.title))
+                let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
+                for tab in SettingsTab.allCases {
+                    let glyph = try XCTUnwrap(frames[.glyph(tab.title)], "fixture: measured the \(tab.title) glyph")
+                    let inked = try EtanQA0510Tests.glyphInk(in: glyph, bitmap: bitmap, appearance: appearance)
+                    XCTAssertGreaterThan(inked, 8, "[N12] the \(tab.title) glyph is gone after the post-layout pass "
+                        + "(\(selected.title) selected, \(appearance)); inked pixels=\(inked)")
+                }
             }
         }
     }
@@ -165,7 +172,8 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
 
     private static let size = CGSize(width: 420, height: 160)
 
-    private static func hostedDrawer(selected: SettingsTab, appearance: VoiceBarNotchAppearance)
+    private static func hostedDrawer(selected: SettingsTab, appearance: VoiceBarNotchAppearance,
+                                     recordFrames: (([GlassTabFramesKey.Part: CGRect]) -> Void)? = nil)
         -> (NSView, NSWindow) {
         let drawer = VStack(spacing: 0) {
             NotchSettingsDrawer(selectedTab: selected, appearance: appearance,
@@ -177,6 +185,9 @@ final class NotchGlyphRepaintN12Tests: XCTestCase {
                 .frame(width: size.width, height: 30)
         }
         .background(appearance == .dark ? Color.black : Color.white)
+        .environment(\.glassTabSolidPill, true)
+        .environment(\.glassTabFrameAudit, recordFrames != nil)
+        .onPreferenceChange(GlassTabFramesKey.self) { recordFrames?($0) }
         let host = NSHostingView(rootView: drawer)
         let window = window(holding: host)
         host.layoutSubtreeIfNeeded()

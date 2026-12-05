@@ -92,7 +92,7 @@ import XCTest
         try requireOutput()
         for dark in [false,true] {
             for scope in SettingsHistoryScope.allCases {
-                let view = SettingsHistoryScopeTabs(selection: .constant(scope)).padding(20)
+                let view = SettingsHistoryScopePicker(selection: .constant(scope)).padding(20)
                     .environment(\.colorScheme, dark ? .dark : .light)
                     .background(Color(nsColor: .windowBackgroundColor))
                 try withHost(view, size: CGSize(width: 330,height: 90),dark:dark) { host in

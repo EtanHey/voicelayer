@@ -6,35 +6,43 @@ copy of it in `flow-bar/Sources/VoiceBarUI/GlassTabPager.swift`.
 
 ## Behaviour
 
-1. **Live tracking.** The pages follow the trackpad 1:1. The system highlights the adjacent tab at halfway on
-   the way out and uses a return threshold to avoid flipping back and forth near the boundary.
-2. **Release.** Position plus projected velocity picks a target. The spring settles the pages there.
-3. **Click.** The system highlights the target and the spring moves the pages from the presented position.
-   A notch press-drag tracks from its grab offset.
-4. **No layout shift.** AppKit sizes the segments to their labels. The window or drawer holds its height while
-   two pages are visible.
-5. **Interruptible.** A gesture or click during a settle retargets from the current presented position.
-6. **Reduce Motion.** The pages cross-fade in place.
+1. **Live tracking.** During a trackpad sideways swipe, the selection pill and the content both follow the fingers 1:1.
+   The pill's frame (x and width) interpolates linearly between the two neighbouring tab slots by swipe progress.
+2. **Release.** One spring settles pill and content together. The target tab comes from position plus projected
+   velocity. The pill ends at the destination slot's resting size; it never stays stretched.
+3. **Click.** A click on a tab moves pill and content together with the same spring, from their current presented
+   position. The title never jumps while the content slides separately. Long press and drag use the same path.
+4. **No layout shift.** Label slots have fixed widths for the whole control. Each slot is measured at its selected
+   weight, so selection never changes a width. The pill is an overlay view; selection never re-lays out labels.
+   The window/container height never changes on a frame where progress is fractional. Either hold one height across
+   the transition and resize only after the settle, or drive the resize from the same spring. (BrainBar's QA found its
+   layout shift came from the window resizing to each page's content right after a swap.)
+5. **Interruptible.** A gesture or click during a settle retargets from the current presented position, carrying
+   the current velocity.
+6. **Reduce Motion.** The content crossfades and the pill moves without overshoot. Nothing slides.
 
 ## Shared constants
 
 - Spring: critically damped, response 0.30 s, damping fraction 1.0, initial velocity = gesture velocity at release
   (0 for a pointer click). Changed only by agreement of both leads, from measurements.
-- VoiceBar uses the system segmented control from BrainLayer #1950 for both notch strips and the Settings window’s
-  History scope. The system paints the track, text and whole-segment selection. The highlight changes at halfway on
-  an outward swipe and uses a 0.1-tab return threshold. Page offsets still follow the fingers continuously, and the
-  notch commits the new scope at rest. The Settings window has no page strip and commits on the native click or arrow
-  key action.
+- On macOS 26 and later, AppKit draws the segmented track. Native SwiftUI titles and symbols stay in front of
+  one clear, interactive Liquid Glass lens in a `GlassEffectContainer`. The lens follows the page position through
+  rest, pointer drag, swipe and settle.
+  The lens lifts over 90 ms when held and keeps its resting profile during a two-finger swipe. Earlier macOS
+  versions and offscreen captures use the solid fill. The five Settings segments fill the section-card width.
+  The History control wraps its three category labels.
 
 ## Acceptance (both apps, on mains and on battery)
 
 - 120 fps screen recording of: a slow swipe across all tabs, a fast swipe, a click on a far tab, a click during a
   settle.
-- During a settle, no frame moves the pages more than a third of a tab width.
+- No frame in which the pill or the content moves more than one third of a tab width from the previous frame.
 - No non-moving element (labels, header, window frame) changes size or position in any frame.
-- The pages reach their exact resting offset within 0.5 s of release or click.
-- Tests pin the highlight threshold, release target and click spring.
+- The pill rests at the destination slot's exact frame within 0.5 s of release or click.
+- Tests pin rules 1 to 3 (progress to pill frame mapping; release target choice; click uses the same spring path).
 - Report recorder cadence (repeated frames, pts gaps) so recorder drops are not blamed on the app.
+- BrainBar's measured limits are the targets: pill moves at most 21.5 pt per frame, rest within 477 ms, first motion
+  2 to 3 frames after the slop.
 
 ## Two lessons from BrainBar's 120 fps recording
 
@@ -51,26 +59,28 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
 - `GlassTabPager` holds the presented progress, the velocity and the spring. Each view keeps it in `@State` without
   observing it. Only the bar and the `NotchTabPage` wrappers observe it, so a frame of motion re-runs an offset, never
   a page or a row. `GlassTabPagerClock` ticks it from the display while a settle runs. AppKit sends the first
-  horizontal mouse-drag event directly to the same pager, keeping the pointer's original grab offset. A release with under 3 pt of horizontal travel is a click.
-  An upward drawer pull returns the selection to the tab captured at grab.
+  horizontal mouse-drag event directly to the same pager, so a held selection starts moving on that event.
+  The pill keeps the pointer's original grab offset. A release with under 3 pt of horizontal travel is a click.
+  An upward drawer pull returns the pill to the tab captured at grab.
 - `NotchTabGesture` feeds it from VoiceBar's scroll-event monitors with the existing axis lock
   (`NotchHistoryCategoryPager`). The axis is picked once in the first 6 pt, at 1.5 times more horizontal than
   vertical, so a vertical scroll never switches tab. The step that decides hands over the whole travel so far.
   Each event's own timestamp feeds the velocity.
 - Release picks the tab at the presented position plus the projected velocity. A swipe can move one tab from
   the nearest visible tab at grab. A press-drag can land on any tab. The ends stop with a rubber band. A cancelled
-  trackpad swipe or press-drag settles back on the selected tab captured at grab. A new History stream cancels an
+  trackpad swipe or pill drag settles back on the selected tab captured at grab. A new History stream cancels an
   unfinished History swipe, and detaching the Settings scroll monitor cancels its active sideways swipe.
 - Clicks, Left/Right (focus rules unchanged: only while the History list or selector has focus in the key panel) and
   VoiceOver go through `GlassTabPager.select`, the same spring. A click or an external Settings tab change
   during a swipe ends that swipe.
 - The selection reaches the app (`archive.selectedScope`, `onSelectTab`) only at rest.
-- Every Settings pane stays built and laid out side by side; panes slide with pager progress. The History pane's archive
+- Every Settings pane stays built and laid out side by side; panes slide with the pill. The History pane's archive
   panel reads the Ask and Narration archives only while its tab is the one shown, and takes no gestures, keys or focus
   while hidden. Only the foreground pane's controls are eligible for focus.
 - Both rows use `NotchGlassTabBar` with the same page stride and motion. Each row centers the control at its
-  assigned width. AppKit owns the track and selection. Each slot remains a VoiceOver button with its own tooltip.
-  The Settings tab row stays 46 pt, and the History selector plus gap stays 32 pt.
+  assigned width. At rest the thumb has concentric corners and a 2 pt inset from the track. Each slot remains
+  a VoiceOver button with its own tooltip. The History selector fits a line of text with padding and gives the
+  rest of the space to the list. The Settings row retains its height for the icons.
 - Both monitors leave gestures that start over a text field or a horizontal scroller with that control. Over the
   Settings History tab, the top row starts a Settings swipe. The inner selector or list normally swipes categories.
   A sideways scroll that starts outward from the settled first or last category moves the Settings pager when it has a
@@ -79,6 +89,6 @@ History drawer and on the Settings drawer's History tab) and the Settings drawer
   gesture stays with the list or form.
 - Reduce Motion: the pages stay in place and cross-fade by the same progress; no velocity is carried in.
 
-The VoiceBar copy's changes to BrainBar's file are listed at the top of `GlassTabPager.swift`. VoiceBar keeps its pager, spring bounded-step behavior, and settle deadline.
+The VoiceBar copy's changes to BrainBar's file are listed at the top of `GlassTabPager.swift`. The spring is shared.
 VoiceBar caps each spring update to one third of a tab, including after a missed display frame. At 120 Hz it
 snaps the final subpixel tail within 0.5 s for a four-slot Settings click that starts at rest or half a tab beyond an end.
