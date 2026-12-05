@@ -16,6 +16,7 @@ import * as recordingHold from "../recording-hold";
 import * as tts from "../tts";
 import * as whisperPerformance from "../whisper-performance";
 import * as modelStatus from "../model-status";
+import * as recognizerState from "../recognizer-state";
 
 const REPLAY_FILE = `${TEST_TMP}/voicelayer-socket-replay-${process.pid}.mp3`;
 const SPEAKER_REFUSED = "user is recording — speaker output refused";
@@ -43,6 +44,17 @@ describe("socket handler idempotency matrix", () => {
   let setWhisperEffortSpy: ReturnType<typeof spyOn>;
   let restartWhisperServerSpy: ReturnType<typeof spyOn>;
   let setRecordingHoldSpy: ReturnType<typeof spyOn>;
+  let recognizerStatusSpy: ReturnType<typeof spyOn> | undefined;
+  let whisperModelStatusSpy: ReturnType<typeof spyOn> | undefined;
+
+  function selectWhisperForEffortTest() {
+    const status = recognizerState.readRecognizerStatus();
+    recognizerStatusSpy = spyOn(recognizerState, "readRecognizerStatus").mockReturnValue({
+      ...status,
+      desired: "whisper",
+      effective: null,
+    });
+  }
 
   beforeEach(() => {
     captureStarted = deferred<void>();
@@ -96,6 +108,10 @@ describe("socket handler idempotency matrix", () => {
 
   afterEach(async () => {
     try { await settleCapture(); } finally {
+      recognizerStatusSpy?.mockRestore();
+      whisperModelStatusSpy?.mockRestore();
+      recognizerStatusSpy = undefined;
+      whisperModelStatusSpy = undefined;
       stopPlaybackSpy.mockRestore();
       restartPlaybackSpy.mockRestore();
       waitForInputSpy.mockRestore();
@@ -239,7 +255,8 @@ describe("socket handler idempotency matrix", () => {
   });
 
   it("persists whisper effort changes and restarts the whisper sidecar", async () => {
-    const statusSpy = spyOn(modelStatus, "readWhisperModelStatus").mockResolvedValue({
+    selectWhisperForEffortTest();
+    whisperModelStatusSpy = spyOn(modelStatus, "readWhisperModelStatus").mockResolvedValue({
       configured_model: { name: "large-v3-turbo", size_bytes: 10, installed: true },
       residency: "not_loaded",
       active_model: null,
@@ -261,10 +278,10 @@ describe("socket handler idempotency matrix", () => {
     });
     expect(setWhisperEffortSpy).toHaveBeenCalledWith("fast");
     expect(restartWhisperServerSpy).toHaveBeenCalled();
-    statusSpy.mockRestore();
   });
 
   it("rejects whisper effort changes while recording without restarting the sidecar", () => {
+    selectWhisperForEffortTest();
     recordingStateSpy.mockReturnValue("recording");
 
     const response = handleSocketCommand({
@@ -285,10 +302,11 @@ describe("socket handler idempotency matrix", () => {
   });
 
   it("returns a reject ack when whisper effort persistence fails", async () => {
+    selectWhisperForEffortTest();
     setWhisperEffortSpy.mockImplementation(() => {
       throw new Error("config write failed");
     });
-    const statusSpy = spyOn(modelStatus, "readWhisperModelStatus").mockResolvedValue({
+    whisperModelStatusSpy = spyOn(modelStatus, "readWhisperModelStatus").mockResolvedValue({
       configured_model: { name: "large-v3-turbo", size_bytes: 10, installed: true },
       residency: "not_loaded",
       active_model: null,
@@ -310,7 +328,6 @@ describe("socket handler idempotency matrix", () => {
       reason: "config write failed",
     });
     expect(restartWhisperServerSpy).not.toHaveBeenCalled();
-    statusSpy.mockRestore();
   });
 
   it("does not broadcast idle when an accepted record hits a recording conflict", async () => {
