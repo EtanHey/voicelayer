@@ -31,13 +31,13 @@ final class NotchIconButtonTooltipTests: XCTestCase {
     }
 
     private struct Mounted {
-        /// SwiftUI key-view proxies and the individual hit areas of native segmented controls.
-        /// AppKit exposes the selector as a single control; its segments own separate tooltips.
+        /// Every focusable control SwiftUI mounted (one `KeyViewProxy` per control, at the control's own frame).
+        /// SwiftUI builds no accessibility tree offscreen without an AX client, so the key loop is the
+        /// enumeration; it needs no hand-kept list.
         let controls: [CGRect]
         /// Diagnostics: the hosting chain of each control, for a failure message.
         var paths: [String] = []
         let tooltips: [(text: String, frame: CGRect)]
-        let historySegmentTooltips: [String: String]
     }
 
     private func mount(_ view: BarView) throws -> Mounted {
@@ -53,7 +53,6 @@ final class NotchIconButtonTooltipTests: XCTestCase {
         var controls: [CGRect] = []
         var paths: [String] = []
         var tooltips: [(String, CGRect)] = []
-        var historySegmentTooltips: [String: String] = [:]
         func walk(_ view: NSView) {
             let frame = view.convert(view.bounds, to: nil)
             if String(describing: type(of: view)).contains("KeyViewProxy"), !view.isHiddenOrHasHiddenAncestor,
@@ -65,27 +64,10 @@ final class NotchIconButtonTooltipTests: XCTestCase {
             if let text = view.toolTip, !text.isEmpty {
                 tooltips.append((text, frame))
             }
-            if let control = view as? GlassTabSegmentedControl, !control.isHiddenOrHasHiddenAncestor {
-                let isHistory = control.accessibilityLabel() == NotchHistoryPresentation.categorySelectorLabel
-                for (index, bounds) in control.segmentFrames().enumerated() {
-                    let segmentFrame = control.convert(bounds, to: nil)
-                    if control.isEnabled {
-                        controls.append(segmentFrame)
-                        paths.append("GlassTabSegmentedControl[\(index)]")
-                    }
-                    if let text = control.toolTip(forSegment: index), !text.isEmpty {
-                        tooltips.append((text, segmentFrame))
-                        if isHistory, let label = control.label(forSegment: index) {
-                            historySegmentTooltips[label] = text
-                        }
-                    }
-                }
-            }
             view.subviews.forEach(walk)
         }
         walk(host)
-        return Mounted(controls: controls, paths: paths, tooltips: tooltips,
-                       historySegmentTooltips: historySegmentTooltips)
+        return Mounted(controls: controls, paths: paths, tooltips: tooltips)
     }
 
     /// Every icon control has a native tooltip over it; `textButtons` controls are labelled by their own visible
@@ -103,8 +85,8 @@ final class NotchIconButtonTooltipTests: XCTestCase {
         }
         XCTAssertEqual(bare.count, textButtons,
                        "\(name): tooltips at \(mounted.tooltips.map { "\($0.text)@\($0.frame)" }); controls without a tooltip at \(bare.map { frame in "\(frame) \(mounted.controls.firstIndex(of: frame).map { mounted.paths[$0] } ?? "")" }); tooltips \(texts)", file: file, line: line)
-        let controlTooltips = expected.filter { !outsideKeyLoop.contains($0) }
-        XCTAssertGreaterThanOrEqual(mounted.controls.count, controlTooltips.count, name, file: file, line: line)
+        let keyLoopTooltips = expected.filter { !outsideKeyLoop.contains($0) }
+        XCTAssertGreaterThanOrEqual(mounted.controls.count, keyLoopTooltips.count, name, file: file, line: line)
         // Disabled controls and pointer-only grips can have tooltips outside the key loop.
         for tip in mounted.tooltips where !outsideKeyLoop.contains(tip.text) {
             XCTAssertTrue(mounted.controls.contains { $0.insetBy(dx: -1, dy: -1).contains(CGPoint(x: tip.frame.midX, y: tip.frame.midY)) },
@@ -151,11 +133,6 @@ final class NotchIconButtonTooltipTests: XCTestCase {
             "What you dictated", "Your answers to spoken questions", "Text read aloud to you",
             "Drag to resize",
         ], textButtons: 2, outsideKeyLoop: ["Drag to resize"])
-        XCTAssertEqual(mounted.historySegmentTooltips, [
-            "Dictations": "What you dictated",
-            "Ask": "Your answers to spoken questions",
-            "Narration": "Text read aloud to you",
-        ])
     }
 
     func testRecordingButtons() throws {

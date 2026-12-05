@@ -2,11 +2,33 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-// Native selection from BrainLayer #1950 (8d33d7cdd). AppKit draws the track, labels and selection.
-// VoiceBar keeps its page motion, one-step release anchored at the visible page, rubber band and rest-only commit.
-// Notch pointer presses keep their grab offset and click slop; the Settings window uses native pointer and key handling.
-// Notch accessibility slots and Left/Right routing stay with their hosts. A new pick fences the previous swipe.
-// The capped spring steps, cancellation and run-loop settle deadline stay with the pager and clock.
+// A tab bar whose glass selection and pages follow the fingers (tab-swipe spec, agreed by BrainBar and VoiceBar,
+// 27 Nov 2026). Self-contained on purpose: no app types, so this one file can be handed to VoiceBar as it is.
+//
+// 1. Live tracking: the pill and the content follow the fingers 1:1; the pill's frame (x, width) interpolates between
+//    neighbouring labels by `progress`.
+// 2. Release: one spring settles both to the tab picked by position + projected velocity; the pill ends at the
+//    destination label's resting size.
+// 3. Click: the same spring, from the presented position; long press and drag take the same path.
+// 4. No layout shift: fixed slot widths measured at the selected weight; the pill is an overlay; a selection never
+//    re-lays out a label.
+// 5. Interruptible: a new gesture or click retargets from the presented position, carrying velocity.
+// 6. Reduce Motion: the content cross-fades; the pill moves without overshoot.
+//
+// VoiceBar copy: ported from brainlayer main d7f08eff (brain-bar/Sources/BrainBar/NewDesign/GlassTabPager.swift, PR
+// #1896). The spring and the clock are shared. VoiceBar's changes (see docs/tab-swipe.md):
+// - `GlassTab.symbol`: the notch Settings tabs draw a glyph beside the title.
+// - AppKit draws the segmented bezel. System text and symbols stay in front of the native glass selection.
+//   The lens follows fractional progress from swipe, pointer press-drag, and settle without SwiftUI gesture slop.
+// - `GlassTabMetrics` gives the moving thumb and the track concentric corners and equal insets.
+// - `GlassTabMetrics.titleWeight` and `symbolSize`/`symbolGap`: the notch's own type sizes.
+// - `GlassTabBar.handlesKeyboard`: VoiceBar's Left/Right come from its own focus-gated monitor, and SwiftUI
+//   `.focusable()` once aborted the hosted notch panel on close, so the notch bars opt out of the bar's own focus.
+// - `GlassTabPager.onPick`: a click during a two-finger swipe ends that swipe (VoiceBar's monitor drops its tail).
+// - A cancelled drag settles back to its captured start. A swipe releases within one tab of the position it grabbed.
+// - The presented step is capped after a missed display frame. Snap tolerances cover a four-slot Settings click
+//   from a rubber-banded end.
+// - The clock finishes a settle even if the display stops delivering frames.
 
 /// The one spring every settle uses: critically damped (damping ratio 1.0), response 0.30 s, velocity carried in.
 /// Solved exactly per step, so the result does not depend on the frame rate.
@@ -55,9 +77,6 @@ struct GlassTabSpring: Equatable {
     @Published private(set) var progress: Double
     /// The selected tab: the settle's target, and what VoiceOver and the app read.
     @Published private(set) var selection: Int
-    @Published private(set) var shownSelection: Int
-    @Published private(set) var committed: Int
-    private static let returnHysteresis = 0.1
     private(set) var phase: Phase = .resting
     /// Tabs per second.
     private(set) var velocity: Double = 0
@@ -70,6 +89,8 @@ struct GlassTabSpring: Equatable {
     /// to REST on it, never mid-motion: whatever the app does on a selection (publish, rebuild, refit) can never cost
     /// a frame of the motion. Not called for `follow` (the app already has that selection).
     var onSelect: ((Int) -> Void)?
+    /// The selection the app last has (reported through `onSelect`, or given by `follow`).
+    private(set) var committed: Int
     /// The clock: true when a settle starts or is retargeted, false when it stops needing frames.
     var onNeedsFrames: ((Bool) -> Void)?
     /// The pill and the pages came to rest on `selection` (after a settle, a jump or a release that needed none). The
@@ -82,8 +103,6 @@ struct GlassTabSpring: Equatable {
     /// progress here, so the rest of that swipe's events move nothing.
     var onPick: ((Int) -> Void)?
 
-    private var tracksPointer = false
-    private var grabGeneration = 0
     private var raw: Double = 0
     /// The selected tab at grab, where cancellation returns.
     private var gestureStart = 0
@@ -98,7 +117,6 @@ struct GlassTabSpring: Equatable {
         self.spring = spring
         let index = min(max(selection, 0), count - 1)
         self.selection = index
-        shownSelection = index
         committed = index
         progress = Double(index)
     }
@@ -109,9 +127,7 @@ struct GlassTabSpring: Equatable {
     // MARK: Tracking (two fingers, or a dragged pill)
 
     /// A gesture takes hold: from the presented position, interrupting any settle.
-    func grab(at time: Double, pointer: Bool = false) {
-        grabGeneration += 1
-        tracksPointer = pointer
+    func grab(at time: Double) {
         raw = unrubber(progress)
         gestureStart = selection
         releaseAnchor = min(max(Int(progress.rounded()), 0), lastIndex)
@@ -146,18 +162,8 @@ struct GlassTabSpring: Equatable {
     }
 
     /// The gesture was cancelled. Settle back to the tab captured by this grab.
-    func cancel(at time: Double, carryingVelocity: Bool = true, afterViewUpdate: Bool = false) {
+    func cancel(at time: Double, carryingVelocity: Bool = true) {
         guard phase == .tracking else { return }
-        if afterViewUpdate {
-            // SwiftUI can deactivate or detach a monitor during layout. Defer the observable
-            // writes, including the shown selection, and let a newer grab supersede this cancel.
-            let generation = grabGeneration
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.grabGeneration == generation else { return }
-                self.cancel(at: time, carryingVelocity: carryingVelocity)
-            }
-            return
-        }
         settle(to: gestureStart, velocity: carryingVelocity ? measuredVelocity(at: time) : 0, at: time)
     }
 
@@ -253,7 +259,6 @@ struct GlassTabSpring: Equatable {
     private func record(_ time: Double) {
         let shown = rubber(raw)
         if shown != progress { progress = shown }
-        updateShownSelection()
         // Two inputs at one instant (a take-hold and its first step) are one sample: the later position.
         if let last = samples.last, last.time == time { samples.removeLast() }
         samples.append((time, raw))
@@ -281,7 +286,6 @@ struct GlassTabSpring: Equatable {
         let moves = next != .resting && phase == .resting
         let trackingChanged = (phase == .tracking) != (next == .tracking)
         if phase != next { phase = next }
-        updateShownSelection()
         if trackingChanged {
             // Page hit testing depends on tracking even when a release needs no progress update.
             // Some cancels happen during a SwiftUI view update, so invalidate on the next main turn.
@@ -294,21 +298,6 @@ struct GlassTabSpring: Equatable {
             onSelect?(selection)
         }
         if rests { onRest?() }
-    }
-
-    /// Match #1950's halfway switch and return hysteresis while the page follows the pointer continuously.
-    private func updateShownSelection() {
-        var next = selection
-        if phase == .tracking {
-            let lower = max(0, releaseAnchor - (tracksPointer ? lastIndex : 1))
-            let upper = min(lastIndex, releaseAnchor + (tracksPointer ? lastIndex : 1))
-            next = min(max(shownSelection, lower), upper)
-            let nearest = min(max(Int(progress.rounded()), lower), upper)
-            let returning = abs(nearest - releaseAnchor) < abs(next - releaseAnchor)
-            let threshold = 0.5 + (returning ? Self.returnHysteresis : 0)
-            if nearest != next, abs(progress - Double(next)) >= threshold { next = nearest }
-        }
-        if shownSelection != next { shownSelection = next }
     }
 
     /// Past an end the presented position moves less the further the fingers go.
@@ -334,513 +323,573 @@ private extension FloatingPointSign {
     var unit: Double { self == .minus ? -1 : 1 }
 }
 
-// MARK: - Tabs
+// MARK: - The tab bar
 
-/// One tab: its title, an optional count drawn in a small pill after it, what VoiceOver says, and an optional SF Symbol
-/// drawn above the title (VoiceBar 2.4.8's Settings row; the system's tab bar draws the pair in the segment's image slot).
+/// One tab: its title, an optional count drawn in a small pill after it, and what VoiceOver says.
 struct GlassTab: Equatable {
     var title: String
     var count = 0
     var spokenLabel: String
-    var symbol: String?
+    /// VoiceBar: an SF Symbol drawn beside the title (the notch Settings tabs).
+    var symbol: String? = nil
 }
 
-// MARK: - The system's tab bar
+/// The bar's measurements. The labels use one weight and the selection never changes a slot's width (spec 4).
+struct GlassTabMetrics: Equatable {
+    var fontSize: CGFloat = 13
+    var countFontSize: CGFloat = 11
+    var padding: CGFloat = 6
+    var height: CGFloat = 28
+    /// The pill's inset from the track.
+    var inset: CGFloat = 2
+    var countGap: CGFloat = 6
+    var maxWidth: CGFloat = .infinity
+    var fillsWidth = false
+    var titleWeight: NSFont.Weight = .medium
+    var titleWidth: NSFont.Width = .standard
+    var symbolSize: CGFloat = 13
+    var symbolGap: CGFloat = 3
 
-/// Where the tabs' capsule comes from.
-enum GlassTabCapsule: Equatable {
-    /// Inside the system's glass (a toolbar's capsule, macOS 26 and later) the system's own; anywhere else the control
-    /// draws its own capsule (`hosted`). BrainBar's page tabs and its range switch both use this, so they are one look.
-    case automatic
-    /// The system's plain segmented look wherever it is, with no capsule of its own.
-    case system
-    /// The control's own capsule, even inside a glass surface: `borderShape` capsule (macOS 26), the tabs role (macOS 27:
-    /// no dividers, a neutral selection concentric inside the capsule), and before 27 the neutral selection colour.
-    case hosted
-}
+    /// One weight for every label, selected or not: the pill splits labels on colour only, never mid-word on weight.
+    var titleFont: NSFont { .systemFont(ofSize: fontSize, weight: titleWeight, width: titleWidth) }
+    var countFont: NSFont { .monospacedDigitSystemFont(ofSize: countFontSize, weight: .semibold) }
 
-/// The tabs: one system segmented control, whose selection, press, lens, hover, focus ring and arrow keys are all
-/// AppKit’s. It is the same control
-/// for the page tabs and the range switch; they differ only in labels, size and what a pick does.
-///
-/// `selected` is the one tab the control shows. The control never shows a selection between two tabs, never shows two,
-/// and never shows none: there is no indicator of ours to disagree with the system's own.
-struct GlassTabControl: View {
-    let labels: [String]
-    /// Optional symbols from the shared control; VoiceBar passes text alone.
-    var symbols: [String?] = []
-    let selected: Int
-    let accessibilityLabel: String
-    var capsule: GlassTabCapsule = .automatic
-    /// nil: the environment's (a toolbar asks for large).
-    var size: ControlSize?
-    var handlesKeyboard = true
-    var tooltips: [String?] = []
-    var pointer: GlassTabNotchPointer?
-    let pick: (Int) -> Void
+    func countWidth(_ count: Int) -> CGFloat {
+        guard count > 0 else { return 0 }
+        let numeral = NSAttributedString(string: String(count), attributes: [.font: countFont]).size().width
+        return max(16, ceil(numeral) + 8)
+    }
 
-    var body: some View {
-        // SwiftUI hands its environment's control size to a hosted AppKit control over one set on it, so a given size
-        // goes through the environment.
-        if let size {
-            Control(labels: labels, symbols: symbols, selected: selected, accessibilityLabel: accessibilityLabel,
-                    capsule: capsule, handlesKeyboard: handlesKeyboard, tooltips: tooltips, pointer: pointer, pick: pick)
-                .controlSize(size)
-        } else {
-            Control(labels: labels, symbols: symbols, selected: selected, accessibilityLabel: accessibilityLabel,
-                    capsule: capsule, handlesKeyboard: handlesKeyboard, tooltips: tooltips, pointer: pointer, pick: pick)
+    /// The label's width, count included.
+    func labelWidth(_ tab: GlassTab) -> CGFloat {
+        let title = NSAttributedString(string: tab.title, attributes: [.font: titleFont]).size().width
+        let textWidth = title + (tab.count > 0 ? countGap + countWidth(tab.count) : 0)
+        return ceil(textWidth + (tab.symbol == nil ? 0 : symbolSize + symbolGap))
+    }
+
+    func slotWidths(_ tabs: [GlassTab]) -> [CGFloat] {
+        let available = max(0, maxWidth - 2 * inset)
+        if fillsWidth, available.isFinite, !tabs.isEmpty {
+            return Array(repeating: available / CGFloat(tabs.count), count: tabs.count)
+        }
+        let labels = tabs.map(labelWidth)
+        let desired = labels.reduce(0, +) + 2 * padding * CGFloat(labels.count)
+        guard desired > 0 else { return [] }
+        let scale = min(1, available / desired)
+        return labels.map { ($0 + 2 * padding) * scale }
+    }
+
+    /// Each slot's frame along the bar (x from the bar's leading edge).
+    func slotFrames(_ tabs: [GlassTab]) -> [CGRect] {
+        var x = inset
+        return slotWidths(tabs).map { width in
+            defer { x += width }
+            return CGRect(x: x, y: inset, width: width, height: height)
         }
     }
 
-    struct Control: NSViewRepresentable {
-        let labels: [String]
-        let symbols: [String?]
-        let selected: Int
-        let accessibilityLabel: String
-        let capsule: GlassTabCapsule
-        let handlesKeyboard: Bool
-        let tooltips: [String?]
-        let pointer: GlassTabNotchPointer?
-        let pick: (Int) -> Void
+    func trackFrame(_ tabs: [GlassTab]) -> CGRect {
+        CGRect(x: 0, y: 0, width: slotWidths(tabs).reduce(0, +) + 2 * inset, height: trackHeight)
+    }
 
-        func makeNSView(context: Context) -> GlassTabSegmentedControl {
-            let control = GlassTabSegmentedControl(labels: labels)
-            update(control, context: context)
-            return control
+    var trackHeight: CGFloat { height + 2 * inset }
+    var trackRadius: CGFloat { trackHeight / 2 }
+    var pillRadius: CGFloat { height / 2 }
+
+    /// The pill at `progress`: between neighbouring labels, x and width interpolate; past an end it stays on that end.
+    func pillFrame(_ tabs: [GlassTab], progress: Double) -> CGRect {
+        let frames = slotFrames(tabs)
+        guard !frames.isEmpty else { return .zero }
+        let p = min(max(progress, 0), Double(frames.count - 1))
+        let lower = Int(p.rounded(.down))
+        let upper = min(lower + 1, frames.count - 1)
+        let t = CGFloat(p - Double(lower))
+        let a = frames[lower], b = frames[upper]
+        let x = a.minX + (b.minX - a.minX) * t
+        let width = a.width + (b.width - a.width) * t
+        return CGRect(x: x, y: a.minY, width: width, height: a.height)
+    }
+
+    /// The position (in tabs) whose pill centre is at `x`, for a dragged pill.
+    func progress(forPillCentre x: CGFloat, _ tabs: [GlassTab]) -> Double {
+        let centres = slotFrames(tabs).map(\.midX)
+        guard let first = centres.first, let last = centres.last else { return 0 }
+        if x <= first { return Double((x - first) / max(slotWidths(tabs).first ?? 1, 1)) }
+        if x >= last { return Double(centres.count - 1) + Double((x - last) / max(slotWidths(tabs).last ?? 1, 1)) }
+        for i in 0..<(centres.count - 1) where x <= centres[i + 1] {
+            return Double(i) + Double((x - centres[i]) / (centres[i + 1] - centres[i]))
         }
+        return Double(centres.count - 1)
+    }
 
-        func updateNSView(_ control: GlassTabSegmentedControl, context: Context) { update(control, context: context) }
+    /// The slot under `x`, if any.
+    func slot(at x: CGFloat, _ tabs: [GlassTab]) -> Int? {
+        slotFrames(tabs).firstIndex { x >= $0.minX && x < $0.maxX }
+    }
+}
 
-        /// The control's own size, whatever is proposed: its segments are sized to their labels (`.fit`).
-        /// Read only: sizing runs inside a layout pass, so nothing here may configure or lay out the control.
-        func sizeThatFits(_ proposal: ProposedViewSize, nsView control: GlassTabSegmentedControl, context: Context) -> CGSize? {
-            let size = control.intrinsicContentSize
-            return size.width > 0 && size.height > 0 ? size : nil
+/// Painted-glyph and alignment tests read the mounted frames without painting a marker into the capture.
+struct GlassTabFramesKey: PreferenceKey {
+    enum Part: Hashable {
+        case container(String)
+        case glyph(String)
+    }
+
+    static let defaultValue: [Part: CGRect] = [:]
+
+    static func reduce(value: inout [Part: CGRect], nextValue: () -> [Part: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+#if DEBUG
+@available(macOS 26.0, *)
+struct GlassTabSelectionPaint: Equatable {
+    var material: Glass?
+    var frame: CGRect
+    var radius: CGFloat
+}
+
+@available(macOS 26.0, *)
+struct GlassTabSelectionPaintKey: PreferenceKey {
+    static let defaultValue: [GlassTabSelectionPaint] = []
+
+    static func reduce(value: inout [GlassTabSelectionPaint], nextValue: () -> [GlassTabSelectionPaint]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+@available(macOS 26.0, *)
+private extension View {
+    @ViewBuilder
+    func auditGlassSelection(_ material: Glass?, radius: CGFloat, enabled: Bool) -> some View {
+        if enabled {
+            background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: GlassTabSelectionPaintKey.self, value: [
+                        GlassTabSelectionPaint(material: material, frame: proxy.frame(in: .global), radius: radius)
+                    ])
+                }
+            }
+        } else {
+            self
         }
+    }
+}
+#endif
 
-        private func update(_ control: GlassTabSegmentedControl, context: Context) {
-            control.configure(labels: labels, selected: selected, accessibilityLabel: accessibilityLabel,
-                              controlSize: Self.controlSize(context.environment.controlSize), capsule: capsule,
-                              symbols: symbols)
-            control.pick = pick
-            control.handlesKeyboard = handlesKeyboard
-            control.isEnabled = context.environment.isEnabled
-            control.notchPointer = pointer
-            control.updateTooltips(tooltips)
+private extension View {
+    @ViewBuilder
+    func glassTabFrame(_ part: GlassTabFramesKey.Part, when enabled: Bool) -> some View {
+        if enabled {
+            background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: GlassTabFramesKey.self, value: [part: proxy.frame(in: .global)])
+                }
+            }
+        } else {
+            self
         }
+    }
+}
 
-        static func controlSize(_ size: ControlSize) -> NSControl.ControlSize {
-            switch size {
-            case .mini: return .mini
-            case .small: return .small
-            case .large: return .large
-            case .extraLarge:
-                if #available(macOS 26.0, *) { return .extraLarge }
-                return .large
-            default: return .regular
+/// Colours the bar draws with; the host passes its own.
+struct GlassTabColors {
+    var text: Color = .secondary
+    var selectedText: Color = .primary
+    /// The pill's fill before macOS 26 and in offscreen tests.
+    var pill: Color = Color(nsColor: .controlBackgroundColor)
+    var countFill: Color = Color.primary.opacity(0.12)
+    var countText: Color = .primary
+}
+
+/// AppKit draws the bezel. A single glass lens follows the selection below the system titles and symbols.
+struct GlassTabBar: View {
+    @ObservedObject var pager: GlassTabPager
+    let tabs: [GlassTab]
+    var accessibilityLabel: String
+    var metrics = GlassTabMetrics()
+    var colors = GlassTabColors()
+    /// Time source for clicks and drags (tests replace it).
+    var now: () -> Double = CACurrentMediaTime
+    /// VoiceBar: false leaves keyboard focus and Left/Right to the host (see the file header).
+    var handlesKeyboard = true
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.glassTabSolidPill) private var solidPill
+    @Environment(\.glassTabFrameAudit) private var frameAudit
+    #if DEBUG
+    @Environment(\.glassTabPillStyleObserver) private var pillStyleObserver
+    #endif
+    @State private var livePress: GlassTabPress?
+    @Environment(\.glassTabPreviewPress) private var previewPress
+    private var press: GlassTabPress? { livePress ?? previewPress }
+
+    var body: some View {
+        let track = metrics.trackFrame(tabs)
+        let pill = metrics.pillFrame(tabs, progress: pager.progress)
+        Group {
+            if #available(macOS 26.0, *), !solidPill {
+                nativeBar(track: track, pill: pill)
+            } else {
+                solidBar(track: track, pill: pill)
+                    .overlay { pointerSurface() }
             }
         }
-    }
-}
-
-/// VoiceBar's pager adapter. The native index updates only when it changes; pages can still animate every frame.
-struct GlassTabBar: View {
-    let pager: GlassTabPager
-    let tabs: [GlassTab]
-    let accessibilityLabel: String
-    var handlesKeyboard = true
-    var tooltips: [String?] = []
-    var pointer: GlassTabNotchPointer?
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-    @Environment(\.voiceBarReduceMotionOverride) private var reduceMotionOverride
-    @State private var shown: Int?
-    @State private var committed: Int?
-
-    var body: some View {
-        let reduceMotion = reduceMotionOverride ?? systemReduceMotion
-        GlassTabControl(labels: tabs.map { $0.count > 0 ? "\($0.title) \($0.count)" : $0.title },
-                        symbols: tabs.map(\.symbol), selected: shown ?? pager.shownSelection,
-                        accessibilityLabel: accessibilityLabel, size: .small, handlesKeyboard: handlesKeyboard,
-                        tooltips: tooltips, pointer: pointer) { [pager] index in
-            pager.select(index, at: CACurrentMediaTime())
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .glassTabFrame(.container(accessibilityLabel), when: frameAudit)
+        .modifier(GlassTabKeyboard(isOn: handlesKeyboard, pager: pager, now: now))
+        .onDisappear { GlassTabPress.gestureDidReset(&livePress, pager: pager, time: now()) }
+        .onAppear {
+            pager.reduceMotion = reduceMotion
+            #if DEBUG
+            if #available(macOS 26.0, *) { pillStyleObserver?(!solidPill) }
+            else { pillStyleObserver?(false) }
+            #endif
         }
-        .fixedSize()
-        .onReceive(pager.$shownSelection.removeDuplicates()) { shown = $0 }
-        .onReceive(pager.$committed.removeDuplicates()) { committed = $0 }
-        .onAppear { pager.reduceMotion = reduceMotion }
         .onChange(of: reduceMotion) { _, value in pager.reduceMotion = value }
         .accessibilityRepresentation {
-            Picker(accessibilityLabel, selection: Binding(get: { committed ?? pager.committed },
-                set: { pager.select($0, at: CACurrentMediaTime()) })) {
-                ForEach(tabs.indices, id: \.self) { index in Text(tabs[index].spokenLabel).tag(index) }
+            Picker(accessibilityLabel, selection: Binding(get: { pager.selection }, set: { pager.select($0, at: now()) })) {
+                ForEach(tabs.indices, id: \.self) { i in Text(tabs[i].spokenLabel).tag(i) }
             }
-            .pickerStyle(SegmentedPickerStyle())
+            .pickerStyle(.segmented)
+        }
+    }
+
+    private func pointerSurface(passingThrough glass: CGRect? = nil) -> some View {
+        GlassTabPointerSurface(
+            down: { point, time in
+                livePress = GlassTabPress.begin(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            drag: { point, time in
+                livePress?.move(to: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+            },
+            up: { point, time in
+                livePress?.end(at: point, pager: pager, tabs: tabs, metrics: metrics, time: time)
+                livePress = nil
+            },
+            glass: glass
+        )
+        .accessibilityHidden(true)
+    }
+
+    @available(macOS 26.0, *)
+    private func nativeBar(track: CGRect, pill: CGRect) -> some View {
+        var widths = metrics.slotWidths(tabs)
+        if metrics.fillsWidth {
+            widths = Array(repeating: track.width / CGFloat(max(tabs.count, 1)), count: tabs.count)
+        } else if !widths.isEmpty {
+            widths[0] += metrics.inset
+            widths[widths.count - 1] += metrics.inset
+        }
+        let hasSymbols = tabs.contains { $0.symbol != nil }
+        let bezelHeight = hasSymbols ? NativeGlassSegmentedControl.extraLargeHeight
+            : NativeGlassSegmentedControl.regularHeight
+        let bezelTop = (track.height - bezelHeight) / 2
+        let restingLens = CGRect(x: pill.minX, y: bezelTop + metrics.inset,
+                                 width: pill.width, height: bezelHeight - 2 * metrics.inset)
+        let lift: CGFloat = press?.onPill == true && !reduceMotion ? 1 : 0
+        return ZStack(alignment: .topLeading) {
+            NativeGlassSegmentedControl(widths: widths, controlSize: hasSymbols ? .extraLarge : .regular)
+                .frame(width: track.width, height: bezelHeight)
+                .clipShape(.capsule)
+                .offset(y: bezelTop)
+                .allowsHitTesting(false)
+
+            GlassEffectContainer {
+                GlassTabLens(resting: restingLens, track: track.size,
+                             lift: lift, frameAudit: frameAudit) { pointerSurface() }
+                    .animation(.easeInOut(duration: 0.09), value: lift)
+            }
+        }
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .overlay(alignment: .topLeading) {
+            // AppKit segment labels are part of the bezel image. A window-composited glass effect
+            // can cover them even if the AppKit view comes last in its container.
+            labelLayers(track: track, pill: restingLens)
+        }
+        .overlay { pointerSurface(passingThrough: restingLens) }
+    }
+
+    private func solidBar(track: CGRect, pill: CGRect) -> some View {
+        let held = press?.onPill == true && !reduceMotion
+        return ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: metrics.pillRadius)
+                .fill(colors.pill)
+                .frame(width: pill.width, height: pill.height)
+                .scaleEffect(held ? 1.03 : 1)
+                .animation(.spring(response: GlassTabSpring.standard.response, dampingFraction: 1), value: held)
+                .offset(x: pill.minX, y: pill.minY)
+                .allowsHitTesting(false)
+            labelLayers(track: track, pill: pill)
+        }
+        .frame(width: track.width, height: track.height)
+        .clipShape(.rect(cornerRadius: metrics.trackRadius))
+    }
+
+    private func labelLayers(track: CGRect, pill: CGRect) -> some View {
+        let frames = metrics.slotFrames(tabs)
+        return ZStack(alignment: .topLeading) {
+            labels(selected: false, frames: frames, track: track)
+                .compositingGroup()
+                .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: true) }
+            labels(selected: true, frames: frames, track: track)
+                .compositingGroup()
+                .mask { PillCutout(pill: pill, radius: metrics.pillRadius, inverted: false) }
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func labels(selected: Bool, frames: [CGRect], track: CGRect) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(tabs.indices, id: \.self) { i in
+                label(tabs[i], selected: selected)
+                    .frame(width: frames[i].width, height: metrics.height)
+                    .opacity(press?.slot == i ? GlassTabPress.pressedLabelOpacity : 1)
+                    .offset(x: frames[i].minX, y: frames[i].minY)
+            }
+        }
+        .frame(width: track.width, height: track.height, alignment: .topLeading)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private func label(_ tab: GlassTab, selected: Bool) -> some View {
+        if let symbol = tab.symbol {
+            HStack(spacing: metrics.symbolGap) {
+                Image(systemName: symbol)
+                    .font(.system(size: metrics.symbolSize, weight: .semibold))
+                    .foregroundStyle(selected ? colors.selectedText : colors.text)
+                    .glassTabFrame(.glyph(tab.title), when: frameAudit && !selected)
+                titleRow(tab, selected: selected)
+            }
+        } else {
+            titleRow(tab, selected: selected)
+        }
+    }
+
+    private func titleRow(_ tab: GlassTab, selected: Bool) -> some View {
+        HStack(spacing: metrics.countGap) {
+            Text(tab.title)
+                .font(Font(metrics.titleFont))
+                .foregroundStyle(selected ? colors.selectedText : colors.text)
+                .lineLimit(1)
+                .fixedSize()
+            if tab.count > 0 {
+                Text(String(tab.count))
+                    .font(Font(metrics.countFont))
+                    .foregroundStyle(colors.countText)
+                    .frame(width: metrics.countWidth(tab.count), height: 16)
+                    .background(Capsule().fill(colors.countFill))
+            }
         }
     }
 }
 
-/// VoiceBar keeps its direct notch press path. The native slots supply the hit and grab geometry.
-@MainActor final class GlassTabNotchPointer: ObservableObject {
-    private struct Press {
-        let origin: CGPoint
-        let slot: Int?
-        let grabOffset: CGFloat
-        let frames: [CGRect]
-        var horizontalTravel: CGFloat = 0
+/// Press changes only the lens profile. Its origin follows the pager outside the lift animation, on every event.
+@available(macOS 26.0, *)
+private struct GlassTabLens<Content: View>: View, Animatable {
+    let resting: CGRect
+    let track: CGSize
+    var lift: CGFloat
+    let frameAudit: Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.colorScheme) private var colorScheme
+
+    var animatableData: CGFloat {
+        get { lift }
+        set { lift = newValue }
     }
 
-    private let pager: GlassTabPager
-    @Published private(set) var frames: [CGRect] = []
-    private var press: Press?
-    var isPressed: Bool { press != nil }
+    var body: some View {
+        let presented = resting.insetBy(dx: -2 * lift, dy: -5 * lift)
+        let radius = presented.height / 2
+        let tint: Color = colorScheme == .dark ? .white.opacity(0.14) : .black.opacity(0.07)
+        let material = Glass.clear.tint(tint).interactive()
+        content()
+            .frame(width: track.width, height: track.height)
+            .glassEffect(material, in: GlassTabLensShape(frame: presented))
+            #if DEBUG
+            .overlay(alignment: .topLeading) {
+                Color.clear.frame(width: presented.width, height: presented.height)
+                    .auditGlassSelection(material, radius: radius, enabled: frameAudit)
+                    .offset(x: presented.minX, y: presented.minY)
+                    .allowsHitTesting(false)
+            }
+            #endif
+            .transaction { $0.animation = nil }
+    }
+}
 
-    init(pager: GlassTabPager) { self.pager = pager }
+@available(macOS 26.0, *)
+private struct GlassTabLensShape: Shape {
+    let frame: CGRect
 
-    func updateFrames(_ frames: [CGRect]) {
-        if self.frames != frames { self.frames = frames }
+    func path(in _: CGRect) -> Path {
+        Path(roundedRect: frame, cornerRadius: frame.height / 2, style: .continuous)
+    }
+}
+
+/// NSView delivers button-down and the first mouseDragged directly. SwiftUI's DragGesture can wait for the
+/// recognizer to resolve even at minimumDistance zero. Scroll events still go through the host's scroll monitors.
+private struct GlassTabPointerSurface: NSViewRepresentable {
+    var down: (CGPoint, Double) -> Void
+    var drag: (CGPoint, Double) -> Void
+    var up: (CGPoint, Double) -> Void
+    var glass: CGRect?
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeNSView(context: Context) -> Surface { Surface() }
+
+    func updateNSView(_ view: Surface, context: Context) {
+        view.isEnabled = isEnabled
+        view.down = down
+        view.drag = drag
+        view.up = up
+        view.glass = glass
     }
 
-    func down(_ point: CGPoint, frames: [CGRect], time: Double) {
-        guard frames.indices.contains(pager.shownSelection) else { return }
-        let selected = frames[pager.shownSelection]
-        let slot = selected.contains(point) ? pager.shownSelection : nil
-        let centres = frames.map(\.midX)
-        // Re-grabbing a settle must start at the page's presented offset, even after the native selection flipped.
-        let last = centres.count - 1
-        let axis: CGFloat = centres[0] <= centres[last] ? 1 : -1
-        let progress = pager.progress
-        let lower = min(max(Int(progress.rounded(.down)), 0), last)
-        let spacing: CGFloat
-        if progress < 0 || lower == last {
-            spacing = frames[lower].width * axis
-        } else {
-            spacing = centres[lower + 1] - centres[lower]
+    final class Surface: NSView {
+        var isEnabled = false
+        var down: ((CGPoint, Double) -> Void)?
+        var drag: ((CGPoint, Double) -> Void)?
+        var up: ((CGPoint, Double) -> Void)?
+        var glass: CGRect?
+
+        override var isFlipped: Bool { true }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard isEnabled else { return nil }
+            if let glass {
+                let lens = CGPath(roundedRect: glass, cornerWidth: glass.height / 2, cornerHeight: glass.height / 2,
+                                  transform: nil)
+                if lens.contains(convert(point, from: superview)) { return nil }
+            }
+            return super.hitTest(point)
         }
-        let centre = centres[lower] + CGFloat(progress - Double(lower)) * spacing
-        if slot != nil { pager.grab(at: time, pointer: true) }
-        press = Press(origin: point, slot: slot, grabOffset: centre - point.x, frames: frames)
-    }
 
-    func drag(_ point: CGPoint, time: Double) {
-        guard var press, press.slot != nil else { return }
-        let distance = abs(point.x - press.origin.x)
-        guard distance > 0 || press.horizontalTravel > 0 else { return }
-        press.horizontalTravel = max(press.horizontalTravel, distance)
-        self.press = press
-        let centres = press.frames.map(\.midX)
-        let axis: CGFloat = centres[0] <= centres[centres.count - 1] ? 1 : -1
-        let x = (point.x + press.grabOffset) * axis
-        let positions = centres.map { $0 * axis }
-        if x < positions[0] {
-            pager.drag(to: Double((x - positions[0]) / max(1, press.frames[0].width)), at: time)
-        } else if let upper = positions.indices.dropFirst().first(where: { x <= positions[$0] }) {
-            let lower = upper - 1
-            pager.drag(to: Double(lower) + Double((x - positions[lower]) / max(1, positions[upper] - positions[lower])), at: time)
-        } else {
-            let last = positions.count - 1
-            pager.drag(to: Double(last) + Double((x - positions[last]) / max(1, press.frames[last].width)), at: time)
+        override func mouseDown(with event: NSEvent) {
+            down?(convert(event.locationInWindow, from: nil), event.timestamp)
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            drag?(convert(event.locationInWindow, from: nil), event.timestamp)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            up?(convert(event.locationInWindow, from: nil), event.timestamp)
         }
     }
+}
 
-    func up(_ point: CGPoint, time: Double) {
-        guard let active = press else { return }
-        press = nil
-        let height = active.frames[0].height
-        let inRow = point.y >= -8 && point.y <= height + 8
-        let isDrawerPull = !inRow && abs(point.y - active.origin.y) > active.horizontalTravel
-        if active.horizontalTravel >= 3 && !isDrawerPull {
-            pager.release(at: time, oneStep: false)
-        } else if inRow, let slot = active.slot ?? active.frames.firstIndex(where: { point.x >= $0.minX && point.x < $0.maxX }) {
-            pager.select(slot, at: time, carryingVelocity: false)
-        } else if active.slot != nil {
+/// Keyboard focus and Left/Right for the bar, like the system control (only with keyboard navigation on). VoiceBar's
+/// notch bars turn it off (`GlassTabBar.handlesKeyboard`).
+private struct GlassTabKeyboard: ViewModifier {
+    let isOn: Bool
+    let pager: GlassTabPager
+    let now: () -> Double
+
+    func body(content: Content) -> some View {
+        if isOn {
+            content
+                .focusable(interactions: .activate)
+                .onMoveCommand { direction in
+                    switch direction {
+                    case .left: pager.select(pager.selection - 1, at: now())
+                    case .right: pager.select(pager.selection + 1, at: now())
+                    default: break
+                    }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// What a pointer press on the bar does to the pager (drawing aside), so tests drive it without a window.
+struct GlassTabPress: Equatable {
+    private static let clickSlop: CGFloat = 3
+    static let pressedLabelOpacity: Double = 0.6
+
+    /// Pressed on the pill: the pill is held where it is drawn (a settle under it stops there) and moving drags it.
+    var onPill: Bool
+    /// The tab under a press that is not on the pill: its label dims until release; the click commits on release.
+    var slot: Int?
+    let origin: CGPoint
+    let grabOffset: CGFloat
+    private var horizontalTravel: CGFloat = 0
+
+    @MainActor static func begin(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
+                                 time: Double) -> GlassTabPress {
+        let pill = metrics.pillFrame(tabs, progress: pager.progress)
+        let onPill = pill.contains(location)
+        // Hold the pill at its presented position now, so a drag that starts after a pause moves from where it is drawn.
+        if onPill { pager.grab(at: time) }
+        return GlassTabPress(onPill: onPill, slot: onPill ? nil : metrics.slot(at: location.x, tabs),
+                             origin: location, grabOffset: pill.midX - location.x)
+    }
+
+    @MainActor mutating func move(to point: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics,
+                                  time: Double) {
+        guard onPill else { return }
+        let distance = abs(point.x - origin.x)
+        guard distance > 0 || horizontalTravel > 0 else { return }
+        horizontalTravel = max(horizontalTravel, distance)
+        let centre = point.x + grabOffset
+        pager.drag(to: metrics.progress(forPillCentre: centre, tabs), at: time)
+    }
+
+    /// The bar disappeared before mouse-up. Return a held pill to its starting tab.
+    @MainActor static func gestureDidReset(_ live: inout GlassTabPress?, pager: GlassTabPager, time: Double) {
+        guard let press = live else { return }
+        live = nil
+        if press.onPill { pager.cancel(at: time) }
+    }
+
+    @MainActor func end(at location: CGPoint, pager: GlassTabPager, tabs: [GlassTab], metrics: GlassTabMetrics, time: Double) {
+        let inRow = location.y >= -8 && location.y <= metrics.height + 8
+        let isDrawerPull = !inRow && abs(location.y - origin.y) > horizontalTravel
+        if horizontalTravel >= Self.clickSlop && !isDrawerPull {
+            return pager.release(at: time, oneStep: false)
+        }
+        if inRow, let index = metrics.slot(at: onPill ? origin.x : location.x, tabs) {
+            pager.select(index, at: time, carryingVelocity: false)
+        } else if onPill {
             pager.cancel(at: time, carryingVelocity: false)
         }
     }
-
-    func cancel(afterViewUpdate: Bool = false) {
-        guard let active = press else { return }
-        press = nil
-        if active.slot != nil { pager.cancel(at: CACurrentMediaTime(), afterViewUpdate: afterViewUpdate) }
-    }
 }
 
-/// The control itself. `selectedSegment` is always one of its segments once it has any: it shows `selected` and nothing
-/// else, and AppKit draws that selection, the press and the lens.
-final class GlassTabSegmentedControl: NSSegmentedControl {
-    /// What a pick (click, press-drag release, Space, arrow keys, VoiceOver) does.
-    var pick: ((Int) -> Void)?
-    var handlesKeyboard = true
-    var notchPointer: GlassTabNotchPointer?
-    private var tooltips: [String?] = []
-    private var nativePressPoint: NSPoint?
-    private(set) var capsule: GlassTabCapsule = .automatic
-    /// Whether the control draws its own capsule now (`GlassTabCapsule.hosted`'s look).
-    private(set) var drawsOwnCapsule = false
-    /// The titles and symbols as last configured (a tab with an icon draws its title inside its image).
-    private(set) var titles: [String] = []
-    private(set) var symbols: [String?] = []
-    /// The width and height this control reports, measured on `sizer` (see `remeasure`).
-    private var measured: NSSize?
-    /// An identical control that is never drawn, laid out to measure this one. AppKit re-measures a segmented control only
-    /// when it lays itself out, and laying the shown control out before the system does makes it draw its selected
-    /// segment as a blank pill with no label (w436 look round 2: "1 h" vanished). So the shown control is never laid
-    /// out here; its twin is.
-    private lazy var sizer: NSSegmentedControl = {
-        let twin = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
-        twin.segmentStyle = .automatic
-        twin.segmentDistribution = .fit
-        return twin
-    }()
-
-    /// `NSSegmentedControl.Role.tabs`. The release build's SDK (Xcode 26) has no `role`, so it is set by name where the
-    /// running AppKit has it; with a macOS 27 SDK this becomes `if #available(macOS 27, *) { role = .tabs }`.
-    static let tabsRole = 1
-    static let automaticRole = 0
-
-    /// Built with its labels: a control built empty measures 0 × 0 until it is laid out (see `configure`).
-    convenience init(labels: [String]) {
-        self.init(labels: labels, trackingMode: .selectOne, target: nil, action: nil)
-        target = self
-        action = #selector(picked(_:))
-        segmentStyle = .automatic
-        segmentDistribution = .fit
-        setContentHuggingPriority(.required, for: .horizontal)
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    func configure(labels: [String], selected: Int, accessibilityLabel: String,
-                   controlSize: NSControl.ControlSize, capsule: GlassTabCapsule, symbols: [String?] = []) {
-        var changed = false
-        if self.controlSize != controlSize {
-            self.controlSize = controlSize
-            changed = true
-        }
-        let font = NSFont.systemFont(ofSize: NSFont.systemFontSize(for: controlSize))
-        if self.font != font { self.font = font }
-        if segmentCount != labels.count {
-            segmentCount = labels.count
-            changed = true
-        }
-        let symbols = labels.indices.map { symbols.indices.contains($0) ? symbols[$0] : nil }
-        let labelsChanged = changed || titles != labels || self.symbols != symbols
-        if labelsChanged {
-            titles = labels
-            self.symbols = symbols
-            Self.applyLabels(titles, symbols: symbols, controlSize: controlSize, to: self)
-        }
-        if self.accessibilityLabel() != accessibilityLabel { setAccessibilityLabel(accessibilityLabel) }
-        if self.capsule != capsule { self.capsule = capsule }
-        // The look before the measure below: a capsule's padding changes the control's width.
-        if applyLook() { changed = true }
-        if segmentCount > 0 {
-            let shown = min(max(selected, 0), segmentCount - 1)
-            if selectedSegment != shown { selectedSegment = shown }
-        }
-        if changed || labelsChanged || measured == nil { remeasure() }
-    }
-
-    override var intrinsicContentSize: NSSize { measured ?? super.intrinsicContentSize }
-
+extension EnvironmentValues {
+    /// Draw the pill as a solid capsule instead of Liquid Glass. Offscreen renders only: `cacheDisplay` cannot capture
+    /// glass, which the window server composites on screen.
+    @Entry var glassTabSolidPill = false
+    @Entry var glassTabFrameAudit = false
     #if DEBUG
-    /// AppKit's own measurement of this control after layout, independent of the measuring twin.
-    var laidOutIntrinsicWidthForTesting: CGFloat { super.intrinsicContentSize.width }
+    /// Observes the style drawn by the real bar on mount, including any host environment overrides.
+    @Entry var glassTabPillStyleObserver: ((Bool) -> Void)? = nil
     #endif
+    /// Renders only: draw the bar as if this press were held.
+    @Entry var glassTabPreviewPress: GlassTabPress? = nil
+}
 
-    /// Measures the current labels, size and look on `sizer`, then tells SwiftUI the size changed. Until a segmented
-    /// control lays itself out its intrinsic size is the one from its old labels and size (measured, w436: 63.5 pt for
-    /// "1 h / 3 h / 24 h" set on three empty segments, 115.5 pt after a layout).
-    private func remeasure() {
-        let twin = sizer
-        twin.controlSize = controlSize
-        twin.font = font
-        if twin.segmentCount != segmentCount { twin.segmentCount = segmentCount }
-        Self.applyLabels(titles, symbols: symbols, controlSize: controlSize, to: twin)
-        Self.setLook(drawsOwnCapsule, on: twin)
-        twin.needsLayout = true
-        twin.layoutSubtreeIfNeeded()
-        measured = twin.intrinsicContentSize
-        invalidateIntrinsicContentSize()
-    }
-
-    /// Each tab's title, or its icon above its title as one template image in the segment's image slot (the system lays
-    /// an image beside a label, never above it). An empty or unknown symbol name resolves to none: that tab keeps its title.
-    private static func applyLabels(_ titles: [String], symbols: [String?], controlSize: NSControl.ControlSize,
-                                    to control: NSSegmentedControl) {
-        let icons = symbols.map { $0.flatMap { Self.symbolIcon($0, controlSize: controlSize) } }
-        // One icon box for the row, the tallest symbol's height, so the titles under the icons share one baseline.
-        let iconBox = icons.compactMap { $0?.size.height }.max() ?? 0
-        for (i, title) in titles.enumerated() {
-            let image = icons[i].map { stackedImage(icon: $0, iconBox: iconBox, title: title, controlSize: controlSize) }
-            let shown = image == nil ? title : ""
-            if control.label(forSegment: i) != shown { control.setLabel(shown, forSegment: i) }
-            guard image != nil || control.image(forSegment: i) != nil else { continue }
-            control.setImage(image, forSegment: i)
-            // Never clipped by the control's height: a taller image is scaled down to fit it.
-            control.setImageScaling(.scaleProportionallyDown, forSegment: i)
-            control.setToolTip(image == nil ? nil : title, forSegment: i)
-        }
-    }
-
-    func updateTooltips(_ values: [String?]) {
-        guard tooltips != values else { return }
-        tooltips = values
-        for index in values.indices where index < segmentCount {
-            setToolTip(values[index], forSegment: index)
-        }
-    }
-
-    override var acceptsFirstResponder: Bool { handlesKeyboard && super.acceptsFirstResponder }
-    override var needsPanelToBecomeKey: Bool { handlesKeyboard && super.needsPanelToBecomeKey }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        !handlesKeyboard || super.acceptsFirstMouse(for: event)
-    }
-
-    override func layout() {
-        super.layout()
-        guard let notchPointer else { return }
-        let frames = segmentFrames()
-        guard !frames.isEmpty else { return }
-        // SwiftUI owns the independently mounted AX slots. Publish after AppKit finishes layout.
-        DispatchQueue.main.async { notchPointer.updateFrames(frames) }
-    }
-
-    /// AppKit's radio buttons give the system-owned hit boundaries, in segment order (including RTL).
-    func segmentFrames() -> [CGRect] {
-        guard let window else { return [] }
-        func frames(_ element: Any) -> [CGRect] {
-            let object = element as AnyObject
-            if object.accessibilityRole?() == .radioButton, let screen = object.accessibilityFrame?() {
-                return [convert(window.convertFromScreen(screen), from: nil)]
+/// The pill's shape as a mask: inside only, or everything but the inside.
+private struct PillCutout: View {
+    let pill: CGRect
+    let radius: CGFloat
+    let inverted: Bool
+    var body: some View {
+        Canvas { context, size in
+            var path = Path(roundedRect: pill, cornerRadius: radius, style: .continuous)
+            if inverted {
+                var all = Path(CGRect(origin: .zero, size: size))
+                all.addPath(path)
+                path = all
+                context.fill(path, with: .color(.black), style: FillStyle(eoFill: true))
+            } else {
+                context.fill(path, with: .color(.black))
             }
-            return (object.accessibilityChildren?() ?? []).flatMap { frames($0) }
         }
-        let hits = (accessibilityChildren() ?? []).flatMap { frames($0) }
-        guard hits.count == segmentCount, let first = hits.map(\.minX).min(),
-              let last = hits.map(\.maxX).max(), last > first, bounds.width > 0 else { return [] }
-        let scale = bounds.width / (last - first)
-        return hits.map { CGRect(x: ($0.minX - first) * scale, y: 0, width: $0.width * scale, height: bounds.height) }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard let notchPointer, isEnabled else { return super.mouseDown(with: event) }
-        let frames = segmentFrames()
-        guard !frames.isEmpty else { return super.mouseDown(with: event) }
-        let point = convert(event.locationInWindow, from: nil)
-        if cell?.startTracking(at: point, in: self) == true { nativePressPoint = point }
-        notchPointer.down(point, frames: frames, time: event.timestamp)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let notchPointer, notchPointer.isPressed else { return super.mouseDragged(with: event) }
-        let point = convert(event.locationInWindow, from: nil)
-        if let previous = nativePressPoint {
-            _ = cell?.continueTracking(last: previous, current: point, in: self)
-            nativePressPoint = point
-        }
-        notchPointer.drag(point, time: event.timestamp)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard let notchPointer, notchPointer.isPressed else { return super.mouseUp(with: event) }
-        let point = convert(event.locationInWindow, from: nil)
-        endNativePress(at: point)
-        notchPointer.up(point, time: event.timestamp)
-    }
-
-    private func endNativePress(at point: NSPoint) {
-        guard let previous = nativePressPoint else { return }
-        nativePressPoint = nil
-        // The cell owns press feedback. The notch pager owns the pick, including cancellation and click slop.
-        cell?.stopTracking(last: previous, current: point, in: self, mouseIsUp: false)
-    }
-
-    override func viewDidMoveToSuperview() {
-        super.viewDidMoveToSuperview()
-        updateLook()
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        if window == nil {
-            if let point = nativePressPoint { endNativePress(at: point) }
-            notchPointer?.cancel(afterViewUpdate: true)
-        }
-        updateLook()
-    }
-
-    /// The system's glass around the control (a toolbar's capsule on macOS 26 and later).
-    var insideSystemGlass: Bool {
-        guard #available(macOS 26.0, *) else { return false }
-        return sequence(first: superview, next: { $0?.superview }).contains { $0 is NSGlassEffectView }
-    }
-
-    /// Gives the control its own capsule, or hands the look back to the system, as `capsule` and its place ask, and
-    /// re-measures it when that changed its look (moved into or out of a toolbar's glass).
-    func updateLook() {
-        guard applyLook() else { return }
-        remeasure()
-    }
-
-    /// Sets the look `capsule` and the control's place ask for; returns whether it changed.
-    @discardableResult private func applyLook() -> Bool {
-        let wants: Bool
-        switch capsule {
-        case .system: wants = false
-        case .hosted: wants = true
-        case .automatic: wants = !insideSystemGlass
-        }
-        guard wants != drawsOwnCapsule else { return false }
-        drawsOwnCapsule = wants
-        Self.setLook(wants, on: self)
-        needsDisplay = true
-        return true
-    }
-
-    /// The capsule look (`wants`) or the system's, on `control`.
-    private static func setLook(_ wants: Bool, on control: NSSegmentedControl) {
-        if #available(macOS 26.0, *) { control.borderShape = wants ? .capsule : .automatic }
-        if control.responds(to: NSSelectorFromString("setRole:")) {
-            control.setValue(wants ? tabsRole : automaticRole, forKey: "role")
-        } else {
-            control.selectedSegmentBezelColor = wants ? .unemphasizedSelectedContentBackgroundColor : nil
-        }
-    }
-
-    @objc private func picked(_ sender: NSSegmentedControl) {
-        guard selectedSegment >= 0 else { return }
-        pick?(selectedSegment)
-    }
-
-    /// The gap between an icon and the title under it (VoiceBar 2.4.8: 3 pt).
-    static let stackedGap: CGFloat = 2
-
-    /// A tab's icon: the symbol at the label size, semibold (VoiceBar 2.4.8's Settings row).
-    static func symbolIcon(_ name: String, controlSize: NSControl.ControlSize) -> NSImage? {
-        guard !name.isEmpty else { return nil }
-        let configuration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize(for: controlSize), weight: .semibold)
-        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
-    }
-
-    /// A tab's icon above its title, centred on each other, as one template image (the title 3 pt smaller than the label
-    /// size, medium; `stackedGap` between). The icon is centred in an `iconBox`-tall box shared by the row. The image's
-    /// accessibility description is the title, so the segment keeps its name.
-    static func stackedImage(icon: NSImage, iconBox: CGFloat, title: String, controlSize: NSControl.ControlSize) -> NSImage {
-        let base = NSFont.systemFontSize(for: controlSize)
-        let font = NSFont.systemFont(ofSize: max(base - 3, 9), weight: .medium)
-        let text = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: NSColor.black])
-        let textSize = text.size()
-        let box = max(iconBox, icon.size.height)
-        let size = NSSize(width: ceil(max(icon.size.width, textSize.width)), height: ceil(box + stackedGap + textSize.height))
-        let image = NSImage(size: size, flipped: true) { rect in
-            let iconRect = NSRect(x: (rect.width - icon.size.width) / 2, y: (box - icon.size.height) / 2,
-                                  width: icon.size.width, height: icon.size.height)
-            icon.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            text.draw(at: NSPoint(x: (rect.width - textSize.width) / 2, y: box + stackedGap))
-            return true
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = title
-        return image
     }
 }
 

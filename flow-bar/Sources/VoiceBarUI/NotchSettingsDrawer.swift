@@ -103,8 +103,10 @@ struct NotchGlyph: View {
 /// further down, or press the gear, and it hangs from the notch with its tabs. Each tab is the Settings window's
 /// own pane (it scrolls inside the drawer when it is taller); History is the notch's own History list.
 ///
-/// Panes follow a two-finger swipe 1:1 and settle on the shared spring. The native selection switches at halfway.
-/// Every pane stays built side by side. `onSelectTab` commits at rest, and Reduce Motion cross-fades the panes.
+/// Tabs move as the History categories do (docs/tab-swipe.md): the glass pill and the panes follow a two-finger swipe
+/// 1:1 and settle on one spring after it, a click or an outside change of tab, from where they are drawn. Every pane
+/// stays built and laid out side by side; the tab reaches `onSelectTab` only when the motion comes to rest. Reduce
+/// Motion: the panes cross-fade in place.
 struct NotchSettingsDrawer: View {
     let selectedTab: SettingsTab
     let appearance: VoiceBarNotchAppearance
@@ -219,19 +221,18 @@ struct NotchSettingsDrawer: View {
     // MARK: Tabs
 
     static var glassTabs: [GlassTab] {
-        SettingsTab.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
+        SettingsTab.allCases.map { GlassTab(title: $0.title, spokenLabel: $0.title, symbol: $0.systemImage) }
     }
 
     private func tabBar(width: CGFloat) -> some View {
+        let metrics = NotchTabLayout.metrics(width: width)
         let bar = NotchGlassTabBar(
             pager: tabs, tabs: Self.glassTabs, accessibilityLabel: "Settings tabs",
+            metrics: metrics, colors: .notch(palette),
             tooltip: { NotchSettingsDrawerPresentation.tabDescription(SettingsTab.allCases[$0]) }
         )
-        // Keep the drawer-pull host the size of the previous track while the painted control hugs its labels.
-        let pullHostHeight: CGFloat = NotchSettingsDrawerPresentation.tabBarHeight - 4
-        let content = bar.frame(width: width, height: pullHostHeight).contentShape(Rectangle())
-        return NotchTabBarHost(content: AnyView(content), focus: nil)
-            .frame(width: width, height: pullHostHeight)
+        return NotchTabBarHost(content: AnyView(bar), focus: nil)
+            .frame(width: width, height: metrics.height)
             .frame(height: NotchSettingsDrawerPresentation.tabBarHeight)
     }
 }

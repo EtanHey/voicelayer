@@ -80,12 +80,13 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
     }
 
     static func render(_ view: some View, appearance: VoiceBarNotchAppearance, height: CGFloat,
-                       name: String, compositedTabStrip: Bool = false) throws -> NSBitmapImageRep {
+                       name: String) throws -> NSBitmapImageRep {
         let size = CGSize(width: width, height: height)
         let named: NSAppearance.Name = appearance == .dark ? .darkAqua : .aqua
         let framed = view.frame(width: size.width, height: size.height)
             .background(glass(appearance))
             .environment(\.colorScheme, appearance == .dark ? .dark : .light)
+            .environment(\.glassTabSolidPill, true)
         let host = NSHostingView(rootView: framed)
         host.appearance = NSAppearance(named: named)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
@@ -94,14 +95,10 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         window.appearance = NSAppearance(named: named)
         window.contentView = host
         defer { window.contentView = nil; window.close() }
-        if compositedTabStrip {
-            VLOrderCompositorTestWindow(window)
-        } else {
-            VLOrderTestWindow(window)
-        }
+        VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(1.2))
-        let bitmap = try DrawerGoldenTabStrip.render(host, captureFrom: compositedTabStrip ? window : nil)
+        let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
         if let dir = ProcessInfo.processInfo.environment["VOICEBAR_TRACK_S_PNG_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
             let url = URL(fileURLWithPath: dir).appendingPathComponent("\(name).png")
@@ -183,7 +180,7 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
             for appearance in [VoiceBarNotchAppearance.dark, .light] {
                 let id = "\(scenario.rawValue)-\(appearance == .dark ? "dark" : "light")"
                 let actual = try Self.render(Self.drawer(scenario, appearance: appearance), appearance: appearance,
-                                             height: 760, name: "golden-\(id)", compositedTabStrip: true)
+                                             height: 760, name: "golden-\(id)")
                 let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
                 let reference = references.appendingPathComponent("\(id).png")
                 if record { try png.write(to: reference) }

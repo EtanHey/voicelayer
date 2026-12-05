@@ -109,12 +109,13 @@ final class HistoryOpenAndScopeSwitchBenchmarkTests: XCTestCase {
         )
         XCTAssertFalse(prefetch.timedOut, "the Ask prefetch never completed")
 
-        let scopeBar = try XCTUnwrap(HostedHistoryScopeBar.surface(in: host))
+        let segmented = try XCTUnwrap(firstSegmentedControl(in: host))
         for (label, segment, key) in [("to_ask", 1, "ask"), ("to_dictations", 0, "dictations"),
                                       ("to_ask_again", 1, "ask"), ("to_dictations_again", 0, "dictations")] {
             probe.reset(key)
             let clickedAt = CFAbsoluteTimeGetCurrent()
-            HostedHistoryScopeBar.click(segment, in: scopeBar)
+            segmented.selectedSegment = segment
+            _ = segmented.sendAction(segmented.action, to: segmented.target)
             // A switch loads only if the scope has to; whether it did is part of the measurement.
             report("switch_\(label)", HistoryBenchSettle.settle(
                 after: clickedAt, expecting: .loadIfStarted(key), probe: probe
@@ -203,6 +204,14 @@ final class HistoryOpenAndScopeSwitchBenchmarkTests: XCTestCase {
         let start = CFAbsoluteTimeGetCurrent()
         let value = await work()
         return (value, (CFAbsoluteTimeGetCurrent() - start) * 1000)
+    }
+
+    private func firstSegmentedControl(in view: NSView) -> NSSegmentedControl? {
+        if let control = view as? NSSegmentedControl { return control }
+        for subview in view.subviews {
+            if let control = firstSegmentedControl(in: subview) { return control }
+        }
+        return nil
     }
 
     // MARK: - Synthetic archive

@@ -222,14 +222,14 @@ final class SettingsViewContractTests: XCTestCase {
         XCTAssertEqual(SettingsHistoryScope.speech.title, "Narration")
     }
 
-    func testHistoryTabRendersGlassTabBarDefaultingToRecording() throws {
+    func testHistoryTabRendersASegmentedScopePickerDefaultingToRecording() throws {
         let source = try settingsViewSource()
 
-        XCTAssertTrue(source.contains("historyScopeBar"))
-        XCTAssertTrue(source.contains("SettingsHistoryScopeTabs(selection: $selectedHistoryScope)"))
-        XCTAssertTrue(source.contains("GlassTabBar(pager: pager, tabs: Self.tabs, accessibilityLabel: \"History scope\""))
-        XCTAssertTrue(source.contains("handlesKeyboard: true"))
-        XCTAssertTrue(source.contains(".accessibilityIdentifier(\"history-scope-picker\")"))
+        XCTAssertTrue(source.contains("historyScopePicker"))
+        XCTAssertTrue(source.contains("SettingsHistoryScopePicker(selection: $selectedHistoryScope)"))
+        let picker = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/VoiceBarUI/SettingsHistoryScopePicker.swift"))
+        XCTAssertTrue(picker.contains("Picker(\"History scope\""))
+        XCTAssertTrue(picker.contains(".pickerStyle(.segmented)"))
         XCTAssertTrue(source.contains("initialHistoryScope: SettingsHistoryScope = .recording"))
         XCTAssertTrue(source.contains("case .recording:"))
         XCTAssertTrue(source.contains("case .ask:"))

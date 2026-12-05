@@ -1850,7 +1850,7 @@ public struct SettingsView: View {
 
     private var historyTab: some View {
         VStack(alignment: .leading, spacing: 0) {
-            historyScopeBar
+            historyScopePicker
             SettingsHistoryNoticeSlot(kind: historyNoticeKind)
                 .padding(.horizontal, 18)
                 .padding(.bottom, 8)
@@ -2040,8 +2040,8 @@ public struct SettingsView: View {
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var historyScopeBar: some View {
-        SettingsHistoryScopeTabs(selection: $selectedHistoryScope)
+    private var historyScopePicker: some View {
+        SettingsHistoryScopePicker(selection: $selectedHistoryScope)
         .padding(.horizontal, 18)
         .padding(.top, 14)
         .padding(.bottom, 10)
@@ -4036,34 +4036,5 @@ private struct HistoryActionRow<Content: View>: View {
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
-    }
-}
-
-/// The Settings window commits scope changes immediately because it has no horizontally paged content.
-@MainActor struct SettingsHistoryScopeTabs: View {
-    private static let scopes = SettingsHistoryScope.allCases
-    static let tabs = scopes.map { GlassTab(title: $0.title, spokenLabel: $0.title) }
-
-    @Binding var selection: SettingsHistoryScope
-    @State private var pager: GlassTabPager
-
-    init(selection: Binding<SettingsHistoryScope>) {
-        _selection = selection
-        _pager = State(initialValue: GlassTabPager(count: Self.scopes.count,
-            selection: Self.scopes.firstIndex(of: selection.wrappedValue) ?? 0))
-    }
-
-    var body: some View {
-        GlassTabBar(pager: pager, tabs: Self.tabs, accessibilityLabel: "History scope",
-                    handlesKeyboard: true)
-            .accessibilityIdentifier("history-scope-picker")
-            .onAppear {
-                pager.onSelect = { [binding = $selection] index in
-                    binding.wrappedValue = Self.scopes[index]
-                }
-            }
-            .onChange(of: selection, initial: true) { _, scope in
-                pager.follow(Self.scopes.firstIndex(of: scope) ?? 0)
-            }
     }
 }
