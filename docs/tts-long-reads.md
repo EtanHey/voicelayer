@@ -20,12 +20,21 @@ reserved voice operation refuse the command with `reason: "busy"`.
 
 `src/tts.ts` exports `speakLongRead(text, {engine, voice, rate})`, returning `{id, done}`.
 `engine` is `edge` or `clone`. The clone path uses Qwen3 directly, bypassing the short-read
-XTTS/F5 truncation paths. The pipeline offers chunk zero to playback as soon as it is ready.
-Synthesis refills on chunk completion, even while playback is preparing: one chunk ahead for
-edge and up to two for clone, with only one synthesis request in flight. Bounded lookahead
-reduces preparation gaps; sustained synthesis slower than playback still causes gaps.
-Chunks prefer sentence boundaries; overlong sentences fall back to words, then hard cuts. Pronunciation changes apply to engine
-input while the chunk's original display text labels the teleprompter.
+XTTS/F5 truncation paths. Selection reads with a clone use small opening requests and larger
+body requests at every playback speed. The daemon measures synthesis time and decoded audio
+duration as files become ready. It starts playback once the reserve covers the forecast
+shortfall or the startup budget expires. The synthesis budget ends at 5.9 seconds after
+admission to leave time for the player to start. When the opening file takes longer, the
+player starts as soon as that file is ready. One serial synthesis request at a time refills
+the reserve during playback. A faster reading rate or slower synthesis can cause waits between
+chunks. Edge and other long reads use the standard lookahead.
+The synthesis time of an opening prepared while the previous read is playing counts toward
+the startup budget. If a later request fails during preparation, the available opening
+audio still plays before the read reports the synthesis error.
+Structured reads prefer sentence boundaries, and clone planner cuts keep words and atomic
+pronunciation replacements whole. Plain clone selections use the same clause and word
+boundaries. Pronunciation changes apply to engine input while the chunk's
+original display text labels the teleprompter.
 
 `stopPlayback()` aborts the read's shared AbortController and clears/kills the playback queue.
 Socket stop/cancel (including VoiceBar's playback Stop/Escape commands) use that same function.

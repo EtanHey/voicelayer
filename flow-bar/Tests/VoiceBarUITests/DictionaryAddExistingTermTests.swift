@@ -152,7 +152,7 @@ final class DictionaryAddExistingTermTests: XCTestCase {
         // U3b moved the button into the header; 2.4.6 track D made it the notch drawer capsule, whose `isEnabled`
         // carries the same gate.
         XCTAssertNotNil(source.range(
-            of: #"NotchDrawerButton\(title: "Add term",[^)]*\)\.palette,\s*"#
+            of: #"NotchCapsuleButton\(title: "Add term",[^)]*\)\.palette,\s*"#
                 + #"isEnabled: Self\.addTermEnabled\(loaded: hasLoadedDictionaryOnce\),\s*systemImage: "plus"\)"#,
             options: .regularExpression
         ))

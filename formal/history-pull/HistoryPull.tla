@@ -183,6 +183,17 @@ HEnd == /\ hphase \in {"pending", "dragging"} /\ hphase' = "idle"
         /\ UNCHANGED Other /\ UNCHANGED clickMovedPanel
 
 HRelease == Step /\ live /\ HEnd
+
+(* Etan QA 1203 (restores 0510 N4): a handle released past the close line, 1.25 rows above the minimum,     *)
+(* closes the drawer through the same dismissal as an upward body pull (SetIntent(FALSE)'s Animate), and the *)
+(* rows spring back to the resting rows the hit region already holds. The model has no rows past the minimum, *)
+(* so any dragging handle may be released past the line. "CloseNoSettle" closes without settling the rows.  *)
+HReleaseCloses == /\ Step /\ live /\ hphase = "dragging" /\ intent
+                  /\ hphase' = "idle" /\ live' = FALSE /\ UNCHANGED jumped
+                  /\ rowsTarget' = (IF Mode = "CloseNoSettle" THEN NoRows ELSE presented)
+                  /\ UNCHANGED <<rows, presented>>
+                  /\ intent' = FALSE /\ Animate(FALSE)
+                  /\ UNCHANGED <<phase, slopCrossed, level, clickMovedPanel>>
 HCancel == Step /\ live /\ hphase = "dragging" /\ HEnd   \* @GestureState reset: settles like a release
 HCancelPending == /\ Step /\ live /\ hphase = "pending" /\ live' = FALSE
                   /\ hphase' = (IF Mode = "NoPendingCancel" THEN "pending" ELSE "idle")
@@ -197,7 +208,7 @@ RowsSpring == /\ rowsTarget # NoRows
 
 Next == SetIntent(TRUE) \/ SetIntent(FALSE) \/ Press \/ MoveSmall \/ MoveLarge \/ Release
         \/ Cancel \/ CancelPending \/ SpringStep \/ Complete
-        \/ HPress \/ HMove \/ HRelease \/ HCancel \/ HCancelPending \/ RowsSpring
+        \/ HPress \/ HMove \/ HRelease \/ HReleaseCloses \/ HCancel \/ HCancelPending \/ RowsSpring
 Spec == Init /\ [][Next]_vars
 
 \* The panel is drawn only while the window still has History's size: a close is never cut off.

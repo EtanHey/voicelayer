@@ -238,7 +238,25 @@ struct NotchSettingsDrawer: View {
 }
 
 /// A compact capsule button that reads on the notch glass in both appearances.
-struct NotchDrawerButton: View {
+struct NotchCapsuleButton: View {
+    enum Size {
+        case regular, compact
+
+        var height: CGFloat {
+            switch self {
+            case .regular: Metrics.height
+            case .compact: VoiceBarNotchContract.material.compactControlSize
+            }
+        }
+    }
+
+    enum Metrics {
+        static let height: CGFloat = 24
+        static let horizontalPadding: CGFloat = 10
+        static let labelFont = Font.system(size: 11.5, weight: .medium)
+        static let glyphFont = Font.system(size: 10.5, weight: .semibold)
+    }
+
     let title: String
     let palette: VoiceBarNotchContrastPalette
     var prominent = false
@@ -247,35 +265,80 @@ struct NotchDrawerButton: View {
     var systemImage: String? = nil
     /// Ink for the label instead of the palette primary (Dictionary's Delete uses the palette's errorText).
     var ink: Color? = nil
+    var accessibilityTitle: String? = nil
+    var tooltip: String? = nil
+    var valueWidth: CGFloat? = nil
+    var size: Size = .regular
+    var showsTitle = true
+    var alternateLabel: (title: String, symbol: String)? = nil
     let action: () -> Void
 
-    /// The capsule's fill, as an opacity of the palette primary.
-    static func fillOpacity(prominent: Bool) -> Double { prominent ? 0.2 : 0.12 }
+    static func fillOpacity(prominent: Bool) -> Double {
+        prominent ? NotchPaneInk.prominentControlFillOpacity : NotchPaneInk.controlFillOpacity
+    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                if let systemImage {
-                    Image(systemName: systemImage).font(.system(size: 10.5, weight: .semibold))
-                }
-                Text(title)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-                    .fixedSize()
+        Button(action: action) { label }
+            .buttonStyle(NotchCapsulePressStyle())
+            .disabled(!isEnabled)
+            .background(PillControlTooltip(text: tooltip ?? accessibilityTitle ?? title))
+            .accessibilityLabel(accessibilityTitle ?? title)
+    }
+
+    var label: some View {
+        ZStack {
+            if let alternateLabel {
+                contents(alternateLabel.title, symbol: alternateLabel.symbol)
+                    .hidden()
+                    .accessibilityHidden(true)
             }
-                .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
-                .padding(.horizontal, 10)
-                .frame(height: 24)
-                .background(
-                    Capsule(style: .continuous)
-                        .fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent)))
-                )
-                .contentShape(Capsule())
+            contents(title, symbol: systemImage)
         }
-        .buttonStyle(.plain)
-        .disabled(!isEnabled)
-        .background(PillControlTooltip(text: title))
-        .accessibilityLabel(title)
+        .foregroundStyle((ink ?? palette.primary.color).opacity(isEnabled ? 1 : 0.45))
+        .padding(.horizontal, valueWidth == nil ? Metrics.horizontalPadding : 0)
+        .frame(width: valueWidth, height: size.height)
+        .background(Capsule().fill(palette.primary.color.opacity(Self.fillOpacity(prominent: prominent))))
+        .contentShape(Capsule())
+    }
+
+    private func contents(_ title: String, symbol: String?) -> some View {
+        HStack(spacing: 4) {
+            if let symbol {
+                Image(systemName: symbol).font(Metrics.glyphFont)
+            }
+            if showsTitle {
+                Text(title)
+                    .font(valueWidth == nil ? Metrics.labelFont : Metrics.labelFont.monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(valueWidth == nil ? 1 : 0.8)
+                    .fixedSize(horizontal: valueWidth == nil, vertical: true)
+            }
+        }
+    }
+}
+
+extension NotchCapsuleButton {
+    /// The reading wing reserves the entire width, including the plate, for the speed value.
+    init(value: String, width: CGFloat, title: String, palette: VoiceBarNotchContrastPalette,
+         size: Size = .regular, action: @escaping () -> Void) {
+        self.init(title: value, palette: palette, ink: palette.secondary.color,
+                  accessibilityTitle: title, valueWidth: width, size: size, action: action)
+    }
+}
+
+struct NotchCapsulePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
+
+    static func scale(isPressed: Bool, reduceMotion: Bool) -> CGFloat { isPressed && !reduceMotion ? 0.97 : 1 }
+    static func opacity(isPressed: Bool, reduceMotion: Bool) -> Double { isPressed && reduceMotion ? 0.7 : 1 }
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(Self.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
+            // Match the plain button style's disabled dimming across the plate and its ink.
+            .opacity(isEnabled ? Self.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion) : 0.5)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
 
@@ -298,17 +361,17 @@ struct NotchSettingsVersionRow: View {
                 Spacer(minLength: 8)
                 if let version = updates.availableVersion {
                     if let url = NotchUpdateController.releaseNotesURL(version: version) {
-                        NotchDrawerButton(title: NotchSettingsDrawerPresentation.releaseNotes, palette: palette) {
+                        NotchCapsuleButton(title: NotchSettingsDrawerPresentation.releaseNotes, palette: palette) {
                             NSWorkspace.shared.open(url)
                         }
                     }
-                    NotchDrawerButton(title: NotchSettingsDrawerPresentation.updateButtonTitle(version),
-                                      palette: palette, prominent: true, isEnabled: updates.canUpdate) {
+                    NotchCapsuleButton(title: NotchSettingsDrawerPresentation.updateButtonTitle(version),
+                                       palette: palette, prominent: true, isEnabled: updates.canUpdate) {
                         updates.update()
                     }
                 } else {
-                    NotchDrawerButton(title: NotchSettingsDrawerPresentation.checkForUpdates, palette: palette,
-                                      isEnabled: updates.phase != .checking && updates.phase != .updating) {
+                    NotchCapsuleButton(title: NotchSettingsDrawerPresentation.checkForUpdates, palette: palette,
+                                       isEnabled: updates.phase != .checking && updates.phase != .updating) {
                         Task { await updates.checkForUpdates() }
                     }
                 }
@@ -440,6 +503,8 @@ struct NotchFormScrollerInset: NSViewRepresentable {
 /// the fade.
 struct NotchScrollEdgeFade: ViewModifier {
     let isActive: Bool
+    /// A fade at the bottom edge too, over this height (0: none).
+    var bottom: CGFloat = 0
 
     func body(content: Content) -> some View {
         if isActive {
@@ -450,6 +515,10 @@ struct NotchScrollEdgeFade: ViewModifier {
                     LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
                         .frame(height: 6)
                     Color.black
+                    if bottom > 0 {
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: bottom)
+                    }
                 }
             }
         } else {
@@ -469,6 +538,13 @@ struct NotchOverlayScroller: NSViewRepresentable {
 
     final class Probe: NSView {
         private var observer: Any?
+        /// The list tells SwiftUI it has no indicators (`.scrollIndicators(.never)`), so SwiftUI lays the rows out
+        /// at the clip's full width. With a mouse attached SwiftUI otherwise reserved a legacy scroller's 17 pt and
+        /// kept that width even after this probe turned the scroller overlay (measured: rows and dividers 403 pt in
+        /// a 420 pt clip, VB-4). This probe then gives the scroll view back an overlay scroller, which takes no
+        /// width, and re-asserts it whenever SwiftUI resets it.
+        private var observations: [NSKeyValueObservation] = []
+        private weak var observedScrollView: NSScrollView?
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
@@ -494,7 +570,20 @@ struct NotchOverlayScroller: NSViewRepresentable {
 
         func apply() {
             guard let scrollView = NotchFormScrollerInset.Probe.scrollView(near: self) else { return }
+            Self.overlay(scrollView)
+            guard observedScrollView !== scrollView else { return }
+            observedScrollView = scrollView
+            let reassert: (NSScrollView) -> Void = { view in DispatchQueue.main.async { Self.overlay(view) } }
+            observations = [
+                scrollView.observe(\.scrollerStyle) { view, _ in if view.scrollerStyle != .overlay { reassert(view) } },
+                scrollView.observe(\.hasVerticalScroller) { view, _ in if !view.hasVerticalScroller { reassert(view) } },
+            ]
+        }
+
+        static func overlay(_ scrollView: NSScrollView) {
             if scrollView.scrollerStyle != .overlay { scrollView.scrollerStyle = .overlay }
+            if !scrollView.hasVerticalScroller { scrollView.hasVerticalScroller = true }
+            if scrollView.hasHorizontalScroller { scrollView.hasHorizontalScroller = false }
         }
     }
 }

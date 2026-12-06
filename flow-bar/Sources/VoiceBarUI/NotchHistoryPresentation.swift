@@ -140,6 +140,9 @@ public enum NotchHistoryPresentation {
     /// 0510 N6: the overpull hint, which sits in the handle's band and never over a row.
     public static let settingsPullHint = "Release for Settings"
     public static let settingsPullHintIdentifier = "notch-settings-pull-hint"
+    /// Etan QA 1203: the same prompt, armed by pushing a drawer's grip up past `NotchHistoryMorph.gripCloseRows`.
+    public static let closePullHint = "Release to close"
+    public static let closePullHintIdentifier = "notch-close-pull-hint"
     public static let settingsPullHintHeight: CGFloat = NotchHistoryMorph.handleBandHeight
 
     // V12: what a row's text column can show while its hover actions are out (the 404 pt list, the row's insets,

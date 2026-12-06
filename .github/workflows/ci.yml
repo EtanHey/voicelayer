@@ -164,6 +164,12 @@ jobs:
       - run: bun install --frozen-lockfile
         if: needs.changes.outputs.release_only != 'true'
 
+      - name: Muted native read handoff
+        if: needs.changes.outputs.release_only != 'true'
+        run: |
+          swift build --package-path flow-bar --product VoiceLayerReadPlayer
+          bun scripts/check-native-read-handoff.ts "$(swift build --package-path flow-bar --show-bin-path)/VoiceLayerReadPlayer"
+
       - name: Swift tests
         run: swift test --package-path flow-bar
         if: needs.changes.outputs.release_only != 'true'

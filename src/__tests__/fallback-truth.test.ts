@@ -10,8 +10,13 @@ test("completed provenance survives recognizer maintenance and changes only on t
   const { noteRecognizerTranscription, noteRecognizerEffective, readRecognizerStatus } = await import("../recognizer-state");
   const backend = "parakeet-resident+fallback-provider-error->whisper.cpp";
   noteRecognizerTranscription(backend);
-  noteRecognizerEffective("parakeet");
-  expect(readRecognizerStatus().last_transcription_backend).toBe(backend);
-  noteRecognizerTranscription("parakeet-resident");
-  expect(readRecognizerStatus().last_transcription_backend).toBe("parakeet-resident");
+  const prior = readRecognizerStatus();
+  try {
+    noteRecognizerEffective("parakeet");
+    expect(readRecognizerStatus().last_transcription_backend).toBe(backend);
+    noteRecognizerTranscription("parakeet-resident");
+    expect(readRecognizerStatus().last_transcription_backend).toBe("parakeet-resident");
+  } finally {
+    noteRecognizerEffective(prior.effective, prior.fallback_reason);
+  }
 });

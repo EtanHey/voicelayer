@@ -35,7 +35,7 @@ import { TEST_TMP } from "./setup/test-tmp";
 import { planProsody } from "../tts/prosody";
 import { projectSpeakableText } from "../speakable-text";
 import { PreparedReadStart } from "../tts/selection-read-preparation";
-import { playbackSessionViolations } from "../playback/ledger";
+import { playbackSessionViolations, resetPlaybackSessionLedger } from "../playback/ledger";
 import { narrationSource, setNarrationSource, type NarrationSource } from "../narration/source";
 import { createEngineNarrationSource, splitClonePieces, CLONE_PIECE_MAX_WORDS } from "../narration/engines";
 
@@ -74,6 +74,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
   let realNarration: NarrationSource | undefined;
   let assemblies: string[][] = [];
   beforeEach(() => {
+    resetPlaybackSessionLedger();
     // These fixtures prove the chunk lifecycle with one synthesizeCloned call per chunk. T28 splits a cloned chunk
     // over 24 words into pieces inside the engine adapter; that split is proven in clone-piece-bound.test.ts and in
     // "T28 a cloned read" below, which use the real source. Here clone requests go whole, as before T28.
@@ -152,6 +153,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
     stopPlayback(); for (const release of releaseAlignments) release(); for (const player of players) player.exit.resolve(143); for (const child of histories) child.exit.resolve(0); for (const h of handles) await h.done; await awaitCurrentPlayback();
     await flushSpeechArchives();
     await settleRecordingJobs();
+    resetPlaybackSessionLedger();
     for (const spy of spies) spy.mockRestore(); Bun.spawn = originalSpawn; Bun.spawnSync = originalSpawnSync;
     if (realNarration) setNarrationSource(realNarration);
     try { unlinkSync(TTS_HISTORY_FILE); } catch {}
@@ -2042,7 +2044,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         }), spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
         const source = `## ${heading}\n- Red apple\n- Green pear\n- Blue sky`;
         const planned = planProsody({ readText: source, projection: projectSpeakableText(source, [], "clone"),
-          engine: "clone", listNumbers: "inline", concurrency: 1 });
+          engine: "clone", listNumbers: "inline", concurrency: 1, prebuffer: true });
         let running = 0, maximum = 0;
         const pending = deferred<void>();
         const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (text, _voice, signal) => {
@@ -2228,6 +2230,51 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         expect(without.ms).toBeGreaterThanOrEqual(synthLatencyMs * 0.9);
         expect(withPrefetch.ms).toBeLessThan(synthLatencyMs / 3);
       });
+
+      it("r2c QPRE1 credits a prepared opening on a queued multi-chunk clone read", async () => {
+        select("A", "Alpha single chunk.");
+        await playerBarrier.at(0);
+        spies.push(spyOn(settings, "resolveSpeakProfile").mockReturnValue({
+          kind: "short", engine: "clone", voice: "fixture", rate: "+0%",
+          engineSource: "settings", rateSource: "settings",
+        }), spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
+        const source = "Bravo queued selection opens with a clause for the timing test. " + twoChunks;
+        const opening = chunkTextForLongRead(source, "clone", 1, true)[0];
+        const now = performance.now.bind(performance);
+        let synthesisTime = 0;
+        const completedPrep = deferred<void>();
+        const prepare = tts.prepareSelectionReadStart;
+        const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (part, _voice, signal) => {
+          if (part === opening) {
+            synthesisTime += 4700;
+            return Buffer.from("clone audio");
+          }
+          await new Promise<void>(resolve => {
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return null;
+        });
+        spies.push(clone, spyOn(performance, "now").mockImplementation(() => now() + synthesisTime),
+          spyOn(tts, "prepareSelectionReadStart").mockImplementation(async (...args) => {
+            const prepared = await prepare(...args);
+            completedPrep.resolve();
+            return prepared;
+          }));
+        select("B", source);
+        await completedPrep.promise;
+        await settle();
+        expect(players).toHaveLength(1);
+        expect(clone.mock.calls.map(([part]) => part)).toEqual([opening]);
+
+        const before = now();
+        players[0].exit.resolve(0);
+        await playerBarrier.at(1);
+        const queuedStartupMs = now() - before;
+        console.info(`[QPRE1 multi-chunk] A end to B player spawn: ${queuedStartupMs.toFixed(1)} ms`);
+        expect(queuedStartupMs).toBeLessThan(1800);
+        expect(clone.mock.calls.filter(([part]) => part === opening)).toHaveLength(1);
+      }, 8000);
 
       for (const ready of [false, true]) it(`Stop ${ready ? "after B's chunk is ready" : "while it is synthesizing"} deletes the prepared audio; B never plays or reaches history`, async () => {
         select("A", "Alpha single chunk.");

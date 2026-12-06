@@ -45,8 +45,8 @@ final class NotchPaneInkTests: XCTestCase {
             let error = rgb(errorRGBA)
             for glass in glasses {
                 let bar = palette.surfaceTint.composited(over: grey(glass))
-                let prominent = palette.primary.alpha * NotchDrawerButton.fillOpacity(prominent: true)
-                let resting = palette.primary.alpha * NotchDrawerButton.fillOpacity(prominent: false)
+                let prominent = palette.primary.alpha * NotchCapsuleButton.fillOpacity(prominent: true)
+                let resting = palette.primary.alpha * NotchCapsuleButton.fillOpacity(prominent: false)
                 let stacks: [(String, VoiceBarRGB)] = [
                     // Dictionary's Delete: prominent capsule on the confirmation bar.
                     ("bar + prominent capsule", over(palette.primary, alpha: prominent, bar)),
@@ -104,8 +104,10 @@ final class NotchPaneInkTests: XCTestCase {
         let block = String(text[start.lowerBound...].prefix(2200))
         XCTAssertFalse(block.contains("Button(\"Cancel\")"))
         XCTAssertFalse(block.contains("Button(\"Delete\""))
-        XCTAssertTrue(block.contains("NotchDrawerButton(title: \"Cancel\""))
-        XCTAssertTrue(block.contains("NotchDrawerButton(title: \"Delete\""))
+        XCTAssertTrue(block.contains(#"NotchCapsuleButton(title: "Cancel", palette: removalInk.palette) { cancelTermRemoval() }"#))
+        XCTAssertTrue(block.contains(".onKeyPress(.space) { cancelTermRemoval(); return .handled }"))
+        XCTAssertFalse(block.contains("termRemoval = nil"))
+        XCTAssertTrue(block.contains("NotchCapsuleButton(title: \"Delete\""))
         XCTAssertTrue(block.contains("ink: removalInk.error"))
         XCTAssertTrue(block.contains(".keyboardShortcut(.cancelAction)"))
         XCTAssertTrue(block.contains(".focused($removalCancelFocused)"))
@@ -180,23 +182,56 @@ final class NotchPaneInkTests: XCTestCase {
     /// rows under it visible below a lighter slab).
     func testTheOpenSheetHidesEveryListRowInTheDrawer() throws {
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
-            let closed = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: nil), appearance)
-            XCTAssertTrue(closed.contains { $0.contains("kestrel") }, "fixture rows paint when closed")
-            let open = try painted(DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: DictionaryTermEdit()),
-                                   appearance)
-            for row in ["kestrel", "tangelo", "wrenfield", "zephyrine"] {
+            let closedBitmap = try DictionaryNotchTrackDShotsTests.render(
+                DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: nil), appearance: appearance, name: "ocr-scratch")
+            let closed = try recognize(closedBitmap)
+            // The first row (Kestrel) sits on the group title's text edge (VB-3), and full-page OCR reads the two as
+            // one block ("estre" in light mode). It is read on its own band instead: the 33 pt row slot directly
+            // under the "Your terms" title, found on the closed render and reused for the open one.
+            let title = try XCTUnwrap(closed.first { $0.text.contains("your terms") }?.box, "\(appearance): title")
+            let firstRow = CGRect(x: 0, y: title.maxY + 1, width: SettingsDrawerLaneSSnapshotTests.drawerWidth,
+                                  height: 33)
+            let closedFirst = try recognize(closedBitmap, in: firstRow).map(\.text)
+            XCTAssertTrue(closedFirst.contains { $0.contains("kestrel") },
+                          "\(appearance): the first row reads on its own band when closed: \(closedFirst)")
+            // Every other row: one marker set, required in both halves.
+            let markers = ["marlowe grid", "orbitron", "quillfeather", "tangelo", "wrenfield", "zephyrine"]
+            for row in markers {
+                XCTAssertTrue(closed.contains { $0.text.contains(row) }, "\(appearance): fixture row '\(row)' paints when closed")
+            }
+            let openBitmap = try DictionaryNotchTrackDShotsTests.render(
+                DictionaryNotchTrackDShotsTests.drawer(appearance, sheet: DictionaryTermEdit()), appearance: appearance,
+                name: "ocr-scratch")
+            let open = try recognize(openBitmap).map(\.text)
+            let openFirst = try recognize(openBitmap, in: firstRow).map(\.text)
+            XCTAssertFalse((open + openFirst).contains { $0.contains("kestrel") },
+                           "\(appearance): the first row shows through the sheet: \(openFirst)")
+            for row in markers {
                 XCTAssertFalse(open.contains { $0.contains(row) }, "\(appearance): '\(row)' shows through the sheet")
             }
             XCTAssertTrue(open.contains { $0.contains("misheard as") }, "the sheet itself paints")
         }
     }
 
-    private func painted(_ view: some View, _ appearance: VoiceBarNotchAppearance) throws -> [String] {
-        let bitmap = try DictionaryNotchTrackDShotsTests.render(view, appearance: appearance, name: "ocr-scratch")
+    /// Lower-cased OCR lines with their boxes in points from the top-left, optionally only inside `rect`.
+    private func recognize(_ bitmap: NSBitmapImageRep, in rect: CGRect? = nil) throws -> [(text: String, box: CGRect)] {
+        let w = CGFloat(bitmap.pixelsWide) / 2, h = CGFloat(bitmap.pixelsHigh) / 2
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
+        if let rect {
+            request.regionOfInterest = CGRect(x: rect.minX / w, y: 1 - rect.maxY / h, width: rect.width / w,
+                                              height: rect.height / h)
+        }
         try VNImageRequestHandler(cgImage: XCTUnwrap(bitmap.cgImage), options: [:]).perform([request])
-        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string.lowercased() }
+        return (request.results ?? []).compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string.lowercased() else { return nil }
+            let roi = request.regionOfInterest
+            let box = observation.boundingBox
+            // Results are normalised to the region of interest.
+            let x = (roi.minX + box.minX * roi.width) * w
+            let y = (1 - (roi.minY + box.maxY * roi.height)) * h
+            return (text, CGRect(x: x, y: y, width: box.width * roi.width * w, height: box.height * roi.height * h))
+        }
     }
 }

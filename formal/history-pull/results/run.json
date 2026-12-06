@@ -2,8 +2,8 @@
   "complete": true,
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
-    "formal/history-pull/HistoryPull.tla": "e7505d42ae1573db7deaea42bee15e6fe64414b83aa3f7c1665a0095b35f555f",
-    "formal/history-pull/checks.json": "420d55516e994341d13a191df8e0f6ea69731179a57e7333c7f94fc23abf4b78",
+    "formal/history-pull/HistoryPull.tla": "5d9c016493535713681e220358d6f38234558b831b597c116a106bfc39591fbd",
+    "formal/history-pull/checks.json": "3e6522f380d08a85e6561a69022f43622c5546e52ff1f30b1e5b3c1328a1ed39",
     "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/history-pull/MutantNoSnap.cfg": "e048491826c6b2a32f5c98b56d47fab1d041c7a95f6aa04e28cddfa99ace3a69",
@@ -14,11 +14,12 @@
     "formal/history-pull/MutantNoSlop.cfg": "707fbccb03474420cf70b9f25d90727e38459fd95864e8fa26bd129daffb1c90",
     "formal/history-pull/MutantNoGeneration.cfg": "4dc090a29f2844934cdfebfc7cea744d72ec0e6612220ecdc6161f2bfcace3c9",
     "formal/history-pull/MutantWholeRow.cfg": "6544ab0197d83ed41e5656ed651b684a93e1ab7a365c01e437301f1ceb7d351f",
+    "formal/history-pull/MutantCloseNoSettle.cfg": "4157464e66c2579dfe873233c269a2d4411a5a50303093f732d2d8b8435b4afb",
     "formal/history-pull/MutantNoCancel.cfg": "357b152262aea12ebf2f57e912ae60887da0f0b557985172a8ef0d77b50e4314",
     "formal/history-pull/Fixed.cfg": "c6b2a0faf9545471c78f1e04cc2c7a9c126dc3397b13927903a16c43cce8b7e7",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "f7e5bc1536734496419a9b4cd9493c6f0f9772b395101da081bcb7f0224ef95f",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "393292e68d557b784a68001cfeb6a5d7e5b3525f68f150b773e26e944fd35387",
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "f244b8dd806b21dce8e6479d788b25a49bc5de41f676fb36693f867fe6056fa8",
-    "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "0e927a420986b5a8e35dd92ac6eaed9bab493a874a0a81c2e0e825c11edb21d1",
+    "flow-bar/Sources/VoiceBarUI/NotchHistoryMorph.swift": "6f943879440228b8f33e33e5ff5094baa8c2d590e6b225c9b9e81ff8182be6da",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -34,7 +35,8 @@
     ],
     "NoStrandedRows": [
       "MutantNoSnap",
-      "MutantWholeRow"
+      "MutantWholeRow",
+      "MutantCloseNoSettle"
     ],
     "HitMatchesRows": [
       "MutantNoPublish"
@@ -47,7 +49,7 @@
     ]
   },
   "graphHashes": {
-    "Fixed": "188bb48f0246a1d0afb87a5075912129c380c92e2c0f3d6d733a47c6efc28886"
+    "Fixed": "88e49a41c54b4dc9020d4a11487703d1cbe23c52b9242dd2dd6d986c59bf4c2a"
   },
   "checks": {
     "Fixed": {
@@ -55,8 +57,8 @@
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 3145,
-      "distinct": 899
+      "generated": 3694,
+      "distinct": 1069
     },
     "Old": {
       "role": "mutant",
@@ -95,24 +97,24 @@
       "kind": "invariant",
       "target": "NoStrandedRows",
       "status": "EXPECTED_FAIL",
-      "generated": 1484,
-      "distinct": 474
+      "generated": 1485,
+      "distinct": 475
     },
     "MutantWholeRow": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NoStrandedRows",
       "status": "EXPECTED_FAIL",
-      "generated": 2402,
-      "distinct": 714
+      "generated": 2426,
+      "distinct": 732
     },
     "MutantNoPublish": {
       "role": "mutant",
       "kind": "invariant",
       "target": "HitMatchesRows",
       "status": "EXPECTED_FAIL",
-      "generated": 2387,
-      "distinct": 705
+      "generated": 2419,
+      "distinct": 728
     },
     "MutantNoPendingCancel": {
       "role": "mutant",
@@ -129,6 +131,14 @@
       "status": "EXPECTED_FAIL",
       "generated": 18,
       "distinct": 15
+    },
+    "MutantCloseNoSettle": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "NoStrandedRows",
+      "status": "EXPECTED_FAIL",
+      "generated": 1486,
+      "distinct": 476
     }
   }
 }

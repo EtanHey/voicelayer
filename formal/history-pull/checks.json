@@ -56,6 +56,11 @@
       "role": "mutant",
       "target": "NoGrabJump",
       "kind": "invariant"
+    },
+    "MutantCloseNoSettle": {
+      "role": "mutant",
+      "target": "NoStrandedRows",
+      "kind": "invariant"
     }
   },
   "acceptance": [

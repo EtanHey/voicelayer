@@ -66,6 +66,137 @@ That completes the orchard route.
         }
     }
 
+    func testStructuredT3CopyBurstKeepsTheExactCopiedTextAndRestoresTheClipboard() {
+        for copied in [Self.structured, "```markdown\n" + Self.structured + "\n```"] {
+            let host = Host()
+            let board = makeBoard(generation: 13)
+            defer { board.releaseGlobally() }
+            let original = contents(board)
+            XCTAssertEqual(board.changeCount, 13)
+            var pollsScheduled = 0
+            let result = run(makeCapture(host, board: board, postCopy: {
+                DispatchQueue.main.async {
+                    for _ in 0..<33 { board.clearContents() }
+                    XCTAssertTrue(board.setString(copied, forType: .string))
+                }
+                return true
+            }, schedule: { _, poll in pollsScheduled += 1; poll() }))
+            XCTAssertEqual(pollsScheduled, 1)
+            XCTAssertEqual(result.diagnosticDetails["clipboard_after_copy_count"], "13")
+            XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46")
+            XCTAssertEqual(result.outcome, .completed)
+            XCTAssertEqual(result.text.map { Array($0.utf8) }, Array(copied.utf8))
+            XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match")
+            XCTAssertFalse(result.diagnosticDetails.values.contains { $0.contains("Orchard") })
+            XCTAssertEqual(contents(board), original)
+        }
+    }
+
+    func testT3MarkdownLinkAndImageTargetsDoNotBlockBurstRestoration() {
+        let copied = #"""
+        ### Install guide
+
+        Read [the docs](https://example.test/guide(section(nested))) before running the tool.
+        ![Status diagram](https://example.test/image\(draft\).png) shows the flow.
+        Public reference <https://example.test/hidden> accompanies visible <https://example.test/visible>.
+
+        ```
+        run-tool --dry-run "[sample](literal)"
+        ```
+
+        | Mode | Result |
+        | ---- | ------ |
+        | Dry  | Ready  |
+        """#
+        let ax = """
+        Install guide Read the docs before running the tool.
+        Status diagram shows the flow.
+        Public reference accompanies visible https://example.test/visible.
+        run-tool --dry-run "[sample](literal)" Mode Result Dry Ready
+        """
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let original = contents(board)
+        let result = run(makeCapture(Host(), board: board, axText: ax, postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(copied, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46")
+        XCTAssertEqual(result.outcome, .completed)
+        XCTAssertEqual(result.text, copied)
+        XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match")
+        XCTAssertFalse(result.diagnosticDetails.values.contains { $0.contains("example.test") })
+        XCTAssertEqual(contents(board), original)
+    }
+
+    func testT3BurstIgnoresFenceInfoMidAnswerAndKeepsCodeLiterals() {
+        for fence in ["```swift", "~~~python", "```bash title=\"deploy\""] {
+            let close = String(fence.prefix(3))
+            let code = """
+            - [x] literal
+            [guide]: https://example.test/code
+            print("[sample][guide] [^1]")
+            """
+            assertMarkdownBurst(copy: "Before\n\n\(fence)\n\(code)\n\(close)\n\nAfter `[literal][ref] [^2]`",
+                                ax: "Before\n\(code)\nAfter [literal][ref] [^2]")
+        }
+    }
+
+    func testT3BurstIgnoresFenceInfoForShortSnippet() {
+        assertMarkdownBurst(copy: "```swift\nprint(\"hi\")\n```", ax: "print(\"hi\")")
+    }
+
+    func testT3BurstMatchesAXThatIncludesFenceLanguage() {
+        assertMarkdownBurst(copy: "Example\n\n- [x] Ready\n\n```swift\nprint(\"hi\")\n```\n\nDone",
+                            ax: "Example Ready swift print(\"hi\") Done")
+    }
+
+    func testT3BurstIgnoresTaskMarkersAfterText() {
+        assertMarkdownBurst(copy: "Checklist\n\n- [x] Install\n- [ ] Run\n- [X] Report",
+                            ax: "Checklist Install Run Report")
+    }
+
+    func testT3BurstIgnoresReferenceLinkIDAndDefinition() {
+        assertMarkdownBurst(copy: "Read [the docs][docs] first.\n\n[docs]: https://example.test/install",
+                            ax: "Read the docs first.")
+    }
+
+    func testT3BurstIgnoresFootnoteMarkerAndDefinition() {
+        assertMarkdownBurst(copy: "Get started[^1] today.\n\n[^1]: This should not be in AX.",
+                            ax: "Get started today.")
+    }
+
+    func testT3BurstDoesNotUseSubsequenceMatching() {
+        let foreign = "Read the X docs before setup."
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let result = run(makeCapture(Host(), board: board, axText: "Read the docs before setup.", postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(foreign, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.outcome, .clipboardChanged)
+        XCTAssertEqual(result.diagnosticDetails["clipboard_changed_at"], "burst_content_mismatch")
+        XCTAssertNil(result.diagnosticDetails["clipboard_restore_count"])
+        XCTAssertEqual(board.changeCount, 46)
+        XCTAssertEqual(board.string(forType: .string), foreign)
+    }
+
+    private func assertMarkdownBurst(copy: String, ax: String, file: StaticString = #filePath, line: UInt = #line) {
+        let board = makeBoard(generation: 13)
+        defer { board.releaseGlobally() }
+        let original = contents(board)
+        let result = run(makeCapture(Host(), board: board, axText: ax, postCopy: {
+            for _ in 0..<33 { board.clearContents() }
+            return board.setString(copy, forType: .string)
+        }, schedule: { _, poll in poll() }))
+        XCTAssertEqual(result.diagnosticDetails["clipboard_start_count"], "13", file: file, line: line)
+        XCTAssertEqual(result.diagnosticDetails["clipboard_poll_count"], "46", file: file, line: line)
+        XCTAssertEqual(result.outcome, .completed, file: file, line: line)
+        XCTAssertEqual(result.text, copy, file: file, line: line)
+        XCTAssertEqual(result.diagnosticDetails["owner_evidence"], "ax_match", file: file, line: line)
+        XCTAssertEqual(contents(board), original, file: file, line: line)
+    }
+
     func testOtherBundleIdentifiersKeepAXFirstWithoutSnapshotOrCopy() {
         for bundle: String? in ["com.t3tools.t3code.beta", "com.example.editor", nil] {
             let host = Host()
@@ -238,7 +369,8 @@ That completes the orchard route.
         }
     }
 
-    private func makeCapture(_ host: Host, board: NSPasteboard, snapshotFails: Bool = false,
+    private func makeCapture(_ host: Host, board: NSPasteboard,
+                             axText: String = T3SelectionFormattingTests.flattened, snapshotFails: Bool = false,
                              afterSnapshot: @escaping () -> Void = {}, postCopy: @escaping () -> Bool = {
                                  XCTFail("must not synthesize Copy"); return false
                              }, readCopiedString: (() -> String?)? = nil,
@@ -250,7 +382,7 @@ That completes the orchard route.
         return SpeakSelectionCapture(focusAX: host.ax, snapshotReader: {
             DispatchQueue.main.sync(execute: afterSnapshot)
             return snapshotFails ? nil : snapshot
-        }, readAXSelection: { Self.flattened }, pasteboard: board, postCopy: postCopy,
+        }, readAXSelection: { axText }, pasteboard: board, postCopy: postCopy,
            readCopiedString: readCopiedString, schedule: schedule, now: now)
     }
 
@@ -262,8 +394,9 @@ That completes the orchard route.
         return result
     }
 
-    private func makeBoard(empty: Bool = false) -> NSPasteboard {
+    private func makeBoard(empty: Bool = false, generation: Int = 1) -> NSPasteboard {
         let board = NSPasteboard.withUniqueName()
+        for _ in 0..<max(0, generation - 1 - board.changeCount) { board.clearContents() }
         board.clearContents()
         if !empty {
             let first = NSPasteboardItem(), second = NSPasteboardItem()

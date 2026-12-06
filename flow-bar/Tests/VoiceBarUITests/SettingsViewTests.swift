@@ -76,7 +76,7 @@ final class SettingsViewTests: XCTestCase {
     func testBundledDictionaryRowsHaveNoEditAffordance() throws {
         let source = try settingsViewSource()
         XCTAssertTrue(source.contains("isEditable: false"))
-        XCTAssertTrue(source.contains("ForEach(included, id: \\.rowID)"))
+        XCTAssertTrue(source.contains("dictionaryRows(included.map"))
     }
 
     /// A built-in row can't open the editor, by pencil or by double-click, even when a personal term shares

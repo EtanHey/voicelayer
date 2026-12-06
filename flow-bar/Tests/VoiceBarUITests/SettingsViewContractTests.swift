@@ -68,9 +68,9 @@ final class SettingsViewContractTests: XCTestCase {
         let source = try settingsViewSource()
         let tab = try XCTUnwrap(source.components(separatedBy: "private var dictionaryTab: some View {")
             .dropFirst().first?.components(separatedBy: "private func includedTermsHeaderLabel(").first)
-        let addRange = try XCTUnwrap(tab.range(of: "NotchDrawerButton(title: \"Add term\""))
+        let addRange = try XCTUnwrap(tab.range(of: "NotchCapsuleButton(title: \"Add term\""))
         let searchRange = try XCTUnwrap(tab.range(of: "searchRow"))
-        let cardRange = try XCTUnwrap(tab.range(of: "dictionaryEntryCard"))
+        let cardRange = try XCTUnwrap(tab.range(of: "dictionaryRows("))
 
         XCTAssertLessThan(searchRange.lowerBound, addRange.lowerBound, "search first, Add term beside it")
         XCTAssertLessThan(addRange.lowerBound, cardRange.lowerBound)

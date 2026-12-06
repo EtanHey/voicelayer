@@ -88,7 +88,7 @@ private extension NSColor {
     var swiftUIColor: Color { Color(nsColor: self) }
 }
 
-/// A pane's small action button. On the notch glass it is the drawer's own capsule (`NotchDrawerButton`, palette ink
+/// A pane's small action button. On the notch glass it is the drawer's own capsule (`NotchCapsuleButton`, palette ink
 /// and fill); in the legacy Settings window it stays the system small button.
 struct SettingsPaneButton: View {
     let title: String
@@ -99,7 +99,7 @@ struct SettingsPaneButton: View {
 
     var body: some View {
         if let notchInk {
-            NotchDrawerButton(title: title, palette: notchInk.palette, prominent: prominent, isEnabled: isEnabled,
+            NotchCapsuleButton(title: title, palette: notchInk.palette, prominent: prominent, isEnabled: isEnabled,
                               action: action)
         } else {
             Button(title, action: action)

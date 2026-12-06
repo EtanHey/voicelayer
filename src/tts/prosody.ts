@@ -15,7 +15,49 @@ export const PROSODY_POLICY = Object.freeze({
 export const PROSODY_MAX_CHARS = 400;
 /** First audio must not wait on a body-sized request. Atomic words stay whole. */
 export const STARTUP_CHUNK_MAX_CHARS = 100;
-export const CLONE_CHUNK_POLICY = Object.freeze({ synthMsPerChar: 48, playbackMsPerChar: 65, bodyMaxChars: 200, lookahead: 2 as const });
+export const CLONE_CHUNK_POLICY = Object.freeze({
+  selectionRamp: [80, 85, 100, 125, 150, 175] as const,
+  bodyMaxChars: 200,
+  lookahead: 2 as const,
+});
+
+const CLONE_CLAUSE_END = /[.!?…,:;][”’"')\]]*$/u;
+const CLONE_CLAUSE_START = /^(?:and|but|or|so|because|while|whereas|although|then)$/iu;
+const CLONE_SHORT_REMAINDER_CHARS = 40;
+
+/** Keep the opening request small, then use larger clauses at every playback rate. */
+export function partitionCloneWords(text: string, words: TextRange[], firstIndex = 0, maxChars = PROSODY_MAX_CHARS,
+  size = (from: number, to: number) => to - from): TextRange[] {
+  const { selectionRamp, bodyMaxChars } = CLONE_CHUNK_POLICY;
+  const chunks: TextRange[] = [];
+  for (let first = 0; first < words.length;) {
+    const index = firstIndex + chunks.length;
+    const limit = Math.min(maxChars, selectionRamp[index] ?? bodyMaxChars);
+    const start = words[first].start;
+    let hard = first + 1, clause = 0;
+    for (let last = first; last < words.length; last++) {
+      const word = words[last];
+      const length = size(start, word.end);
+      if (length > limit) break;
+      hard = last + 1;
+      const next = words[hard];
+      if (last > first && length >= limit * (index === 0 ? 0.70 : 0.72)
+        && (CLONE_CLAUSE_END.test(text.slice(word.start, word.end))
+          || (next && CLONE_CLAUSE_START.test(text.slice(next.start, next.end))))) clause = hard;
+    }
+    let end = hard === words.length ? hard : clause || hard;
+    // Avoid a separate provider call for a short paragraph tail. Respect the first-audio limit.
+    const last = words[words.length - 1].end;
+    const tail = words[end];
+    const tailLimit = index === 0 ? limit : Math.min(maxChars, bodyMaxChars);
+    if (tail && size(start, last) <= tailLimit
+      && (end === words.length - 1 || size(tail.start, last) < CLONE_SHORT_REMAINDER_CHARS)) end = words.length;
+    chunks.push({ start, end: words[end - 1].end });
+    first = end;
+  }
+  return chunks;
+}
+/** The original bounded planner for clone callers outside selection playback. */
 export function createCloneChunkBudget(maxChars = PROSODY_MAX_CHARS, playbackSpeed = 1) {
   const playbackStarts: number[] = [];
   let playbackEnd = 0, synthesisEnd = 0, previousPauseMs = 0;
@@ -23,12 +65,12 @@ export function createCloneChunkBudget(maxChars = PROSODY_MAX_CHARS, playbackSpe
   return {
     chars() {
       return playbackStarts.length === 0 ? Math.min(maxChars, STARTUP_CHUNK_MAX_CHARS) : Math.max(1, Math.min(maxChars, CLONE_CHUNK_POLICY.bodyMaxChars,
-        Math.floor((playbackEnd - synthesisStart()) / CLONE_CHUNK_POLICY.synthMsPerChar)));
+        Math.floor((playbackEnd - synthesisStart()) / 48)));
     },
     append(chars: number, pauseMs = 0) {
-      if (playbackStarts.length) synthesisEnd = synthesisStart() + chars * CLONE_CHUNK_POLICY.synthMsPerChar;
+      if (playbackStarts.length) synthesisEnd = synthesisStart() + chars * 48;
       const start = Math.max(playbackEnd, synthesisEnd);
-      playbackEnd = start + chars * CLONE_CHUNK_POLICY.playbackMsPerChar / playbackSpeed + previousPauseMs;
+      playbackEnd = start + chars * MS_PER_CHAR / playbackSpeed + previousPauseMs;
       previousPauseMs = pauseMs;
       playbackStarts.push(start);
       if (playbackStarts.length > CLONE_CHUNK_POLICY.lookahead) playbackStarts.shift();
@@ -79,6 +121,7 @@ export interface ProsodyPlan {
 }
 export interface ProsodyInput {
   playbackSpeed?: number;
+  prebuffer?: boolean;
   engine?: "edge" | "clone";
   policy?: { version: string; cloneEmphasis: "none"; pauses: { [K in keyof typeof PROSODY_POLICY.pauses]: number } };
   /** The text the read is about: sanitized markdown (speak), or flattened structured speech (selection). */
@@ -301,23 +344,43 @@ export function planProsody(input: ProsodyInput): ProsodyPlan {
   ];
 
   // Size the requests. Whole sentences pack up to the budget, like the long-read chunker; a sentence
-  // over the budget splits into whitespace word runs. The budget ramps with the audio queued ahead,
-  // so a request after a short label or heading is ready before that audio ends. Cuts never fall
+  // over the budget splits into whitespace word runs. Clone ramps up to larger body requests.
+  // Cuts never fall
   // inside a token or an atomic replacement; an oversized replacement stays one whole request.
   let ahead = 0;
-  const cloneBudget = createCloneChunkBudget(maxChars, input.playbackSpeed);
+  let cloneChunkIndex = 0;
+  const cloneSelection = clone && input.prebuffer;
+  const legacyBudget = clone && !cloneSelection ? createCloneChunkBudget(maxChars, input.playbackSpeed) : undefined;
   // Plain plans are not played through the structural scheduler. Preserve their
   // canonical partition; the ordinary long-read chunker owns their startup cut.
   const startupLimit = segments.some(segment => segment.kind !== "prose" || segment.pauseMs > PROSODY_POLICY.pauses.sentence)
     ? STARTUP_CHUNK_MAX_CHARS : maxChars;
   const budget = () => ahead === 0 ? Math.min(maxChars, startupLimit)
-    : clone ? cloneBudget.chars() : prosodyBudget(ahead, maxChars);
+    : legacyBudget?.chars() ?? prosodyBudget(ahead, maxChars);
   segments = mergeWordless(segments.flatMap((segment) => {
+    if (cloneSelection) {
+      const starts = [...readText.slice(segment.read.start, segment.read.end).matchAll(/\S+/gu)]
+        .map(word => segment.read.start + word.index).filter((at, index) => index === 0 || clean(at));
+      const words = starts.map((start, i) => trim(start, starts[i + 1] ?? segment.read.end));
+      const closingPeriod = Number(segment.emphasis && !TERMINAL.test(segment.text));
+      const spans = partitionCloneWords(readText, words, cloneChunkIndex, maxChars,
+        (from, to) => Math.max(to - from, speechLength(from, to) + closingPeriod));
+      cloneChunkIndex += spans.length;
+      const result: ProsodySegment[] = [];
+      let rest = segment;
+      for (const span of spans.slice(1)) {
+        const [head, tail] = split(rest, span.start, 0);
+        if (!head.emphasis && TERMINAL.test(head.text)) head.pauseMs = PAUSE.sentence;
+        result.push(head);
+        rest = tail;
+      }
+      return [...result, rest];
+    }
     // Emphasis adds a closing period after partitioning; reserve it at startup.
     const segmentBudget = () => Math.max(1, budget() - (ahead === 0 && segment.emphasis ? 1 : 0));
     if (segment.text.length <= segmentBudget()) {
       ahead += segment.text.length + 1 + segment.pauseMs / MS_PER_CHAR;
-      cloneBudget.append(segment.text.length + (segment.emphasis && !TERMINAL.test(segment.text) ? 1 : 0), segment.pauseMs);
+      legacyBudget?.append(segment.text.length + (segment.emphasis && !TERMINAL.test(segment.text) ? 1 : 0), segment.pauseMs);
       return [segment];
     }
     const sentences: TextRange[] = [];
@@ -333,9 +396,11 @@ export function planProsody(input: ProsodyInput): ProsodyPlan {
     const emit = () => {
       const length = speechLength(current!.start, current!.end);
       ahead += length + 1 + (TERMINAL.test(readText.slice(current!.start, current!.end)) ? PAUSE.sentence / MS_PER_CHAR : 0);
-      cloneBudget.append(length + (segment.emphasis && current!.end === trim(segment.read.start, segment.read.end).end ? 1 : 0),
-        current!.end === trim(segment.read.start, segment.read.end).end ? segment.pauseMs
+      if (legacyBudget) {
+        const last = current!.end === trim(segment.read.start, segment.read.end).end;
+        legacyBudget.append(length + (segment.emphasis && last ? 1 : 0), last ? segment.pauseMs
           : !segment.emphasis && TERMINAL.test(readText.slice(current!.start, current!.end)) ? PAUSE.sentence : 0);
+      }
       pieces.push(current!); current = undefined;
     };
     for (const sentence of sentences) {
@@ -347,7 +412,9 @@ export function planProsody(input: ProsodyInput): ProsodyPlan {
       words.forEach((at, i) => {
         const word = trim(at, words[i + 1] ?? sentence.end);
         // Word runs are never longer than the long-read chunker's own word split (read characters).
-        if (current && Math.max(speechLength(current.start, word.end), word.end - current.start) <= segmentBudget()) { current.end = word.end; return; }
+        if (current && Math.max(speechLength(current.start, word.end), word.end - current.start) <= segmentBudget()) {
+          current.end = word.end; return;
+        }
         if (current) emit();
         current = word;
       });

@@ -246,7 +246,8 @@ final class SpeakSelectionCapture {
                 Self.onMain {
                     self.captureUsingPasteboard(copyExemptApp: preflight.copyExemptApp,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
-                                                    ? sourceApp : nil) { result in
+                                                    ? sourceApp : nil,
+                                                axSelection: selectedText) { result in
                         var observed = result.observed(axRead: axRead, path: .copy)
                         if repairsStructure, let selectedText {
                             observed = Self.resolveStructure(ax: selectedText, copy: observed,
@@ -310,8 +311,177 @@ final class SpeakSelectionCapture {
             && ax.filter { !$0.isWhitespace } == copy.filter { !$0.isWhitespace }
     }
 
+    private static func lettersAndDigits(in text: String) -> String {
+        var normalized = String.UnicodeScalarView()
+        for scalar in text.precomposedStringWithCanonicalMapping.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter, .decimalNumber:
+                normalized.append(scalar)
+            default:
+                break
+            }
+        }
+        return String(normalized)
+    }
+
+    private static let markdownTaskPrefix = #/[ \t]*(?:[-+*]|[0-9]{1,9}[.)])[ \t]+\[[ xX]\](?=[ \t]|$)/#
+
+    private static func markdownFencePrefix(in line: Substring)
+        -> (marker: Character, count: Int, rest: Substring)? {
+        let content = line.drop(while: { $0 == " " })
+        guard line.distance(from: line.startIndex, to: content.startIndex) <= 3,
+              let marker = content.first, marker == "`" || marker == "~" else { return nil }
+        let run = content.prefix(while: { $0 == marker })
+        guard run.count >= 3 else { return nil }
+        return (marker, run.count, content[run.endIndex...])
+    }
+
+    private static func strippingMarkdownForBurstMatch(_ text: String, axSelection: String,
+                                                       keepFenceInfo: Bool) -> String {
+        var stripped = ""
+        var index = text.startIndex
+        var labelDepth = 0
+        var codeTicks: Int?
+        var fence: (marker: Character, count: Int)?
+        while index < text.endIndex {
+            if codeTicks == nil, index == text.startIndex || text[text.index(before: index)].isNewline {
+                let lineEnd = text[index...].firstIndex(where: \.isNewline) ?? text.endIndex
+                let nextLine = lineEnd == text.endIndex ? lineEnd : text.index(after: lineEnd)
+                let line = text[index..<lineEnd]
+                let fencePrefix = markdownFencePrefix(in: line)
+                if let active = fence {
+                    if let fencePrefix, fencePrefix.marker == active.marker, fencePrefix.count >= active.count,
+                       fencePrefix.rest.allSatisfy(\.isWhitespace) {
+                        fence = nil
+                    }
+                    stripped.append(contentsOf: text[index..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                if let fencePrefix, fencePrefix.marker == "~" || !fencePrefix.rest.contains("`") {
+                    fence = (fencePrefix.marker, fencePrefix.count)
+                    stripped.append(contentsOf: text[(keepFenceInfo ? index : lineEnd)..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                let content = line.drop(while: { $0 == " " })
+                if line.distance(from: line.startIndex, to: content.startIndex) <= 3, content.first == "[",
+                   let end = endOfMarkdownLabel(in: text, openingAt: content.startIndex),
+                   end < lineEnd, text[end] == ":" {
+                    // Reference and footnote definitions are metadata, outside the rendered selection.
+                    stripped.append(contentsOf: text[lineEnd..<nextLine])
+                    index = nextLine
+                    continue
+                }
+                if let task = line.prefixMatch(of: markdownTaskPrefix) {
+                    let markerStart = text.index(task.range.upperBound, offsetBy: -3)
+                    stripped.append(contentsOf: text[index..<markerStart])
+                    index = task.range.upperBound
+                    continue
+                }
+            }
+            let character = text[index]
+            let next = text.index(after: index)
+            if character == "`" {
+                let end = text[next...].firstIndex { $0 != "`" } ?? text.endIndex
+                let ticks = text.distance(from: index, to: end)
+                if codeTicks == ticks { codeTicks = nil }
+                else if codeTicks == nil { codeTicks = ticks }
+                stripped.append(contentsOf: text[index..<end])
+                index = end
+                continue
+            }
+            if codeTicks == nil {
+                switch character {
+                case "\\" where next < text.endIndex:
+                    let end = text.index(after: next)
+                    stripped.append(contentsOf: text[index..<end])
+                    index = end
+                    continue
+                case "[":
+                    if next < text.endIndex, text[next] == "^",
+                       let end = endOfMarkdownLabel(in: text, openingAt: index),
+                       text[text.index(after: next)] != "]" {
+                        index = end
+                        continue
+                    }
+                    labelDepth += 1
+                case "]" where labelDepth > 0:
+                    labelDepth -= 1
+                    let end: String.Index?
+                    switch next == text.endIndex ? nil : text[next] {
+                    case "(": end = endOfMarkdownTarget(in: text, openingAt: next)
+                    case "[": end = endOfMarkdownLabel(in: text, openingAt: next)
+                    default: end = nil
+                    }
+                    if let end {
+                        stripped.append(character)
+                        index = end
+                        continue
+                    }
+                case "<":
+                    let scheme = text[next...].prefix(8).lowercased()
+                    if scheme.hasPrefix("https://") || scheme.hasPrefix("http://"),
+                       let close = text[next...].firstIndex(where: { $0 == ">" || $0 == "<" || $0.isWhitespace }),
+                       text[close] == ">", !axSelection.contains(text[next..<close]) {
+                        index = text.index(after: close)
+                        continue
+                    }
+                default:
+                    break
+                }
+            }
+            stripped.append(character)
+            index = next
+        }
+        return stripped
+    }
+
+    private static func endOfMarkdownLabel(in text: String, openingAt opening: String.Index) -> String.Index? {
+        var escaped = false
+        var index = text.index(after: opening)
+        while index < text.endIndex {
+            let character = text[index]
+            index = text.index(after: index)
+            if character.isNewline { return nil }
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "[" {
+                return nil
+            } else if character == "]" {
+                return index
+            }
+        }
+        return nil
+    }
+
+    private static func endOfMarkdownTarget(in text: String, openingAt opening: String.Index) -> String.Index? {
+        var depth = 1
+        var escaped = false
+        var index = text.index(after: opening)
+        while index < text.endIndex {
+            let character = text[index]
+            index = text.index(after: index)
+            if character.isNewline { return nil }
+            if escaped {
+                escaped = false
+            } else if character == "\\" {
+                escaped = true
+            } else if character == "(" {
+                depth += 1
+            } else if character == ")" {
+                depth -= 1
+                if depth == 0 { return index }
+            }
+        }
+        return nil
+    }
+
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
+                                        axSelection: String?,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
         // Unlike the transcript-paste snapshot, keep dynamic and org.nspasteboard
         // types too. Fail closed if any advertised representation cannot be saved.
@@ -338,23 +508,29 @@ final class SpeakSelectionCapture {
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
-                                 intendedCopyApp: intendedCopyApp,
+                                 intendedCopyApp: intendedCopyApp, axSelection: axSelection,
                                  completion: complete)
             }
         }
     }
 
     private func copyAndPoll(snapshot: Snapshot, changeCount: Int, copyExemptApp: SelectionFocusAX.AppIdentity?,
-                             intendedCopyApp: SelectionFocusAX.AppIdentity?,
+                             intendedCopyApp: SelectionFocusAX.AppIdentity?, axSelection: String?,
                              completion: @escaping (SelectionCaptureResult) -> Void) {
         let deadline = now() + 0.4
+        let burstApp = intendedCopyApp ?? copyExemptApp
+        var pendingBurstCount: Int?
         var copyAttempted = false
         var clipboardDetails = ["clipboard_start_count": String(changeCount)]
+        func complete(_ result: SelectionCaptureResult) {
+            let observed = result.withPreflightDetails(clipboardDetails)
+            completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: result.outcome) : observed)
+        }
+        func refuseClipboardChange(at stage: String) {
+            clipboardDetails["clipboard_changed_at"] = stage
+            complete(.clipboardChanged)
+        }
         func finish(_ result: SelectionCaptureResult, expectedChangeCount: Int) {
-            let complete = { (resolved: SelectionCaptureResult) in
-                let observed = resolved.withPreflightDetails(clipboardDetails)
-                completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: resolved.outcome) : observed)
-            }
             guard copyAttempted else {
                 let preCopyCount = pasteboard.changeCount
                 clipboardDetails["clipboard_pre_copy_count"] = String(preCopyCount)
@@ -389,15 +565,55 @@ final class SpeakSelectionCapture {
         let copyPosted = postCopy()
         clipboardDetails["clipboard_after_copy_count"] = String(pasteboard.changeCount)
         guard copyPosted else { finish(.copyFailed, expectedChangeCount: changeCount); return }
+        func burstAppIsFrontmost() -> Bool {
+            guard let burstApp else { return false }
+            return frontmostApp() == burstApp
+        }
+        func burstOwnerEvidence(_ text: String?) -> String? {
+            // An unavailable selection leaves only the pinned foreground process as evidence.
+            guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
+            let expected = Self.lettersAndDigits(in: axSelection)
+            guard !expected.isEmpty, let text else { return nil }
+            // AX can include the fence language label. Each variant must satisfy both checks on its own.
+            for keepFenceInfo in [false, true] {
+                let stripped = Self.strippingMarkdownForBurstMatch(text, axSelection: axSelection,
+                                                                  keepFenceInfo: keepFenceInfo)
+                let copied = Self.lettersAndDigits(in: stripped)
+                if copied.contains(expected),
+                   expected.unicodeScalars.count * 5 >= copied.unicodeScalars.count * 4 {
+                    return "ax_match"
+                }
+            }
+            return nil
+        }
         func poll() {
             Self.onMain { [self] in
                 let observedChangeCount = pasteboard.changeCount
                 clipboardDetails["clipboard_poll_count"] = String(observedChangeCount)
+                let isBurst = pendingBurstCount != nil || observedChangeCount > changeCount + 1
+                if isBurst {
+                    let remaining = deadline - now()
+                    guard remaining > 0 else {
+                        refuseClipboardChange(at: "burst_deadline")
+                        return
+                    }
+                    guard observedChangeCount > changeCount + 1 else {
+                        refuseClipboardChange(at: "burst_generation_moved")
+                        return
+                    }
+                    guard burstAppIsFrontmost() else {
+                        refuseClipboardChange(at: "burst_focus_changed")
+                        return
+                    }
+                    if pendingBurstCount != observedChangeCount {
+                        pendingBurstCount = observedChangeCount
+                        schedule(min(0.02, remaining), poll)
+                        return
+                    }
+                }
                 if observedChangeCount != changeCount {
-                    // More than one ownership change before we can read is ambiguous.
-                    guard observedChangeCount == changeCount + 1 else {
-                        clipboardDetails["clipboard_changed_at"] = "poll_delta"
-                        finish(.clipboardChanged, expectedChangeCount: changeCount)
+                    guard isBurst || observedChangeCount == changeCount + 1 else {
+                        refuseClipboardChange(at: "poll_delta")
                         return
                     }
                     clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
@@ -405,9 +621,24 @@ final class SpeakSelectionCapture {
                     let copiedChangeCount = pasteboard.changeCount
                     clipboardDetails["clipboard_post_read_count"] = String(copiedChangeCount)
                     guard copiedChangeCount == observedChangeCount else {
+                        if isBurst {
+                            refuseClipboardChange(at: "burst_generation_moved")
+                            return
+                        }
                         clipboardDetails["clipboard_changed_at"] = "post_read"
                         finish(.clipboardChanged, expectedChangeCount: observedChangeCount)
                         return
+                    }
+                    if isBurst {
+                        guard burstAppIsFrontmost() else {
+                            refuseClipboardChange(at: "burst_focus_changed")
+                            return
+                        }
+                        guard let evidence = burstOwnerEvidence(text) else {
+                            refuseClipboardChange(at: "burst_content_mismatch")
+                            return
+                        }
+                        clipboardDetails["owner_evidence"] = evidence
                     }
                     finish(text?.isEmpty == false ? .completed(text) : .copyEmpty, expectedChangeCount: copiedChangeCount)
                 } else if now() >= deadline {

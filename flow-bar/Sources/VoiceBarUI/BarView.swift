@@ -336,6 +336,13 @@ struct PillControlTooltip: NSViewRepresentable {
     }
 }
 
+#if DEBUG
+/// The mounted shell’s row extent before scaling by its open or close progress.
+@MainActor enum NotchHistoryRowsExtentProbe {
+    static var observer: ((CGFloat) -> Void)?
+}
+#endif
+
 // Test instrumentation attaches to the production compact Stop, never to a shell stand-in.
 struct PlaybackStopHostProbeKey: EnvironmentKey {
     static let defaultValue: AnyView = AnyView(EmptyView())
@@ -405,6 +412,7 @@ public struct BarView: View {
     /// The live, animated rows the shell and list draw while the handle is dragged or settling (6 or 8 at rest).
     @State private var teleprompterDragBodyHeight: CGFloat?
     @State private var historyRowsExtent = CGFloat(NotchHistoryMorph.visibleRows)
+    @State private var gripCloseDismissalGeneration: Int?
     private enum DrawerBodyDragSource { case body, tabRow }
     /// Only one recognizer owns the pull when both AppKit hosting views receive the same drag.
     @State private var drawerBodyDragSource: DrawerBodyDragSource?
@@ -493,9 +501,8 @@ public struct BarView: View {
 
     private var isSettingsDrawerOpen: Bool { surface.drawer?.isSettings == true }
 
-    /// The rows the open drawer rests at: History's detent, or the Settings drawer's remembered height (N16). The
-    /// window holds every one of these, so it never resizes between them. A closed drawer keeps its rows for the
-    /// close spring.
+    /// The resting height is History's detent or Settings' remembered rows (N16). The window holds every
+    /// supported height without resizing between them.
     private var historyRows: Int {
         if let forcedHistoryRows { return forcedHistoryRows }
         let entries = state.recentTranscriptionEntries.count
@@ -617,15 +624,29 @@ public struct BarView: View {
                 endHistoryPull(cancelled: true)
             }
         }
+        #if DEBUG
+        .onChange(of: isHistoryMounted ? historyRowsExtent : nil) { _, rows in
+            if let rows { NotchHistoryRowsExtentProbe.observer?(rows) }
+        }
+        #endif
         .onChange(of: historyRows) { _, rows in
             presentationModel?.setHistoryRows(rows)
             settleHistoryRowsExtent(to: rows)
         }
-        .onChange(of: isHistoryPresented) { _, isOpen in
+        // A close and reopen can land in one SwiftUI update with the shell still mounted.
+        .onChange(of: isHistoryPresented ? surface.dismissalGeneration : nil) { previous, current in
+            let isOpen = current != nil
+            if isOpen, gripCloseDismissalGeneration != nil {
+                gripCloseDismissalGeneration = nil
+                settleHistoryRowsExtent(to: historyRows, velocity: 0)
+            }
+            guard (previous != nil) != isOpen else { return }
             synchronizeLauncherRetention()
             // U2×U4 review: a renewed open intent cancels a waiting notch menu even when the panel is still
             // mounted (reopened during its close spring), where no mount change reaches the handoff.
-            if isOpen { historyBridge?.historyOpenRequested() }
+            if isOpen {
+                historyBridge?.historyOpenRequested()
+            }
             synchronizeHistoryDismissal(isOpen: isOpen)
             if !isOpen {
                 isDismissedDrawerGesture = historyPull.phase != .idle || historyRowsPull.phase != .idle
@@ -641,6 +662,10 @@ public struct BarView: View {
             else { animateHistory(toOpen: isOpen, velocity: velocity) }
         }
         .onChange(of: isHistoryMounted) { _, isMounted in
+            if !isMounted, gripCloseDismissalGeneration != nil {
+                gripCloseDismissalGeneration = nil
+                historyRowsExtent = CGFloat(historyRows)
+            }
             synchronizeLauncherRetention()
             reportHistoryPanelMounted(isMounted)
         }
@@ -878,12 +903,12 @@ public struct BarView: View {
                         return
                     }
                 }
+                historyPressLastTranslation = value.translation
                 if historyRowsPull.phase != .idle {
                     dragHistoryRows(translation: value.translation.height, time: time)
                     return
                 }
                 historyPressTravel = max(historyPressTravel, abs(value.translation.width), abs(value.translation.height))
-                historyPressLastTranslation = value.translation
                 if max(abs(value.translation.width), abs(value.translation.height)) > NotchHistoryMorph.dragSlop {
                     historyPressIsBare = false
                 }
@@ -899,10 +924,15 @@ public struct BarView: View {
                 let travel = max(abs(value.translation.width), abs(value.translation.height))
                 historyPressTravel = max(historyPressTravel, travel)
                 if travel > NotchHistoryMorph.dragSlop { historyPressIsBare = false }
-                if historyRowsPull.phase == .idle, value.translation != historyPressLastTranslation,
-                   canPullDrawer || isSettingsDrawerOpen {
-                    followHistoryPull(y: value.location.y, time: value.time.timeIntervalSinceReferenceDate,
-                                      openHeight: notchPresentationOpenHistoryHeight)
+                let time = value.time.timeIntervalSinceReferenceDate
+                if historyRowsPull.phase != .idle {
+                    let translation = value.translation.height
+                    if translation != historyPressLastTranslation.height,
+                       historyRowsPull.isDragging || abs(translation) >= NotchDragBarMetrics.minimumTravel {
+                        dragHistoryRows(translation: translation, time: time)
+                    }
+                } else if value.translation != historyPressLastTranslation, canPullDrawer || isSettingsDrawerOpen {
+                    followHistoryPull(y: value.location.y, time: time, openHeight: notchPresentationOpenHistoryHeight)
                 }
                 endHistoryPull(cancelled: false)
             }
@@ -1008,6 +1038,15 @@ public struct BarView: View {
         withTransaction(transaction) { historyRowsExtent = height / rowHeight }
     }
 
+    /// How far a held grip has been pushed above the drawer's minimum, toward the close line (0...1; 1 is armed).
+    /// The drawn edge stays at the minimum (#994); only the prompt follows the pointer. Moving back disarms it.
+    private var gripCloseProgress: CGFloat {
+        // Only a drag: a press still inside the slop carries no position (rawProgress 0) and is possibly a click.
+        guard case .dragging = historyRowsPull.phase, isHistoryPresented else { return 0 }
+        let past = CGFloat(drawerRowRange.minimum) - historyRowsPull.rawProgress
+        return min(1, max(0, past / NotchHistoryMorph.gripCloseRows))
+    }
+
     /// A drag on the open drawer (its body or the drag bar) owns the pointer.
     private var drawerHoldsPointer: Bool {
         isDrawerBodyDragActive || historyRowsPull.phase != .idle
@@ -1033,8 +1072,18 @@ public struct BarView: View {
     private func endHistoryRowsPull(cancelled: Bool) {
         guard admitsCurrentDrawerGesture() else { return }
         presentationModel?.setHistoryPullActive(false)
+        let closes = !cancelled && gripCloseProgress >= 1
         guard case let .settle(_, velocity) = historyRowsPull.release(progress: historyRowsExtent, cancelled: cancelled)
         else { return }
+        // Etan QA 1203 (restores 0510 N4): a grip released past the close line closes the drawer through the same
+        // dismissal as an upward body pull. Hold the clamped rows through that spring and restore the
+        // remembered height once the shell unmounts or reopens.
+        if closes {
+            pendingHistoryRowsVelocity = 0
+            surface.send(.dismiss(.dragUp))
+            gripCloseDismissalGeneration = surface.dismissalGeneration
+            return
+        }
         let previous = historyRows
         if isSettingsDrawerOpen {
             // N16: the Settings drawer settles on the nearest whole row and remembers it.
@@ -1055,6 +1104,7 @@ public struct BarView: View {
     /// The extent springs to the drawer's resting rows (a detent change, a History/Settings swap) on THE spring.
     private func settleHistoryRowsExtent(to rows: Int, velocity: Double? = nil) {
         guard historyRowsPull.phase == .idle else { return }
+        if !isHistoryPresented, gripCloseDismissalGeneration == surface.dismissalGeneration { return }
         let velocity = velocity ?? pendingHistoryRowsVelocity
         pendingHistoryRowsVelocity = 0
         guard abs(historyRowsExtent - CGFloat(rows)) > 0.001 else { return }
@@ -1237,6 +1287,7 @@ public struct BarView: View {
         historyRowsPull = NotchHistoryPull()
         historyFlight = nil
         historyRowsFlight = nil
+        gripCloseDismissalGeneration = nil
         drawerBodyDragSource = nil
         isSettingsPullArmed = false
         pendingHistoryReleaseVelocity = 0
@@ -1471,22 +1522,12 @@ public struct BarView: View {
 
     /// T6: the listening speed, a real control (each click steps 0.75× · 1× · 1.25× · 1.5× · 2×).
     private var readingSpeedChip: some View {
-        Button { state.cyclePlaybackSpeed() } label: {
-            Text(VoiceState.speedLabel(state.playbackSpeed))
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-                .frame(width: VoiceBarPresentation.readingSpeedChipWidth, height: 18)
-                .background(Capsule().fill(notchPalette.subtleTrack.color))
-                .contentShape(Capsule())
+        let speed = VoiceState.speedLabel(state.playbackSpeed)
+        return NotchCapsuleButton(value: speed, width: VoiceBarPresentation.readingSpeedChipWidth,
+                                  title: "Playback speed", palette: notchPalette, size: .compact) {
+            state.cyclePlaybackSpeed()
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(notchPalette.secondary.color)
-        .frame(height: VoiceBarNotchContract.material.compactControlSize)
-        .background(PillControlTooltip(text: "Playback speed"))
-        .accessibilityLabel("Playback speed")
-        .accessibilityValue(VoiceState.speedLabel(state.playbackSpeed))
+        .accessibilityValue(speed)
     }
 
     /// P16: Pause parks the read on its word. X1-34 (Etan QA 2026-11-10): the teleprompter stays as it was, readable;
@@ -1804,12 +1845,17 @@ public struct BarView: View {
             max(0, $0.geometry(at: $0.progress).lowerSurfaceHeight - $0.openLowerSurfaceHeight)
         } ?? 0
         let isHistoryFooter = settingsTabShown == nil
-        // The resize band follows the edge. The prompt rides halfway into the stretch.
+        let closeProgress = gripCloseProgress
+        // The resize band follows the edge. The Settings prompt rides halfway into the stretch; the close prompt
+        // (QA 1203) grows from the grip in place, since the edge holds at its minimum.
+        let hint: NotchSettingsPullHint? = closeProgress > 0
+            ? NotchSettingsPullHint(ink: notchPalette.primary.color, progress: closeProgress, kind: .close)
+            : isHistoryFooter ? NotchSettingsPullHint(
+                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
+            ) : nil
         return NotchDragBar(
             tooltip: "Drag to resize", onDrag: dragDrawerGrip, onEnd: endDrawerGripDrag,
-            settingsHint: isHistoryFooter ? NotchSettingsPullHint(
-                ink: notchPalette.primary.color, progress: settingsHintProgress, bottomClearance: stretch / 2
-            ) : nil,
+            settingsHint: hint,
             isResizable: !isHistoryFooter || !isSettingsPullArmed
         ) {
             if settingsTabShown != nil {

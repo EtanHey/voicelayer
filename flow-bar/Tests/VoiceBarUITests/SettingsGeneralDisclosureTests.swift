@@ -103,7 +103,7 @@ final class SettingsGeneralDisclosureTests: XCTestCase {
         XCTAssertTrue(models.contains("RecognizerPickerView("))
         // SPEC 2.3 Transcription: Recognizer details return, closed, in the shared drawer.
         XCTAssertTrue(models.contains("SettingsDisclosureRow(\"Recognizer details\", isExpanded: $detailsExpanded)"))
-        XCTAssertTrue(settings.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded)"))
+        XCTAssertTrue(settings.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded,"))
         XCTAssertTrue(settings.contains("includedHeader.title, isExpanded: $includedTermsExpanded,"))
         let files = try FileManager.default.contentsOfDirectory(atPath: sourceRoot().path)
             .filter { ($0.hasPrefix("Settings") || $0.hasSuffix("SettingsView.swift")) && $0.hasSuffix(".swift") }
@@ -123,14 +123,14 @@ final class SettingsGeneralDisclosureTests: XCTestCase {
         let tab = try XCTUnwrap(source.components(separatedBy: "private var dictionaryTab: some View {").dropFirst().first?
             .components(separatedBy: "private var searchRow: some View").first)
         let yourHeader = try XCTUnwrap(tab.components(separatedBy: "let yourTermsTitle").dropFirst().first?
-            .components(separatedBy: "if yourTermsExpanded {").first)
+            .components(separatedBy: "if yourTermsExpanded && showsYourTerms {").first)
         let includedLabel = try XCTUnwrap(source.components(separatedBy: "private func includedTermsHeaderLabel(")
             .dropFirst().first?.components(separatedBy: "private var searchRow").first)
         for header in [yourHeader, includedLabel] {
             XCTAssertFalse(header.contains(".font(.headline)"), "drawer titles use Advanced's body weight")
         }
         XCTAssertFalse(yourHeader.contains(".padding(.bottom"), "no extra gap under Your terms only")
-        XCTAssertTrue(source.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded)\n"))
+        XCTAssertTrue(source.contains("SettingsDisclosureHeader(yourTermsTitle, isExpanded: $yourTermsExpanded,\n"))
     }
 
     func testDisabledHeaderIsNotAButton() {
