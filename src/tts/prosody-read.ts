@@ -19,9 +19,15 @@ export interface ProsodyReadEngine {
   encode(pcm: Float32Array, signal: AbortSignal): Promise<string>;
   unlink(audioFile: string): void;
 }
-export interface ProsodyReadChunk { audioFile: string; durationMs: number; words: WordBoundary[]; spokenText: string }
+export interface ProsodyReadChunk {
+  audioFile: string;
+  durationMs: number;
+  words: WordBoundary[];
+  spokenText: string;
+  preparedSynthesisMs?: number;
+}
 
-/** Prosody engages only for structure; plain prose (any length) keeps the existing chunker byte-for-byte. */
+/** Prosody engages only for structure. Plain prose uses the ordinary long-read chunker. */
 export function isStructuredPlan(plan: ProsodyPlan): boolean {
   return plan.segments.some((s) => s.kind !== "prose" || s.pauseMs > PROSODY_POLICY.pauses.sentence);
 }
@@ -66,8 +72,8 @@ type Synthesized =
   | { raw: false; pcm: Float32Array; words: WordBoundary[] };
 
 export function createProsodyRead(plan: ProsodyPlan, engine: ProsodyReadEngine, signal: AbortSignal, concurrency?: number,
-  { prepared, lookahead, overlapDecode = false, playbackLookahead }: {
-    prepared?: ProsodyReadChunk; lookahead?: number; overlapDecode?: boolean; playbackLookahead?: number;
+  { prepared, lookahead, overlapDecode = false, playbackLookahead, prebuffer = false }: {
+    prepared?: ProsodyReadChunk; lookahead?: number; overlapDecode?: boolean; playbackLookahead?: number; prebuffer?: boolean;
   } = {}) {
   const firstEnd = plan.chunks[0]?.end ?? 0;
   let admittedChunk = 0;
@@ -93,7 +99,8 @@ export function createProsodyRead(plan: ProsodyPlan, engine: ProsodyReadEngine, 
     dispose: (result) => { if (result.rawFile) engine.unlink(result.rawFile); } });
   let preparedDelivered = false;
   let previousTailMs: Promise<number> = Promise.resolve(0);
-  // Chunk 0's tail: decoded only after its player started; resolves 0 if it never starts or on abort.
+  // The first file plays untouched. Measure its tail when playback starts or
+  // when prebuffering needs the next file before that player can be started.
   const tailAbort = new AbortController();
   let resolveTail!: (ms: number) => void;
   const tail = new Promise<number>((resolve) => { resolveTail = resolve; });
@@ -104,6 +111,13 @@ export function createProsodyRead(plan: ProsodyPlan, engine: ProsodyReadEngine, 
   const settleTail = async () => {
     tailClaimed = true; cancelTail();
     await tailTask;
+  };
+  const measureFirstTail = (audioFile: string) => {
+    if (tailClaimed || firstRaw?.audioFile !== audioFile) return;
+    tailClaimed = true;
+    const raw = firstRaw;
+    tailTask = engine.decode(raw.audioFile, tailAbort.signal)
+      .then((pcm) => resolveTail(measurePCMExtent(pcm, PROSODY_SAMPLE_RATE, raw.words).tailMs), () => resolveTail(0));
   };
   const spoken = (index: number) => plan.segments.slice(plan.chunks[index].first, plan.chunks[index].end).map((s) => s.text).join(" ");
 
@@ -124,6 +138,7 @@ export function createProsodyRead(plan: ProsodyPlan, engine: ProsodyReadEngine, 
         previousTailMs = tail;
         return { audioFile: first.audioFile, durationMs: first.durationMs, words: first.words, spokenText: spoken(0) };
       }
+      if (prebuffer && firstRaw) measureFirstTail(firstRaw.audioFile);
       const tailMs = await previousTailMs;
       throwIfAbortedSafe(signal);
       const segments = plan.segments.slice(plan.chunks[index].first, plan.chunks[index].end);
@@ -138,14 +153,7 @@ export function createProsodyRead(plan: ProsodyPlan, engine: ProsodyReadEngine, 
       previousTailMs = Promise.resolve(measurePCMExtent(spliced.pcm, PROSODY_SAMPLE_RATE).tailMs);
       return { audioFile, durationMs: spliced.durationMs, words: spliced.words, spokenText: spoken(index) };
     },
-    /** Chunk 0's player actually started: measure its tail now, never before first audio. */
-    firstAudioStarted(audioFile: string) {
-      if (tailClaimed || firstRaw?.audioFile !== audioFile) return;
-      tailClaimed = true;
-      const raw = firstRaw;
-      tailTask = engine.decode(raw.audioFile, tailAbort.signal)
-        .then((pcm) => resolveTail(measurePCMExtent(pcm, PROSODY_SAMPLE_RATE, raw.words).tailMs), () => resolveTail(0));
-    },
+    firstAudioStarted: measureFirstTail,
     /** Chunk 0 will not play (player failed or never started): later chunks pad from a zero tail. */
     firstAudioUnavailable() {
       if (tailClaimed) return;

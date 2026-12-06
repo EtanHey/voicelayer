@@ -20,10 +20,13 @@ reserved voice operation refuse the command with `reason: "busy"`.
 
 `src/tts.ts` exports `speakLongRead(text, {engine, voice, rate})`, returning `{id, done}`.
 `engine` is `edge` or `clone`. The clone path uses Qwen3 directly, bypassing the short-read
-XTTS/F5 truncation paths. The pipeline offers chunk zero to playback as soon as it is ready.
-Synthesis refills on chunk completion, even while playback is preparing: one chunk ahead for
-edge and up to two for clone, with only one synthesis request in flight. Bounded lookahead
-reduces preparation gaps; sustained synthesis slower than playback still causes gaps.
+XTTS/F5 truncation paths. Selection reads with a clone use small opening requests and larger
+body requests at every playback speed. The daemon measures synthesis time and decoded audio
+duration as files become ready. Before starting the player, it buffers enough audio to cover
+the forecast shortfall across the rest of the read. A faster reading rate or slower synthesis
+can increase the delay before first audio. The resulting lookahead keeps the reserve available
+while one synthesis request at a time continues to refill it. Edge and other long reads keep
+their existing startup and lookahead behavior.
 Chunks prefer sentence boundaries; overlong sentences fall back to words, then hard cuts. Pronunciation changes apply to engine
 input while the chunk's original display text labels the teleprompter.
 

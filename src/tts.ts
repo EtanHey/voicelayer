@@ -81,7 +81,7 @@ import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } fro
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
 import { SPEAK_TEXT_MAX_CHARS } from "./socket-protocol";
 import { assembleLongReadHistory, runAudioCommand } from "./tts/long-read-audio";
-import { STARTUP_CHUNK_MAX_CHARS, CLONE_CHUNK_POLICY, createCloneChunkBudget, planProsody, type ProsodyPlan } from "./tts/prosody";
+import { STARTUP_CHUNK_MAX_CHARS, CLONE_CHUNK_POLICY, cloneChunkMaxChars, createCloneChunkBudget, planProsody, type ProsodyPlan } from "./tts/prosody";
 import { createProsodyRead, decodeAudioToPCM, encodePCMToMp3, isStructuredPlan, sliceProjection } from "./tts/prosody-read";
 import { hasActiveVoiceOperation } from "./voice-operation-reservation";
 import { getEffectiveRecordingState } from "./recording-state";
@@ -91,7 +91,7 @@ import { isPlaybackSpeed, resolvePauseCursorMs } from "./playback/session";
 import { narrationSource, setNarrationSource } from "./narration/source";
 import { createNarrationSource } from "./narration/adapter";
 import { planUtterances, synthesizeBounded } from "./narration/utterances";
-import { NARRATION_MP3_BITRATE } from "./narration/engines";
+import { NARRATION_MP3_BITRATE, splitClonePieces } from "./narration/engines";
 import type { NarrationAudio } from "./narration/source";
 import { ledgerAskBegin, ledgerAskCouldNotPark, ledgerAskRestore, ledgerRecorderExit, ledgerEnded, ledgerPaused, ledgerPlayerExited, ledgerPlayerStarted,
   ledgerPreviousHold, ledgerPreviousReturn, ledgerReplayFromStart, ledgerResumed, ledgerSeek, ledgerPausedSeek, ledgerStopAll, ledgerStopped, ledgerWord, currentPlaybackSpeed,
@@ -465,8 +465,8 @@ function clonePlaybackSpeed(rate: string): number {
   return Number.isFinite(speed) ? Math.max(0.01, speed) : 1;
 }
 
-export function chunkTextForLongRead(text: string, engine: "edge" | "clone" = "edge", playbackSpeed = 1): string[] {
-  if (engine === "clone") {
+export function chunkTextForLongRead(text: string, engine: "edge" | "clone" = "edge", playbackSpeed = 1, prebuffer = false): string[] {
+  if (engine === "clone" && !prebuffer) {
     const [first, ...later] = chunkTextForLongRead(text);
     const chunks = [first], budget = createCloneChunkBudget(TTS_CHUNK_MAX_CHARS, playbackSpeed);
     budget.append(first.length);
@@ -482,6 +482,26 @@ export function chunkTextForLongRead(text: string, engine: "edge" | "clone" = "e
         chunks.push(next); budget.append(next.length);
         remaining = remaining.slice(end).trimStart();
       }
+    }
+    return chunks;
+  }
+  if (engine === "clone") {
+    const [first] = chunkTextForLongRead(text);
+    const chunks = [first];
+    let remaining = text.trimStart().slice(first.length).trim();
+    while (remaining) {
+      const limit = cloneChunkMaxChars(chunks.length, TTS_CHUNK_MAX_CHARS);
+      const firstWordEnd = remaining.search(/\s/u);
+      const end = remaining.length <= limit ? remaining.length
+        : [...remaining.slice(0, limit + 1).matchAll(/\s+/gu)].map(match => match.index).at(-1)
+          ?? (firstWordEnd > 0 ? firstWordEnd : remaining.length);
+      const tail = remaining.slice(end).trimStart();
+      if (tail && !/\s/u.test(tail) && remaining.length <= TTS_CHUNK_MAX_CHARS) {
+        chunks.push(remaining);
+        break;
+      }
+      chunks.push(remaining.slice(0, end).trimEnd());
+      remaining = tail;
     }
     return chunks;
   }
@@ -3634,8 +3654,9 @@ async function prepareSelectionReadStartAdmitted(
   if (!text.trim() || text.length > SPEAK_TEXT_MAX_CHARS) throw new Error("Speech text must contain 1–200,000 characters");
   const displayText = sanitizeTtsText(structuredReadText(text, structuredDisplay));
   const profile = resolveLongReadProfile(kind, text);
-  const prosody = structuredReadPlan(displayText, profile, structuredDisplay);
-  const displayChunk = prosody?.plan.chunks[0]?.text ?? chunkTextForLongRead(displayText, profile.engine, clonePlaybackSpeed(profile.rate))[0];
+  const prebuffer = profile.engine === "clone" && archiveContext?.metadata.request_source === "selection";
+  const prosody = structuredReadPlan(displayText, profile, structuredDisplay, prebuffer);
+  const displayChunk = prosody?.plan.chunks[0]?.text ?? chunkTextForLongRead(displayText, profile.engine, clonePlaybackSpeed(profile.rate), prebuffer)[0];
   if (!displayChunk?.trim()) throw new Error("Speech text is empty after sanitizing");
   const policy = chunkSynthesisPolicy();
   // No retry: the edge retry log quotes the text, and a failed prefetch just synthesizes at the start.
@@ -3645,6 +3666,7 @@ async function prepareSelectionReadStartAdmitted(
   let start: PreparedReadStart | undefined;
   const cloneSession = profile.engine === "clone" ? new CloneSynthesisSession() : undefined;
   const prepare = async () => {
+    const synthesisStarted = performance.now();
     let prepared: PreparedChunk;
     if (prosody) {
       const read = createStructuredProsodyRead(prosody.plan, profile, signal, policy, undefined, { lookahead: 0, edgeRetries: 0 });
@@ -3654,6 +3676,7 @@ async function prepareSelectionReadStartAdmitted(
           spokenText: chunk.spokenText, ...read.provenance(0) };
       } finally { await read.close(); }
     } else prepared = await synthesizeLongReadChunk(displayChunk, profile, signal, policy, 0, rules);
+    prepared.chunk.preparedSynthesisMs = performance.now() - synthesisStarted;
     archive?.synthesisDiagnostics(prepared.synthesis);
     archive?.generated(prepared.chunk.audioFile, prepared.spokenText ?? displayChunk, prepared.voice, profile.kind ?? "long", prepared.engine, 0, prepared.chunk.durationMs);
     if (signal.aborted) { disposeLongReadChunkFiles(prepared.chunk.audioFile); throwIfAbortedSafe(signal); }
@@ -3687,11 +3710,11 @@ function structuredReadText(text: string, structure?: StructuredSpeech): string 
   return structure && text === structure.speechText.replace(/\n/g, " ") ? structure.speechText : text;
 }
 
-function structuredReadPlan(displayText: string, profile: LongReadProfile, structure?: StructuredSpeech) {
+function structuredReadPlan(displayText: string, profile: LongReadProfile, structure: StructuredSpeech | undefined, prebuffer: boolean) {
   if (!resolveBinary("ffmpeg")) return undefined;
   const projection = projectSpeakableText(displayText, pronunciationRules(), profile.engine);
   const plan = planProsody({ readText: displayText, projection, structure, engine: profile.engine, listNumbers: profile.engine === "clone" ? "inline" : "separate",
-    playbackSpeed: clonePlaybackSpeed(profile.rate),
+    playbackSpeed: clonePlaybackSpeed(profile.rate), prebuffer,
     ...(profile.engine === "clone" ? { concurrency: 1 } : {}) });
   return isStructuredPlan(plan) ? { plan, projection } : undefined;
 }
@@ -3715,7 +3738,8 @@ async function synthesizeProsodySegment(plan: ProsodyPlan, segment: ProsodyPlan[
 }
 
 function createStructuredProsodyRead(plan: ProsodyPlan, profile: LongReadProfile, signal: AbortSignal, policy: ChunkSynthesisPolicy,
-  prepared?: PreparedReadStart, { lookahead, edgeRetries = 1 }: { lookahead?: number; edgeRetries?: number } = {}) {
+  prepared?: PreparedReadStart, { lookahead, edgeRetries = 1, prebuffer = false }:
+    { lookahead?: number; edgeRetries?: number; prebuffer?: boolean } = {}) {
   const provenance = new Map<ProsodyPlan["segments"][number], Pick<PreparedChunk, "voice" | "engine" | "synthesis">>();
   const cached = prepared?.take(preparedStartIdentity(plan.chunks[0].text, profile, policy) + plan.renderIdentity);
   const read = createProsodyRead(plan, {
@@ -3732,9 +3756,10 @@ function createStructuredProsodyRead(plan: ProsodyPlan, profile: LongReadProfile
     },
     unlink: disposeLongReadChunkFiles,
   }, signal, profile.engine === "clone" ? 1 : undefined, { lookahead, overlapDecode: profile.engine === "clone",
-    playbackLookahead: profile.engine === "clone" ? CLONE_CHUNK_POLICY.lookahead : undefined,
+    playbackLookahead: profile.engine === "clone" && !prebuffer ? CLONE_CHUNK_POLICY.lookahead : undefined,
+    prebuffer,
     prepared: cached ? { audioFile: cached.chunk.audioFile, durationMs: cached.chunk.durationMs,
-      words: cached.chunk.wordBoundaries, spokenText: cached.spokenText
+      words: cached.chunk.wordBoundaries, preparedSynthesisMs: cached.chunk.preparedSynthesisMs, spokenText: cached.spokenText
         ?? plan.segments.slice(0, plan.chunks[0].end).map(segment => segment.text).join(" ") } : undefined });
   return { ...read, provenance(index: number) {
     if (index === 0 && cached) return { voice: cached.voice, engine: cached.engine, synthesis: cached.synthesis };
@@ -3782,9 +3807,12 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
   const predecessors = [...cancelledLongReadTeardowns];
   const controller = new AbortController();
   const id = `long-read-${process.pid}-${++longReadCounter}`;
-  const prosody = structuredReadPlan(displayText, profile, identity.structuredDisplay);
+  const prebuffer = profile.engine === "clone" && identity.archiveContext?.metadata.request_source === "selection";
+  const prosody = structuredReadPlan(displayText, profile, identity.structuredDisplay, prebuffer);
   const prosodyPlan = prosody?.plan;
-  const texts = prosodyPlan ? prosodyPlan.chunks.map((chunk) => chunk.text) : chunkTextForLongRead(displayText, profile.engine, clonePlaybackSpeed(profile.rate));
+  const texts = prosodyPlan ? prosodyPlan.chunks.map((chunk) => chunk.text)
+    : chunkTextForLongRead(displayText, profile.engine, clonePlaybackSpeed(profile.rate), prebuffer);
+  const cloneUtterances = prebuffer ? prosodyPlan?.segments.map(segment => segment.text) ?? texts : undefined;
   // Optional source layout decorates the exact startup/body chunks without changing speech.
   const displays = identity.structuredDisplay?.speechText === displayText
     ? structuredReadDisplay(identity.structuredDisplay, texts, TTS_CHUNK_MAX_CHARS) : [];
@@ -3815,7 +3843,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
     const local = sliceProjection(prosody!.projection, prosody!.plan.chunks[index].read);
     const source = prosodyRead!.provenance(index);
     const needsAlignment = profile.engine === "clone" && source.engine !== "edge-tts";
-    return { chunk: { audioFile: result.audioFile, durationMs: result.durationMs,
+    return { chunk: { audioFile: result.audioFile, durationMs: result.durationMs, preparedSynthesisMs: result.preparedSynthesisMs,
       wordBoundaries: needsAlignment ? [] : alignWordBoundariesToDisplayText(displayChunk, local.speechText, result.words, local.ranges) },
       ...source, spokenText: result.spokenText,
       ...(needsAlignment ? { projection: local } : {}) };
@@ -3835,10 +3863,16 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
     if (signal.aborted) return;
     // A recording may have begun while the predecessor was settling.
     playbackQueueManager.assertReadSpeakerClear(id);
-    prosodyRead = prosodyPlan ? createStructuredProsodyRead(prosodyPlan, profile, signal, policy, preparedStart) : undefined;
+    prosodyRead = prosodyPlan ? createStructuredProsodyRead(prosodyPlan, profile, signal, policy, preparedStart, { prebuffer }) : undefined;
     // PROSODY: in-flight utterance requests are reaped, and never-delivered files removed, however the read ends.
     try { await runLongRead(texts, id, signal, {
       archiveContext: identity.archiveContext,
+      cloneBuffer: cloneUtterances ? {
+        speed: clonePlaybackSpeed(profile.rate),
+        // The clone planner renders one utterance per playback chunk.
+        chars: cloneUtterances.map(text => text.length),
+        requests: cloneUtterances.map(text => splitClonePieces(text).length),
+      } : undefined,
       registerSeek: (control) => {
         const advance = (result: SeekResult) => { if (result.outcome === "accept") generation++; return result; };
         handle.seek = { ...control, seek: offset => advance(control.seek(offset)), restart: () => advance(control.restart()) };
@@ -3901,8 +3935,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
         let started = false;
         let resolveStarted!: (value: boolean) => void;
         const start = new Promise<boolean>((resolve) => { resolveStarted = resolve; });
-        // PROSODY: chunk 0's tail is measured only once its player starts; a chunk 0 that never plays
-        // releases later chunks with a zero tail, so nothing waits on a decode that will not happen.
+        // PROSODY: if the tail was not needed during prebuffering, measure it on player start.
         const firstAudio = prosodyRead && info.chunk_index === 0 ? prosodyRead : undefined;
         let playback: ReturnType<typeof playAudioNonBlocking>;
         try { playback = playAudioNonBlocking(chunk.audioFile, {
