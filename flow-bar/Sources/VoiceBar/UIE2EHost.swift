@@ -68,6 +68,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var heldMenuPresentations: [() -> Void] = []
     private var historyEscapeMonitors: [Any] = []
     private var firstClickMonitor: Any?
+    private var dictationBindingMonitor: Any?
     private var firstClickRecords: [[String: Any]] = []
 #if VOICEBAR_UIE2E_GATE2245
     var gate2245: UIE2EGate2245?
@@ -142,7 +143,11 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         settings.title = "VoiceBar QA Settings"
         settings.isReleasedWhenClosed = false
-        settings.contentView = NSHostingView(rootView: settingsRoot())
+        if model.hotkeyBindings != nil {
+            settings.contentView = NSHostingView(rootView: UIE2ESettings(model: model))
+        } else {
+            settings.contentView = NSHostingView(rootView: settingsRoot())
+        }
         bindNotchModel(VoiceBarNotchPresentationModel(onLayoutInvalidated: { [weak self] in self?.updatePillLayout() }))
         // The fixture uses synthetic history only, even when no XCTest process launched it.
         let asks = model.askHistory.groups.flatMap(\.entries).map(NotchHistoryArchiveStore.row)
@@ -206,6 +211,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         model.onNotchSurface = { [weak self] event in self?.notchSurface.send(event) }
         model.onShowSettings = { [weak self] in self?.settings.makeKeyAndOrderFront(nil) }
         installTakeIdentity(on: bar)
+        installDictationBindingMonitor()
         configureMenu()
         // wings-u2 first-click check: the pill must never become key from a click while another app is active.
         NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: pill, queue: .main) {
@@ -277,11 +283,28 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Lets the Settings proof show confirmation from a key event inside this fixture's window.
+    /// The QA host has no global listener or recorder.
+    private func installDictationBindingMonitor() {
+        guard let bindings = model.hotkeyBindings else { return }
+        dictationBindingMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, event.window === self.settings, let pending = bindings.pendingKey,
+                      pending.keycodes.contains(Int64(event.keyCode)), !event.isARepeat,
+                      event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return event }
+                bindings.observe(pending)
+                self.model.receipt("dictation-binding-observed:" + pending.label)
+                return nil
+            }
+        }
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         syntheticInputTimer?.invalidate()
         historyEscapeMonitors.forEach(NSEvent.removeMonitor)
         historyEscapeMonitors.removeAll()
         if let firstClickMonitor { NSEvent.removeMonitor(firstClickMonitor) }
+        if let dictationBindingMonitor { NSEvent.removeMonitor(dictationBindingMonitor) }
         firstClickMonitor = nil
     }
 

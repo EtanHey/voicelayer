@@ -1602,7 +1602,7 @@ public struct SettingsView: View {
         Section("Dictation") {
             withHotkeyBindings { bindings, model in
                 SettingsRow(title: SettingsGeneralCopy.dictationKeyTitle,
-                            description: SettingsGeneralCopy.dictationKeyDescription,
+                            description: dictationKeyDescription(model),
                             controlsFollowTitleCentre: true) {
                     // The key itself; how macOS remaps it lives under Advanced › F5 key helper.
                     let key = bindings.keyLabel
@@ -1638,10 +1638,6 @@ public struct SettingsView: View {
                             .accessibilityLabel("Test \(key) shortcut")
                     }
                 }
-                if let model, let pending = model.pendingKey {
-                    SettingsRowLabel(title: "Press \(pending.label) to confirm",
-                                     description: "\(model.confirmedKey.label) still starts dictation.")
-                }
                 // L105 (Codex r1 on #980): a switch the tap could not make is said here; the key stays as it was.
                 if let error = model?.error {
                     SettingsRowLabel(title: SettingsGeneralCopy.rebindFailedTitle, description: error)
@@ -1671,6 +1667,16 @@ public struct SettingsView: View {
                 }
             }
         }
+    }
+
+    private func dictationKeyDescription(_ model: HotkeyBindingsModel?) -> String {
+        if let model, let pending = model.pendingKey {
+            return "Press \(pending.label) to confirm. \(model.confirmedKey.label) still starts dictation."
+        }
+        if let model, model.keyGeneration > 0, hotkeyEnabled {
+            return "\(model.confirmedKey.label) is active. " + SettingsGeneralCopy.dictationKeyDescription
+        }
+        return SettingsGeneralCopy.dictationKeyDescription
     }
 
     /// Reported 2026-11-11: gesture rows were hard to scan inside Advanced, with
@@ -1716,7 +1722,8 @@ public struct SettingsView: View {
                               identifier: String) -> some View {
         let current = model.bindings[keyPath: role]
         return SettingsRow(title: title,
-                           description: current == .dictation ? SettingsGeneralCopy.mouseDictationDescription : nil) {
+                           description: current == .dictation ? SettingsGeneralCopy.mouseDictationDescription : nil,
+                           controlsFollowTitleCentre: true) {
             Picker(title, selection: Binding(
                 get: { model.bindings[keyPath: role] },
                 set: { value in model.update { $0[keyPath: role] = value } }
