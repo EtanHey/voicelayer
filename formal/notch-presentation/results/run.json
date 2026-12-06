@@ -34,10 +34,10 @@
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "50401b325d8e12dc2509dad28b29925506ed055a59ecd02f7054f42c0254f0b5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchContract.swift": "a1e4c99625f3bc76ae96b53207381542f4f60e5f36ec4ea74e61c355e06f3a77",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchFeedback.swift": "8e428b5146453dc84889641dfa0870b18f89a6f4698de0ef2135120be7dcfed5",
-    "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "f5f2d495e6e6774490b5498993f8ee845694389ce38cbf184e6fc2e07ebb510b",
+    "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "12521f3a096a3eb9fc9948603263abefff1aa5fead86c60a6e51d45c5cec3d06",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "393292e68d557b784a68001cfeb6a5d7e5b3525f68f150b773e26e944fd35387",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "8468e35477ed763aa1da363e23e79a0a4f0e83ec7ec37804cce67add44761363",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "d4cc5534d6e44efa892693ffd7ccbf197e744a4c33c91e9ca3e0a9049c2c5c4d",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 149085,
-      "distinct": 27091
+      "generated": 144307,
+      "distinct": 26574
     },
     "MutTypedTab": {
       "role": "mutant",
