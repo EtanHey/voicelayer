@@ -19,6 +19,7 @@ import { TTS_HISTORY_FILE } from "../paths";
 import { dirname, join } from "path";
 import { TEST_TMP } from "./setup/test-tmp";
 import { deferredFixture as deferred, fixtureBarrier, fixtureCheckpoint } from "./long-read-fixture-barriers";
+import { NativeReadPlayer } from "../tts/native-read-player";
 
 const T0 = new Date("2026-11-08T12:00:00.000Z").getTime();
 const at = (ms: number) => setSystemTime(new Date(T0 + ms));
@@ -712,6 +713,151 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     expect(await handleSocketCommand({ cmd: "stop" })).toMatchObject({ outcome: "accept" });
     expect(await handleSocketCommand({ cmd: "resync_playback" })).toMatchObject({ outcome: "noop" });
   });
+
+  it("publishes monotonic read-global offsets when resync lands on a natural chunk handoff", async () => {
+    const id = "handoff-read";
+    const chunkMs = 10_000.625;
+    const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/handoff-${index}.mp3`, {
+      text, voice: "test", durationMs: chunkMs, wordBoundaries: words, playbackOffsetMs: index * chunkMs,
+      longRead: { id, chunk_index: index, chunk_count: 2, chunk_start_ms: index * chunkMs },
+    });
+    enqueue(0);
+    const first = await players.at(0);
+    at(11_200); // The player still holds the file while its device/process is draining.
+    await handleSocketCommand({ cmd: "resync_playback" });
+    first.exit.resolve(0);
+    await fixtureCheckpoint();
+    enqueue(1);
+    await players.at(1);
+    const offsets = events.flatMap(event =>
+      event.state === "speaking" && event.long_read?.id === id && typeof event.playback_offset_ms === "number"
+        ? [event.playback_offset_ms]
+        : event.type === "playback_position" && event.chunk_start_ms !== undefined ? [event.offset_ms] : []);
+    expect(offsets).toEqual([0, 10_001, 10_001, 10_001]);
+    expect(events.find(event => event.state === "speaking" && event.long_read?.chunk_index === 1))
+      .toMatchObject({ long_read: { chunk_start_ms: 10_001 }, chunk_duration_ms: 10_000 });
+  });
+
+  it("admits only the adjacent clip before a shared player's device drain", async () => {
+    const native = new NativeReadPlayer("unused", true, null, []);
+    const clips = [0, 1].map(() => {
+      const drained = deferred<number>();
+      return { rendered: deferred<boolean>(), drained, kill: () => drained.resolve(143) };
+    });
+    const start = spyOn(native, "start");
+    for (const clip of clips) start.mockReturnValueOnce({
+      pid: 8000, started: Promise.resolve(true), rendered: clip.rendered.promise, exited: clip.drained.promise, kill: clip.kill,
+    });
+    const id = "native-handoff";
+    const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/native-${index}.mp3`, {
+      text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,
+      longRead: { id, chunk_index: index, chunk_count: 2, chunk_start_ms: index * 10_000 },
+      readPlayer: native, readySuccessorAudio: () => index === 0 ? `${TEST_TMP}/native-1.mp3` : undefined,
+    });
+    const first = enqueue(0);
+    await fixtureCheckpoint();
+    at(10_000);
+    clips[0].rendered.resolve(true);
+    expect(await first.exited).toMatchObject({ status: "completed" });
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    const second = enqueue(1);
+    await fixtureCheckpoint();
+    expect(start).toHaveBeenCalledTimes(2);
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    clips[0].drained.resolve(0);
+    await first.playerExited;
+    clips[1].rendered.resolve(true);
+    await fixtureCheckpoint();
+    expect(tts.reserveCaptureAdmission()).toBeUndefined();
+    clips[1].drained.resolve(0);
+    expect(await second.exited).toMatchObject({ status: "completed" });
+    await second.playerExited;
+    const admission = tts.reserveCaptureAdmission();
+    expect(admission).toBeDefined();
+    admission?.release();
+    expect(playbackSessionViolations()).toEqual([]);
+  });
+
+  it("F5 capture waits for the draining predecessor between read chunks", async () => {
+    const player = new NativeReadPlayer("unused", true, null, []);
+    const rendered = deferred<boolean>();
+    const drained = deferred<number>();
+    spyOn(player, "start").mockReturnValueOnce({
+      pid: 8000, started: Promise.resolve(true), rendered: rendered.promise,
+      exited: drained.promise, kill: () => drained.resolve(143),
+    });
+    const clip = tts.playAudioNonBlocking(`${TEST_TMP}/f5-predecessor.mp3`, {
+      text, voice: "test", durationMs: 10_000, wordBoundaries: words,
+      longRead: { id: "f5-handoff", chunk_index: 0, chunk_count: 2, chunk_start_ms: 0 },
+      readPlayer: player, readySuccessorAudio: () => `${TEST_TMP}/f5-successor.mp3`,
+    });
+    await fixtureCheckpoint();
+    at(10_000);
+    rendered.resolve(true);
+    expect(await clip.exited).toMatchObject({ status: "completed" });
+    const capture = tts.pauseForF5Capture();
+    let ready = false;
+    const captureReady = capture.ready.then(() => { ready = true; });
+    try {
+      await fixtureCheckpoint();
+      expect(ready).toBe(false);
+      drained.resolve(0);
+      await captureReady;
+      expect(ready).toBe(true);
+    } finally {
+      drained.resolve(0);
+      await captureReady;
+      capture.settle();
+      await clip.playerExited;
+    }
+  });
+
+  it.each([
+    ["one word before the clock", 4_250, 3_000, 0, undefined],
+    ["at the chunk start when the clock is on its first word", 450, 0, 0, undefined],
+    ["from the clip start if slicing fails", 4_250, 3_000, 1, undefined],
+    ["at an in-flight user seek", 4_250, 6_000, 0, 6_000],
+  ] as const)("after a native route change, resumes the same job %s and plays the following clip",
+    async (_, clockMs, trimMs, trimCode, requestedOffset) => {
+      const native = new NativeReadPlayer("unused", true, null, []);
+      const exited = deferred<number>();
+      const start = spyOn(native, "start").mockReturnValue({
+        pid: 8000, started: Promise.resolve(true), rendered: Promise.resolve(false),
+        exited: exited.promise, kill: () => exited.resolve(143),
+      });
+      const id = "route-change-read";
+      const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/route-${index}.mp3`, {
+        text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,
+        longRead: { id, chunk_index: index, chunk_count: 3, chunk_start_ms: index * 10_000 },
+        readPlayer: native,
+      });
+      const first = enqueue(1);
+      await fixtureCheckpoint();
+      at(clockMs);
+      if (requestedOffset !== undefined) {
+        expect(tts.seekPlayback(requestedOffset).outcome).toBe("accept");
+        await trims.at(0);
+      }
+      exited.resolve(75);
+      await fixtureCheckpoint();
+      expect(trims.values).toHaveLength(trimMs === 0 ? 0 : 1);
+      if (trimMs > 0) {
+        const trim = await trims.at(0);
+        expect(Number(trim.argv[trim.argv.indexOf("-ss") + 1])).toBe(trimMs / 1_000);
+        trim.exit.resolve(trimCode);
+      }
+      const fallback = await players.at(0);
+      expect(events.filter(event => event.state === "speaking").at(-1)).toMatchObject({
+        playback_id: first.id, playback_offset_ms: 10_000 + (trimCode === 0 ? trimMs : 0), reanchor: "seek",
+      });
+      fallback.exit.resolve(0);
+      expect(await first.exited).toMatchObject({ status: "completed" });
+      const next = enqueue(2);
+      (await players.at(1)).exit.resolve(0);
+      expect(await next.exited).toMatchObject({ status: "completed" });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(playbackSessionViolations()).toEqual([]);
+    });
 
   it("k03-21/k07-29: only a seek, resume or replay edge may move the client clock back (edges say why)", async () => {
     tts.playAudioNonBlocking(`${TEST_TMP}/reanchor.mp3`, { text, voice: "test", durationMs: 10_000, wordBoundaries: words });

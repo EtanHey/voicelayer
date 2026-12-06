@@ -76,6 +76,7 @@ import { sanitizeTtsText } from "./sanitize";
 import { RetainedReadback } from "./tts/retained-readback";
 import { prepareSeekSlice, disposeSeekSlice } from "./tts/seek-audio";
 import { PlaybackLifecycle, type PlaybackScope, type QueuedPlaybackHandle } from "./tts/playback-lifecycle";
+import { NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -1076,6 +1077,8 @@ export interface PlaybackMetadata extends SoundLayerPlaybackMetadata {
   /** Transfer a pause made between chunk players into the next queue job. */
   readAdmission?: { id: string; generation: number; phase: "paused" | "resuming"; owner?: PlaybackPauseOwner };
   onNaturalEnd?(identity: { id: string; generation: number }): void;
+  readPlayer?: NativeReadPlayer;
+  readySuccessorAudio?(): string | undefined;
   durationMs?: number;
   collapseKey?: string;
   clipMarker?: {
@@ -1154,9 +1157,11 @@ type ControlScope = { id?: string; generation?: number };
 
 interface ActivePlayback {
   job: PlaybackJob;
-  proc: ReturnType<typeof Bun.spawn>;
+  proc: Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
   /** `Date.now() - startedAt` scaled by `rate` is the chunk-local audio position. */
-  startedAt: number;
+  startedAt?: number;
+  /** Frozen while a replacement file is prepared after the output device changes. */
+  routeChangeOffsetMs?: number;
   /** Lane B: the playback speed this player was spawned with (1 = 1×). */
   rate: number;
   watchdog?: ReturnType<typeof setTimeout>;
@@ -1165,11 +1170,14 @@ interface ActivePlayback {
   audioWallMs?: number;
   spawnedAt?: number;
   timing?: ReturnType<typeof startCloneTiming>;
+  transferred?: boolean;
 }
 
 /** Lane B: the daemon's own player clock (chunk-local ms). */
 function playerClockMs(active: ActivePlayback): number {
-  return (Date.now() - active.startedAt) * active.rate;
+  if (active.routeChangeOffsetMs !== undefined) return active.routeChangeOffsetMs;
+  return active.startedAt === undefined ? active.job.metadata?.localOffsetMs ?? 0
+    : (Date.now() - active.startedAt) * active.rate;
 }
 
 /** Lane B: one session per logical read (all its chunks and seeks), else per job. */
@@ -1178,7 +1186,7 @@ function sessionIdOf(job: PlaybackJob): string {
 }
 
 /** The chunk-local word whose start the cursor has reached, from this job's own timings (never a re-synthesised clip). */
-function wordAtLocalOffset(job: PlaybackJob, cursorMs: number): { word_index: number; offset_ms: number } {
+function wordAtLocalOffset(job: PlaybackJob, cursorMs: number, lookBackOneWord = false): { word_index: number; offset_ms: number } {
   const metadata = job.metadata!;
   // Without timings or a duration every estimate sits at 0 ms; the start is word 0, never the last word.
   if (cursorMs <= 0) return { word_index: 0, offset_ms: 0 };
@@ -1187,7 +1195,10 @@ function wordAtLocalOffset(job: PlaybackJob, cursorMs: number): { word_index: nu
     aligned: metadata.alignedWords, words: metadata.wordBoundaries }]);
   const words = timeline?.some(word => (word.duration_ms ?? 0) > 0) ? timeline
     : tokens.map((token, i) => ({ text: token[0], word_index: i, offset_ms: i * (metadata.durationMs ?? 0) / tokens.length }));
-  const word = words.findLast(boundary => boundary.offset_ms !== null && boundary.offset_ms <= cursorMs);
+  const index = words.findLastIndex(boundary => boundary.offset_ms !== null && boundary.offset_ms <= cursorMs);
+  const word = lookBackOneWord
+    ? words.findLast((boundary, i) => i < index && boundary.offset_ms !== null)
+    : words[index];
   return { word_index: word?.word_index ?? 0, offset_ms: Math.round(word?.offset_ms ?? 0) };
 }
 
@@ -1347,6 +1358,8 @@ class PlaybackQueueManager {
   private pending: PlaybackJob[] = [];
   private preparing: { job: PlaybackJob; cancel: () => void } | null = null;
   private current: ActivePlayback | null = null;
+  /** Rendered to the shared output. Only its next chunk may advance before device drain. */
+  private handoff?: ActivePlayback;
   private terminating = new Map<number, ActivePlayback>();
   private restartAfterTermination: PlaybackJob | null = null;
   private replayPreparingJob: PlaybackJob | null = null;
@@ -1452,6 +1465,7 @@ class PlaybackQueueManager {
       audioFile,
       sliceFile: metadata?.seekSliceFile,
       skipAmplitudeDecode: metadata?.isSeek,
+      ...(metadata?.isSeek ? { reanchor: "seek" as const } : {}),
       metadata: metadata ? { ...metadata, amplitudeCache: metadata.amplitudeCache ?? {} } : undefined,
       priority,
       enqueuedAt: Date.now(),
@@ -1528,7 +1542,7 @@ class PlaybackQueueManager {
   }
 
   cancelUtterance(id: string, elapsedMs?: number, reason: PlaybackOutcomeReason = "stopped"): boolean {
-    let cancelled = false;
+    let cancelled = this.handoff?.job.metadata?.longRead?.id === id && this.stopHandoff();
     for (const job of this.jobs.values()) {
       if (job.metadata?.longRead?.id === id) {
         const localMs = elapsedMs === undefined ? undefined : Math.max(0, elapsedMs - job.metadata.longRead.chunk_start_ms);
@@ -1571,7 +1585,9 @@ class PlaybackQueueManager {
     if (borrowed) completeJob(borrowed.job, buildPlaybackOutcome(borrowed.job, "interrupted", "stopped", borrowed.offsetMs));
     this.parked = undefined;
     parked?.controller.abort();
+    const stoppedHandoff = this.stopHandoff();
     const hadActivity =
+      stoppedHandoff ||
       borrowed !== undefined || parked !== undefined ||
       this.pending.length > 0 ||
       preparing !== null ||
@@ -1758,7 +1774,9 @@ class PlaybackQueueManager {
 
   async quiesceForCapture(): Promise<void> {
     // A logical pause is not proof that the old player has exited.
-    await Promise.all([...this.terminating.values()].map(active => active.proc.exited));
+    const players = [...this.terminating.values()];
+    if (this.handoff) players.push(this.handoff);
+    await Promise.all(players.map(active => active.proc.exited));
   }
 
   resume(scope: ControlScope): SeekResult {
@@ -1934,7 +1952,13 @@ class PlaybackQueueManager {
         } catch (error) {
           if (this.seekPreparation === preparation) {
             this.seekPreparation = undefined;
-            broadcast({ type: "error", source: "seek", message: error instanceof Error ? error.message : String(error), recoverable: true });
+            const active = this.current;
+            if (active?.job === job && active.routeChangeOffsetMs !== undefined) {
+              console.warn("[tts] Could not prepare the route-change resume point; replaying the interrupted chunk.");
+              this.commitSeek(job, 0);
+            } else {
+              broadcast({ type: "error", source: "seek", message: error instanceof Error ? error.message : String(error), recoverable: true });
+            }
           }
         }
       })();
@@ -2004,7 +2028,7 @@ class PlaybackQueueManager {
     job.sliceFile = slice;
     job.skipAmplitudeDecode = true;
     job.metadata!.localOffsetMs = offset;
-    job.metadata!.playbackOffsetMs = offset;
+    job.metadata!.playbackOffsetMs = (job.metadata!.longRead?.chunk_start_ms ?? 0) + offset;
     if (this.current?.job === job) {
       const active = this.current; this.current = null;
       this.restartAfterTermination = job; this.stopProgressTimer(); this.terminate(active);
@@ -2016,6 +2040,7 @@ class PlaybackQueueManager {
 
   interrupt(id: string): void {
     // Long-read cursor replacement settles this chunk without aborting synthesis.
+    if (this.handoff?.job.id === id) this.stopHandoff();
     this.interrupting.add(id);
     try { this.cancel({ id }); } finally { this.interrupting.delete(id); }
   }
@@ -2190,7 +2215,7 @@ class PlaybackQueueManager {
   }
 
   private processNext() {
-    if (f5CaptureActive || this.current || this.preparing || this.terminating.size > 0 || this.orphanedWorkCount() > 0) return;
+    if (f5CaptureActive || this.current || this.preparing || this.terminating.size > 0) return;
     // Paused freezes promotion for the whole queue; held items keep their ordinary TTL.
     if (this.parked) {
       if (this.depth() === 0) { this.emitQueueSnapshot(); this.resolveIfIdle(); }
@@ -2200,6 +2225,9 @@ class PlaybackQueueManager {
     while (this.pending.length > 0) {
       const index = this.captureAdmission ? this.pending.findIndex(job => this.captureAdmission!.has(job.id) || this.isProcessingRead(job.wordTimeline.utteranceId)) : 0;
       if (index < 0) return;
+      const handoff = this.handoff;
+      if (handoff && !this.canContinueHandoff(handoff, this.pending[index])) return;
+      if (this.orphanedWorkCount() > 0) return;
       const [next] = this.pending.splice(index, 1);
       if (next.expiresAt <= Date.now()) {
         completeJob(next, buildPlaybackOutcome(next, "skipped", "expired"));
@@ -2224,6 +2252,12 @@ class PlaybackQueueManager {
       if (next.skipAmplitudeDecode) {
         this.preparing = { job: next, cancel: () => {} };
         this.startPreparedPlayback(next, undefined); return;
+      }
+      if (handoff) {
+        // Playback can advance as soon as the audio is ready. A late envelope is optional.
+        this.preparing = { job: next, cancel: () => {} };
+        this.startPreparedPlayback(next, next.metadata?.amplitudeCache?.envelope);
+        return;
       }
       if (!next.metadata) {
         this.preparing = { job: next, cancel: () => {} };
@@ -2258,6 +2292,12 @@ class PlaybackQueueManager {
     playbackAmplitude: PlaybackAmplitudeEnvelope | undefined,
   ) {
     if (this.preparing?.job !== next) return;
+    if (this.handoff && !next.metadata?.readPlayer?.supportsRate(currentPlaybackSpeed())) {
+      const preparation = this.preparing;
+      const start = () => { if (this.preparing === preparation) this.startPreparedPlayback(next, playbackAmplitude); };
+      void this.handoff.proc.exited.then(start, start);
+      return;
+    }
     this.preparing = null;
     if (this.replayPreparingJob === next) {
       this.replayPreparingJob = null;
@@ -2306,9 +2346,17 @@ class PlaybackQueueManager {
       next.metadata?.localOffsetMs ?? 0,
     );
     const rate = currentPlaybackSpeed();
-    let proc: ReturnType<typeof Bun.spawn>;
+    let proc: ActivePlayback["proc"];
+    let clip: NativeReadClip | undefined;
     try {
-      proc = Bun.spawn(buildPlaybackArgv(getAudioPlayer(), next.sliceFile ?? next.audioFile, undefined, rate), {
+      const file = next.sliceFile ?? next.audioFile;
+      const readPlayer = next.metadata?.readPlayer;
+      if (readPlayer?.supportsRate(rate)) {
+        const successor = next.metadata?.readySuccessorAudio?.();
+        if (successor) readPlayer.prepare(successor, rate);
+        clip = readPlayer.start(file, rate);
+      }
+      proc = clip ?? Bun.spawn(buildPlaybackArgv(getAudioPlayer(), file, undefined, rate), {
         stdout: "ignore",
         stderr: "ignore",
       });
@@ -2327,7 +2375,8 @@ class PlaybackQueueManager {
     }
 
     next.lifecycle.track(proc.exited);
-    this.current = { job: next, proc, rate, startedAt: Date.now() - (next.metadata?.localOffsetMs ?? 0) / rate };
+    const active: ActivePlayback = { job: next, proc, rate };
+    this.current = active;
     {
       // Lane B: the session ledger learns of every player first, before any completion observer runs.
       const sessionId = sessionIdOf(next);
@@ -2335,10 +2384,53 @@ class PlaybackQueueManager {
       const local = next.metadata ? wordAtLocalOffset(next, next.metadata.localOffsetMs ?? 0).word_index : 0;
       ledgerPlayerStarted(sessionId, next.metadata?.longRead ? "read" : "speak", globalWord(next, local), sessionWordCount(next), isPrompt,
         (next.metadata?.longRead?.chunk_start_ms ?? 0) + (next.metadata?.localOffsetMs ?? 0));
-      const exited = () => ledgerPlayerExited(sessionId, isPrompt);
+      const exited = () => { if (!active.transferred) ledgerPlayerExited(sessionId, isPrompt); };
       void proc.exited.then(exited, exited);
+      if (clip && !isPrompt) {
+        void clip.rendered.then(rendered => {
+          if (!rendered || this.current !== active || this.handoff ||
+              this.pending.length || next.resuming || this.seekPreparation || !next.metadata?.readySuccessorAudio?.()) return;
+          active.transferred = true;
+          this.handoff = active;
+          ledgerPlayerExited(sessionId);
+          this.finish(next, proc, true);
+          if (this.handoff === active) {
+            this.armWatchdog(active, PLAYER_WATCHDOG_MARGIN_MS, "did not drain after rendering its last frame");
+          }
+          void proc.exited.then(() => this.finishHandoff(active), () => this.finishHandoff(active));
+        });
+      }
     }
-    this.armPlayerWatchdog(this.current, durationMs);
+    this.armPlayerWatchdog(active, durationMs);
+    if (clip) {
+      this.emitQueueSnapshot();
+      void clip.started.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs); });
+    } else this.announcePlayback(active, durationMs);
+    proc.exited
+      .then((exitCode) => {
+        if (clip && exitCode === NATIVE_READ_ROUTE_CHANGED && this.current === active && next.metadata) {
+          next.metadata.readPlayer?.useRouteFallback();
+          const duration = next.metadata.durationMs ?? Infinity;
+          const clockOffset = Math.min(duration, Math.max(0, playerClockMs(active)));
+          active.routeChangeOffsetMs = clockOffset;
+          clearTimeout(active.watchdog);
+          if (this.seekPreparation?.job === next) return;
+          // The wall clock kept advancing between audio stopping and the helper being reaped.
+          const offset = Math.max(0, wordAtLocalOffset(next, clockOffset, true).offset_ms);
+          active.routeChangeOffsetMs = offset;
+          console.warn(`[tts] Native read route recovery: clock_offset_ms=${Math.round(clockOffset)} resume_offset_ms=${offset}`);
+          if (this.seek(offset).outcome === "accept") return;
+        }
+        this.finish(next, proc, exitCode === 0);
+      })
+      .catch(() => {
+        this.finish(next, proc, false);
+      });
+  }
+
+  private announcePlayback(active: ActivePlayback, durationMs: number | null): void {
+    const { job: next, rate } = active;
+    active.startedAt = Date.now() - (next.metadata?.localOffsetMs ?? 0) / rate;
     // A history Replay carries no metadata duration. The probed file length becomes the job's own,
     // so current seeks, the retained readback and the advertised scrubber all share one truth.
     if (next.metadata && !(next.metadata.durationMs! > 0) && durationMs && durationMs > 0) next.metadata.durationMs = durationMs;
@@ -2367,8 +2459,7 @@ class PlaybackQueueManager {
     try { next.metadata?.speechArchive?.playerStarted(); }
     catch { console.error("[speech] player-start archive write failed"); }
     next.metadata?.onStarted?.(Date.now());
-    const active = this.current;
-    if (active?.job === next && next.metadata?.cloneProjection && durationMs) {
+    if (this.current === active && next.metadata?.cloneProjection && durationMs) {
       const generation = next.lifecycle.generation;
       active.timing = startCloneTiming({ ...next.metadata.cloneProjection,
         audioPath: next.audioFile, durationMs, requestId: next.id,
@@ -2394,20 +2485,14 @@ class PlaybackQueueManager {
     }
     this.startProgressTimer();
     this.emitQueueSnapshot();
-
-    proc.exited
-      .then((exitCode) => {
-        this.finish(next, proc, exitCode === 0);
-      })
-      .catch(() => {
-        this.finish(next, proc, false);
-      });
   }
 
   /** Shared geometry for a real player start and an explicitly paused held-read return. */
   private presentation(next: PlaybackJob, durationMs: number | undefined, rate: number, readbackID?: string): StateEvent {
     const metadata = next.metadata!;
     const utteranceMs = metadata.getUtteranceDurationMs?.() ?? metadata.utteranceDurationMs ?? metadata.durationMs;
+    const chunkStart = metadata.longRead?.chunk_start_ms ?? 0;
+    const wireStart = Math.round(chunkStart);
     return {
         type: "state",
         state: "speaking",
@@ -2422,11 +2507,13 @@ class PlaybackQueueManager {
         ...metadata.speechIdentity,
         playback_id: next.id,
         generation: next.lifecycle.generation,
-        ...(metadata.longRead ? { long_read: metadata.longRead } : {}),
-        ...(metadata.playbackOffsetMs !== undefined ? { playback_offset_ms: metadata.playbackOffsetMs } : {}),
+      // VoiceBar reads the start as an Int. Round the edge and heartbeat from
+      // the same sample-accurate source so an ordinary seam cannot reset the clock.
+      ...(metadata.longRead ? { long_read: { ...metadata.longRead, chunk_start_ms: wireStart } } : {}),
+      ...(metadata.playbackOffsetMs !== undefined ? { playback_offset_ms: Math.round(metadata.playbackOffsetMs) } : {}),
         ...(utteranceMs !== undefined ? { duration_ms: utteranceMs } : {}),
         // T1: where this player's audio ends, from chunk_start_ms; the client clock never runs past it.
-        ...(durationMs && durationMs > 0 ? { chunk_duration_ms: durationMs } : {}),
+      ...(durationMs && durationMs > 0 ? { chunk_duration_ms: Math.round(chunkStart + durationMs) - wireStart } : {}),
         // Lane B: the client clock runs at this speed (audio ms per wall ms).
         ...(rate !== 1 ? { playback_rate: rate } : {}),
         narration_source: narrationSource().id,
@@ -2467,6 +2554,33 @@ class PlaybackQueueManager {
         ? buildPlaybackOutcome(job, "completed", undefined, elapsedMs)
         : buildPlaybackOutcome(job, "failed", "player-error", elapsedMs),
     );
+  }
+
+  private canContinueHandoff(active: ActivePlayback, candidate: PlaybackJob): boolean {
+    const previous = active.job.metadata;
+    const following = candidate.metadata;
+    return !active.watchdogTimedOut && active.rate === currentPlaybackSpeed() &&
+      previous?.longRead !== undefined && following?.longRead !== undefined &&
+      !following.isSeek &&
+      following.readPlayer === previous.readPlayer && following.longRead.id === previous.longRead.id &&
+      following.longRead.chunk_index === previous.longRead.chunk_index + 1;
+  }
+
+  private finishHandoff(active: ActivePlayback): void {
+    if (this.handoff !== active) return;
+    clearTimeout(active.watchdog);
+    this.handoff = undefined;
+    this.emitQueueSnapshot();
+    this.resolveIfIdle();
+    this.processNext();
+  }
+
+  private stopHandoff(): boolean {
+    const active = this.handoff;
+    if (!active || this.current?.proc.pid === active.proc.pid) return false;
+    this.handoff = undefined;
+    this.terminate(active);
+    return true;
   }
 
   private bargeIn(job: PlaybackJob) {
@@ -2562,7 +2676,7 @@ class PlaybackQueueManager {
       });
     }
 
-    broadcast({ type: "queue", depth: this.depth() + (parked ? 1 : 0), items });
+    broadcast({ type: "queue", depth: this.depth() - (this.handoff ? 1 : 0) + (parked ? 1 : 0), items });
   }
 
   private evictExpired() {
@@ -2589,12 +2703,13 @@ class PlaybackQueueManager {
       this.pending.length +
       (this.preparing ? 1 : 0) +
       (this.current ? 1 : 0) +
+      (this.handoff ? 1 : 0) +
       this.terminating.size + this.orphanedWorkCount()
     );
   }
 
   private orphanedWorkCount(): number {
-    const admitted = new Set([...this.pending, this.current?.job, this.preparing?.job,
+    const admitted = new Set([...this.pending, this.current?.job, this.preparing?.job, this.handoff?.job,
       ...[...this.terminating.values()].map(active => active.job)]);
     return [...this.jobs.values()].filter(job => job.completed && job.lifecycle.hasWork && !admitted.has(job)).length;
   }
@@ -2630,11 +2745,12 @@ class PlaybackQueueManager {
     const chunkDuration = metadata.durationMs && metadata.durationMs > 0 ? metadata.durationMs : undefined;
     const local = Math.max(0, Math.min(playerClockMs(active), chunkDuration ?? Infinity));
     const total = metadata.getUtteranceDurationMs?.() ?? metadata.utteranceDurationMs ?? metadata.durationMs;
+    const wireStart = Math.round(chunkStart);
     const word = globalWord(job, wordAtLocalOffset(job, local).word_index);
     ledgerWord(sessionIdOf(job), word);
     broadcast({ type: "playback_position", playback_id: job.id, generation: job.lifecycle.generation,
-      utterance_id: job.wordTimeline.utteranceId, offset_ms: Math.round(chunkStart + local), chunk_start_ms: chunkStart,
-      ...(chunkDuration !== undefined ? { chunk_duration_ms: chunkDuration } : {}),
+      utterance_id: job.wordTimeline.utteranceId, offset_ms: Math.round(chunkStart + local), chunk_start_ms: wireStart,
+      ...(chunkDuration !== undefined ? { chunk_duration_ms: Math.round(chunkStart + chunkDuration) - wireStart } : {}),
       ...(total !== undefined ? { duration_ms: total } : {}),
       ...(active.rate !== 1 ? { playback_rate: active.rate } : {}), word_index: word });
   }
@@ -2645,7 +2761,7 @@ class PlaybackQueueManager {
     const job = active?.job;
     if (!active || !job || job.completed || !job.lastSpeakingEdge) return { outcome: "noop", reason: "nothing playing" };
     const chunkStart = job.metadata?.longRead?.chunk_start_ms ?? 0;
-    const offset = Math.round(chunkStart + Math.max(0, playerClockMs(active)));
+    const offset = Math.round(chunkStart + Math.max(0, Math.min(playerClockMs(active), job.metadata?.durationMs ?? Infinity)));
     broadcast({ ...job.lastSpeakingEdge, generation: job.lifecycle.generation, playback_offset_ms: offset,
       reanchor: "resync" } as unknown as StateEvent);
     if (job.lastSpeechWords) broadcast(job.lastSpeechWords as unknown as Parameters<typeof broadcast>[0]);
@@ -2685,7 +2801,7 @@ class PlaybackQueueManager {
     active.watchdog = undefined;
     // Node/Bun overflow very long timers to 1 ms; never turn that into an early kill.
     if (!Number.isFinite(budgetMs) || budgetMs > 2_147_483_647) return;
-    const owns = () => !active.watchdogTimedOut && (this.current === active || this.terminating.get(active.proc.pid) === active);
+    const owns = () => !active.watchdogTimedOut && (this.current === active || this.handoff === active || this.terminating.get(active.proc.pid) === active);
     active.watchdog = setTimeout(() => {
       if (!owns()) return;
       // A player that exited while the daemon was busy has an exit event still queued behind this timer.
@@ -3797,6 +3913,10 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
   const texts = prosodyPlan ? prosodyPlan.chunks.map((chunk) => chunk.text)
     : chunkTextForLongRead(displayText, profile.engine, clonePlaybackSpeed(profile.rate), prebuffer);
   const cloneUtterances = prebuffer ? prosodyPlan?.segments.map(segment => segment.text) ?? texts : undefined;
+  const readPlayerPath = texts.length > 1 ? nativeReadPlayerPath() : undefined;
+  const readPlayer = readPlayerPath ? new NativeReadPlayer(readPlayerPath, !isDefaultVoiceBarSocketPath(),
+    pitchPreservingTempoPlayer() ? resolveBinary("sox", ["/opt/homebrew/bin/sox", "/usr/local/bin/sox"]) : null,
+    TEMPO_WSOLA_PARAMS) : undefined;
   // Optional source layout decorates the exact startup/body chunks without changing speech.
   const displays = identity.structuredDisplay?.speechText === displayText
     ? structuredReadDisplay(identity.structuredDisplay, texts, TTS_CHUNK_MAX_CHARS) : [];
@@ -3887,6 +4007,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
           : lease?.take(preparedStartIdentity(displayChunk, profile, policy))
           ?? await synthesizeLongReadChunk(displayChunk, profile, signal, policy);
         const { audioFile } = result.chunk;
+        readPlayer?.prepare(audioFile, currentPlaybackSpeed());
         archive.synthesisDiagnostics(result.synthesis);
         archive.generated(audioFile, result.spokenText ?? result.projection?.speechText ?? displayChunk,
           result.voice, profile.kind ?? "long", result.engine, index, result.chunk.durationMs);
@@ -3933,6 +4054,8 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
           longRead: { ...info, ...(displays[info.chunk_index] ? { display: displays[info.chunk_index] } : {}) }, speechIdentity,
           wordBoundaries: chunk.wordBoundaries, priority: "normal",
           preparedAmplitude: chunkAmplitudes.get(chunk.audioFile),
+          readPlayer,
+          readySuccessorAudio: () => position.readySuccessor()?.audioFile,
           amplitudeCache: chunkAmplitudeCaches.get(chunk.audioFile),
           cloneProjection: cloneProjections.get(chunk.audioFile),
           prosodyIdentity: prosodyPlan?.renderIdentity,
@@ -3969,7 +4092,12 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
         }); } catch (error) { firstAudio?.firstAudioUnavailable(); throw error; }
         playerExits.push(playback.playerExited); void playback.playerExited.catch(() => {});
         const audioExited = playbackQueueManager.audioExited(playback.id);
-        return { started: start, exited: playback.exited.then(async outcome => { await audioExited; return outcome; }),
+        return { started: start, exited: playback.exited.then(async outcome => {
+          // The shared device can accept the adjacent clip while the previous fence drains.
+          // Interrupted playback still waits for physical release before applying a seek.
+          if (!readPlayer || outcome.status !== "completed") await audioExited;
+          return outcome;
+        }),
           interrupt: () => playbackQueueManager.interrupt(playback.id) };
       },
       playbackFinished: () => {
@@ -4000,7 +4128,8 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
         chunkAlignedWords.delete(chunk.audioFile); chunkEngines.delete(chunk.audioFile); chunkVoices.delete(chunk.audioFile);
         try { unlinkSpeechAudio(chunk.audioFile); } catch {}
       },
-    }, profile.engine === "clone" ? CLONE_CHUNK_POLICY.lookahead : 1); } finally { await prosodyRead?.close(); }
+    }, profile.engine === "clone" ? CLONE_CHUNK_POLICY.lookahead : 1); }
+    finally { await Promise.all([prosodyRead?.close(), readPlayer?.close()]); }
   };
   const runWithCloneSession = async () => {
     if (profile.engine !== "clone") return run();

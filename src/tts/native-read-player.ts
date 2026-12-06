@@ -1,0 +1,198 @@
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runSpeechGeneration } from "./generation-process";
+
+/** The helper's output was reconfigured, so its previous sample timeline is invalid. */
+export const NATIVE_READ_ROUTE_CHANGED = 75;
+
+export interface NativeReadClip {
+  pid: number;
+  started: Promise<boolean>;
+  /** True after the last decoded frame was rendered to the shared output. */
+  rendered: Promise<boolean>;
+  /** The device drained the clip, or the helper exited after being stopped. */
+  exited: Promise<number>;
+  kill(signal: "SIGTERM" | "SIGKILL"): void;
+}
+
+type Transport = {
+  child: Bun.Subprocess<"pipe", "pipe", "inherit">;
+  clips: Map<number, {
+    started: ReturnType<typeof Promise.withResolvers<boolean>>;
+    rendered: ReturnType<typeof Promise.withResolvers<boolean>>;
+    exited: ReturnType<typeof Promise.withResolvers<number>>;
+  }>;
+  stopping: boolean;
+};
+
+type TempoPreparation = { ready: Promise<string>; consumers: number };
+
+let loggedMissingPlayer = false;
+
+export function nativeReadPlayerPath(): string | undefined {
+  if (process.platform !== "darwin") return;
+  const override = process.env.VOICELAYER_NATIVE_READ_PLAYER?.trim();
+  if (process.env.VOICELAYER_TEST_ISOLATED === "1" && !override) return;
+  const paths = override ? [override] : [
+    "../../../MacOS/VoiceLayerReadPlayer",
+    "../../.build.noindex/swift/release/VoiceLayerReadPlayer",
+    "../../.build.noindex/swift/debug/VoiceLayerReadPlayer",
+    "../../flow-bar/.build/release/VoiceLayerReadPlayer",
+    "../../flow-bar/.build/debug/VoiceLayerReadPlayer",
+  ].map(path => fileURLToPath(new URL(path, import.meta.url)));
+  for (const path of paths) {
+    try {
+      accessSync(path, constants.X_OK);
+      if (statSync(path).isFile()) return path;
+    } catch {}
+  }
+  if (!loggedMissingPlayer) {
+    loggedMissingPlayer = true;
+    console.warn("[tts] VoiceLayerReadPlayer unavailable; using per-chunk playback. Build the checkout helper or set VOICELAYER_NATIVE_READ_PLAYER.");
+  }
+  return undefined;
+}
+
+/** Owns a single output timeline for one read. File preparation never submits audio to the device. */
+export class NativeReadPlayer {
+  private transport?: Transport;
+  private readonly tempo = new Map<string, TempoPreparation>();
+  private readonly preparation = new AbortController();
+  private scratch?: string;
+  private sequence = 0;
+  private routeChanged = false;
+
+  constructor(
+    private readonly executable: string,
+    private readonly muted: boolean,
+    private readonly sox: string | null,
+    private readonly tempoParams: readonly string[],
+  ) {}
+
+  supportsRate(rate: number): boolean { return !this.routeChanged && (rate === 1 || this.sox !== null); }
+
+  useRouteFallback(): void {
+    if (this.routeChanged) return;
+    this.routeChanged = true;
+    console.warn("[tts] Native read output changed; continuing this read with per-chunk playback.");
+  }
+
+  prepare(path: string, rate: number): void {
+    if (rate !== 1 && this.supportsRate(rate)) void this.prepareTempo(path, rate).ready.catch(() => {});
+  }
+
+  start(path: string, rate: number): NativeReadClip {
+    this.preparation.signal.throwIfAborted();
+    const transport = this.transport ?? this.connect();
+    const id = ++this.sequence;
+    const clip = { started: Promise.withResolvers<boolean>(), rendered: Promise.withResolvers<boolean>(),
+      exited: Promise.withResolvers<number>() };
+    transport.clips.set(id, clip);
+    const submit = (audio: string) => {
+      if (transport.stopping || !transport.clips.has(id)) return;
+      try {
+        transport.child.stdin.write(JSON.stringify({ id, path: audio }) + "\n");
+        void Promise.resolve(transport.child.stdin.flush()).catch(() => this.stop(transport, "SIGKILL"));
+      } catch { this.stop(transport, "SIGKILL"); }
+    };
+    if (rate === 1) submit(path);
+    else {
+      const key = `${rate}:${path}`;
+      const preparation = this.prepareTempo(path, rate);
+      preparation.consumers++;
+      void (async () => {
+        let audio: string | undefined;
+        try {
+          audio = await preparation.ready;
+          submit(audio);
+          await clip.started.promise;
+        } catch {
+          this.finish(transport, id, 1);
+        } finally {
+          // A replacement may still be waiting for the same WAV after its predecessor stops.
+          if (--preparation.consumers === 0) {
+            if (this.tempo.get(key) === preparation) this.tempo.delete(key);
+            if (audio) { try { rmSync(audio, { force: true }); } catch {} }
+          }
+        }
+      })();
+    }
+
+    return { pid: transport.child.pid, started: clip.started.promise, rendered: clip.rendered.promise, exited: clip.exited.promise,
+      kill: signal => this.stop(transport, signal) };
+  }
+
+  private connect(): Transport {
+    const child = Bun.spawn([this.executable, ...(this.muted ? ["--muted"] : [])],
+      { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    const transport: Transport = { child, clips: new Map(), stopping: false };
+    this.transport = transport;
+    const events = this.readEvents(transport).catch(() => this.stop(transport, "SIGKILL"));
+    void Promise.all([child.exited, events]).then(([code]) => {
+      if (this.transport === transport) this.transport = undefined;
+      if (!transport.stopping && code === NATIVE_READ_ROUTE_CHANGED) this.useRouteFallback();
+      for (const id of transport.clips.keys()) this.finish(transport, id, code || 1);
+    });
+    return transport;
+  }
+
+  private async readEvents(transport: Transport): Promise<void> {
+    const decoder = new TextDecoder();
+    let pending = "";
+    for await (const bytes of transport.child.stdout) {
+      const lines = (pending + decoder.decode(bytes, { stream: true })).split("\n");
+      pending = lines.pop()!;
+      for (const line of lines) {
+        const [phase, token] = line.split(" ");
+        const id = Number(token);
+        const clip = transport.clips.get(id);
+        if (!clip || transport.stopping) continue;
+        if (phase === "started") clip.started.resolve(true);
+        if (phase === "rendered") clip.rendered.resolve(true);
+        if (phase === "drained") this.finish(transport, id, 0);
+      }
+    }
+  }
+
+  private finish(transport: Transport, id: number, code: number): void {
+    const clip = transport.clips.get(id);
+    if (!clip) return;
+    transport.clips.delete(id);
+    clip.started.resolve(false);
+    clip.rendered.resolve(false);
+    clip.exited.resolve(code);
+  }
+
+  private stop(transport: Transport, signal: "SIGTERM" | "SIGKILL"): void {
+    transport.stopping = true;
+    if (this.transport === transport) this.transport = undefined;
+    try { transport.child.kill(signal); } catch {}
+  }
+
+  private prepareTempo(path: string, rate: number): TempoPreparation {
+    const key = `${rate}:${path}`;
+    const existing = this.tempo.get(key);
+    if (existing) return existing;
+    const ready = Promise.resolve().then(async () => {
+      this.scratch ??= mkdtempSync(join(tmpdir(), "voicelayer-tempo-"));
+      const output = join(this.scratch, `${++this.sequence}.wav`);
+      const exit = await runSpeechGeneration([this.sox!, path, "-e", "floating-point", "-b", "32", output,
+        "tempo", "-s", String(rate), ...this.tempoParams], this.preparation.signal);
+      if (exit !== 0) throw new Error("Could not render SoX playback tempo");
+      return output;
+    });
+    const preparation = { ready, consumers: 0 };
+    this.tempo.set(key, preparation);
+    return preparation;
+  }
+
+  async close(): Promise<void> {
+    const transport = this.transport;
+    if (transport) this.stop(transport, "SIGTERM");
+    this.preparation.abort();
+    await Promise.allSettled([transport?.child.exited, ...Array.from(this.tempo.values(), preparation => preparation.ready)]);
+    if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
+  }
+}

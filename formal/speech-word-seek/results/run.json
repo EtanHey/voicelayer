@@ -12,7 +12,7 @@
     "formal/speech-word-seek/StaleMutant.cfg": "33d40021b2671ecdc71a75db08c391aa5afa9ac1f1319eb7c1196206976cdbff",
     "formal/speech-word-seek/OldReplayInvisibleMutant.cfg": "03631a98f22d3045049750e929ab93c4c63fe9f040fe1f1c97ad0dda641adbb2",
     "formal/speech-word-seek/Fixed.cfg": "5579cccbb15a1880ef97609ea24c189131079ced28c5ad4cca932a988078710e",
-    "src/tts.ts": "132bde889700c27a44a9406ad497ce39e18e882b85609107af30671e01ae4313",
+    "src/tts.ts": "a2e842fa5d83096afaef83cc31c6ef061d7d21280876899e219a1fb0ad39e308",
     "src/tts/speech-words.ts": "bdc2f4936cc0e04bf0057236c017c183e5d3adcea5434bcb657226e7d28176dc",
     "src/__tests__/speech-words.test.ts": "ae10c21b242fe47d3930bffa974c00032cbe4e5e373aa314eb52a6ea25cf0d78",
     "src/socket-protocol.ts": "623d66641517514bdd85097b4d55067d6a55fd7cc36fa341a085527df0321330",

@@ -51,7 +51,7 @@
     "src/update-gate-bootstrap.ts": "8c618f8ad96535597c6c9085b66f56fb0988b6a47b1d2680d2fccb2db1747457",
     "src/voice-bar-launcher.ts": "4d4ddf3cae1860f1cc747633ad70474931b09a4afef2477803159476b2917796",
     "src/cli/voicelayer.sh": "bea02e4c22b23cd370ad5d6df850c7c6e21a8a7ed5a3c4f23dfe8a63fbc266e6",
-    "flow-bar/build-app.sh": "ca44bdf9df26fa205672f32ab1909d4a38c8f78842a2c659dc0154819eae3089",
+    "flow-bar/build-app.sh": "748d558701a7ca939cdcbec29fd2bfd1af8b0430fb5cfaede69cf6f439bef56e",
     "scripts/lib/qa-candidate-lifecycle.py": "2e4c8a850094e6fa397c13e42f5dff09a4646627b1d7481fe21cc862008d41eb",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
     "src/update-gate-owner.ts": "94a6efef3240dc751a8600e15630127fcbd67009cca314ca65eb8d60f29ee8ea",

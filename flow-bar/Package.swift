@@ -7,6 +7,7 @@ let package = Package(
         .macOS(.v14), // Required for @Observable, spring(duration:bounce:), .symbolEffect
     ],
     targets: [
+        .executableTarget(name: "VoiceLayerReadPlayer"),
         .executableTarget(
             name: "VoiceBar",
             dependencies: ["VoiceBarUI", "HotkeyAtomics", "StallSampler"],

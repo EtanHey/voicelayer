@@ -51,7 +51,7 @@ export interface LongReadDependencies {
   /** Selection clone reads may build a larger reserve before starting playback. */
   cloneBuffer?: CloneReadBufferOptions;
   synthesize(text: string, index: number, signal: AbortSignal): Promise<LongReadChunk>;
-  play(chunk: LongReadChunk, text: string, info: NonNullable<StateEvent["long_read"]>, position: { offsetMs: number; durationMs: number; getDurationMs(): number; isSeek?: boolean; sliceFile?: string }): {
+  play(chunk: LongReadChunk, text: string, info: NonNullable<StateEvent["long_read"]>, position: { offsetMs: number; durationMs: number; getDurationMs(): number; readySuccessor(): LongReadChunk | undefined; isSeek?: boolean; sliceFile?: string }): {
     interrupt?(): void;
     started: Promise<boolean>;
     exited: Promise<Pick<PlaybackOutcomeEvent, "status" | "stopped_at_ms">>;
@@ -240,7 +240,8 @@ export async function runLongRead(
       playback = deps.play(result.chunk, texts[index], {
         id, chunk_index: index, chunk_count: texts.length, chunk_start_ms: offsetMs,
         ...(owned.size === texts.length ? { estimated_total_ms: duration() } : {}),
-      }, { offsetMs: localOffsetMs, durationMs: duration(), getDurationMs: duration, isSeek, sliceFile: seekFile });
+      }, { offsetMs: localOffsetMs, durationMs: duration(), getDurationMs: duration,
+        readySuccessor: () => signal.aborted || target ? undefined : owned.get(index + 1), isSeek, sliceFile: seekFile });
       seekFile = undefined; // Successful enqueue transfers slice ownership to the player.
       const started = await playback.started;
       const outcome = await playback.exited;
