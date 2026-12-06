@@ -1,0 +1,28 @@
+{
+  "schema": "voicelayer.t3-optf5-proof.v2",
+  "receipt": "release",
+  "bundleSha256": "5636497ae96a3f0375956734d0aa6a806f7c7e18e44ac61d2e4b4b55c0ebcd22",
+  "evidence": {
+    "captureLineSha256": "73c11c056c652848c739b09f445c257b111e4c2ef975cf53e552ae941c78f854",
+    "speakLineSha256": "484df157a81229747348d2a520d0a3370be92ffd3cc3867a65e6ea253fce7c87",
+    "historyEntrySha256": "560a712a2b115b25b68aaefe4842ec470507b22e0654812875d12cf268411638"
+  },
+  "gitCommit": "52390849f6a27ff4414eeadbb02ecd97f04d8119",
+  "buildTimeUTC": "2026-12-06T19:09:33Z",
+  "t3Build": "T3 Code (Nightly) 0.1.14-nightly.20261205.5772 (0.1.14-nightly.20261205.5772)",
+  "timestamp": "2026-12-06T19:19:35.663Z",
+  "expectedTextSha256": "f67002ccc3ab9afb68e68451da386597ba1758da8e9c26692ea87c6435a491e7",
+  "historyTextSha256": "f67002ccc3ab9afb68e68451da386597ba1758da8e9c26692ea87c6435a491e7",
+  "speakTextCommandId": "30C3C016-E628-4F91-A945-D9B8A241B0D1",
+  "readError": false,
+  "machine": {
+    "model": "MacBookPro18,3",
+    "chip": "Apple M1 Pro"
+  },
+  "release": {
+    "version": "2.4.14",
+    "gitCommit": "52390849f6a27ff4414eeadbb02ecd97f04d8119",
+    "buildTimeUTC": "2026-12-06T19:09:33Z",
+    "bundleSha256": "5636497ae96a3f0375956734d0aa6a806f7c7e18e44ac61d2e4b4b55c0ebcd22"
+  }
+}
