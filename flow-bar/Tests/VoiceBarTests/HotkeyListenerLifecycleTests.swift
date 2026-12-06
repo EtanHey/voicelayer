@@ -115,12 +115,36 @@ final class HotkeyListenerLifecycleTests: XCTestCase {
         XCTAssertEqual(taps.live, 1, "never two consuming taps")
     }
 
+    func testStopDuringPendingRebindDoesNotStartReplacement() {
+        let taps = Taps()
+        let old = SlowTeardownListener(taps: taps)
+        var made = 0
+        let listener = HotkeyListenerLifecycle {
+            made += 1
+            return made == 1 ? old : FakeListener(taps: taps, startSucceeds: true, missing: [])
+        }
+        XCTAssertEqual(listener.start(), .started)
+        var outcomes: [HotkeyListenerRestartOutcome] = []
+        listener.rebind(isRecording: false) { outcomes.append($0) }
+        listener.stop()
+
+        XCTAssertEqual(listener.start(), .rebindInProgress, "teardown still owns the old tap")
+        old.pendingTeardown?()
+
+        XCTAssertEqual(made, 1)
+        XCTAssertEqual(taps.live, 0)
+        XCTAssertFalse(listener.isRunning)
+        XCTAssertEqual(outcomes.count, 1)
+        XCTAssertFalse(outcomes.contains(.started))
+    }
+
     /// The real tap thread: `stop(teardown:)` reports only after the thread's cleanup (tap disable/invalidate) ran.
     func testTapRunLoopReportsTeardownAfterItsCleanup() {
         let runner = HotkeyTapRunLoop()
         let cleaned = Atomic()
+        let cleanupMayProceed = DispatchSemaphore(value: 0)
         XCTAssertTrue(runner.start(install: { _ in }, cleanup: { _ in
-            Thread.sleep(forTimeInterval: 0.2) // a deliberately slow cleanup
+            XCTAssertEqual(cleanupMayProceed.wait(timeout: .now() + .seconds(5)), .success)
             cleaned.set()
         }))
         let reported = expectation(description: "teardown reported")
@@ -129,8 +153,9 @@ final class HotkeyListenerLifecycleTests: XCTestCase {
             XCTAssertTrue(cleaned.isSet, "teardown is reported only after cleanup finished")
             reported.fulfill()
         })
-        XCTAssertFalse(cleaned.isSet, "stop returns before the slow cleanup")
-        wait(for: [reported], timeout: 3)
+        XCTAssertFalse(cleaned.isSet)
+        cleanupMayProceed.signal()
+        wait(for: [reported], timeout: 6)
     }
 
     private final class Atomic: @unchecked Sendable {

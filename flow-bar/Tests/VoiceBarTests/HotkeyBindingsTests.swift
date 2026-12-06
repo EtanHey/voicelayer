@@ -276,6 +276,112 @@ final class HotkeyBindingsTests: XCTestCase {
         XCTAssertEqual(taps.made, 2, "confirmation switches the existing tap")
     }
 
+    @MainActor
+    func testUnownedMouseReleaseDoesNotEndKeyboardHold() throws {
+        let gesture = GestureStateMachine()
+        var hold: DispatchWorkItem?
+        gesture.schedule = { delay, work in
+            if delay == GestureStateMachine.holdThresholdMs { hold = work }
+        }
+        let old = HotkeyManager(gesture: gesture)
+        old.apply(VoiceBarHotkeyBindings(back: .nothing))
+        func send(_ type: CGEventType, to context: TapContext) throws -> Bool {
+            let event = try XCTUnwrap(CGEvent(source: nil))
+            event.type = type
+            event.setIntegerValueField(.mouseEventButtonNumber, value: 3)
+            let pointer = Unmanaged.passUnretained(context).toOpaque()
+            return hotkeyCallback(OpaquePointer(pointer), type: type, event: event, userInfo: pointer) == nil
+        }
+        XCTAssertFalse(try send(.otherMouseDown, to: old.makeTapContext()))
+
+        let replacement = HotkeyManager(gesture: gesture)
+        replacement.apply(VoiceBarHotkeyBindings(back: .dictation))
+        let tap = replacement.makeTapContext()
+        XCTAssertTrue(try sendRelayTestKey(96, to: tap))
+        waitForRelayTestCallbacks()
+        hold?.perform()
+        XCTAssertEqual(gesture.state, .holding)
+
+        XCTAssertFalse(try send(.otherMouseUp, to: tap))
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertTrue(try sendRelayTestKey(96, down: false, to: tap))
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(gesture.state, .idle)
+    }
+
+    @MainActor
+    func testPendingKeyWaitsForQueuedOldTapAndDoubleTapWindow() throws {
+        let gesture = GestureStateMachine()
+        var expiry: DispatchWorkItem?
+        var now = 10.0
+        gesture.clock = { now }
+        gesture.schedule = { delay, work in
+            if delay == GestureStateMachine.doubleTapWindowMs { expiry = work }
+        }
+        let manager = HotkeyManager(gesture: gesture)
+        manager.apply(.defaults, selectedKey: .f6)
+        var observations: [VoiceBarHotkeyBindings.Key] = []
+        manager.onObservedSelectedKey = { observations.append($0) }
+        let tap = manager.makeTapContext()
+
+        XCTAssertTrue(try sendRelayTestKey(96, to: tap))
+        XCTAssertTrue(try sendRelayTestKey(96, down: false, to: tap))
+        XCTAssertEqual(gesture.state, .idle, "main has yet to run either edge")
+        tap.debounceState = .init() // The separate 10 ms duplicate filter has elapsed.
+        XCTAssertFalse(try sendRelayTestKey(97, to: tap), "old edges are still queued")
+        XCTAssertFalse(try sendRelayTestKey(97, down: false, to: tap))
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(gesture.state, .waitingForDoubleTap)
+        XCTAssertTrue(observations.isEmpty)
+
+        XCTAssertFalse(try sendRelayTestKey(97, to: tap), "old double-tap window still owns the gesture")
+        XCTAssertFalse(try sendRelayTestKey(97, down: false, to: tap))
+        now += 1
+        try XCTUnwrap(expiry).perform()
+        tap.debounceState = .init()
+
+        XCTAssertTrue(try sendRelayTestKey(97, to: tap))
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(observations, [.f6])
+        XCTAssertEqual(gesture.state, .pressing)
+    }
+
+    @MainActor
+    func testUnmatchedPhysicalF5ReleaseDoesNotEndConfirmedRelayHold() throws {
+        let gesture = GestureStateMachine()
+        var hold: DispatchWorkItem?
+        var now = 10.0
+        gesture.clock = { now }
+        gesture.schedule = { delay, work in
+            if delay == GestureStateMachine.holdThresholdMs { hold = work }
+        }
+        let manager = HotkeyManager(gesture: gesture)
+        manager.apply(VoiceBarHotkeyBindings(key: .f6), selectedKey: .f5)
+        let tap = manager.makeTapContext()
+
+        XCTAssertTrue(try sendRelayTestKey(97, to: tap))
+        waitForRelayTestCallbacks()
+        hold?.perform()
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertFalse(try sendRelayTestKey(96, to: tap), "the OS received the physical F5 down")
+        XCTAssertTrue(try sendRelayTestKey(97, down: false, to: tap))
+        waitForRelayTestCallbacks()
+        now += 1
+        tap.debounceState = .init()
+
+        XCTAssertTrue(try sendRelayTestKey(79, to: tap))
+        waitForRelayTestCallbacks()
+        hold?.perform()
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertFalse(try sendRelayTestKey(96, down: false, to: tap), "the OS must receive its matching release")
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertTrue(try sendRelayTestKey(79, down: false, to: tap))
+        waitForRelayTestCallbacks()
+        XCTAssertEqual(gesture.state, .idle)
+    }
+
     private func sendRelayTestKey(_ keycode: CGKeyCode, down: Bool = true, to context: TapContext) throws -> Bool {
         let event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: keycode, keyDown: down))
         event.flags = []
@@ -448,8 +554,8 @@ final class HotkeyBindingsTests: XCTestCase {
         XCTAssertEqual(presses.pair(.keyDown, type: .otherMouseDown, button: 3), .keyDown, "then either may start")
         XCTAssertEqual(presses.pair(.keyUp, type: .otherMouseUp, button: 3), .keyUp)
         var none = MouseDictationPresses()
-        XCTAssertEqual(none.pair(.keyUp, type: .otherMouseUp, button: 4), .keyUp,
-                       "a release with no recorded press keeps today's behaviour")
+        XCTAssertEqual(none.pair(.keyUp, type: .otherMouseUp, button: 4), .ignore,
+                       "the OS already received the unowned press")
         XCTAssertEqual(none.pair(.sendEnter, type: .otherMouseDown, button: 3), .sendEnter)
     }
 }

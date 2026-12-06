@@ -1675,7 +1675,7 @@ public struct SettingsView: View {
         if let model, let pending = model.pendingKey {
             return "Press \(pending.label) to confirm. \(model.confirmedKey.label) still starts dictation."
         }
-        if let model, model.keyGeneration > 0, hotkeyEnabled {
+        if let model, model.hasChangedKeySelection, hotkeyEnabled {
             return "\(model.confirmedKey.label) is active. " + SettingsGeneralCopy.dictationKeyDescription
         }
         return SettingsGeneralCopy.dictationKeyDescription

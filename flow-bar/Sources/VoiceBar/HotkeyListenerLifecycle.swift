@@ -35,7 +35,8 @@ extension HotkeyManager: HotkeyListening {
 final class HotkeyListenerLifecycle {
     private let makeListener: () -> HotkeyListening
     private var running: HotkeyListening?
-    private var rebindInProgress = false
+    private enum RebindState { case idle, pending, cancelled }
+    private var rebindState = RebindState.idle
 
     init(makeListener: @escaping () -> HotkeyListening) {
         self.makeListener = makeListener
@@ -47,7 +48,7 @@ final class HotkeyListenerLifecycle {
 
     /// At launch. A listener that fails to start is stopped before it is dropped, so no half-made tap survives.
     func start() -> HotkeyListenerRestartOutcome {
-        guard !rebindInProgress else { return .rebindInProgress }
+        guard rebindState == .idle else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         stop()
         let listener = makeListener()
@@ -62,7 +63,7 @@ final class HotkeyListenerLifecycle {
     /// "Restart F5 listener": a running listener is left alone (never a second tap), and nothing starts while a
     /// recording is in progress.
     func restart(isRecording: Bool) -> HotkeyListenerRestartOutcome {
-        guard !rebindInProgress else { return .rebindInProgress }
+        guard rebindState == .idle else { return .rebindInProgress }
         if running?.isEnabled == true { return .alreadyRunning }
         if isRecording { return .refusedWhileRecording }
         stop() // Rebuild a disabled tap, never leave it behind as a second consumer.
@@ -75,18 +76,20 @@ final class HotkeyListenerLifecycle {
     /// `completion` runs on main.
     func rebind(isRecording: Bool, completion: @escaping (HotkeyListenerRestartOutcome) -> Void) {
         if isRecording { completion(.refusedWhileRecording); return }
-        guard !rebindInProgress else { completion(.rebindInProgress); return }
+        guard rebindState == .idle else { completion(.rebindInProgress); return }
         guard let old = running else { completion(start()); return }
-        rebindInProgress = true
+        rebindState = .pending
         running = nil
         old.stop(teardown: { [weak self] in
             guard let self else { return }
-            self.rebindInProgress = false
-            completion(self.start())
+            let cancelled = self.rebindState == .cancelled
+            self.rebindState = .idle
+            completion(cancelled ? .rebindCancelled : self.start())
         })
     }
 
     func stop() {
+        if rebindState == .pending { rebindState = .cancelled }
         running?.stop()
         running = nil
     }

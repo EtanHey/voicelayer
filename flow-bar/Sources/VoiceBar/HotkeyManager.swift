@@ -446,7 +446,8 @@ func dispatchHotkeyAction(
     onCancel: @escaping () -> Void,
     onPasteLastTranscript: @escaping () -> Void = {},
     onSpeakSelection: @escaping () -> Void = {},
-    isCurrent: @escaping () -> Bool = { true }
+    isCurrent: @escaping () -> Bool = { true },
+    onComplete: (() -> Void)? = nil
 ) {
     if action == .sendEnter {
         HotkeyReturnKeyPoster.live.enqueue(timestamp: DispatchTime.now().uptimeNanoseconds, isCurrent: isCurrent)
@@ -454,6 +455,7 @@ func dispatchHotkeyAction(
     }
     guard action != .ignore, action != .consume else { return }
     DispatchQueue.main.async {
+        defer { onComplete?() }
         guard isCurrent() else { return }
         switch action {
         case .keyDown: onKeyDown()
@@ -742,8 +744,7 @@ struct MouseDictationPresses {
             owner = button
             return action
         case .keyUp:
-            guard let owner else { return action }
-            guard owner == button else { return .consume }
+            guard owner == button else { return .ignore }
             self.owner = nil
             return action
         default:
@@ -813,11 +814,30 @@ final class TapContext {
     private let activeStorage = VoiceBarHotkeyAtomicCreate(1)!
     var isActive: Bool { VoiceBarHotkeyAtomicLoad(activeStorage) != 0 }
     func invalidate() { VoiceBarHotkeyAtomicStore(activeStorage, 0) }
-    deinit { VoiceBarHotkeyAtomicDestroy(activeStorage) }
+    deinit {
+        VoiceBarHotkeyAtomicDestroy(activeStorage)
+        if let queuedGestureEdges { VoiceBarHotkeyAtomicDestroy(queuedGestureEdges) }
+    }
 
     var targetKeycodes: Set<Int64>
     let selectedKey: VoiceBarHotkeyBindings.Key?
     var observedSelectedKey = false
+    // Only a tap with a pending key needs to fence gestures queued to main.
+    private let queuedGestureEdges: OpaquePointer?
+    var awaitingKeySwitch: Bool { queuedGestureEdges != nil && !observedSelectedKey }
+    var pairsSwitchedKeyReleases: Bool { queuedGestureEdges != nil && observedSelectedKey }
+
+    var hasQueuedGestureEdges: Bool {
+        queuedGestureEdges.map { VoiceBarHotkeyAtomicLoad($0) != 0 } ?? false
+    }
+
+    func trackGestureDelivery(_ action: HotkeyAction) -> (() -> Void)? {
+        guard awaitingKeySwitch, let queuedGestureEdges, action == .keyDown || action == .keyUp else { return nil }
+        VoiceBarHotkeyAtomicIncrement(queuedGestureEdges)
+        return { [self] in
+            withExtendedLifetime(self) { VoiceBarHotkeyAtomicDecrement(queuedGestureEdges) }
+        }
+    }
     let targetMouseButtons: Set<Int64>
     let enterMouseButtons: Set<Int64>
     let useModifierMode: Bool
@@ -869,6 +889,7 @@ final class TapContext {
         activity.setCancellationActive(shouldHandleEscape())
         targetKeycodes = keycodes
         self.selectedKey = selectedKey
+        queuedGestureEdges = selectedKey.map { $0.keycodes != keycodes } == true ? VoiceBarHotkeyAtomicCreate(0)! : nil
         targetMouseButtons = mouseButtons
         self.enterMouseButtons = enterMouseButtons
         useModifierMode = modifierMode
@@ -924,10 +945,12 @@ func hotkeyCallback(
         "[HotkeyManager] Callback entry type=\(describeEventType(type)) keycode=\(keycode) "
             + "mouseButton=\(mouseButtonNumber) flags=\(describeFlags(flags)) autorepeat=\(autorepeat)"
     )
+    // Completion publishes the main-owned gesture state before dropping the queued edge count.
+    let hasQueuedGestureEdges = ctx.awaitingKeySwitch && ctx.hasQueuedGestureEdges
     let activity = ctx.activity.value
     let isMouseHotkeyEvent = type == .otherMouseDown || type == .otherMouseUp
     let gestureIsActive = activity & 1 != 0 || ctx.hasPendingPress
-    let pendingKeyDown = type == .keyDown && autorepeat == 0 && !gestureIsActive
+    let pendingKeyDown = type == .keyDown && autorepeat == 0 && !gestureIsActive && !hasQueuedGestureEdges
         && ctx.selectedKey?.keycodes.contains(keycode) == true && !ctx.targetKeycodes.contains(keycode)
         && flags.isDisjoint(with: [.maskCommand, .maskAlternate, .maskControl, .maskShift])
     let matchingKeycodes: Set<Int64> = pendingKeyDown ? [keycode] : ctx.targetKeycodes
@@ -960,7 +983,10 @@ func hotkeyCallback(
         action = ctx.mouseDictationPresses.pair(action, type: type, button: mouseButtonNumber)
     }
     // Track physical presses before main can process their queued gesture actions.
-    if type == .keyUp { ctx.pressedKeycodes.remove(keycode) }
+    if type == .keyUp {
+        let hadPress = ctx.pressedKeycodes.remove(keycode) != nil
+        if ctx.pairsSwitchedKeyReleases, action == .keyUp, !hadPress { action = .ignore }
+    }
     if !isMouseHotkeyEvent, action == .keyDown { ctx.pressedKeycodes.insert(keycode) }
     if action == .sendEnter {
         ctx.returnPoster.enqueue(timestamp: event.timestamp, isCurrent: { ctx.isActive })
@@ -990,7 +1016,8 @@ func hotkeyCallback(
         onCancel: ctx.onCancel,
         onPasteLastTranscript: ctx.onPasteLastTranscript,
         onSpeakSelection: ctx.onSpeakSelection,
-        isCurrent: { ctx.isActive }
+        isCurrent: { ctx.isActive },
+        onComplete: ctx.trackGestureDelivery(action)
     )
 
     if shouldConsumeHotkeyEvent(

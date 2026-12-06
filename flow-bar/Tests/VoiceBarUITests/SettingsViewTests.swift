@@ -528,6 +528,29 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(bindings.keyGeneration, confirmed)
     }
 
+    @MainActor
+    func testListenerReplacementInvalidatesShortcutFeedbackOnMouseOnlyRebind() {
+        let bindings = HotkeyBindingsModel(bindings: .init(key: .f6), apply: { _, done in done(nil) })
+        bindings.observe(.f6)
+        let previous = bindings.keyGeneration
+        var completed = SettingsShortcutCheckState()
+        var pending = SettingsShortcutCheckState()
+        completed.start(for: previous)
+        completed.finish("Shortcut ready: F6 listener is active.", for: previous, current: previous)
+        pending.start(for: previous)
+
+        bindings.update { $0.back = .dictation }
+        bindings.clearObservation()
+        let replacement = bindings.keyGeneration
+        pending.finish("Old listener is ready", for: previous, current: replacement)
+
+        XCTAssertEqual(bindings.confirmedKey, .f6)
+        XCTAssertNil(bindings.observedKey)
+        XCTAssertNil(completed.feedback(for: replacement))
+        XCTAssertNil(pending.feedback(for: replacement))
+        XCTAssertFalse(pending.isRunning(for: replacement))
+    }
+
     /// Fold 2 review S2: the visible-first fix goes through the same reorder path as the arrows.
     func testHiddenNextMicrophoneOffersVisibleFirstThroughTheReorderPath() throws {
         let source = try settingsViewSource()

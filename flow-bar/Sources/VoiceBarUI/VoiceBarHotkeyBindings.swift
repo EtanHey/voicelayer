@@ -128,8 +128,9 @@ public final class HotkeyBindingsModel: ObservableObject {
     @Published public private(set) var isApplying = false
     /// Why the last change failed, in words for the person who made it; nil after a success.
     @Published public private(set) var error: String?
-    /// Invalidates shortcut checks when a key is selected or its selection is confirmed.
+    /// Invalidates shortcut checks on key selection, confirmation, or listener replacement.
     @Published public private(set) var keyGeneration = 0
+    private(set) var hasChangedKeySelection = false
     /// Why the pickers are locked right now (a recording or a held key); nil when a change is allowed.
     public let disabledReason: () -> String?
     private let apply: (VoiceBarHotkeyBindings, @escaping (String?) -> Void) -> Void
@@ -158,6 +159,7 @@ public final class HotkeyBindingsModel: ObservableObject {
             guard failure == nil else { return }
             bindings = next
             if next.key != previous.key {
+                hasChangedKeySelection = true
                 observedKey = nil
                 keyGeneration += 1
             }
@@ -175,6 +177,7 @@ public final class HotkeyBindingsModel: ObservableObject {
     }
 
     public func clearObservation() {
+        keyGeneration += 1
         observedKey = nil
     }
 }

@@ -6,6 +6,7 @@ public enum HotkeyListenerRestartOutcome: Equatable, Sendable {
     case started
     case alreadyRunning
     case rebindInProgress
+    case rebindCancelled
     case refusedWhileRecording
     case failed(missing: [HotkeyPermission])
 }
@@ -41,6 +42,8 @@ public struct HotkeyListenerRestartLine: Equatable, Sendable {
             self.init(text: "\(subject) is already on.", succeeded: true)
         case .rebindInProgress:
             self.init(text: "The listener is applying a shortcut change. Try again when it finishes.", succeeded: false)
+        case .rebindCancelled:
+            self.init(text: "The listener stopped before the shortcut change finished.", succeeded: false)
         case .refusedWhileRecording:
             self.init(text: "Not restarted: a recording is in progress. Try again when it ends.", succeeded: false)
         case let .failed(missing) where missing.isEmpty:

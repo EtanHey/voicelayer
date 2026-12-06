@@ -1885,13 +1885,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return
             }
             requestedHotkeyBindings = previousRequest
-            if outcome == .rebindInProgress {
+            if outcome == .rebindInProgress || outcome == .rebindCancelled {
                 completion(Self.rebindFailure(outcome, previous: hotkeyBindings))
                 return
             }
             hotkeyListener.rebind(isRecording: false) { [weak self] restored in
                 guard let self else { return }
                 NSLog("[VoiceBar] Previous dictation listener restoration: %@", String(describing: restored))
+                if restored == .rebindCancelled {
+                    completion(Self.rebindFailure(restored, previous: hotkeyBindings))
+                    return
+                }
                 applyHotkeyListenerOutcome(restored)
                 refreshSettingsWindowAnchorState()
                 if restored == .started || restored == .alreadyRunning {
@@ -1934,7 +1938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return "The key listener needs \(names) permission. \(previous.keyLabel) stays the dictation key."
         case .refusedWhileRecording:
             return "Finish the recording to change the dictation key."
-        case .rebindInProgress:
+        case .rebindInProgress, .rebindCancelled:
             return HotkeyListenerRestartLine(outcome: outcome).text
         default:
             return "The key listener could not start with the new key. \(previous.keyLabel) stays the dictation key."
@@ -1951,7 +1955,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         case .started, .failed:
             applyHotkeyListenerOutcome(outcome)
             refreshSettingsWindowAnchorState()
-        case .alreadyRunning, .refusedWhileRecording, .rebindInProgress:
+        case .alreadyRunning, .refusedWhileRecording, .rebindInProgress, .rebindCancelled:
             break
         }
         return outcome
