@@ -26,11 +26,11 @@ export function createCloneReadBuffer({
   chars, requests, speed, elapsedMs = 0, now = () => performance.now(),
   sleep = (ms, signal) => delay(ms, undefined, { signal }),
 }: CloneReadBufferOptions) {
-  const deadline = now() + cloneStartupLimitMs(speed) - elapsedMs;
+  const budgetEnd = now() + cloneStartupLimitMs(speed);
+  let deadline = budgetEnd - elapsedMs;
   const nominalAudioPerChar = 65 / speed;
   let requestOverheadMs = 1200;
-  // E1's weighted callback rate after the estimated fixed work of each T28 piece.
-  // The read updates this seed whenever it finishes another uncached callback.
+  // Seed from E1 after fixed T28 work. The first-audio cap may release playback before this forecast clears.
   let workPerChar = 44;
   let audioPerChar = nominalAudioPerChar;
   let bufferedAudio = 0;
@@ -42,7 +42,8 @@ export function createCloneReadBuffer({
       try { await sleep(Math.max(0, deadline - now()), signal); }
       catch (error) { if (!signal.aborted) throw error; }
     },
-    observe(index: number, workMs: number, audioMs: number) {
+    observe(index: number, workMs: number, audioMs: number, prepared: boolean) {
+      if (index === 0 && prepared) deadline = budgetEnd - Math.max(elapsedMs, workMs);
       bufferedAudio += audioMs;
       const length = Math.max(1, chars[index]);
       const requestCount = requests?.[index] ?? 1;

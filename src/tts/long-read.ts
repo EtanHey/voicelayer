@@ -172,7 +172,8 @@ export async function runLongRead(
     // Handle rejection immediately, even while the consumer is preparing/playing.
     const synthesis: Promise<Synthesis> = deps.synthesize(texts[index], index, signal).then(
       (chunk) => {
-        buffer?.observe(index, chunk.preparedSynthesisMs ?? buffer.now() - synthesisStarted, chunk.durationMs);
+        buffer?.observe(index, chunk.preparedSynthesisMs ?? buffer.now() - synthesisStarted,
+          chunk.durationMs, chunk.preparedSynthesisMs !== undefined);
         owned.set(index, chunk);
         if (!signal.aborted) deps.onDuration?.(duration(), owned.size === texts.length);
         return { chunk };
@@ -200,15 +201,18 @@ export async function runLongRead(
       }
       const result = await (startupDeadline ? Promise.race([synthesis, startupDeadline]) : synthesis);
       if (signal.aborted) return;
-      if (result && "error" in result) throw result.error;
-      if (result) bufferedChunks++;
-      if (!result || startupBuffer.timeLeft() === 0 || startupBuffer.canStart(bufferedChunks)) {
-        // Continue synthesis while consuming the reserve, including after pause or seek.
-        playbackLookahead += bufferedChunks - 1;
-        startupBuffer = undefined;
-        startupTimer?.abort();
+      if (result && "error" in result) {
+        if (bufferedChunks === 0) throw result.error;
+        // Keep the failed result in ready so playback encounters it in order.
+        break;
       }
+      if (result) bufferedChunks++;
+      if (!result || startupBuffer.timeLeft() === 0 || startupBuffer.canStart(bufferedChunks)) break;
     }
+    // Continue synthesis while consuming the reserve, including after pause or seek.
+    playbackLookahead += Math.max(0, bufferedChunks - 1);
+    startupBuffer = undefined;
+    startupTimer?.abort();
     while (currentIndex < texts.length && !signal.aborted) {
       if (target) {
         deps.disposeSeek?.(seekFile);

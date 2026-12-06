@@ -23,6 +23,7 @@ export const CLONE_CHUNK_POLICY = Object.freeze({
 
 const CLONE_CLAUSE_END = /[.!?…,:;][”’"')\]]*$/u;
 const CLONE_CLAUSE_START = /^(?:and|but|or|so|because|while|whereas|although|then)$/iu;
+const CLONE_SHORT_REMAINDER_CHARS = 40;
 
 /** Keep the opening request small, then use larger clauses at every playback rate. */
 export function partitionCloneWords(text: string, words: TextRange[], firstIndex = 0, maxChars = PROSODY_MAX_CHARS,
@@ -45,8 +46,12 @@ export function partitionCloneWords(text: string, words: TextRange[], firstIndex
           || (next && CLONE_CLAUSE_START.test(text.slice(next.start, next.end))))) clause = hard;
     }
     let end = hard === words.length ? hard : clause || hard;
-    // Keep a final stray word in the preceding request when it fits the body budget.
-    if (end === words.length - 1 && size(start, words[end].end) <= (index === 0 ? limit : Math.min(maxChars, bodyMaxChars))) end++;
+    // Avoid a separate provider call for a short paragraph tail. Respect the first-audio limit.
+    const last = words[words.length - 1].end;
+    const tail = words[end];
+    const tailLimit = index === 0 ? limit : Math.min(maxChars, bodyMaxChars);
+    if (tail && size(start, last) <= tailLimit
+      && (end === words.length - 1 || size(tail.start, last) < CLONE_SHORT_REMAINDER_CHARS)) end = words.length;
     chunks.push({ start, end: words[end - 1].end });
     first = end;
   }

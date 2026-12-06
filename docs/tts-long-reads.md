@@ -28,6 +28,9 @@ admission to leave time for the player to start. When the opening file takes lon
 player starts as soon as that file is ready. One serial synthesis request at a time refills
 the reserve during playback. A faster reading rate or slower synthesis can cause waits between
 chunks. Edge and other long reads use the standard lookahead.
+The synthesis time of an opening prepared while the previous read is playing counts toward
+the startup budget. If a later request fails during preparation, the available opening
+audio still plays before the read reports the synthesis error.
 Structured reads prefer sentence boundaries, and clone planner cuts keep words and atomic
 pronunciation replacements whole. Plain clone selections use the same clause and word
 boundaries. Pronunciation changes apply to engine input while the chunk's

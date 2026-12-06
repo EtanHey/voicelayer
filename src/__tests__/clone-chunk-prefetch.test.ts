@@ -327,8 +327,8 @@ function measuredSpan(start: number, end: number) {
 describe("Full-read clone buffering against the M1 trace", () => {
   for (const form of ["plain", "structured", "heading-first"] as const)
   for (const speed of [1, 1.1, 1.25, 1.5, 2])
-  for (const slower of [false, true])
-  it(`${form} at ${speed}× keeps its words and bounded startup (${slower ? "75ms/char" : "E1 callbacks"})`, async () => {
+  for (const arm of speed === 1 ? ["E1 callbacks", "62 ms/char", "75 ms/char"] : ["E1 callbacks", "75 ms/char"])
+  it(`r2c planner ${form} at ${speed}× keeps its words and bounded startup (${arm})`, async () => {
     const clock = new Clock();
     const body = neutralSentences.join(form === "plain" ? " " : "\n\n");
     const source = form === "heading-first" ? `## Timing evidence overview\n\n${body}` : body;
@@ -342,7 +342,7 @@ describe("Full-read clone buffering against the M1 trace", () => {
     const chars = utterances.map(text => text.length);
     const requests = utterances.map(text => splitClonePieces(text).length);
     const scale = measuredChars / chars.reduce((sum, length) => sum + length, 0);
-    const readyAt: number[] = [], playedUntil: number[] = [];
+    const readyAt: number[] = [], playedUntil: number[] = [], startedAt: number[] = [];
     let firstAudioMs: number | undefined;
     let cursor = 0;
 
@@ -350,6 +350,8 @@ describe("Full-read clone buffering against the M1 trace", () => {
     expect(texts.length).toBeLessThanOrEqual(measuredRead.length * 2);
     expect(utterances.flatMap(text => splitClonePieces(text)).every(piece => piece.trim().split(/\s+/u).length > 1)).toBe(true);
     expect(texts.flatMap(text => text.split(/\s+/u))).toEqual(readText.trim().split(/\s+/u));
+    expect(utterances.flatMap(text => splitClonePieces(text).flatMap(piece => piece.trim().split(/\s+/u))))
+      .toEqual(utterances.join(" ").trim().split(/\s+/u));
 
     await clock.until(runLongRead(texts, "trace-replay", new AbortController().signal, {
       cloneBuffer: { chars, requests, speed, now: () => clock.now, sleep: ms => clock.sleep(ms) },
@@ -358,14 +360,16 @@ describe("Full-read clone buffering against the M1 trace", () => {
         const measured = measuredSpan(cursor, end);
         cursor = end;
         const fixedWorkMs = requests[index] * overheadMs;
-        const workMs = slower ? Math.max(chars[index] * 75, measured.variableWorkMs + fixedWorkMs)
-          : measured.variableWorkMs + fixedWorkMs;
+        const traceWorkMs = measured.variableWorkMs + fixedWorkMs;
+        const workMs = arm === "62 ms/char" ? chars[index] * scale * variable62 + fixedWorkMs
+          : arm === "75 ms/char" ? Math.max(chars[index] * 75, traceWorkMs) : traceWorkMs;
         await clock.sleep(workMs);
         readyAt[index] = clock.now;
         return { audioFile: String(index), durationMs: measured.audioMs / speed, wordBoundaries: [] };
       },
       play(chunk, _text, info) {
         firstAudioMs ??= clock.now;
+        startedAt[info.chunk_index] = clock.now;
         playedUntil[info.chunk_index] = clock.now + chunk.durationMs;
         return { started: Promise.resolve(true), exited: clock.sleep(chunk.durationMs).then(() =>
           ({ status: "completed" as const, stopped_at_ms: chunk.durationMs })) };
@@ -377,10 +381,37 @@ describe("Full-read clone buffering against the M1 trace", () => {
     expect(playedUntil).toHaveLength(texts.length);
     const worstMs = Math.max(...readyAt.slice(1).map((readyMs, i) => readyMs - playedUntil[i]));
     const buffered = readyAt.filter(readyMs => readyMs <= firstAudioMs!).length;
-    console.info(JSON.stringify({ form, speed, slower, chunks: texts.length, buffered, firstAudioMs, worstMs }));
+    const waits = startedAt.flatMap((start, index) => index > 0 && start - playedUntil[index - 1] > 0.01
+      ? [{ index, ms: Math.round(start - playedUntil[index - 1]) }] : []);
+    console.info(JSON.stringify({ form, speed, arm, chunks: texts.length, buffered, firstAudioMs, worstMs, waits }));
     expect(firstAudioMs).toBeLessThanOrEqual(Math.max(readyAt[0], 6000));
     expect(firstAudioMs).toBeGreaterThanOrEqual(readyAt[0]);
+    if (speed === 1 && arm !== "75 ms/char") expect(waits.filter(wait => wait.index > 3)).toEqual([]);
   });
+});
+
+it("r2c plays the buffered opening before surfacing a later synthesis error", async () => {
+  const clock = new Clock();
+  const failure = new Error("body synthesis failed");
+  const played: number[] = [], disposed: number[] = [];
+  const result = runLongRead(["Opening chunk", "Body chunk"], "reserve-error", new AbortController().signal, {
+    cloneBuffer: { chars: [76, 125], speed: 1, now: () => clock.now, sleep: ms => clock.sleep(ms) },
+    async synthesize(_text, index) {
+      await clock.sleep(1000);
+      if (index === 1) throw failure;
+      return { audioFile: "opening", durationMs: 500, wordBoundaries: [] };
+    },
+    play(chunk, _text, info) {
+      played.push(info.chunk_index);
+      return { started: Promise.resolve(true), exited: clock.sleep(chunk.durationMs).then(() =>
+        ({ status: "completed" as const, stopped_at_ms: chunk.durationMs })) };
+    },
+    async saveHistory(audio) { expect(audio.map(item => item.text)).toEqual(["Opening chunk"]); },
+    dispose(_chunk, index) { disposed.push(index); },
+  });
+  await expect(clock.until(result)).rejects.toBe(failure);
+  expect(played).toEqual([0]);
+  expect(disposed).toEqual([0]);
 });
 
 // The offline E1 ramp receipt, represented only by its request geometry.
