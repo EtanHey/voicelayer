@@ -505,6 +505,29 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertTrue(source.contains("shortcutCheck.feedback(for: shortcutCheckGeneration)"))
     }
 
+    @MainActor
+    func testConfirmingKeyClearsPendingShortcutCheckFeedback() {
+        let bindings = HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        bindings.update { $0.key = .f6 }
+        let pending = bindings.keyGeneration
+        let waiting = SettingsShortcutCheck.waitingMessage(key: "F6")
+        var completed = SettingsShortcutCheckState()
+        var inFlight = SettingsShortcutCheckState()
+        completed.start(for: pending)
+        completed.finish(waiting, for: pending, current: pending)
+        inFlight.start(for: pending)
+        XCTAssertEqual(completed.feedback(for: pending)?.message, waiting)
+
+        bindings.observe(.f6)
+        let confirmed = bindings.keyGeneration
+        inFlight.finish(waiting, for: pending, current: confirmed)
+        XCTAssertNil(completed.feedback(for: confirmed))
+        XCTAssertNil(inFlight.feedback(for: confirmed))
+
+        bindings.observe(.f6)
+        XCTAssertEqual(bindings.keyGeneration, confirmed)
+    }
+
     /// Fold 2 review S2: the visible-first fix goes through the same reorder path as the arrows.
     func testHiddenNextMicrophoneOffersVisibleFirstThroughTheReorderPath() throws {
         let source = try settingsViewSource()

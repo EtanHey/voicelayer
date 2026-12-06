@@ -28,6 +28,25 @@ final class DictationShortcutAlignmentTests: XCTestCase {
                           width: 420, surface: "drawer-picker")
     }
 
+    func testShortcutRowsUseConfirmedKeyWhileSelectionIsPending() throws {
+        let bindings = HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        bindings.update { $0.key = .f6 }
+
+        func titles() throws -> Set<String> {
+            var titles = Set<String>()
+            let pane = SettingsDrawerLaneSSnapshotTests.pane(.general, advanced: false, bindings: bindings)
+            _ = try SettingsPolishS5Tests.render(
+                pane.onPreferenceChange(SettingsTextAuditKey.self) { titles = Set($0.map(\.text)) },
+                width: 860, height: 960
+            )
+            return titles.intersection(["Tap F5", "Shift+F5", "Option+F5", "Tap F6", "Shift+F6", "Option+F6"])
+        }
+
+        XCTAssertEqual(try titles(), ["Tap F5", "Shift+F5", "Option+F5"])
+        bindings.observe(.f6)
+        XCTAssertEqual(try titles(), ["Tap F6", "Shift+F6", "Option+F6"])
+    }
+
     private func assertAligned(_ view: some View, width: CGFloat, surface: String) throws {
         var titleFrame: CGRect?
         var controls: [String: CGRect] = [:]

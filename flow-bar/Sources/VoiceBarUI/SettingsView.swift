@@ -1380,11 +1380,13 @@ public struct SettingsView: View {
     }
 
     private var generalTab: some View {
-        ScrollViewReader { proxy in
-            generalForm
-                .contentMargins(.top, drawerLandingInset, for: .scrollContent)
-                .onAppear { scrollToRequestedFocus(proxy, animated: false) }
-                .onChange(of: tabRequest) { _, _ in scrollToRequestedFocus(proxy, animated: true) }
+        withHotkeyBindings { _, _ in
+            ScrollViewReader { proxy in
+                generalForm
+                    .contentMargins(.top, drawerLandingInset, for: .scrollContent)
+                    .onAppear { scrollToRequestedFocus(proxy, animated: false) }
+                    .onChange(of: tabRequest) { _, _ in scrollToRequestedFocus(proxy, animated: true) }
+            }
         }
     }
 
@@ -1685,12 +1687,13 @@ public struct SettingsView: View {
     /// Read Clipboard as a row whose button sits in the trailing column.
     private var shortcutsSection: some View {
         Section(SettingsGeneralCopy.shortcutsHeader) {
-            withHotkeyBindings { bindings, _ in
-                SettingsRow(title: "Tap " + bindings.keyLabel,
+            withHotkeyBindings { selection, model in
+                let active = VoiceBarHotkeyBindings(key: model?.confirmedKey ?? selection.key)
+                SettingsRow(title: "Tap " + active.keyLabel,
                             description: VoiceBarHotkeyContract.singleTapDescription) { EmptyView() }
-                SettingsRow(title: bindings.repasteLabel,
+                SettingsRow(title: active.repasteLabel,
                             description: VoiceBarHotkeyContract.repasteDescription) { EmptyView() }
-                SettingsRow(title: bindings.speakSelectionLabel,
+                SettingsRow(title: active.speakSelectionLabel,
                             description: VoiceBarHotkeyContract.speakSelectionDescription) { EmptyView() }
             }
             SettingsRow(title: SettingsGeneralCopy.readClipboardTitle,

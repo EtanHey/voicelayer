@@ -128,7 +128,7 @@ public final class HotkeyBindingsModel: ObservableObject {
     @Published public private(set) var isApplying = false
     /// Why the last change failed, in words for the person who made it; nil after a success.
     @Published public private(set) var error: String?
-    /// Bumps whenever the selected key changes, so a shortcut check started for the old key is dropped.
+    /// Invalidates shortcut checks when a key is selected or its selection is confirmed.
     @Published public private(set) var keyGeneration = 0
     /// Why the pickers are locked right now (a recording or a held key); nil when a change is allowed.
     public let disabledReason: () -> String?
@@ -167,7 +167,10 @@ public final class HotkeyBindingsModel: ObservableObject {
     /// Called after the active native tap accepts a press of the selected key.
     public func observe(_ key: VoiceBarHotkeyBindings.Key) {
         guard key == bindings.key else { return }
-        confirmedKey = key
+        if confirmedKey != key {
+            confirmedKey = key
+            keyGeneration += 1
+        }
         observedKey = key
     }
 
