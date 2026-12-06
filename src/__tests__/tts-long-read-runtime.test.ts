@@ -2044,7 +2044,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         }), spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
         const source = `## ${heading}\n- Red apple\n- Green pear\n- Blue sky`;
         const planned = planProsody({ readText: source, projection: projectSpeakableText(source, [], "clone"),
-          engine: "clone", listNumbers: "inline", concurrency: 1 });
+          engine: "clone", listNumbers: "inline", concurrency: 1, prebuffer: true });
         let running = 0, maximum = 0;
         const pending = deferred<void>();
         const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (text, _voice, signal) => {

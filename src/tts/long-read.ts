@@ -96,6 +96,8 @@ export async function runLongRead(
   let closing = false;
   let synthesisFailed = false;
   let startupBuffer = deps.cloneBuffer && texts.length > 1 ? createCloneReadBuffer(deps.cloneBuffer) : undefined;
+  let startupTimer: AbortController | undefined;
+  let startupDeadline: Promise<void> | undefined;
   let bufferedChunks = 0;
   let playbackLookahead: number = lookahead;
   let localOffsetMs = deps.initialOffsetMs ?? 0;
@@ -191,14 +193,20 @@ export async function runLongRead(
     if (signal.aborted || texts.length === 0) return;
     while (startupBuffer && !signal.aborted) {
       pump();
-      const result = await ready.get(bufferedChunks)!;
+      const synthesis = ready.get(bufferedChunks)!;
+      if (bufferedChunks > 0 && Number.isFinite(startupBuffer.timeLeft()) && !startupDeadline) {
+        startupTimer = new AbortController();
+        startupDeadline = startupBuffer.waitForDeadline(AbortSignal.any([signal, startupTimer.signal]));
+      }
+      const result = await (startupDeadline ? Promise.race([synthesis, startupDeadline]) : synthesis);
       if (signal.aborted) return;
-      if ("error" in result) throw result.error;
-      bufferedChunks++;
-      if (startupBuffer.canStart(bufferedChunks)) {
+      if (result && "error" in result) throw result.error;
+      if (result) bufferedChunks++;
+      if (!result || startupBuffer.timeLeft() === 0 || startupBuffer.canStart(bufferedChunks)) {
         // Continue synthesis while consuming the reserve, including after pause or seek.
         playbackLookahead += bufferedChunks - 1;
         startupBuffer = undefined;
+        startupTimer?.abort();
       }
     }
     while (currentIndex < texts.length && !signal.aborted) {
@@ -246,6 +254,7 @@ export async function runLongRead(
     if (currentIndex === texts.length && !signal.aborted) deps.playbackFinished?.();
   } finally {
     closing = true;
+    startupTimer?.abort();
     seeking?.abort();
     await Promise.all([...conversions]);
     deps.disposeSeek?.(seekFile);

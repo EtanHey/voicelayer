@@ -81,7 +81,7 @@ import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } fro
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
 import { SPEAK_TEXT_MAX_CHARS } from "./socket-protocol";
 import { assembleLongReadHistory, runAudioCommand } from "./tts/long-read-audio";
-import { STARTUP_CHUNK_MAX_CHARS, CLONE_CHUNK_POLICY, cloneChunkMaxChars, createCloneChunkBudget, planProsody, type ProsodyPlan } from "./tts/prosody";
+import { STARTUP_CHUNK_MAX_CHARS, CLONE_CHUNK_POLICY, createCloneChunkBudget, partitionCloneWords, planProsody, type ProsodyPlan } from "./tts/prosody";
 import { createProsodyRead, decodeAudioToPCM, encodePCMToMp3, isStructuredPlan, sliceProjection } from "./tts/prosody-read";
 import { hasActiveVoiceOperation } from "./voice-operation-reservation";
 import { getEffectiveRecordingState } from "./recording-state";
@@ -486,24 +486,8 @@ export function chunkTextForLongRead(text: string, engine: "edge" | "clone" = "e
     return chunks;
   }
   if (engine === "clone") {
-    const [first] = chunkTextForLongRead(text);
-    const chunks = [first];
-    let remaining = text.trimStart().slice(first.length).trim();
-    while (remaining) {
-      const limit = cloneChunkMaxChars(chunks.length, TTS_CHUNK_MAX_CHARS);
-      const firstWordEnd = remaining.search(/\s/u);
-      const end = remaining.length <= limit ? remaining.length
-        : [...remaining.slice(0, limit + 1).matchAll(/\s+/gu)].map(match => match.index).at(-1)
-          ?? (firstWordEnd > 0 ? firstWordEnd : remaining.length);
-      const tail = remaining.slice(end).trimStart();
-      if (tail && !/\s/u.test(tail) && remaining.length <= TTS_CHUNK_MAX_CHARS) {
-        chunks.push(remaining);
-        break;
-      }
-      chunks.push(remaining.slice(0, end).trimEnd());
-      remaining = tail;
-    }
-    return chunks;
+    const words = [...text.matchAll(/\S+/gu)].map(match => ({ start: match.index, end: match.index + match[0].length }));
+    return words.length ? partitionCloneWords(text, words).map(({ start, end }) => text.slice(start, end)) : [text];
   }
   if (text.length <= STARTUP_CHUNK_MAX_CHARS || !text.trim()) return [text];
   const prefix = (remaining: string, budget: number): number => {
@@ -3869,6 +3853,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
       archiveContext: identity.archiveContext,
       cloneBuffer: cloneUtterances ? {
         speed: clonePlaybackSpeed(profile.rate),
+        elapsedMs: Math.max(0, Date.now() - receivedAt),
         // The clone planner renders one utterance per playback chunk.
         chars: cloneUtterances.map(text => text.length),
         requests: cloneUtterances.map(text => splitClonePieces(text).length),

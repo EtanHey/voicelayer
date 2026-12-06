@@ -1,14 +1,32 @@
+import { setTimeout as delay } from "node:timers/promises";
+
+// Leave time for player admission within the six-second first-audio budget.
+const CLONE_STARTUP_LIMIT_MS = 5900;
+// Faster reads can optionally use the full measured reserve.
+const SCALE_CLONE_STARTUP_WITH_SPEED = false;
+
+function cloneStartupLimitMs(speed: number): number {
+  return SCALE_CLONE_STARTUP_WITH_SPEED && speed > 1 ? Infinity : CLONE_STARTUP_LIMIT_MS;
+}
+
 export interface CloneReadBufferOptions {
   chars: readonly number[];
   /** The clone adapter may synthesize several pieces for one playback file. */
   requests?: readonly number[];
   /** The audio duration reported by synthesis already reflects this playback speed. */
   speed: number;
+  /** Admission and preparation time already spent on this request. */
+  elapsedMs?: number;
   now?: () => number;
+  sleep?(ms: number, signal: AbortSignal): Promise<void>;
 }
 
 /** Forecast the largest future deadline deficit using this read's measured work and audio. */
-export function createCloneReadBuffer({ chars, requests, speed, now = () => performance.now() }: CloneReadBufferOptions) {
+export function createCloneReadBuffer({
+  chars, requests, speed, elapsedMs = 0, now = () => performance.now(),
+  sleep = (ms, signal) => delay(ms, undefined, { signal }),
+}: CloneReadBufferOptions) {
+  const deadline = now() + cloneStartupLimitMs(speed) - elapsedMs;
   const nominalAudioPerChar = 65 / speed;
   let requestOverheadMs = 1200;
   // E1's weighted callback rate after the estimated fixed work of each T28 piece.
@@ -19,6 +37,11 @@ export function createCloneReadBuffer({ chars, requests, speed, now = () => perf
 
   return {
     now,
+    timeLeft: () => Math.max(0, deadline - now()),
+    async waitForDeadline(signal: AbortSignal) {
+      try { await sleep(Math.max(0, deadline - now()), signal); }
+      catch (error) { if (!signal.aborted) throw error; }
+    },
     observe(index: number, workMs: number, audioMs: number) {
       bufferedAudio += audioMs;
       const length = Math.max(1, chars[index]);

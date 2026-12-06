@@ -117,7 +117,7 @@ describe("M1 E1 clone startup timing at a zero-gap seam", () => {
     ["audible", { synthesisMs: [5831, 4085, 8028, 2768], audioMs: [6822, 2868, 8352, 1862] }],
     ["muted", { synthesisMs: [9644, 4199, 9880, 3158], audioMs: [6902, 2781, 9302, 1931] }],
   ] as const) {
-    it(`keeps every successor ready by the audio end in the ${capture} replay`, async () => {
+    it(`preserves the words and honors the opening budget in the ${capture} replay`, async () => {
       const clock = new Clock(), signal = new AbortController().signal;
       const structure = projectStructuredSpeech(`${e1Opening} ${e1Second}\n\n${e1NextParagraph}`);
       const readText = structure.speechText;
@@ -126,33 +126,26 @@ describe("M1 E1 clone startup timing at a zero-gap seam", () => {
         engine: "clone", listNumbers: "inline", concurrency: 1, prebuffer: true });
       const texts = plan.chunks.map(chunk => chunk.text);
       const ready: number[] = [], starts: number[] = [], ends: number[] = [];
-      const firstParagraphLengths = [e1Opening.length, e1Second.length];
-      let paragraphCursor = 0;
+      const chars = plan.segments.map(segment => segment.text.length);
+      const requests = plan.segments.map(segment => splitClonePieces(segment.text).length);
+      const originalChars = [100, 40, 142, 15];
+      const originalRequests = [1, 1, 2, 1];
+      const scale = originalChars.reduce((sum, length) => sum + length, 0) / chars.reduce((sum, length) => sum + length, 0);
+      let cursor = 0;
 
       await clock.until(runLongRead(texts, "m1-e1", signal, {
+        cloneBuffer: { chars, requests, speed: 1, now: () => clock.now, sleep: ms => clock.sleep(ms) },
         async synthesize(_text, index) {
-          const segment = plan.segments[plan.chunks[index].first];
-          const length = segment.text.length;
-          let synthesisMs: number, audioMs: number;
-          if (index < firstParagraphLengths.length) {
-            expect(length).toBe(firstParagraphLengths[index]);
-            synthesisMs = measured.synthesisMs[index];
-            audioMs = measured.audioMs[index];
-          } else {
-            // Split the measured work between the new cuts. On main these are the exact
-            // recorded values. Redistribute variable time by text coverage and charge
-            // each actual T28 request its own startup cost when the partition changes.
-            const mainLength = 142;
-            const first = Math.max(0, Math.min(length, mainLength - paragraphCursor));
-            const last = length - first;
-            const requestOverheadMs = 1200;
-            const bodyMs = measured.synthesisMs[2] - 2 * requestOverheadMs;
-            synthesisMs = first * bodyMs / mainLength + last * (measured.synthesisMs[3] - requestOverheadMs) / 15
-              + splitClonePieces(segment.text).length * requestOverheadMs;
-            audioMs = first * measured.audioMs[2] / mainLength + last * measured.audioMs[3] / 15;
-            paragraphCursor += length + 1;
+          const end = cursor + chars[index] * scale;
+          let baseline = 0, workMs = requests[index] * 1200, audioMs = 0;
+          for (const [i, length] of originalChars.entries()) {
+            const overlap = Math.max(0, Math.min(end, baseline + length) - Math.max(cursor, baseline));
+            workMs += overlap / length * (measured.synthesisMs[i] - originalRequests[i] * 1200);
+            audioMs += overlap / length * measured.audioMs[i];
+            baseline += length;
           }
-          await clock.sleep(synthesisMs);
+          cursor = end;
+          await clock.sleep(workMs);
           ready[index] = clock.now;
           return { audioFile: String(index), durationMs: audioMs, wordBoundaries: [] };
         },
@@ -168,10 +161,15 @@ describe("M1 E1 clone startup timing at a zero-gap seam", () => {
       }, 2));
 
       expect(texts.flatMap(text => text.split(/\s+/u))).toEqual(readText.trim().split(/\s+/u));
-      expect(starts[0]).toBe(measured.synthesisMs[0]);
+      expect(starts[0]).toBeLessThan(measured.synthesisMs[0] + 100);
+      expect(starts[0]).toBeLessThanOrEqual(Math.max(ready[0], 6000));
+      expect(ends).toHaveLength(texts.length);
       const deltas = ready.slice(1).map((next, index) => Math.round(next - ends[index]));
       console.info(JSON.stringify({ capture, chunks: texts.map(text => text.length), firstAudioMs: starts[0], deltas }));
-      expect(Math.max(...ready.slice(1).map((next, index) => next - ends[index]))).toBeLessThanOrEqual(0);
+      if (capture === "muted") {
+        expect(ready[0]).toBeGreaterThan(6000);
+        expect(starts[0]).toBe(ready[0]);
+      }
     });
   }
 });
@@ -189,12 +187,12 @@ describe("S2 F3 clone startup and sequential prefetch", () => {
     "A short opening has enough words to read. " + "word ".repeat(160),
     "A short opening has enough words to read. " + "word  ".repeat(100),
     "A short opening has enough words to read. " + "The  next\t sentence keeps all of its words and spacing. ".repeat(8)])
-  it(`plain clone prebuffers without a playback gap (${text.length} chars, ${msPerChar}ms/char, ${speed}x)`, async () => {
+  it(`plain clone limits startup and prefetches serially (${text.length} chars, ${msPerChar}ms/char, ${speed}x)`, async () => {
     const clock = new Clock();
     const texts = chunkTextForLongRead(text, "clone", speed, true);
     const starts: number[] = [], ends: number[] = [], requests: [number, number][] = [];
     await clock.until(runLongRead(texts, "plain-clone", new AbortController().signal, {
-      cloneBuffer: { chars: texts.map(text => text.length), speed, now: () => clock.now },
+      cloneBuffer: { chars: texts.map(text => text.length), speed, now: () => clock.now, sleep: ms => clock.sleep(ms) },
       synthesize: async (text, index) => {
         const start = clock.now; await clock.sleep(text.length * msPerChar);
         requests.push([start, clock.now]);
@@ -213,13 +211,15 @@ describe("S2 F3 clone startup and sequential prefetch", () => {
     }, 2));
     expect(letters(texts.join(" "))).toBe(letters(text));
     expect(texts.flatMap(text => text.split(/\s+/))).toEqual(chunkTextForLongRead(text).flatMap(text => text.split(/\s+/)));
-    expect(texts[0]).toBe(chunkTextForLongRead(text)[0]);
+    expect(texts[0].length).toBeLessThanOrEqual(80);
     expect(starts[0]).toBeGreaterThanOrEqual(requests[0][1]);
     if (texts.length === 1) expect(starts[0]).toBe(requests[0][1]);
-    expect(Math.max(0, ...starts.slice(1).map((start, i) => start - ends[i]))).toBe(0);
+    // This fast synthetic engine clears every seam at 1×. At the faster rate
+    // the 5.9-second cap can leave a short startup wait even in this fixture.
+    const maxGap = Math.max(0, ...starts.slice(1).map((start, i) => start - ends[i]));
+    expect(maxGap).toBeLessThanOrEqual(speed === 1.25 && msPerChar === 48 ? 500 : 0);
     if (requests.length > 1) expect(requests[1][0]).toBe(requests[0][1]);
     expect(requests.slice(1).every(([start], i) => start >= requests[i][1])).toBe(true);
-    if (text === gapFree) expect(texts).toEqual(chunkTextForLongRead(text));
     console.info(JSON.stringify({ kind: "plain", speed, chars: text.length, msPerChar, firstAudioMs: starts[0],
       mainFirstAudioMs: chunkTextForLongRead(text)[0].length * msPerChar, maxGapMs: Math.max(0, ...starts.slice(1).map((start, i) => start - ends[i])) }));
   });
@@ -251,7 +251,7 @@ describe("S2 F3 clone startup and sequential prefetch", () => {
     const starts: number[] = [], ends: number[] = [];
     try {
       await clock.until(runLongRead(plan.chunks.map(chunk => chunk.text), "structured-clone", controller.signal, {
-        cloneBuffer: { chars: plan.segments.map(segment => segment.text.length), speed, now: () => clock.now },
+        cloneBuffer: { chars: plan.segments.map(segment => segment.text.length), speed, now: () => clock.now, sleep: ms => clock.sleep(ms) },
         synthesize: async (_text, index) => {
           const chunk = await read.chunk(index);
           return { ...chunk, wordBoundaries: chunk.words };
@@ -276,7 +276,7 @@ describe("S2 F3 clone startup and sequential prefetch", () => {
         dispose(chunk) { engine.unlink(chunk.audioFile); },
       }, 2));
       const baseline = planProsody({ readText: text, projection: projectSpeakableText(text, [], "clone"), listNumbers: "inline" });
-      expect(plan.segments[0].text).toBe(baseline.segments[0].text);
+      expect(plan.segments[0].text.length).toBeLessThanOrEqual(80);
       expect(plan.chunks[0].end).toBe(1);
       expect(starts[0]).toBeGreaterThanOrEqual(requests[0][1]);
       expect(starts.length).toBeGreaterThan(1);
@@ -328,7 +328,7 @@ describe("Full-read clone buffering against the M1 trace", () => {
   for (const form of ["plain", "structured", "heading-first"] as const)
   for (const speed of [1, 1.1, 1.25, 1.5, 2])
   for (const slower of [false, true])
-  it(`${form} at ${speed}× keeps every seam ready (${slower ? "75ms/char" : "E1 callbacks"})`, async () => {
+  it(`${form} at ${speed}× keeps its words and bounded startup (${slower ? "75ms/char" : "E1 callbacks"})`, async () => {
     const clock = new Clock();
     const body = neutralSentences.join(form === "plain" ? " " : "\n\n");
     const source = form === "heading-first" ? `## Timing evidence overview\n\n${body}` : body;
@@ -352,7 +352,7 @@ describe("Full-read clone buffering against the M1 trace", () => {
     expect(texts.flatMap(text => text.split(/\s+/u))).toEqual(readText.trim().split(/\s+/u));
 
     await clock.until(runLongRead(texts, "trace-replay", new AbortController().signal, {
-      cloneBuffer: { chars, requests, speed, now: () => clock.now },
+      cloneBuffer: { chars, requests, speed, now: () => clock.now, sleep: ms => clock.sleep(ms) },
       async synthesize(_text, index) {
         const end = cursor + chars[index] * scale;
         const measured = measuredSpan(cursor, end);
@@ -378,9 +378,89 @@ describe("Full-read clone buffering against the M1 trace", () => {
     const worstMs = Math.max(...readyAt.slice(1).map((readyMs, i) => readyMs - playedUntil[i]));
     const buffered = readyAt.filter(readyMs => readyMs <= firstAudioMs!).length;
     console.info(JSON.stringify({ form, speed, slower, chunks: texts.length, buffered, firstAudioMs, worstMs }));
-    expect(worstMs).toBeLessThanOrEqual(0);
-    // At the fastest setting the clip necessarily consumes audio quicker than
-    // the engine produces it. It must start with more than the normal window.
-    if (speed === 2) expect(buffered).toBeGreaterThan(3);
+    expect(firstAudioMs).toBeLessThanOrEqual(Math.max(readyAt[0], 6000));
+    expect(firstAudioMs).toBeGreaterThanOrEqual(readyAt[0]);
+  });
+});
+
+// The offline E1 ramp receipt, represented only by its request geometry.
+const rampChars = [76, 64, 96, 123, 142, 158, 183, 177, 186, 195, 183, 169, 200, 186, 192, 186, 167, 163, 186, 165, 197, 189, 146, 151, 182, 197, 138];
+const rampRequests = rampChars.map((_, index) => index < 4 ? 1 : 2);
+const traceRequests = measuredRead.reduce((sum, [, , , count]) => sum + count, 0);
+const variable62 = (measuredChars * 62 - traceRequests * overheadMs) / measuredChars;
+
+describe("r2b six-second clone startup", () => {
+  for (const structured of [false, true])
+  it(`limits the planned opening at 62 ms/char (structured=${structured})`, async () => {
+    const clock = new Clock();
+    const source = `${e1Opening} ${e1Second}${structured ? "\n\n" : " "}${e1NextParagraph}`;
+    const structure = projectStructuredSpeech(source);
+    const readText = structure.speechText;
+    const speakableText = projectSpeakableText(readText, [], "clone");
+    const texts = structured ? planProsody({ readText, projection: speakableText, structure, engine: "clone", prebuffer: true })
+      .chunks.map(chunk => chunk.text) : chunkTextForLongRead(readText, "clone", 1, true);
+    const chars = texts.map(text => text.length);
+    const cloneBuffer = { chars, speed: 1, now: () => clock.now, sleep: (ms: number) => clock.sleep(ms) };
+    let firstAudioMs: number | undefined;
+    await clock.until(runLongRead(texts, "r2b-planned-opening", new AbortController().signal, {
+      cloneBuffer,
+      async synthesize(_text, index) {
+        await clock.sleep(chars[index] * 62);
+        return { audioFile: String(index), durationMs: chars[index] * 65, wordBoundaries: [] };
+      },
+      play(chunk) {
+        firstAudioMs ??= clock.now;
+        return { started: Promise.resolve(true), exited: clock.sleep(chunk.durationMs).then(() =>
+          ({ status: "completed" as const, stopped_at_ms: chunk.durationMs })) };
+      },
+      async saveHistory() {},
+      dispose() {},
+    }, 2));
+    expect(firstAudioMs).toBeLessThanOrEqual(6000);
+    expect(texts.flatMap(text => text.split(/\s+/u))).toEqual(readText.trim().split(/\s+/u));
+  });
+
+  for (const speed of [1, 1.25])
+  for (const arm of ["trace", "62 ms/char", "75 ms/char"] as const)
+  it(`meets the opening deadline at ${speed}× (${arm})`, async () => {
+    const clock = new Clock();
+    const chars = rampChars;
+    const requests = rampRequests;
+    const scale = measuredChars / chars.reduce((sum, length) => sum + length, 0);
+    let cursor = 0;
+    const ready: number[] = [], starts: number[] = [], ends: number[] = [];
+    const cloneBuffer = { chars, requests, speed, now: () => clock.now, sleep: (ms: number) => clock.sleep(ms) };
+    await clock.until(runLongRead(chars.map(length => "x".repeat(length)), "r2b", new AbortController().signal, {
+      cloneBuffer,
+      async synthesize(_text, index) {
+        const end = cursor + chars[index] * scale;
+        const measured = measuredSpan(cursor, end);
+        cursor = end;
+        const overhead = requests[index] * overheadMs;
+        const trace = measured.variableWorkMs + overhead;
+        const work = arm === "trace" ? trace : arm === "62 ms/char"
+          ? chars[index] * scale * variable62 + overhead : Math.max(trace, chars[index] * 75);
+        await clock.sleep(work);
+        ready[index] = clock.now;
+        return { audioFile: String(index), durationMs: measured.audioMs / speed, wordBoundaries: [] };
+      },
+      play(chunk, _text, info) {
+        starts[info.chunk_index] = clock.now;
+        return { started: Promise.resolve(true), exited: clock.sleep(chunk.durationMs).then(() => {
+          ends[info.chunk_index] = clock.now;
+          return { status: "completed" as const, stopped_at_ms: chunk.durationMs };
+        }) };
+      },
+      async saveHistory() {},
+      dispose() {},
+    }, 2));
+
+    expect(ends).toHaveLength(chars.length);
+    const waits = starts.flatMap((start, index) => index > 0 && start - ends[index - 1] > 0.01
+      ? [{ index, ms: Math.round(start - ends[index - 1]) }] : []);
+    console.info(JSON.stringify({ arm, speed, firstAudioMs: starts[0], waits }));
+    expect(starts[0]).toBeLessThanOrEqual(6000);
+    expect(starts[0]).toBeGreaterThanOrEqual(ready[0]);
+    if (speed === 1 && arm !== "75 ms/char") expect(waits.filter(wait => wait.index > 3)).toEqual([]);
   });
 });
