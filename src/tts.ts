@@ -1186,7 +1186,7 @@ function sessionIdOf(job: PlaybackJob): string {
 }
 
 /** The chunk-local word whose start the cursor has reached, from this job's own timings (never a re-synthesised clip). */
-function wordAtLocalOffset(job: PlaybackJob, cursorMs: number): { word_index: number; offset_ms: number } {
+function wordAtLocalOffset(job: PlaybackJob, cursorMs: number, lookBackOneWord = false): { word_index: number; offset_ms: number } {
   const metadata = job.metadata!;
   // Without timings or a duration every estimate sits at 0 ms; the start is word 0, never the last word.
   if (cursorMs <= 0) return { word_index: 0, offset_ms: 0 };
@@ -1195,7 +1195,10 @@ function wordAtLocalOffset(job: PlaybackJob, cursorMs: number): { word_index: nu
     aligned: metadata.alignedWords, words: metadata.wordBoundaries }]);
   const words = timeline?.some(word => (word.duration_ms ?? 0) > 0) ? timeline
     : tokens.map((token, i) => ({ text: token[0], word_index: i, offset_ms: i * (metadata.durationMs ?? 0) / tokens.length }));
-  const word = words.findLast(boundary => boundary.offset_ms !== null && boundary.offset_ms <= cursorMs);
+  const index = words.findLastIndex(boundary => boundary.offset_ms !== null && boundary.offset_ms <= cursorMs);
+  const word = lookBackOneWord
+    ? words.findLast((boundary, i) => i < index && boundary.offset_ms !== null)
+    : words[index];
   return { word_index: word?.word_index ?? 0, offset_ms: Math.round(word?.offset_ms ?? 0) };
 }
 
@@ -2406,11 +2409,14 @@ class PlaybackQueueManager {
         if (clip && exitCode === NATIVE_READ_ROUTE_CHANGED && this.current === active && next.metadata) {
           next.metadata.readPlayer?.useRouteFallback();
           const duration = next.metadata.durationMs ?? Infinity;
-          active.routeChangeOffsetMs = Math.min(duration, Math.max(0, playerClockMs(active)));
+          const clockOffset = Math.min(duration, Math.max(0, playerClockMs(active)));
+          active.routeChangeOffsetMs = clockOffset;
           clearTimeout(active.watchdog);
           if (this.seekPreparation?.job === next) return;
-          const word = wordAtLocalOffset(next, active.routeChangeOffsetMs);
-          const offset = Math.max(next.metadata.localOffsetMs ?? 0, word.offset_ms);
+          // The wall clock kept advancing between audio stopping and the helper being reaped.
+          const offset = Math.max(0, wordAtLocalOffset(next, clockOffset, true).offset_ms);
+          active.routeChangeOffsetMs = offset;
+          console.warn(`[tts] Native read route recovery: clock_offset_ms=${Math.round(clockOffset)} resume_offset_ms=${offset}`);
           if (this.seek(offset).outcome === "accept") return;
         }
         this.finish(next, proc, exitCode === 0);

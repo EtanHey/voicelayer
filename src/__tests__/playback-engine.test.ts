@@ -779,11 +779,12 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
   });
 
   it.each([
-    ["at its word", undefined, 0, 14_000],
-    ["from the clip start if slicing fails", undefined, 1, 10_000],
-    ["at an in-flight user seek", 6_000, 0, 16_000],
+    ["one word before the clock", 4_250, 3_000, 0, undefined],
+    ["at the chunk start when the clock is on its first word", 450, 0, 0, undefined],
+    ["from the clip start if slicing fails", 4_250, 3_000, 1, undefined],
+    ["at an in-flight user seek", 4_250, 6_000, 0, 6_000],
   ] as const)("after a native route change, resumes the same job %s and plays the following clip",
-    async (_, requestedOffset, trimCode, publishedOffset) => {
+    async (_, clockMs, trimMs, trimCode, requestedOffset) => {
       const native = new NativeReadPlayer("unused", true, null, []);
       const exited = deferred<number>();
       const start = spyOn(native, "start").mockReturnValue({
@@ -798,20 +799,22 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
       });
       const first = enqueue(1);
       await fixtureCheckpoint();
-      at(4_250);
+      at(clockMs);
       if (requestedOffset !== undefined) {
         expect(tts.seekPlayback(requestedOffset).outcome).toBe("accept");
         await trims.at(0);
       }
       exited.resolve(75);
       await fixtureCheckpoint();
-      expect(trims.values).toHaveLength(1);
-      const trim = await trims.at(0);
-      expect(Number(trim.argv[trim.argv.indexOf("-ss") + 1])).toBe((requestedOffset ?? 4_000) / 1_000);
-      trim.exit.resolve(trimCode);
+      expect(trims.values).toHaveLength(trimMs === 0 ? 0 : 1);
+      if (trimMs > 0) {
+        const trim = await trims.at(0);
+        expect(Number(trim.argv[trim.argv.indexOf("-ss") + 1])).toBe(trimMs / 1_000);
+        trim.exit.resolve(trimCode);
+      }
       const fallback = await players.at(0);
       expect(events.filter(event => event.state === "speaking").at(-1)).toMatchObject({
-        playback_id: first.id, playback_offset_ms: publishedOffset, reanchor: "seek",
+        playback_id: first.id, playback_offset_ms: 10_000 + (trimCode === 0 ? trimMs : 0), reanchor: "seek",
       });
       fallback.exit.resolve(0);
       expect(await first.exited).toMatchObject({ status: "completed" });
