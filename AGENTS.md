@@ -145,7 +145,7 @@ paths in both test roots.
 
 ## PR Workflow
 
-- `@codex review` + `@cursor @bugbot review` on every PR
+- `@codex review` on every PR; Cursor and Bugbot are retired and are never mentioned or requested.
 - VoiceLayer is enabled for Codex Cloud reviews
 - UI work (VoiceBar, `site/`): invoke BOTH design skills, `frontend-design:frontend-design` and `emil-design-eng`, at session start, say so in your first message, and give the PR a `## Design skills` section saying where each shaped a choice. golems `scripts/ci/ui-skills-check.mjs`, run by `merge-preflight`, refuses a UI PR without it.
 
