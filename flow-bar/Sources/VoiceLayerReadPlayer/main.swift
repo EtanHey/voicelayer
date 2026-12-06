@@ -46,11 +46,12 @@ private func decode(_ path: String, as format: AVAudioFormat) throws -> AVAudioP
 
 private let reports = DispatchQueue(label: "voiceplayer.reports")
 private func report(_ phase: String, _ id: Int, whileRunning engine: AVAudioEngine? = nil) {
+    let timeMs = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
     reports.async {
         // Core Audio also calls the buffer completions when a configuration
         // change flushes the stopped engine. Those buffers did not play.
         guard engine?.isRunning != false else { return }
-        print("\(phase) \(id)")
+        print("\(phase) \(id) \(timeMs)")
         fflush(stdout)
     }
 }

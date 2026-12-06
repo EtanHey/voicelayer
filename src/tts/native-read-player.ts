@@ -27,6 +27,8 @@ type Transport = {
   stopping: boolean;
 };
 
+type TempoPreparation = { ready: Promise<string>; consumers: number };
+
 let loggedMissingPlayer = false;
 
 export function nativeReadPlayerPath(): string | undefined {
@@ -56,7 +58,7 @@ export function nativeReadPlayerPath(): string | undefined {
 /** Owns a single output timeline for one read. File preparation never submits audio to the device. */
 export class NativeReadPlayer {
   private transport?: Transport;
-  private readonly tempo = new Map<string, Promise<string>>();
+  private readonly tempo = new Map<string, TempoPreparation>();
   private readonly preparation = new AbortController();
   private scratch?: string;
   private sequence = 0;
@@ -78,7 +80,7 @@ export class NativeReadPlayer {
   }
 
   prepare(path: string, rate: number): void {
-    if (rate !== 1 && this.supportsRate(rate)) void this.prepareTempo(path, rate).catch(() => {});
+    if (rate !== 1 && this.supportsRate(rate)) void this.prepareTempo(path, rate).ready.catch(() => {});
   }
 
   start(path: string, rate: number): NativeReadClip {
@@ -97,15 +99,25 @@ export class NativeReadPlayer {
     };
     if (rate === 1) submit(path);
     else {
+      const key = `${rate}:${path}`;
       const preparation = this.prepareTempo(path, rate);
-      void preparation.then(async audio => {
-        submit(audio);
-        // Once the helper has decoded the PCM, a later seek can regenerate it.
-        await clip.started.promise;
-        const key = `${rate}:${path}`;
-        if (this.tempo.get(key) === preparation) this.tempo.delete(key);
-        try { rmSync(audio, { force: true }); } catch {}
-      }, () => this.finish(transport, id, 1));
+      preparation.consumers++;
+      void (async () => {
+        let audio: string | undefined;
+        try {
+          audio = await preparation.ready;
+          submit(audio);
+          await clip.started.promise;
+        } catch {
+          this.finish(transport, id, 1);
+        } finally {
+          // A replacement may still be waiting for the same WAV after its predecessor stops.
+          if (--preparation.consumers === 0) {
+            if (this.tempo.get(key) === preparation) this.tempo.delete(key);
+            if (audio) { try { rmSync(audio, { force: true }); } catch {} }
+          }
+        }
+      })();
     }
 
     return { pid: transport.child.pid, started: clip.started.promise, rendered: clip.rendered.promise, exited: clip.exited.promise,
@@ -159,11 +171,11 @@ export class NativeReadPlayer {
     try { transport.child.kill(signal); } catch {}
   }
 
-  private prepareTempo(path: string, rate: number): Promise<string> {
+  private prepareTempo(path: string, rate: number): TempoPreparation {
     const key = `${rate}:${path}`;
     const existing = this.tempo.get(key);
     if (existing) return existing;
-    const preparation = Promise.resolve().then(async () => {
+    const ready = Promise.resolve().then(async () => {
       this.scratch ??= mkdtempSync(join(tmpdir(), "voicelayer-tempo-"));
       const output = join(this.scratch, `${++this.sequence}.wav`);
       const exit = await runSpeechGeneration([this.sox!, path, "-e", "floating-point", "-b", "32", output,
@@ -171,6 +183,7 @@ export class NativeReadPlayer {
       if (exit !== 0) throw new Error("Could not render SoX playback tempo");
       return output;
     });
+    const preparation = { ready, consumers: 0 };
     this.tempo.set(key, preparation);
     return preparation;
   }
@@ -179,7 +192,7 @@ export class NativeReadPlayer {
     const transport = this.transport;
     if (transport) this.stop(transport, "SIGTERM");
     this.preparation.abort();
-    await Promise.allSettled([transport?.child.exited, ...this.tempo.values()]);
+    await Promise.allSettled([transport?.child.exited, ...Array.from(this.tempo.values(), preparation => preparation.ready)]);
     if (this.scratch) rmSync(this.scratch, { recursive: true, force: true });
   }
 }

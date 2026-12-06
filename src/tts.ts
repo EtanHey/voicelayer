@@ -1774,7 +1774,9 @@ class PlaybackQueueManager {
 
   async quiesceForCapture(): Promise<void> {
     // A logical pause is not proof that the old player has exited.
-    await Promise.all([...this.terminating.values()].map(active => active.proc.exited));
+    const players = [...this.terminating.values()];
+    if (this.handoff) players.push(this.handoff);
+    await Promise.all(players.map(active => active.proc.exited));
   }
 
   resume(scope: ControlScope): SeekResult {

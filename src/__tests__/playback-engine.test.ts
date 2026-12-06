@@ -778,6 +778,40 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     expect(playbackSessionViolations()).toEqual([]);
   });
 
+  it("F5 capture waits for the draining predecessor between read chunks", async () => {
+    const player = new NativeReadPlayer("unused", true, null, []);
+    const rendered = deferred<boolean>();
+    const drained = deferred<number>();
+    spyOn(player, "start").mockReturnValueOnce({
+      pid: 8000, started: Promise.resolve(true), rendered: rendered.promise,
+      exited: drained.promise, kill: () => drained.resolve(143),
+    });
+    const clip = tts.playAudioNonBlocking(`${TEST_TMP}/f5-predecessor.mp3`, {
+      text, voice: "test", durationMs: 10_000, wordBoundaries: words,
+      longRead: { id: "f5-handoff", chunk_index: 0, chunk_count: 2, chunk_start_ms: 0 },
+      readPlayer: player, readySuccessorAudio: () => `${TEST_TMP}/f5-successor.mp3`,
+    });
+    await fixtureCheckpoint();
+    at(10_000);
+    rendered.resolve(true);
+    expect(await clip.exited).toMatchObject({ status: "completed" });
+    const capture = tts.pauseForF5Capture();
+    let ready = false;
+    const captureReady = capture.ready.then(() => { ready = true; });
+    try {
+      await fixtureCheckpoint();
+      expect(ready).toBe(false);
+      drained.resolve(0);
+      await captureReady;
+      expect(ready).toBe(true);
+    } finally {
+      drained.resolve(0);
+      await captureReady;
+      capture.settle();
+      await clip.playerExited;
+    }
+  });
+
   it.each([
     ["one word before the clock", 4_250, 3_000, 0, undefined],
     ["at the chunk start when the clock is on its first word", 450, 0, 0, undefined],

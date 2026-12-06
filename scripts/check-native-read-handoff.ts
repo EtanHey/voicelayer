@@ -13,7 +13,7 @@ if (process.argv[2] === "--relay") {
   const stop = () => helper.kill("SIGTERM");
   process.once("SIGTERM", stop);
   for await (const line of createInterface({ input: Readable.fromWeb(helper.stdout) })) {
-    appendFileSync(process.env.READ_HANDOFF_TRACE!, `${performance.now()} ${line}\n`);
+    appendFileSync(process.env.READ_HANDOFF_TRACE!, `${line}\n`);
     console.log(line);
   }
   process.exit(await helper.exited);
@@ -84,8 +84,10 @@ try {
     await player.close();
   }
   const events = readFileSync(trace, "utf8").trim().split("\n").map(line => {
-    const [at, ...event] = line.split(" ");
-    return [event.join(" "), Number(at)] as const;
+    const [phase, id, timeMs] = line.split(" ");
+    const at = Number(timeMs);
+    assert(Number.isFinite(at), `Missing helper timestamp in ${line}`);
+    return [`${phase} ${id}`, at] as const;
   });
   const times = new Map(events);
   const render = times.get("rendered 1"), next = times.get("started 2"), drain = times.get("drained 1");
