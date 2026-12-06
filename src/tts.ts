@@ -76,7 +76,7 @@ import { sanitizeTtsText } from "./sanitize";
 import { RetainedReadback } from "./tts/retained-readback";
 import { prepareSeekSlice, disposeSeekSlice } from "./tts/seek-audio";
 import { PlaybackLifecycle, type PlaybackScope, type QueuedPlaybackHandle } from "./tts/playback-lifecycle";
-import { NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
+import { NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -1160,6 +1160,8 @@ interface ActivePlayback {
   proc: Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
   /** `Date.now() - startedAt` scaled by `rate` is the chunk-local audio position. */
   startedAt?: number;
+  /** Frozen while a replacement file is prepared after the output device changes. */
+  routeChangeOffsetMs?: number;
   /** Lane B: the playback speed this player was spawned with (1 = 1×). */
   rate: number;
   watchdog?: ReturnType<typeof setTimeout>;
@@ -1173,6 +1175,7 @@ interface ActivePlayback {
 
 /** Lane B: the daemon's own player clock (chunk-local ms). */
 function playerClockMs(active: ActivePlayback): number {
+  if (active.routeChangeOffsetMs !== undefined) return active.routeChangeOffsetMs;
   return active.startedAt === undefined ? active.job.metadata?.localOffsetMs ?? 0
     : (Date.now() - active.startedAt) * active.rate;
 }
@@ -1944,7 +1947,13 @@ class PlaybackQueueManager {
         } catch (error) {
           if (this.seekPreparation === preparation) {
             this.seekPreparation = undefined;
-            broadcast({ type: "error", source: "seek", message: error instanceof Error ? error.message : String(error), recoverable: true });
+            const active = this.current;
+            if (active?.job === job && active.routeChangeOffsetMs !== undefined) {
+              console.warn("[tts] Could not prepare the route-change resume point; replaying the interrupted chunk.");
+              this.commitSeek(job, 0);
+            } else {
+              broadcast({ type: "error", source: "seek", message: error instanceof Error ? error.message : String(error), recoverable: true });
+            }
           }
         }
       })();
@@ -2014,7 +2023,7 @@ class PlaybackQueueManager {
     job.sliceFile = slice;
     job.skipAmplitudeDecode = true;
     job.metadata!.localOffsetMs = offset;
-    job.metadata!.playbackOffsetMs = offset;
+    job.metadata!.playbackOffsetMs = (job.metadata!.longRead?.chunk_start_ms ?? 0) + offset;
     if (this.current?.job === job) {
       const active = this.current; this.current = null;
       this.restartAfterTermination = job; this.stopProgressTimer(); this.terminate(active);
@@ -2394,6 +2403,16 @@ class PlaybackQueueManager {
     } else this.announcePlayback(active, durationMs);
     proc.exited
       .then((exitCode) => {
+        if (clip && exitCode === NATIVE_READ_ROUTE_CHANGED && this.current === active && next.metadata) {
+          next.metadata.readPlayer?.useRouteFallback();
+          const duration = next.metadata.durationMs ?? Infinity;
+          active.routeChangeOffsetMs = Math.min(duration, Math.max(0, playerClockMs(active)));
+          clearTimeout(active.watchdog);
+          if (this.seekPreparation?.job === next) return;
+          const word = wordAtLocalOffset(next, active.routeChangeOffsetMs);
+          const offset = Math.max(next.metadata.localOffsetMs ?? 0, word.offset_ms);
+          if (this.seek(offset).outcome === "accept") return;
+        }
         this.finish(next, proc, exitCode === 0);
       })
       .catch(() => {

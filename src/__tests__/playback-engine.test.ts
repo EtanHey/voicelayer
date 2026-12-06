@@ -778,6 +778,50 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     expect(playbackSessionViolations()).toEqual([]);
   });
 
+  it.each([
+    ["at its word", undefined, 0, 14_000],
+    ["from the clip start if slicing fails", undefined, 1, 10_000],
+    ["at an in-flight user seek", 6_000, 0, 16_000],
+  ] as const)("after a native route change, resumes the same job %s and plays the following clip",
+    async (_, requestedOffset, trimCode, publishedOffset) => {
+      const native = new NativeReadPlayer("unused", true, null, []);
+      const exited = deferred<number>();
+      const start = spyOn(native, "start").mockReturnValue({
+        pid: 8000, started: Promise.resolve(true), rendered: Promise.resolve(false),
+        exited: exited.promise, kill: () => exited.resolve(143),
+      });
+      const id = "route-change-read";
+      const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/route-${index}.mp3`, {
+        text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,
+        longRead: { id, chunk_index: index, chunk_count: 3, chunk_start_ms: index * 10_000 },
+        readPlayer: native,
+      });
+      const first = enqueue(1);
+      await fixtureCheckpoint();
+      at(4_250);
+      if (requestedOffset !== undefined) {
+        expect(tts.seekPlayback(requestedOffset).outcome).toBe("accept");
+        await trims.at(0);
+      }
+      exited.resolve(75);
+      await fixtureCheckpoint();
+      expect(trims.values).toHaveLength(1);
+      const trim = await trims.at(0);
+      expect(Number(trim.argv[trim.argv.indexOf("-ss") + 1])).toBe((requestedOffset ?? 4_000) / 1_000);
+      trim.exit.resolve(trimCode);
+      const fallback = await players.at(0);
+      expect(events.filter(event => event.state === "speaking").at(-1)).toMatchObject({
+        playback_id: first.id, playback_offset_ms: publishedOffset, reanchor: "seek",
+      });
+      fallback.exit.resolve(0);
+      expect(await first.exited).toMatchObject({ status: "completed" });
+      const next = enqueue(2);
+      (await players.at(1)).exit.resolve(0);
+      expect(await next.exited).toMatchObject({ status: "completed" });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(playbackSessionViolations()).toEqual([]);
+    });
+
   it("k03-21/k07-29: only a seek, resume or replay edge may move the client clock back (edges say why)", async () => {
     tts.playAudioNonBlocking(`${TEST_TMP}/reanchor.mp3`, { text, voice: "test", durationMs: 10_000, wordBoundaries: words });
     await players.at(0);

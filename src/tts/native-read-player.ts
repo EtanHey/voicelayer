@@ -1,8 +1,11 @@
-import { accessSync, constants, mkdtempSync, rmSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSpeechGeneration } from "./generation-process";
+
+/** The helper's output was reconfigured, so its previous sample timeline is invalid. */
+export const NATIVE_READ_ROUTE_CHANGED = 75;
 
 export interface NativeReadClip {
   pid: number;
@@ -24,12 +27,30 @@ type Transport = {
   stopping: boolean;
 };
 
+let loggedMissingPlayer = false;
+
 export function nativeReadPlayerPath(): string | undefined {
   if (process.platform !== "darwin") return;
-  const path = process.env.VOICELAYER_NATIVE_READ_PLAYER ??
-    fileURLToPath(new URL("../../../MacOS/VoiceLayerReadPlayer", import.meta.url));
-  try { accessSync(path, constants.X_OK); return path; }
-  catch { return undefined; }
+  const override = process.env.VOICELAYER_NATIVE_READ_PLAYER?.trim();
+  if (process.env.VOICELAYER_TEST_ISOLATED === "1" && !override) return;
+  const paths = override ? [override] : [
+    "../../../MacOS/VoiceLayerReadPlayer",
+    "../../.build.noindex/swift/release/VoiceLayerReadPlayer",
+    "../../.build.noindex/swift/debug/VoiceLayerReadPlayer",
+    "../../flow-bar/.build/release/VoiceLayerReadPlayer",
+    "../../flow-bar/.build/debug/VoiceLayerReadPlayer",
+  ].map(path => fileURLToPath(new URL(path, import.meta.url)));
+  for (const path of paths) {
+    try {
+      accessSync(path, constants.X_OK);
+      if (statSync(path).isFile()) return path;
+    } catch {}
+  }
+  if (!loggedMissingPlayer) {
+    loggedMissingPlayer = true;
+    console.warn("[tts] VoiceLayerReadPlayer unavailable; using per-chunk playback. Build the checkout helper or set VOICELAYER_NATIVE_READ_PLAYER.");
+  }
+  return undefined;
 }
 
 /** Owns a single output timeline for one read. File preparation never submits audio to the device. */
@@ -39,6 +60,7 @@ export class NativeReadPlayer {
   private readonly preparation = new AbortController();
   private scratch?: string;
   private sequence = 0;
+  private routeChanged = false;
 
   constructor(
     private readonly executable: string,
@@ -47,7 +69,13 @@ export class NativeReadPlayer {
     private readonly tempoParams: readonly string[],
   ) {}
 
-  supportsRate(rate: number): boolean { return rate === 1 || this.sox !== null; }
+  supportsRate(rate: number): boolean { return !this.routeChanged && (rate === 1 || this.sox !== null); }
+
+  useRouteFallback(): void {
+    if (this.routeChanged) return;
+    this.routeChanged = true;
+    console.warn("[tts] Native read output changed; continuing this read with per-chunk playback.");
+  }
 
   prepare(path: string, rate: number): void {
     if (rate !== 1 && this.supportsRate(rate)) void this.prepareTempo(path, rate).catch(() => {});
@@ -86,12 +114,13 @@ export class NativeReadPlayer {
 
   private connect(): Transport {
     const child = Bun.spawn([this.executable, ...(this.muted ? ["--muted"] : [])],
-      { stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+      { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
     const transport: Transport = { child, clips: new Map(), stopping: false };
     this.transport = transport;
     const events = this.readEvents(transport).catch(() => this.stop(transport, "SIGKILL"));
     void Promise.all([child.exited, events]).then(([code]) => {
       if (this.transport === transport) this.transport = undefined;
+      if (!transport.stopping && code === NATIVE_READ_ROUTE_CHANGED) this.useRouteFallback();
       for (const id of transport.clips.keys()) this.finish(transport, id, code || 1);
     });
     return transport;

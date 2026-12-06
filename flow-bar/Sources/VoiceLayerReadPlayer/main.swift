@@ -45,8 +45,11 @@ private func decode(_ path: String, as format: AVAudioFormat) throws -> AVAudioP
 }
 
 private let reports = DispatchQueue(label: "voiceplayer.reports")
-private func report(_ phase: String, _ id: Int) {
+private func report(_ phase: String, _ id: Int, whileRunning engine: AVAudioEngine? = nil) {
     reports.async {
+        // Core Audio also calls the buffer completions when a configuration
+        // change flushes the stopped engine. Those buffers did not play.
+        guard engine?.isRunning != false else { return }
         print("\(phase) \(id)")
         fflush(stdout)
     }
@@ -59,9 +62,10 @@ private func run() throws {
     let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     engine.connect(player, to: engine.mainMixerNode, format: format)
     player.volume = CommandLine.arguments.contains("--muted") ? 0 : 1
-    // A route change invalidates the old sample timeline. The daemon sees a player error and releases its owner.
+    // A route change invalidates the old sample timeline. The daemon reaps this
+    // helper and resumes the affected clip through its ordinary seek and player path.
     let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
-        exit(EXIT_FAILURE)
+        exit(75)
     }
     defer { NotificationCenter.default.removeObserver(observer) }
     try engine.start()
@@ -74,10 +78,26 @@ private func run() throws {
         // One frame gives us a second callback for the physical drain fence. The daemon can submit
         // a ready successor after render without letting a mic or another player past this fence.
         report("started", clip.id)
-        player.scheduleBuffer(audio, completionCallbackType: .dataRendered) { _ in report("rendered", clip.id) }
-        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in report("drained", clip.id) }
+        player.scheduleBuffer(audio, completionCallbackType: .dataRendered) { _ in report("rendered", clip.id, whileRunning: engine) }
+        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in report("drained", clip.id, whileRunning: engine) }
         if !player.isPlaying { player.play() }
     }
+}
+
+if CommandLine.arguments == [CommandLine.arguments[0], "--check-output"] {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain
+    )
+    var device = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout.size(ofValue: device))
+    let status = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device)
+    if status != noErr {
+        fputs("VoiceLayerReadPlayer: default output query failed (\(status))\n", stderr)
+        exit(EXIT_FAILURE)
+    }
+    exit(device == kAudioObjectUnknown ? 77 : EXIT_SUCCESS)
 }
 
 do { try run() }
