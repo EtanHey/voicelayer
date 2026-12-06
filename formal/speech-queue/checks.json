@@ -109,8 +109,10 @@
     "src/socket-handlers.ts",
     "src/socket-protocol.ts",
     "src/tts.ts",
+    "src/tts/clone-read-buffer.ts",
     "src/tts/long-read.ts",
     "src/tts/playback-timing.ts",
+    "src/tts/prosody-read.ts",
     "src/tts/prosody.ts",
     "src/tts/retained-readback.ts"
   ],

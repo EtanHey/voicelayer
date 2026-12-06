@@ -1,4 +1,5 @@
 import { displayTokens } from "./display-tokens";
+import { createCloneReadBuffer, type CloneReadBufferOptions } from "./clone-read-buffer";
 import type { SpeakArchiveContext } from "../speak-archive";
 import type { PlaybackOutcomeEvent, StateEvent, WordBoundary } from "../socket-protocol";
 
@@ -6,6 +7,8 @@ export interface LongReadChunk {
   audioFile: string;
   durationMs: number;
   wordBoundaries: WordBoundary[];
+  /** Original callback duration when this audio was supplied by queue preparation. */
+  preparedSynthesisMs?: number;
 }
 export interface PlayedChunk {
   chunk: LongReadChunk;
@@ -45,6 +48,8 @@ export interface LongReadDependencies {
   seekCommitted?(offsetMs: number): void;
   /** Every synthesized chunk grows the seekable total; `final` once all chunks exist. */
   onDuration?(totalMs: number, final: boolean): void;
+  /** Selection clone reads may build a larger reserve before starting playback. */
+  cloneBuffer?: CloneReadBufferOptions;
   synthesize(text: string, index: number, signal: AbortSignal): Promise<LongReadChunk>;
   play(chunk: LongReadChunk, text: string, info: NonNullable<StateEvent["long_read"]>, position: { offsetMs: number; durationMs: number; getDurationMs(): number; isSeek?: boolean; sliceFile?: string }): {
     interrupt?(): void;
@@ -90,6 +95,11 @@ export async function runLongRead(
   let nextIndex = 0;
   let closing = false;
   let synthesisFailed = false;
+  let startupBuffer = deps.cloneBuffer && texts.length > 1 ? createCloneReadBuffer(deps.cloneBuffer) : undefined;
+  let startupTimer: AbortController | undefined;
+  let startupDeadline: Promise<void> | undefined;
+  let bufferedChunks = 0;
+  let playbackLookahead: number = lookahead;
   let localOffsetMs = deps.initialOffsetMs ?? 0;
   let initialSeek = localOffsetMs > 0;
   let target: { index: number; local: number; sliceFile?: string } | undefined;
@@ -153,12 +163,17 @@ export async function runLongRead(
       chunk_count: texts.length, chunk_start_ms: chunkStart(target.index) } } : undefined });
 
   const pump = () => {
+    const limit = startupBuffer ? bufferedChunks : currentIndex + playbackLookahead;
     if (closing || signal.aborted || synthesisFailed || inFlight ||
-        nextIndex >= texts.length || nextIndex > currentIndex + lookahead) return;
+        nextIndex >= texts.length || nextIndex > limit) return;
     const index = nextIndex++;
+    const buffer = startupBuffer;
+    const synthesisStarted = buffer?.now() ?? 0;
     // Handle rejection immediately, even while the consumer is preparing/playing.
     const synthesis: Promise<Synthesis> = deps.synthesize(texts[index], index, signal).then(
       (chunk) => {
+        buffer?.observe(index, chunk.preparedSynthesisMs ?? buffer.now() - synthesisStarted,
+          chunk.durationMs, chunk.preparedSynthesisMs !== undefined);
         owned.set(index, chunk);
         if (!signal.aborted) deps.onDuration?.(duration(), owned.size === texts.length);
         return { chunk };
@@ -177,7 +192,27 @@ export async function runLongRead(
 
   try {
     if (signal.aborted || texts.length === 0) return;
-    pump();
+    while (startupBuffer && !signal.aborted) {
+      pump();
+      const synthesis = ready.get(bufferedChunks)!;
+      if (bufferedChunks > 0 && Number.isFinite(startupBuffer.timeLeft()) && !startupDeadline) {
+        startupTimer = new AbortController();
+        startupDeadline = startupBuffer.waitForDeadline(AbortSignal.any([signal, startupTimer.signal]));
+      }
+      const result = await (startupDeadline ? Promise.race([synthesis, startupDeadline]) : synthesis);
+      if (signal.aborted) return;
+      if (result && "error" in result) {
+        if (bufferedChunks === 0) throw result.error;
+        // Keep the failed result in ready so playback encounters it in order.
+        break;
+      }
+      if (result) bufferedChunks++;
+      if (!result || startupBuffer.timeLeft() === 0 || startupBuffer.canStart(bufferedChunks)) break;
+    }
+    // Continue synthesis while consuming the reserve, including after pause or seek.
+    playbackLookahead += Math.max(0, bufferedChunks - 1);
+    startupBuffer = undefined;
+    startupTimer?.abort();
     while (currentIndex < texts.length && !signal.aborted) {
       if (target) {
         deps.disposeSeek?.(seekFile);
@@ -223,6 +258,7 @@ export async function runLongRead(
     if (currentIndex === texts.length && !signal.aborted) deps.playbackFinished?.();
   } finally {
     closing = true;
+    startupTimer?.abort();
     seeking?.abort();
     await Promise.all([...conversions]);
     deps.disposeSeek?.(seekFile);

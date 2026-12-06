@@ -2044,7 +2044,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         }), spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
         const source = `## ${heading}\n- Red apple\n- Green pear\n- Blue sky`;
         const planned = planProsody({ readText: source, projection: projectSpeakableText(source, [], "clone"),
-          engine: "clone", listNumbers: "inline", concurrency: 1 });
+          engine: "clone", listNumbers: "inline", concurrency: 1, prebuffer: true });
         let running = 0, maximum = 0;
         const pending = deferred<void>();
         const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (text, _voice, signal) => {
@@ -2230,6 +2230,51 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         expect(without.ms).toBeGreaterThanOrEqual(synthLatencyMs * 0.9);
         expect(withPrefetch.ms).toBeLessThan(synthLatencyMs / 3);
       });
+
+      it("r2c QPRE1 credits a prepared opening on a queued multi-chunk clone read", async () => {
+        select("A", "Alpha single chunk.");
+        await playerBarrier.at(0);
+        spies.push(spyOn(settings, "resolveSpeakProfile").mockReturnValue({
+          kind: "short", engine: "clone", voice: "fixture", rate: "+0%",
+          engineSource: "settings", rateSource: "settings",
+        }), spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
+        const source = "Bravo queued selection opens with a clause for the timing test. " + twoChunks;
+        const opening = chunkTextForLongRead(source, "clone", 1, true)[0];
+        const now = performance.now.bind(performance);
+        let synthesisTime = 0;
+        const completedPrep = deferred<void>();
+        const prepare = tts.prepareSelectionReadStart;
+        const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (part, _voice, signal) => {
+          if (part === opening) {
+            synthesisTime += 4700;
+            return Buffer.from("clone audio");
+          }
+          await new Promise<void>(resolve => {
+            if (signal?.aborted) resolve();
+            else signal?.addEventListener("abort", () => resolve(), { once: true });
+          });
+          return null;
+        });
+        spies.push(clone, spyOn(performance, "now").mockImplementation(() => now() + synthesisTime),
+          spyOn(tts, "prepareSelectionReadStart").mockImplementation(async (...args) => {
+            const prepared = await prepare(...args);
+            completedPrep.resolve();
+            return prepared;
+          }));
+        select("B", source);
+        await completedPrep.promise;
+        await settle();
+        expect(players).toHaveLength(1);
+        expect(clone.mock.calls.map(([part]) => part)).toEqual([opening]);
+
+        const before = now();
+        players[0].exit.resolve(0);
+        await playerBarrier.at(1);
+        const queuedStartupMs = now() - before;
+        console.info(`[QPRE1 multi-chunk] A end to B player spawn: ${queuedStartupMs.toFixed(1)} ms`);
+        expect(queuedStartupMs).toBeLessThan(1800);
+        expect(clone.mock.calls.filter(([part]) => part === opening)).toHaveLength(1);
+      }, 8000);
 
       for (const ready of [false, true]) it(`Stop ${ready ? "after B's chunk is ready" : "while it is synthesizing"} deletes the prepared audio; B never plays or reaches history`, async () => {
         select("A", "Alpha single chunk.");
