@@ -18,7 +18,7 @@ struct SetupWizardF5KeyBody: View {
         )
         VStack(alignment: .leading, spacing: 14) {
             VStack(spacing: 0) {
-                row("F5 listener", status: step.listenerStatus, isReady: step.listenerProblem == nil) {
+                row("Dictation listener", status: step.listenerStatus, isReady: step.listenerProblem == nil) {
                     if let fixStep = step.listenerFixStep {
                         Button("Allow access…") { onFix(fixStep) }
                     }
@@ -27,7 +27,7 @@ struct SetupWizardF5KeyBody: View {
                             listenerRestart = dependencies.onRestartHotkeyListener()
                             refresh()
                         }
-                        .accessibilityLabel("Restart F5 listener")
+                        .accessibilityLabel("Restart dictation listener")
                     }
                 }
                 Divider()

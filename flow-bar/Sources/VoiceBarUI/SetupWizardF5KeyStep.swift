@@ -67,7 +67,7 @@ public struct SetupF5KeyStep: Equatable {
     }
 
     public var listenerRestartLine: HotkeyListenerRestartLine? {
-        listenerRestart.map(HotkeyListenerRestartLine.init(outcome:))
+        listenerRestart.map { HotkeyListenerRestartLine(outcome: $0, listener: "dictation listener") }
     }
 
     public var helperStatus: String {

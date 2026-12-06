@@ -714,9 +714,9 @@ extension VoiceBarFlowTests {
 
     func generalFlow() {
         walk("General")
-        click(app.buttons["Restart F5 listener"])
+        click(app.buttons["Restart dictation listener: Dictation listener"])
         receipt("restart-listener")
-        assertCopy("Copy F5 listener error", equals: "Still off: the F5 listener couldn't start. If you just allowed access, quit and reopen VoiceBar.")
+        assertCopy("Copy dictation listener error", equals: "Still off: the dictation listener couldn't start. If you just allowed access, quit and reopen VoiceBar.")
         click(app.buttons["Check shortcut"])
         receipt("check-shortcut")
         assertCopy("Copy shortcut check result", equals: "QA shortcut failure\nSecond line")

@@ -11,7 +11,7 @@
     "formal/idle-wings/Fixed.cfg": "3b502f7dd707b735a8838b2e942ecb303227c20edbf12c11063070aeae375996",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
     "flow-bar/Sources/VoiceBarUI/FloatingPanel.swift": "c94304edc846908475d96b3eecd9e18862f4d624635c779e019e34080287826f",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "e7f14634e008de2140721770ab35b0bd4aa03c90b7e85370dc359843485656be",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "ab0c3a78d0cee699464260894e5bcd430b055d79e731f3315176fa7ea89852ef",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

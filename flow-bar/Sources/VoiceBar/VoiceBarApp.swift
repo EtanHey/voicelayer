@@ -1834,24 +1834,142 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         refreshSettingsWindowAnchorState()
     }
 
-    /// Settings' and the wizard's "Restart F5 listener": the launch start again, for permissions granted after
+    /// L105: where the bindings are saved (the app's defaults; tests point it at their own suite).
+    lazy var hotkeyBindingsStore: UserDefaults = defaults
+
+    /// The confirmed key and active mouse roles. The key is saved only after its native press.
+    private(set) lazy var hotkeyBindings = VoiceBarHotkeyBindings.load(from: hotkeyBindingsStore)
+    private var requestedHotkeyBindings: VoiceBarHotkeyBindings?
+    private let suppressedMousePresses = SuppressedDictationMousePresses()
+
+    /// The one binding state every Settings surface reads (Codex r1 on #980: per-surface copies undid each other).
+    lazy var hotkeyBindingsModel: HotkeyBindingsModel = MainActor.assumeIsolated {
+        HotkeyBindingsModel(
+            bindings: hotkeyBindings,
+            disabledReason: { [weak self] in self?.hotkeyRebindDisabledReason },
+            apply: { [weak self] next, done in
+                guard let self else { done("VoiceBar is shutting down."); return }
+                applyHotkeyBindings(next, completion: done)
+            }
+        )
+    }
+
+    /// Why the rebinding rows are locked right now: a recording or a held key must keep the key that ends it.
+    var hotkeyRebindDisabledReason: String? {
+        voiceState.mode == .recording || gestureStateMachine.state != .idle
+            ? "Finish the recording to change the dictation key." : nil
+    }
+
+    /// Rebuild one tap with the confirmed key and the requested mouse roles. The selected key remains pending
+    /// until the tap accepts its press. On activation failure, attempt to restore the previous listener.
+    func applyHotkeyBindings(_ next: VoiceBarHotkeyBindings, completion: @escaping (String?) -> Void) {
+        let previousRequest = requestedHotkeyBindings
+        guard next != (previousRequest ?? hotkeyBindings) else { completion(nil); return }
+        if let reason = hotkeyRebindDisabledReason { completion(reason); return }
+        requestedHotkeyBindings = next
+        // A QA run that skips the native tap never gains one from a binding change.
+        guard VoiceBarDefaults.shouldStartHotkey() else {
+            saveMouseBindings(from: next)
+            completion(nil)
+            return
+        }
+        hotkeyListener.rebind(isRecording: false) { [weak self] outcome in
+            guard let self else { return }
+            NSLog("[VoiceBar] Dictation binding request %@ (forward %@, back %@): %@", next.keyLabel,
+                  next.forward.rawValue, next.back.rawValue, String(describing: outcome))
+            if outcome == .started {
+                saveMouseBindings(from: next)
+                applyHotkeyListenerOutcome(outcome)
+                refreshSettingsWindowAnchorState()
+                completion(nil)
+                return
+            }
+            requestedHotkeyBindings = previousRequest
+            if outcome == .rebindInProgress || outcome == .rebindCancelled {
+                completion(Self.rebindFailure(outcome, previous: hotkeyBindings))
+                return
+            }
+            hotkeyListener.rebind(isRecording: false) { [weak self] restored in
+                guard let self else { return }
+                NSLog("[VoiceBar] Previous dictation listener restoration: %@", String(describing: restored))
+                if restored == .rebindCancelled {
+                    completion(Self.rebindFailure(restored, previous: hotkeyBindings))
+                    return
+                }
+                applyHotkeyListenerOutcome(restored)
+                refreshSettingsWindowAnchorState()
+                if restored == .started || restored == .alreadyRunning {
+                    completion(Self.rebindFailure(outcome, previous: hotkeyBindings))
+                } else {
+                    completion("The dictation listener is off. Restart it in Settings to use \(hotkeyBindings.keyLabel).")
+                }
+            }
+        }
+    }
+
+    private func saveMouseBindings(from selection: VoiceBarHotkeyBindings) {
+        hotkeyBindings.forward = selection.forward
+        hotkeyBindings.back = selection.back
+        if selection.key == hotkeyBindings.key { requestedHotkeyBindings = nil }
+        hotkeyBindings.save(to: hotkeyBindingsStore)
+    }
+
+    private func observeHotkey(_ key: VoiceBarHotkeyBindings.Key) {
+        guard key == (requestedHotkeyBindings ?? hotkeyBindings).key else { return }
+        if key != hotkeyBindings.key {
+            hotkeyBindings.key = key
+            requestedHotkeyBindings = nil
+            hotkeyBindings.save(to: hotkeyBindingsStore)
+        }
+        MainActor.assumeIsolated { hotkeyBindingsModel.observe(key) }
+    }
+
+    /// The words the picker shows when a switch failed; the previous key stays.
+    static func rebindFailure(_ outcome: HotkeyListenerRestartOutcome, previous: VoiceBarHotkeyBindings) -> String {
+        switch outcome {
+        case let .failed(missing) where !missing.isEmpty:
+            let names = missing.map {
+                switch $0 {
+                case .inputMonitoring: "Input Monitoring"
+                case .accessibility: "Accessibility"
+                case .microphone: "Microphone"
+                }
+            }.joined(separator: " and ")
+            return "The key listener needs \(names) permission. \(previous.keyLabel) stays the dictation key."
+        case .refusedWhileRecording:
+            return "Finish the recording to change the dictation key."
+        case .rebindInProgress, .rebindCancelled:
+            return HotkeyListenerRestartLine(outcome: outcome).text
+        default:
+            return "The key listener could not start with the new key. \(previous.keyLabel) stays the dictation key."
+        }
+    }
+
+    /// Settings and the wizard start the listener again for permissions granted after
     /// launch. Only the tap's lifecycle: the callbacks below are the launch ones, and a hold or recording refuses.
     func restartHotkeyListener() -> HotkeyListenerRestartOutcome {
         let isRecording = voiceState.mode == .recording || gestureStateMachine.state != .idle
         let outcome = hotkeyListener.restart(isRecording: isRecording)
-        NSLog("[VoiceBar] F5 listener restart: %@", String(describing: outcome))
+        NSLog("[VoiceBar] Dictation listener restart: %@", String(describing: outcome))
         switch outcome {
         case .started, .failed:
             applyHotkeyListenerOutcome(outcome)
             refreshSettingsWindowAnchorState()
-        case .alreadyRunning, .refusedWhileRecording:
+        case .alreadyRunning, .refusedWhileRecording, .rebindInProgress, .rebindCancelled:
             break
         }
         return outcome
     }
 
     func makeHotkeyManager() -> HotkeyManager {
-        let manager = HotkeyManager(gesture: gestureStateMachine)
+        let manager = HotkeyManager(gesture: gestureStateMachine, suppressedMousePresses: suppressedMousePresses)
+        let selected = requestedHotkeyBindings ?? hotkeyBindings
+        var active = selected
+        active.key = hotkeyBindings.key
+        manager.apply(active, selectedKey: selected.key)
+        manager.onObservedSelectedKey = { [weak self] key in
+            self?.observeHotkey(key)
+        }
         manager.onKeyDown = { [weak self] in
             self?.handleHotkeyKeyDown(from: .native)
         }
@@ -1881,6 +1999,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func applyHotkeyListenerOutcome(_ outcome: HotkeyListenerRestartOutcome) {
+        MainActor.assumeIsolated { hotkeyBindingsModel.clearObservation() }
         if case let .failed(missing) = outcome {
             hotkeyEnabled = false
             missingHotkeyPermissions = missing
@@ -3140,9 +3259,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         return ProcessInfo.processInfo.systemUptime - since
     }
 
+    @MainActor
     private func checkShortcutAsync(completion: @escaping (String) -> Void) {
-        let listenerEnabled = hotkeyEnabled
-        let permissions = missingHotkeyPermissions
+        let key = hotkeyBindingsModel.bindings.key
+        let observed = hotkeyBindingsModel.observedKey == key
+        @MainActor func message(_ status: RelaySetupStatus) -> String {
+            SettingsShortcutCheck.message(
+                hotkeyEnabled: hotkeyEnabled,
+                missingPermissions: missingHotkeyPermissions,
+                relayReady: status.isReady,
+                relaySummary: status.summary,
+                key: key.label,
+                observedPress: hotkeyBindingsModel.observedKey == key
+            )
+        }
+        guard key == .f5, observed else {
+            completion(message(cachedRelaySetupStatus))
+            return
+        }
         let ticket = relayStatusWriteGate.ticket()
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
@@ -3152,12 +3286,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 if let self, relayStatusWriteGate.mayWrite(ticket, setupInFlight: relaySetupInFlight) {
                     cachedRelaySetupStatus = status
                 }
-                completion(SettingsShortcutCheck.message(
-                    hotkeyEnabled: listenerEnabled,
-                    missingPermissions: permissions,
-                    relayReady: status.isReady,
-                    relaySummary: status.summary
-                ))
+                completion(message(status))
             }
         }
     }
@@ -3740,8 +3869,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             },
             lastMousePressUptime: { Self.lastMousePressUptime() },
             onCheckShortcut: { [weak self] completion in
-                self?.checkShortcutAsync(completion: completion)
-                    ?? completion("Shortcut check unavailable.")
+                MainActor.assumeIsolated {
+                    self?.checkShortcutAsync(completion: completion)
+                        ?? completion("Shortcut check unavailable.")
+                }
             },
             onRestartHotkeyListener: { [weak self] in
                 self?.restartHotkeyListener() ?? .failed(missing: [])
@@ -3819,6 +3950,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                     remoteSTTConfigured: nil
                 )
             },
+            hotkeyBindings: hotkeyBindingsModel,
             initialTab: lastSettingsTab,
             tabRequest: isNotchPane ? notchRequest : settingsTabRequest,
             onSelectedTabChange: { [weak self] tab in

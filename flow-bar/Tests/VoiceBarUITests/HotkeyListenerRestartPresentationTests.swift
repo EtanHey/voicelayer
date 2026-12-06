@@ -71,7 +71,7 @@ final class HotkeyListenerRestartPresentationTests: XCTestCase {
             status: SetupF5KeyStatus(listenerActive: true, helperInstalled: true),
             listenerRestart: .started
         )
-        XCTAssertEqual(step.listenerRestartLine, HotkeyListenerRestartLine(text: "F5 listener is on.", succeeded: true))
+        XCTAssertEqual(step.listenerRestartLine, HotkeyListenerRestartLine(text: "Dictation listener is on.", succeeded: true))
         XCTAssertNil(SetupF5KeyStep(status: SetupF5KeyStatus(listenerActive: false, helperInstalled: true))
             .listenerRestartLine)
     }

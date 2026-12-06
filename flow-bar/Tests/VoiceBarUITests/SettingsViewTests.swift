@@ -452,7 +452,7 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(
             SettingsShortcutCheck.message(
                 hotkeyEnabled: true, missingPermissions: [], relayReady: true,
-                relaySummary: "Relay ready"
+                relaySummary: "Relay ready", observedPress: true
             ),
             "Shortcut ready: F5 listener and relay are active."
         )
@@ -462,7 +462,93 @@ final class SettingsViewTests: XCTestCase {
         ).contains("Relay needs attention"))
         let source = try settingsViewSource()
         // U3a (R2): Check is the F5 key step's fix in General › Setup.
-        XCTAssertTrue(source.contains("case .checkF5:\n            shortcutCheckRunning = true"))
+        let perform = try XCTUnwrap(source.functionBody(named: "perform(_ fix: SettingsSetupFix)"))
+        let checkCase = try XCTUnwrap(perform.range(of: "case .checkF5:"))
+        let nextCase = try XCTUnwrap(perform[checkCase.upperBound...].range(of: "case .restartF5Listener:"))
+        let check = perform[checkCase.upperBound..<nextCase.lowerBound]
+        let start = try XCTUnwrap(check.range(of: "shortcutCheck.start(for: generation)"))
+        let invoke = try XCTUnwrap(check.range(of: "onCheckShortcut {"))
+        XCTAssertLessThan(start.lowerBound, invoke.lowerBound)
+        let bindingGuard = try XCTUnwrap(check.range(of: "guard hotkeyBindings?.isApplying != true else { return }"))
+        XCTAssertLessThan(bindingGuard.lowerBound, start.lowerBound)
+    }
+
+    @MainActor
+    func testWindowCheckStateAcrossDictionaryAndNotchKeyEdits() throws {
+        let bindings = HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        for completedBeforeLeaving in [false, true] {
+            var window = SettingsShortcutCheckState()
+            let before = bindings.keyGeneration
+            window.start(for: before)
+            if completedBeforeLeaving {
+                window.finish("Old result", for: before, current: before)
+                XCTAssertEqual(window.feedback(for: before)?.message, "Old result")
+            } else {
+                XCTAssertTrue(window.isRunning(for: before))
+            }
+
+            // The Settings window remains alive on Dictionary while the notch edits its shared model.
+            bindings.update { $0.key = $0.key == .f5 ? .f6 : .f5 }
+            let returned = bindings.keyGeneration
+            XCTAssertFalse(window.isRunning(for: returned))
+            XCTAssertNil(window.feedback(for: returned))
+            window.start(for: returned)
+            window.finish("Late old result", for: before, current: returned)
+            XCTAssertTrue(window.isRunning(for: returned))
+            XCTAssertNil(window.feedback(for: returned))
+            window.finish("Current result", for: returned, current: returned)
+            XCTAssertEqual(window.feedback(for: returned)?.message, "Current result")
+        }
+
+        let source = try settingsViewSource()
+        XCTAssertTrue(source.contains("shortcutCheck.isRunning(for: shortcutCheckGeneration)"))
+        XCTAssertTrue(source.contains("shortcutCheck.feedback(for: shortcutCheckGeneration)"))
+    }
+
+    @MainActor
+    func testConfirmingKeyClearsPendingShortcutCheckFeedback() {
+        let bindings = HotkeyBindingsModel(bindings: .defaults, apply: { _, done in done(nil) })
+        bindings.update { $0.key = .f6 }
+        let pending = bindings.keyGeneration
+        let waiting = SettingsShortcutCheck.waitingMessage(key: "F6")
+        var completed = SettingsShortcutCheckState()
+        var inFlight = SettingsShortcutCheckState()
+        completed.start(for: pending)
+        completed.finish(waiting, for: pending, current: pending)
+        inFlight.start(for: pending)
+        XCTAssertEqual(completed.feedback(for: pending)?.message, waiting)
+
+        bindings.observe(.f6)
+        let confirmed = bindings.keyGeneration
+        inFlight.finish(waiting, for: pending, current: confirmed)
+        XCTAssertNil(completed.feedback(for: confirmed))
+        XCTAssertNil(inFlight.feedback(for: confirmed))
+
+        bindings.observe(.f6)
+        XCTAssertEqual(bindings.keyGeneration, confirmed)
+    }
+
+    @MainActor
+    func testListenerReplacementInvalidatesShortcutFeedbackOnMouseOnlyRebind() {
+        let bindings = HotkeyBindingsModel(bindings: .init(key: .f6), apply: { _, done in done(nil) })
+        bindings.observe(.f6)
+        let previous = bindings.keyGeneration
+        var completed = SettingsShortcutCheckState()
+        var pending = SettingsShortcutCheckState()
+        completed.start(for: previous)
+        completed.finish("Shortcut ready: F6 listener is active.", for: previous, current: previous)
+        pending.start(for: previous)
+
+        bindings.update { $0.back = .dictation }
+        bindings.clearObservation()
+        let replacement = bindings.keyGeneration
+        pending.finish("Old listener is ready", for: previous, current: replacement)
+
+        XCTAssertEqual(bindings.confirmedKey, .f6)
+        XCTAssertNil(bindings.observedKey)
+        XCTAssertNil(completed.feedback(for: replacement))
+        XCTAssertNil(pending.feedback(for: replacement))
+        XCTAssertFalse(pending.isRunning(for: replacement))
     }
 
     /// Fold 2 review S2: the visible-first fix goes through the same reorder path as the arrows.

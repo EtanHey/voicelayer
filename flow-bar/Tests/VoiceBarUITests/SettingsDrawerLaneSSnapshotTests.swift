@@ -45,7 +45,7 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
                               idleUnloadSeconds: 300, unloadWhenIdle: RecognizerUnloadWhenIdle(effective: false))
     }
 
-    static func pane(_ tab: SettingsTab, advanced: Bool) -> SettingsView {
+    static func pane(_ tab: SettingsTab, advanced: Bool, bindings: HotkeyBindingsModel? = nil) -> SettingsView {
         SettingsView(
             hotkeyEnabled: true, missingPermissions: [],
             availableDevices: { [MicrophoneDevice(id: "2", name: "MacBook Pro Microphone")] },
@@ -58,6 +58,7 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
             vocabularyPreview: { STTVocabularyPreview(updatedAt: nil, entries: []) }, vocabularyRevision: { 0 },
             openAtLogin: SettingsToggleInput(isOn: { true }, set: { _ in }),
             mouseSideButtons: SettingsToggleInput(isOn: { true }, set: { _ in }),
+            hotkeyBindings: bindings,
             initialTab: tab,
             initialAdvancedExpanded: advanced, installedVersion: .init(version: "2.4.0", commit: "8e1d535")
         )
@@ -74,11 +75,12 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
         return controller
     }
 
-    static func drawer(_ tab: SettingsTab, advanced: Bool = false, updates: NotchUpdateController?) -> some View {
+    static func drawer(_ tab: SettingsTab, advanced: Bool = false, updates: NotchUpdateController?,
+                       bindings: HotkeyBindingsModel? = nil) -> some View {
         NotchSettingsDrawer(
             selectedTab: tab, appearance: .dark,
             context: NotchSettingsDrawerContext(updates: updates, pane: { tab, _ in
-                AnyView(pane(tab, advanced: advanced).notchDrawerPane(tab))
+                AnyView(pane(tab, advanced: advanced, bindings: bindings).notchDrawerPane(tab))
             }),
             onSelectTab: { _ in }
         )

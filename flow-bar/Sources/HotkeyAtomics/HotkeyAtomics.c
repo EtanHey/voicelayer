@@ -17,3 +17,15 @@ uint32_t VoiceBarHotkeyAtomicLoad(const VoiceBarHotkeyAtomic *state) {
 void VoiceBarHotkeyAtomicStore(VoiceBarHotkeyAtomic *state, uint32_t value) {
     atomic_store_explicit(&state->value, value, memory_order_release);
 }
+void VoiceBarHotkeyAtomicSetBits(VoiceBarHotkeyAtomic *state, uint32_t mask) {
+    atomic_fetch_or_explicit(&state->value, mask, memory_order_acq_rel);
+}
+uint32_t VoiceBarHotkeyAtomicClearBits(VoiceBarHotkeyAtomic *state, uint32_t mask) {
+    return atomic_fetch_and_explicit(&state->value, ~mask, memory_order_acq_rel) & mask;
+}
+void VoiceBarHotkeyAtomicIncrement(VoiceBarHotkeyAtomic *state) {
+    atomic_fetch_add_explicit(&state->value, 1, memory_order_acq_rel);
+}
+void VoiceBarHotkeyAtomicDecrement(VoiceBarHotkeyAtomic *state) {
+    atomic_fetch_sub_explicit(&state->value, 1, memory_order_acq_rel);
+}
