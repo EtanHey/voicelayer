@@ -1,3 +1,4 @@
+import { containsSpokenForm } from "../speakable-text";
 import { inlineCodeSpanEnds } from "./inline-code-spans";
 
 /** Convert markdown to speech text without fetching links or evaluating code. */
@@ -34,7 +35,7 @@ export function markdownSpeechLines(markdown: string): MarkdownSpeechLine[] {
       // retained ticks before sending text to either TTS engine.
       const ticks = raw.match(/^`+/)![0];
       const paired = raw.length >= ticks.length * 2 && raw.match(/`+$/)?.[0] === ticks;
-      const keep = !paired || /\[[ xX]\]|[$€£¥₪][ \t]*-?\d|\b[vV^~]?\d+(?:\.\d+|\/[A-Za-z])|(?:[\w-]+|\.[A-Za-z]+)\.[A-Za-z]|-\d+\b/.test(raw);
+      const keep = !paired || containsSpokenForm(raw.slice(ticks.length, -ticks.length)) || /\[[ xX]\]|[$€£¥₪][ \t]*-?\d|\b[vV^~]?\d+(?:\.\d+|\/[A-Za-z])|(?:[\w-]+|\.[A-Za-z]+)\.[A-Za-z]|-\d+\b/.test(raw);
       const left = Math.max(start, line.sourceStart) - line.sourceStart;
       const right = Math.min(end, line.sourceEnd) - line.sourceStart;
       let token = `\uE000${literals.length}\uE001`;

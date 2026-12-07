@@ -72,6 +72,14 @@ writeFileSync(${JSON.stringify(prefix + ".hash")},createHash('sha256').update(re
     requestId: "request-a", chunkId: "chunk-2", playbackRate: 1, decoder: { binary, model: join(root, "model"), ffmpeg } };
   return { input, prefix };
 }
+test("clone highlights the original clock token across its spoken expansion", async () => {
+  const { input } = await request("At 04:00, go", payload(["At", "four", "AM", "go"]));
+  const result = await alignCloneAudio(input);
+  expect(result.status).toBe("timed");
+  expect(result.words.map(word => [word.text, word.offset_ms, word.duration_ms]))
+    .toEqual([["At", 100, 160], ["04:00,", 300, 360], ["go", 700, 160]]);
+});
+
 test("slash compounds align each raw display word independently", async () => {
   const { input } = await request("list/paragraph completion/cancellation");
   const result = await alignCloneAudio(input);

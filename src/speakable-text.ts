@@ -26,6 +26,87 @@ function decimal(raw: string): string {
   const [whole, ...parts] = raw.replace(/^-/, "").split(".");
   return (raw.startsWith("-") ? "minus " : "") + cardinal(whole) + parts.map(part => " point " + [...part].map(number).join(" ")).join("");
 }
+const monthNames = "January February March April May June July August September October November December".split(" ");
+const monthAbbreviation = "(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)";
+const month = `(?:${monthNames.join("|")}|${monthAbbreviation}\\.?)`;
+const weekday = "(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
+const day = "(?:0?[1-9]|[12][0-9]|3[01])";
+const clock = "(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?";
+const meridiem = "[ \\t]*[AP]\\.?M\\b\\.?";
+const noMeridiem = `(?!${meridiem})`;
+const rangeGap = "[ \\t]*[–—-][ \\t]*";
+const numeric = "[0-9]+(?:\\.[0-9]+)?";
+const proseStart = "(?<![\\p{L}\\p{M}\\p{N}_:./\\\\])";
+const proseEnd = "(?![\\p{L}\\p{M}\\p{N}_:/\\\\]|\\.[\\p{L}\\p{N}])";
+const clockPattern = new RegExp(`${proseStart}${clock}${proseEnd}${noMeridiem}`, "giu");
+const datePattern = new RegExp(`${proseStart}(?:(${day})([ \\t]+)(${month})|(${month})([ \\t]+)(${day}))${proseEnd}`, "giu");
+const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${[weekday, month, numeric, clock].map(
+  endpoint => `${endpoint}${rangeGap}${endpoint}`,
+).join("|")})${proseEnd}(?![-–—])${noMeridiem}`, "giu");
+// An explicit meridiem can govern both ends of a clock range.
+const explicitClockRange = new RegExp(
+  `${proseStart}${clock}(?:${meridiem}${rangeGap}${clock}(?:${meridiem})?|${rangeGap}${clock}${meridiem})${proseEnd}`, "giu",
+);
+const ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
+
+function ordinal(raw: string): string {
+  const n = Number(raw);
+  if (n <= 20) return ordinals[n - 1];
+  if (n === 30) return "thirtieth";
+  return `${tens[Math.floor(n / 10)]}-${ordinals[n % 10 - 1]}`;
+}
+
+function spokenClock(raw: string): string {
+  const [hour, minute] = raw.split(":").map(Number);
+  if (minute === 0 && hour === 0) return "midnight";
+  if (minute === 0 && hour === 12) return "noon";
+  const minutes = minute === 0 ? "" : ` ${minute < 10 ? "oh " : ""}${number(String(minute))}`;
+  return `${number(String(hour % 12 || 12))}${minutes} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+/** Keep code delimiters through selection conversion when prose would rewrite the contents. */
+export function containsSpokenForm(text: string): boolean {
+  return [rangePattern, clockPattern, datePattern].some(pattern => text.search(pattern) !== -1);
+}
+
+function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
+  const urls = input.matchAll(/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>\])`]+/gi);
+  const exclusions = [...urls, ...input.matchAll(explicitClockRange)]
+    .map(m => [m.index, m.index + m[0].length] as const);
+  const excluded = [...codeSpans, ...exclusions].sort(([a], [b]) => a - b);
+  const matches = (pattern: RegExp) => {
+    let next = 0;
+    return Array.from(input.matchAll(pattern)).filter(m => {
+      while (next < excluded.length && excluded[next][1] <= m.index) next++;
+      return next === excluded.length || excluded[next][0] >= m.index + m[0].length;
+    });
+  };
+  const edits = matches(rangePattern).map(m => {
+    const dash = m[0].search(/[–—-]/u);
+    return { start: m.index + dash, end: m.index + dash + 1, text: " to " };
+  });
+  for (const m of matches(clockPattern)) {
+    edits.push({ start: m.index, end: m.index + m[0].length, text: spokenClock(m[0]) });
+  }
+  for (const m of matches(datePattern)) {
+    const dayFirst = m[1] !== undefined;
+    const [first, gap, second] = dayFirst ? m.slice(1, 4) : m.slice(4, 7);
+    const dayText = ordinal(dayFirst ? first : second);
+    const monthText = dayFirst ? second : first;
+    const expandedMonth = monthNames.find(name => name.slice(0, 3).toLowerCase() === monthText.slice(0, 3).toLowerCase())!;
+    const secondStart = m.index + first.length + gap.length;
+    // The month may carry both an abbreviation dot and the sentence's full stop.
+    // Preserve the full stop before a sentence boundary, and consume a medial abbreviation dot.
+    const end = m.index + m[0].length;
+    const period = dayFirst && monthText.endsWith(".") && /^(?:["'”’)\]]*(?:\s*$|\s+[A-Z]))/.test(input.slice(end)) ? "." : "";
+    edits.push(
+      { start: m.index, end: m.index + first.length, text: dayFirst ? `the ${dayText} of` : expandedMonth },
+      { start: secondStart, end, text: dayFirst ? expandedMonth + period : dayText },
+    );
+  }
+  return edits.sort((a, b) => a.start - b.start);
+}
+
 const rateUnits: Record<string, string> = { h: "hour", hr: "hour", hour: "hour", unit: "unit", item: "item", kg: "kilogram", km: "kilometer", min: "minute", s: "second", day: "day", month: "month", year: "year" };
 const currencies: Record<string, [string, string]> = { $: ["dollar", "dollars"], "€": ["euro", "euros"], "£": ["pound", "pounds"], "¥": ["yen", "yen"], "₪": ["shekel", "shekels"] };
 const currencySymbols: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", ILS: "₪" };
@@ -95,7 +176,7 @@ function clonePath(raw: string, rules: readonly PronunciationRule[] = []): strin
       return match?.index === 0 && match[0].length === part.length;
     });
     return (!rules.length || wholeOverride ? [part] : part.split(/[_-]+/))
-      .map(word => projectSpeakableText(word, rules, "clone").speechText).join(" ");
+      .map(word => projectSpeakableText(word, rules, "clone", false).speechText).join(" ");
   }).join(" slash ");
 }
 
@@ -156,7 +237,7 @@ function jsonEdits(input: string): {start: number; end: number; text: string}[] 
   return edits;
 }
 function url(raw: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone"): string {
-  const word = (text: string) => rules.length ? projectSpeakableText(text, rules, engine).speechText : identifier(text, false, engine);
+  const word = (text: string) => rules.length ? projectSpeakableText(text, rules, engine, false).speechText : identifier(text, false, engine);
   try {
     const parsed = new URL(raw.startsWith("www.") ? `https://${raw}` : raw);
     const host = parsed.hostname.replace(/^www\./, "").split(".").map(word).join(" dot ");
@@ -244,7 +325,7 @@ function listBody(text: string, prefix: string): string {
 }
 
 /** Pure projection; clone is the default. Runtime callers choose the actual engine. */
-export function projectSpeakableText(displayText: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone"): SpeakableText {
+export function projectSpeakableText(displayText: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone", normalizeSpokenForms = true): SpeakableText {
   const pieces: Piece[] = displayText ? [{start: 0, end: displayText.length, text: displayText}] : [];
   const edit = (pattern: RegExp, replacement: string | ((m: RegExpExecArray) => string | undefined), protect = false, skip = false, skipLiteral = true) =>
     rewrite(pieces, pattern, typeof replacement === "string" ? () => replacement : replacement, protect, skip, skipLiteral);
@@ -398,6 +479,12 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
   if (engine === "clone") {
     const input = pieces.map(p => p.text).join("");
     applyEdits(pieces, input, jsonEdits(input), false);
+  }
+  // Add spoken forms before Markdown delimiters disappear, while code and URLs
+  // can still be excluded. Each date component keeps its own display anchor.
+  if (normalizeSpokenForms) {
+    const prose = pieces.map(p => p.text).join("");
+    if (containsSpokenForm(prose)) applyEdits(pieces, prose, spokenFormEdits(prose, inlineSpans()), true, true);
   }
   // Edge treats bare compounds as paths and drops their first word.
   // Speak the separator explicitly, preserving independent source anchors.

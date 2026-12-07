@@ -218,7 +218,7 @@ test("Hebrew lines retain digits without English number words", () => {
   expect(projectSpeakableText(text).speechText).toBe(text);
 });
 
-for (const text of ["Is that OK with you?", "The meeting is at 3 PM tomorrow.", "US AM PM ID TV UK CEO ABC XYZ", "Meet on 2026.10.15 please.", "2026-10-15, 15.10.2026, 10/15/2026 and 1/2", "At 3:50PM or 10:30 AM and 23:59:02 or 10AM."]) test(`prose passthrough: ${text}`, () => {
+for (const text of ["Is that OK with you?", "The meeting is at 3 PM tomorrow.", "US AM PM ID TV UK CEO ABC XYZ", "Meet on 2026.10.15 please.", "2026-10-15, 15.10.2026, 10/15/2026 and 1/2", "At 3:50PM or 10:30 AM or 10AM."]) test(`prose passthrough: ${text}`, () => {
   for (const engine of ["edge", "clone"] as const) expect(projectSpeakableText(text, [], engine).speechText).toBe(text);
 });
 test("only explicit versions expand; Edge leaves initialisms for its frontend", () => {
@@ -343,6 +343,7 @@ function measureProjection(source = projectionSource) {
   expect(source.split(loop)).toHaveLength(2);
   const instrumented = source.replace(loop, loop + " work.pieceVisits++;")
     .replace('import { proseSlashMatches } from "./tts/display-tokens";', "")
+    .replace("export function containsSpokenForm", "function containsSpokenForm")
     .replace("export function projectSpeakableText", "function projectSpeakableText");
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(instrumented);
   const project: typeof projectSpeakableText = new Function("proseSlashMatches", "work",
@@ -399,6 +400,7 @@ function measureSpanScanner(quadratic = false) {
     instrumented = instrumented.replace("work.steps++;", "work.steps++; for (const run of runs) { work.steps++; }");
   }
   instrumented = instrumented.replace('import { proseSlashMatches } from "./tts/display-tokens";', "")
+    .replace("export function containsSpokenForm", "function containsSpokenForm")
     .replace("export function projectSpeakableText", "function projectSpeakableText");
   const code = new Bun.Transpiler({ loader: "ts" }).transformSync(instrumented);
   const scan: (input: string) => Map<number, number> = new Function("proseSlashMatches", "work",
