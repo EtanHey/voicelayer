@@ -29,38 +29,43 @@ function decimal(raw: string): string {
 const monthNames = "January February March April May June July August September October November December".split(" ");
 const monthAbbreviation = "(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)";
 const month = `(?:${monthNames.join("|")}|${monthAbbreviation}\\.?)`;
-const weekday = "(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
-const day = "(?:0?[1-9]|[12][0-9]|3[01])";
+const weekday = "(?:[Mm]onday|[Tt]uesday|[Ww]ednesday|[Tt]hursday|[Ff]riday|[Ss]aturday|[Ss]unday)";
+const ordinalDay = "(?:1st|2nd|3rd|(?:[4-9]|1[0-9]|20|2[4-9]|30)th|21st|22nd|23rd|31st)";
+const day = `(?:${ordinalDay}|0?[1-9]|[12][0-9]|3[01])`;
 const clock = "(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?";
-const meridiem = "[ \\t]*[AP]\\.?M\\b\\.?";
-const noMeridiem = `(?!${meridiem})`;
 const rangeGap = "[ \\t]*[–—-][ \\t]*";
+const clockToken = `${clock}(?:[ \\t]*[APap]\\.?[Mm]\\b(?:\\.(?=${rangeGap}${clock}))?)?`;
 const numeric = "[0-9]+(?:\\.[0-9]+)?";
 const proseStart = "(?<![\\p{L}\\p{M}\\p{N}_:./\\\\])";
 const proseEnd = "(?![\\p{L}\\p{M}\\p{N}_:/\\\\]|\\.[\\p{L}\\p{N}])";
-const clockPattern = new RegExp(`${proseStart}${clock}${proseEnd}${noMeridiem}`, "giu");
-const datePattern = new RegExp(`${proseStart}(?:(${day})([ \\t]+)(${month})|(${month})([ \\t]+)(${day}))${proseEnd}`, "giu");
-const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${[weekday, month, numeric, clock].map(
-  endpoint => `${endpoint}${rangeGap}${endpoint}`,
-).join("|")})${proseEnd}(?![-–—])${noMeridiem}`, "giu");
-// An explicit meridiem can govern both ends of a clock range.
-const explicitClockRange = new RegExp(
-  `${proseStart}${clock}(?:${meridiem}${rangeGap}${clock}(?:${meridiem})?|${rangeGap}${clock}${meridiem})${proseEnd}`, "giu",
+const clockPattern = new RegExp(`${proseStart}(${clockToken})(?:(${rangeGap})(${clockToken}))?${proseEnd}`, "gu");
+// A capitalized month distinguishes dates from uses such as the modal “may”.
+const datePattern = new RegExp(
+  `${proseStart}(?:(${day})([ \\t]+)(${month})|(${month})([ \\t]+)(${day})|(${ordinalDay}))${proseEnd}`, "gu",
 );
+const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${[weekday, month, numeric].map(
+  endpoint => `${endpoint}${rangeGap}${endpoint}`,
+).join("|")})${proseEnd}(?![-–—])`, "gu");
 const ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
 
 function ordinal(raw: string): string {
-  const n = Number(raw);
+  const n = Number.parseInt(raw, 10);
   if (n <= 20) return ordinals[n - 1];
   if (n === 30) return "thirtieth";
   return `${tens[Math.floor(n / 10)]}-${ordinals[n % 10 - 1]}`;
 }
 
-function spokenClock(raw: string): string {
-  const [hour, minute] = raw.split(":").map(Number);
+function parseClock(raw: string) {
+  const [, time, gap, marker] = /^(\d{1,2}:\d{2}(?::\d{2})?)([ \t]*)([AP]\.?M\.?)?$/i.exec(raw)!;
+  const [hour, minute] = time.split(":").map(Number);
+  return { time, gap, marker, hour, minute };
+}
+
+function spokenClock({ hour, minute }: ReturnType<typeof parseClock>, explicitMeridiem: boolean): string {
+  const minutes = minute === 0 ? "" : ` ${minute < 10 ? "oh " : ""}${number(String(minute))}`;
+  if (explicitMeridiem) return number(String(hour)) + minutes;
   if (minute === 0 && hour === 0) return "midnight";
   if (minute === 0 && hour === 12) return "noon";
-  const minutes = minute === 0 ? "" : ` ${minute < 10 ? "oh " : ""}${number(String(minute))}`;
   return `${number(String(hour % 12 || 12))}${minutes} ${hour < 12 ? "AM" : "PM"}`;
 }
 
@@ -71,8 +76,7 @@ export function containsSpokenForm(text: string): boolean {
 
 function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
   const urls = input.matchAll(/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>\])`]+/gi);
-  const exclusions = [...urls, ...input.matchAll(explicitClockRange)]
-    .map(m => [m.index, m.index + m[0].length] as const);
+  const exclusions = Array.from(urls, m => [m.index, m.index + m[0].length] as const);
   const excluded = [...codeSpans, ...exclusions].sort(([a], [b]) => a - b);
   const matches = (pattern: RegExp) => {
     let next = 0;
@@ -81,19 +85,46 @@ function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
       return next === excluded.length || excluded[next][0] >= m.index + m[0].length;
     });
   };
-  const edits = matches(rangePattern).map(m => {
-    const dash = m[0].search(/[–—-]/u);
-    return { start: m.index + dash, end: m.index + dash + 1, text: " to " };
-  });
+  const rangeEdit = (text: string, start: number) => {
+    const dash = start + text.search(/[–—-]/u);
+    return { start: dash, end: dash + 1, text: " to " };
+  };
+  const edits = matches(rangePattern).map(m => rangeEdit(m[0], m.index));
   for (const m of matches(clockPattern)) {
-    edits.push({ start: m.index, end: m.index + m[0].length, text: spokenClock(m[0]) });
+    const [, first, gap, second] = m;
+    const left = parseClock(first);
+    const right = second ? parseClock(second) : undefined;
+    const explicitMeridiem = Boolean(left.marker || right?.marker);
+    const clocks = right ? [left, right] : [left];
+    if (explicitMeridiem && clocks.some(({ hour }) => hour < 1 || hour > 12)) continue;
+
+    // An explicit AM/PM on either end governs the range. Leave it where it was written,
+    // with its own timing span if it is a separate display token.
+    const append = (clock: ReturnType<typeof parseClock>, start: number) => {
+      const end = start + clock.time.length;
+      edits.push({ start, end, text: spokenClock(clock, explicitMeridiem) });
+      if (clock.marker) {
+        const start = end + clock.gap.length;
+        const label = clock.marker.replace(/\./g, "").toUpperCase();
+        edits.push({ start, end: start + clock.marker.length, text: clock.gap ? label : " " + label });
+      }
+    };
+    append(left, m.index);
+    if (right) {
+      edits.push(rangeEdit(gap, m.index + first.length));
+      append(right, m.index + first.length + gap.length);
+    }
   }
   for (const m of matches(datePattern)) {
+    if (m[7]) {
+      edits.push({ start: m.index, end: m.index + m[0].length, text: ordinal(m[7]) });
+      continue;
+    }
     const dayFirst = m[1] !== undefined;
     const [first, gap, second] = dayFirst ? m.slice(1, 4) : m.slice(4, 7);
     const dayText = ordinal(dayFirst ? first : second);
     const monthText = dayFirst ? second : first;
-    const expandedMonth = monthNames.find(name => name.slice(0, 3).toLowerCase() === monthText.slice(0, 3).toLowerCase())!;
+    const expandedMonth = monthNames.find(name => name.slice(0, 3) === monthText.slice(0, 3))!;
     const secondStart = m.index + first.length + gap.length;
     // The month may carry both an abbreviation dot and the sentence's full stop.
     // Preserve the full stop before a sentence boundary, and consume a medial abbreviation dot.

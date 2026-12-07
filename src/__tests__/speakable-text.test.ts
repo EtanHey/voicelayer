@@ -218,7 +218,7 @@ test("Hebrew lines retain digits without English number words", () => {
   expect(projectSpeakableText(text).speechText).toBe(text);
 });
 
-for (const text of ["Is that OK with you?", "The meeting is at 3 PM tomorrow.", "US AM PM ID TV UK CEO ABC XYZ", "Meet on 2026.10.15 please.", "2026-10-15, 15.10.2026, 10/15/2026 and 1/2", "At 3:50PM or 10:30 AM or 10AM."]) test(`prose passthrough: ${text}`, () => {
+for (const text of ["Is that OK with you?", "The meeting is at 3 PM tomorrow.", "US AM PM ID TV UK CEO ABC XYZ", "Meet on 2026.10.15 please.", "2026-10-15, 15.10.2026, 10/15/2026 and 1/2", "At 3 PM or 10AM."]) test(`prose passthrough: ${text}`, () => {
   for (const engine of ["edge", "clone"] as const) expect(projectSpeakableText(text, [], engine).speechText).toBe(text);
 });
 test("only explicit versions expand; Edge leaves initialisms for its frontend", () => {

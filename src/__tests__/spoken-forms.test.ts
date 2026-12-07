@@ -14,9 +14,14 @@ const cases = [
     "midnight, noon, twelve oh five AM, twelve thirty PM, nine thirty AM, eleven fifty-nine PM"],
   ["4 December, Dec 4, Sep. 21, 31 Oct., 1 Jan. update",
     "the fourth of December, December fourth, September twenty-first, the thirty-first of October, the first of January update"],
-  ["Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 9:30 AM; 3:2",
-    "Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 9:30 AM; 3:2"],
-  ["3:00–5:00 PM and 3:00 PM–5:00", "3:00–5:00 PM and 3:00 PM–5:00"],
+  ["Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 3:2",
+    "Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 3:2"],
+  ["I may 3 times try. We may 2 of them.", "I may 3 times try. We may 2 of them."],
+  ["9:30 AM and 3:50PM; 12:00 a.m. or 12:00 PM", "nine thirty AM and three fifty PM; twelve AM. or twelve PM"],
+  ["3:00–5:00 PM and 3:00 PM–5:00", "three to five PM and three PM to five"],
+  ["11:55 p.m.–1:05 a.m.", "eleven fifty-five PM to one oh five AM."],
+  ["may 5th, 4th Dec, Dec 4th, 1st, 2nd, 3rd, 12th, 21st, 31st",
+    "may fifth, the fourth of December, December fourth, first, second, third, twelfth, twenty-first, thirty-first"],
   ["`04:00`, `Tuesday–Wednesday`, `4 Dec`, `3–5`", "04:00, Tuesday–Wednesday, 4 Dec, 3–5"],
 ] as const;
 
@@ -69,5 +74,16 @@ test("edge highlights each display token through the full span of its spoken wor
     { text: "on", offset_ms: 300, duration_ms: 70 },
     { text: "4", offset_ms: 400, duration_ms: 270 },
     { text: "Dec", offset_ms: 700, duration_ms: 70 },
+  ]);
+});
+
+test("an explicit meridiem keeps its separate display token", () => {
+  const display = "9:30 AM";
+  const { speechText, ranges } = projectSpeakableText(display, [], "edge");
+  const engineWords = ["nine", "thirty", "AM"]
+    .map((text, index) => ({ text, offset_ms: 100 * index, duration_ms: 70 }));
+  expect(alignWordBoundariesToDisplayText(display, speechText, engineWords, ranges)).toEqual([
+    { text: "9:30", offset_ms: 0, duration_ms: 170 },
+    { text: "AM", offset_ms: 200, duration_ms: 70 },
   ]);
 });
