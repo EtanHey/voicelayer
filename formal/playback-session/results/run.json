@@ -32,7 +32,7 @@
     "src/playback/session.ts": "7cdd7497525f5b9371d39617ca9e0f0714d4e40c481db9f9a7a57212f1f7b449",
     "src/playback/ledger.ts": "1882ab3872f3bb2a1c076a4cd1446112f128d63f06b2dc5bfa16d38f57aad165",
     "src/__tests__/playback-session.test.ts": "17b75406021a2e56ccc54496432f13166e005a6315c4d2b968023aa573d5193c",
-    "src/tts.ts": "a2e842fa5d83096afaef83cc31c6ef061d7d21280876899e219a1fb0ad39e308",
+    "src/tts.ts": "19af6021a9e152b2a35f729ec1d8aebd8e0481c2fd41d9dc66d294a859fdd64c",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
     "src/ask-prompt-interruption.ts": "ae5fe55a32db24b0264a95b8ce8649350736de102d89e529e9cb191b64c3c6cc",
     "src/handlers.ts": "fb0066481d14a924c66d76f0c0ab9836d2d803727140aefc32bb123efd250fef",
@@ -216,8 +216,8 @@
       "kind": "temporal",
       "target": "ParkedEventuallyReleased",
       "status": "EXPECTED_FAIL",
-      "generated": 142690,
-      "distinct": 46469
+      "generated": 136048,
+      "distinct": 44350
     },
     "AskCancelsReadMutant": {
       "role": "mutant",

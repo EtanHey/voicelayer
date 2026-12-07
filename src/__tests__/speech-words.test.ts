@@ -59,6 +59,14 @@ it("interpolates gaps between measured neighbors without seeking backwards", () 
     .toMatchObject({ approximate: true, words: [{ startMs: 0 }, { startMs: 800, endMs: 900 }, { startMs: 900 }] });
 });
 
+it("keeps an untimed last word inside its own chunk when the previous timing reaches the end", () => {
+  const timeline = new SpeechWordTimeline("tail");
+  timeline.update(0, "One two", 1000, [{ text: "One", offset_ms: 500, duration_ms: 500 }]);
+  timeline.update(1, "Three", 1000);
+  expect(timeline.positionOf(1)).toEqual({ chunkIndex: 0, chunkStartMs: 0, localOffsetMs: 750 });
+  expect(timeline.seek(1, offset_ms => ({ outcome: "accept", offset_ms }))).toMatchObject({ offset_ms: 750 });
+});
+
 it("fences word seek with player reap, replacement, stale identity and Stop without audio", async () => {
   const players = fixtureBarrier<{ argv: string[]; exit: ReturnType<typeof deferred<number>> }>();
   const trims = fixtureBarrier<{ argv: string[]; exit: ReturnType<typeof deferred<number>> }>();

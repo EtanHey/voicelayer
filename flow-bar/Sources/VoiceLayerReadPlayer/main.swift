@@ -72,7 +72,15 @@ private func run() throws {
     try engine.start()
     while let line = readLine() {
         let clip = try JSONDecoder().decode(Clip.self, from: Data(line.utf8))
-        let audio = try decode(clip.path, as: format)
+        let audio: AVAudioPCMBuffer
+        do {
+            audio = try decode(clip.path, as: format)
+        } catch {
+            // This clip has no frames in the device queue. Earlier fences still own their audio.
+            fputs("VoiceLayerReadPlayer: clip \(clip.id): \(error)\n", stderr)
+            report("failed", clip.id)
+            continue
+        }
         let fence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
         fence.frameLength = 1
         for channel in 0..<Int(format.channelCount) { fence.floatChannelData![channel][0] = 0 }

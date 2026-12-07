@@ -120,7 +120,7 @@ it("consuming a prepared current-seek target does not prepare the initial readba
       if (index === 1) { entered.resolve(); return second.promise; }
       return { audioFile: "first.mp3", durationMs: 1000, wordBoundaries: [] };
     },
-    prepareSeek: async (_chunk, offset) => { preparations.push(offset); return "target.wav"; },
+    prepareSeek: async (_chunk, offsetMs) => { preparations.push(offsetMs); return { offsetMs, sliceFile: "target.wav" }; },
     play: (_chunk, _text, _info, position) => {
       plays.push(position);
       return { started: Promise.resolve(true), exited: exit.promise };

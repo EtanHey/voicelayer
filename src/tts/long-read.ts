@@ -2,6 +2,7 @@ import { displayTokens } from "./display-tokens";
 import { createCloneReadBuffer, type CloneReadBufferOptions } from "./clone-read-buffer";
 import type { SpeakArchiveContext } from "../speak-archive";
 import type { PlaybackOutcomeEvent, StateEvent, WordBoundary } from "../socket-protocol";
+import type { PreparedSeek } from "./seek-audio";
 
 export interface LongReadChunk {
   audioFile: string;
@@ -30,7 +31,7 @@ export interface SeekResult {
   duration_ms?: number;
 }
 export interface LongReadSeek {
-  seek(offsetMs: number): SeekResult; restart(): SeekResult;
+  seek(offsetMs: number, preserveWord?: boolean): SeekResult; restart(): SeekResult;
   cancelPendingSeek?(): void;
   pendingPosition?(): { info: NonNullable<StateEvent["long_read"]>; offsetMs: number } | undefined;
 }
@@ -41,11 +42,11 @@ export interface LongReadDependencies {
   initialOffsetMs?: number;
   registerSeek?(control: LongReadSeek): void;
   canReplay?(chunk: LongReadChunk): boolean;
-  prepareSeek?(chunk: LongReadChunk, offsetMs: number, signal: AbortSignal): Promise<string | undefined>;
+  prepareSeek?(chunk: LongReadChunk, offsetMs: number, signal: AbortSignal, preserveWord: boolean): Promise<PreparedSeek>;
   disposeSeek?(file?: string): void;
   seekFailed?(error: unknown): void;
   /** Lane B: a seek (or replay) was committed at this read-global offset; the playing chunk is replaced now. */
-  seekCommitted?(offsetMs: number): void;
+  seekCommitted?(offsetMs: number, requestedOffsetMs: number): void;
   /** Every synthesized chunk grows the seekable total; `final` once all chunks exist. */
   onDuration?(totalMs: number, final: boolean): void;
   /** Selection clone reads may build a larger reserve before starting playback. */
@@ -54,7 +55,7 @@ export interface LongReadDependencies {
   play(chunk: LongReadChunk, text: string, info: NonNullable<StateEvent["long_read"]>, position: { offsetMs: number; durationMs: number; getDurationMs(): number; readySuccessor(): LongReadChunk | undefined; isSeek?: boolean; sliceFile?: string }): {
     interrupt?(): void;
     started: Promise<boolean>;
-    exited: Promise<Pick<PlaybackOutcomeEvent, "status" | "stopped_at_ms">>;
+    exited: Promise<Pick<PlaybackOutcomeEvent, "status" | "reason" | "stopped_at_ms">>;
   };
   /** Audible completion precedes History persistence and artifact cleanup. */
   playbackFinished?(): void;
@@ -112,7 +113,7 @@ export async function runLongRead(
   let changed = new Promise<void>((resolve) => { wake = resolve; });
   const duration = () => [...owned.values()].reduce((total, chunk) => total + chunk.durationMs, 0);
   const chunkStart = (index: number) => [...owned.entries()].reduce((total, [i, chunk]) => total + (i < index ? chunk.durationMs : 0), 0);
-  const seek = (offsetMs: number, replay = false): SeekResult => {
+  const seek = (offsetMs: number, replay: boolean, preserveWord = false): SeekResult => {
     if (!Number.isFinite(offsetMs) || offsetMs < 0) return { outcome: "reject", reason: "invalid offset" };
     if (closing || signal.aborted) return { outcome: "noop", reason: "nothing playing" };
     if (replay) {
@@ -128,23 +129,23 @@ export async function runLongRead(
       local -= owned.get(index)!.durationMs; index++;
     }
     seeking?.abort(); seeking = undefined;
-    const apply = (sliceFile?: string) => {
+    const apply = ({ offsetMs: landing, sliceFile }: PreparedSeek) => {
       // A committed cursor must survive while a newer conversion is pending.
       // Replacing it early could turn its interrupted player into a read stop.
       deps.disposeSeek?.(target?.sliceFile);
-      target = { index, local, sliceFile };
-      deps.seekCommitted?.(chunkStart(index) + local);
+      target = { index, local: landing, sliceFile };
+      deps.seekCommitted?.(chunkStart(index) + landing, offset);
       playback?.interrupt?.(); wake();
     };
     // Global zero reuses the retained original; no asynchronous slice can overtake Stop.
-    if (replay || !deps.prepareSeek) apply();
+    if (replay || !deps.prepareSeek) apply({ offsetMs: local });
     else {
       const preparation = new AbortController(); seeking = preparation;
       const conversion = (async () => {
         try {
-          const slice = await deps.prepareSeek!(owned.get(index)!, local, AbortSignal.any([signal, preparation.signal]));
-          if (seeking !== preparation || closing || signal.aborted) { deps.disposeSeek?.(slice); return; }
-          seeking = undefined; apply(slice);
+          const position = await deps.prepareSeek!(owned.get(index)!, local, AbortSignal.any([signal, preparation.signal]), preserveWord);
+          if (seeking !== preparation || closing || signal.aborted) { deps.disposeSeek?.(position.sliceFile); return; }
+          seeking = undefined; apply(position);
         } catch (error) {
           if (seeking === preparation) {
             seeking = undefined;
@@ -157,7 +158,7 @@ export async function runLongRead(
     }
     return { outcome: "accept", offset_ms: offset, clamped: offsetMs > total };
   };
-  deps.registerSeek?.({ seek, restart: () => seek(0, true),
+  deps.registerSeek?.({ seek: (offset, preserveWord) => seek(offset, false, preserveWord), restart: () => seek(0, true),
     cancelPendingSeek: () => { seeking?.abort(); seeking = undefined; },
     pendingPosition: () => target ? { offsetMs: target.local, info: { id, chunk_index: target.index,
       chunk_count: texts.length, chunk_start_ms: chunkStart(target.index) } } : undefined });
@@ -231,7 +232,9 @@ export async function runLongRead(
         currentIndex = index + 1; localOffsetMs -= result.chunk.durationMs; continue;
       }
       if (initialSeek) {
-        seekFile = await deps.prepareSeek?.(result.chunk, localOffsetMs, signal);
+        const position = await deps.prepareSeek?.(result.chunk, localOffsetMs, signal, false);
+        seekFile = position?.sliceFile;
+        localOffsetMs = position?.offsetMs ?? localOffsetMs;
         if (signal.aborted) break;
         isSeek = true; initialSeek = false;
         if (target) { deps.disposeSeek?.(seekFile); seekFile = undefined; continue; }
@@ -253,7 +256,7 @@ export async function runLongRead(
       }
       if (signal.aborted) break;
       if (target) continue;
-      if (outcome.status !== "completed") break;
+      if (outcome.status !== "completed" && !(outcome.status === "skipped" && outcome.reason === "player-error")) break;
       currentIndex = index + 1; localOffsetMs = 0; isSeek = false;
     }
     if (currentIndex === texts.length && !signal.aborted) deps.playbackFinished?.();

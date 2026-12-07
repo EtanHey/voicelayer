@@ -1,7 +1,10 @@
-import { unlinkSync } from "fs";
+import { readFileSync, unlinkSync } from "fs";
 import { throwIfAbortedSafe } from "../abort";
 import { resolveBinaryAsync } from "../resolve-binary";
+import { parseWavAudioInfo } from "../stt-pause-map";
 import { runAudioCommand } from "./long-read-audio";
+
+export type PreparedSeek = { offsetMs: number; sliceFile?: string };
 
 let sliceCounter = 0;
 export function disposeSeekSlice(file?: string): void {
@@ -24,6 +27,22 @@ export async function prepareSeekSlice(file: string, offsetMs: number, signal: A
     return slice;
   } catch (error) {
     disposeSeekSlice(slice);
+    throw error;
+  }
+}
+
+export async function prepareSeekPosition(file: string, offsetMs: number, signal: AbortSignal,
+  preserveWord: boolean): Promise<PreparedSeek> {
+  const sliceFile = await prepareSeekSlice(file, offsetMs, signal);
+  if (!sliceFile || !preserveWord) return { offsetMs, sliceFile };
+  try {
+    // FFmpeg can exit successfully with zero data frames if the published timing
+    // runs past decoded EOF. Replay the source so that the clicked word is heard.
+    if (parseWavAudioInfo(readFileSync(sliceFile))) return { offsetMs, sliceFile };
+    disposeSeekSlice(sliceFile);
+    return { offsetMs: 0 };
+  } catch (error) {
+    disposeSeekSlice(sliceFile);
     throw error;
   }
 }
