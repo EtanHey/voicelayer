@@ -1041,6 +1041,11 @@ async function playClonedAudio(
  * 3. Critical items preempt only the current owner; unrelated pending speech survives.
  * 4. Low/background chatter collapses so bursts do not create an audio backlog.
  */
+interface ReadyCloneTiming {
+  input: Omit<Parameters<typeof startCloneTiming>[0], "requestId" | "timeBudgetMs">;
+  store(words: AlignedWordBoundary[]): void;
+}
+
 /** Metadata for deferred broadcasting — fires when playback actually starts. */
 export interface PlaybackMetadata extends SoundLayerPlaybackMetadata {
   wordTimeline?: SpeechWordTimeline;
@@ -1082,6 +1087,7 @@ export interface PlaybackMetadata extends SoundLayerPlaybackMetadata {
   onAdvanceRead?(identity: { id: string; generation: number }): void;
   readPlayer?: NativeReadPlayer;
   readySuccessorAudio?(): string | undefined;
+  readySuccessorTiming?(): ReadyCloneTiming | undefined;
   durationMs?: number;
   collapseKey?: string;
   clipMarker?: {
@@ -1175,6 +1181,7 @@ interface ActivePlayback {
   audioWallMs?: number;
   spawnedAt?: number;
   timing?: ReturnType<typeof startCloneTiming>;
+  successorTimingAttempted?: boolean;
   transferred?: boolean;
 }
 
@@ -2489,13 +2496,11 @@ class PlaybackQueueManager {
     try { next.metadata?.speechArchive?.playerStarted(); }
     catch { console.error("[speech] player-start archive write failed"); }
     next.metadata?.onStarted?.(startedAt);
-    if (this.current === active && next.metadata?.cloneProjection && durationMs) {
-      const generation = next.lifecycle.generation;
-      active.timing = startCloneTiming({ ...next.metadata.cloneProjection,
+    if (this.current === active && next.metadata?.cloneProjection && durationMs && !next.metadata.alignedWords?.length) {
+      this.startOwnedCloneTiming(active, { ...next.metadata.cloneProjection,
         audioPath: next.audioFile, durationMs, requestId: next.id,
         chunkId: [next.metadata.prosodyIdentity, next.metadata.longRead?.chunk_index ?? 0].filter(value => value !== undefined).join(":"),
-      }, () => this.current === active && !next.completed && next.lifecycle.generation === generation,
-      aligned_words => {
+      }, aligned_words => {
         // A seek restarts this job, and an idle word click replays the retained snapshot;
         // both re-broadcast what was measured here at their start.
         next.metadata!.alignedWords = aligned_words;
@@ -2505,16 +2510,57 @@ class PlaybackQueueManager {
         broadcast({ type: "subtitle", words: [], aligned_words, duration_ms: durationMs });
         next.metadata!.onAlignedWords?.(aligned_words);
       });
-      const childReaped = active.timing.childReaped;
-      next.alignments.add(childReaped); this.alignments.add(childReaped);
-      const forgetAlignment = () => {
-        next.alignments.delete(childReaped); this.alignments.delete(childReaped);
-        this.resolveIfIdle(); broadcastPlaybackIdleIfSpeakerClear();
-      };
-      void childReaped.then(forgetAlignment, forgetAlignment);
     }
+    this.prepareSuccessorTiming(active);
     this.startProgressTimer();
     this.emitQueueSnapshot();
+  }
+
+  private startOwnedCloneTiming(
+    active: ActivePlayback,
+    input: Parameters<typeof startCloneTiming>[0],
+    publish: (words: AlignedWordBoundary[]) => void,
+  ): void {
+    const { job } = active;
+    const generation = job.lifecycle.generation;
+    const requestedAt = Date.now();
+    const isCurrent = () => this.current === active && !job.completed && job.lifecycle.generation === generation;
+    const timing = startCloneTiming(input, isCurrent, words => {
+      if (!isCurrent()) return;
+      publish(words);
+      if (job.metadata?.longRead) {
+        const sinceStartMs = Math.round((playerClockMs(active) - (job.metadata.localOffsetMs ?? 0)) / active.rate);
+        console.error(`[tts] clone_timing chunk=${input.chunkId} lookahead=${input.timeBudgetMs !== undefined} ` +
+          `elapsed_ms=${Date.now() - requestedAt} since_player_start_ms=${sinceStartMs}`);
+      }
+    });
+    active.timing = timing;
+    const { childReaped } = timing;
+    job.alignments.add(childReaped); this.alignments.add(childReaped);
+    const forgetAlignment = () => {
+      job.alignments.delete(childReaped); this.alignments.delete(childReaped);
+      this.resolveIfIdle(); broadcastPlaybackIdleIfSpeakerClear();
+    };
+    void childReaped.then(forgetAlignment, forgetAlignment);
+    const timingSettled = () => {
+      if (active.timing !== timing) return;
+      active.timing = undefined;
+      this.prepareSuccessorTiming(active);
+    };
+    void timing.cleanupDone.then(timingSettled, timingSettled);
+  }
+
+  private prepareSuccessorTiming(active: ActivePlayback): void {
+    if (this.current !== active || active.job.completed || active.nativeClockOriginMs === undefined ||
+        active.timing || active.successorTimingAttempted) return;
+    const successor = active.job.metadata?.readySuccessorTiming?.();
+    if (!successor) return;
+    const timeBudgetMs = ((active.job.metadata?.durationMs ?? 0) - playerClockMs(active)) / active.rate;
+    if (timeBudgetMs <= 0) return;
+    active.successorTimingAttempted = true;
+    // The predecessor owns admission and reaping. A seam never awaits lookahead.
+    // Completions only cache the successor's rows, so they cannot replace the playing subtitle.
+    this.startOwnedCloneTiming(active, { ...successor.input, requestId: active.job.id, timeBudgetMs }, successor.store);
   }
 
   /** Shared geometry for a real player start and an explicitly paused held-read return. */
@@ -2755,6 +2801,7 @@ class PlaybackQueueManager {
     let lastPosition = 0;
     this.progressTimer = setInterval(() => {
       if (!this.current) return;
+      this.prepareSuccessorTiming(this.current);
       // Lane B: the authoritative position, about 4 times a second, whatever edges the client saw.
       if (Date.now() - lastPosition >= POSITION_HEARTBEAT_MS) { lastPosition = Date.now(); this.broadcastPosition(this.current); }
       if ((this.current.job.metadata?.durationMs ?? 0) <= 0) return;
@@ -4091,6 +4138,19 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
           preparedAmplitude: chunkAmplitudes.get(chunk.audioFile),
           readPlayer,
           readySuccessorAudio: () => position.readySuccessor()?.audioFile,
+          readySuccessorTiming: () => {
+            const successor = position.readySuccessor();
+            if (!successor || chunkAlignedWords.has(successor.audioFile)) return;
+            const projection = cloneProjections.get(successor.audioFile);
+            if (!projection) return;
+            return {
+              input: {
+                ...projection, audioPath: successor.audioFile, durationMs: successor.durationMs,
+                chunkId: [prosodyPlan?.renderIdentity, info.chunk_index + 1].filter(value => value !== undefined).join(":"),
+              },
+              store: words => { chunkAlignedWords.set(successor.audioFile, words); },
+            };
+          },
           amplitudeCache: chunkAmplitudeCaches.get(chunk.audioFile),
           cloneProjection: cloneProjections.get(chunk.audioFile),
           prosodyIdentity: prosodyPlan?.renderIdentity,

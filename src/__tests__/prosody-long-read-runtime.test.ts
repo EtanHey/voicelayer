@@ -132,6 +132,13 @@ describe("prosody long reads (fake engine, decoder and player children)", () => 
     const age = 200;
     let now = Date.now();
     spies.push(spyOn(Date, "now").mockImplementation(() => now));
+    const lookahead = fixtureBarrier<{ publish: Parameters<typeof cloneTiming.startCloneTiming>[2] }>();
+    const align = spyOn(cloneTiming, "startCloneTiming").mockImplementation((_input, _isCurrent, publish) => {
+      const finished = Promise.withResolvers<void>();
+      lookahead.push({ publish: words => { publish(words); finished.resolve(); } });
+      return { cancel: finished.resolve, childReaped: finished.promise, cleanupDone: finished.promise };
+    });
+    spies.push(align);
     Bun.spawn = ((argv: string[], ...options: unknown[]) => {
       if (argv[0] !== executable) return Reflect.apply(spawnFallback, Bun, [argv, ...options]);
       return {
@@ -146,11 +153,24 @@ describe("prosody long reads (fake engine, decoder and player children)", () => 
     }) as typeof Bun.spawn;
     const player = new NativeReadPlayer(executable, true, null, []);
     const file = join(TEST_TMP, "clock-fixture.mp3");
+    const successorFile = join(TEST_TMP, "clock-successor.mp3");
+    const successorText = "Next word.";
+    const successorSpeech = projectSpeakableText(successorText, [], "clone");
+    const measured = [
+      { text: "Next", word_index: 0, offset_ms: 720, duration_ms: 180 },
+      { text: "word.", word_index: 1, offset_ms: 900, duration_ms: 200 },
+    ];
+    let cached: typeof measured | undefined;
     writeFileSync(file, "synthetic MP3");
+    writeFileSync(successorFile, "synthetic successor MP3");
     try {
       const playback = playAudioNonBlocking(file, {
         text: "First word.", voice: "fixture", readPlayer: player, durationMs: 1550,
-        longRead: { id: "fixture", chunk_index: 0, chunk_count: 1, chunk_start_ms: 0 },
+        longRead: { id: "fixture", chunk_index: 0, chunk_count: 2, chunk_start_ms: 0 },
+        readySuccessorTiming: () => ({
+          input: { ...successorSpeech, audioPath: successorFile, durationMs: 1200, chunkId: "1" },
+          store: words => { expect(words).toEqual(measured); cached = measured; },
+        }),
       });
       const id = await requests.at(0);
       const edges = () => events.filter(event => event.state === "speaking" && !event.long_read?.preparing);
@@ -177,10 +197,28 @@ describe("prosody long reads (fake engine, decoder and player children)", () => 
       expect(heardWord(99939)).toBeUndefined();
       expect(heardWord(99940)).toBe("First");
       expect(heardWord(100140)).toBe("word.");
+      expect(align).toHaveBeenCalledTimes(1);
+      expect(align.mock.calls[0][0]).toMatchObject({ chunkId: "1", timeBudgetMs: 1350 });
+      const prepared = await lookahead.at(0);
+      prepared.publish(measured);
+      expect(events.some(event => event.type === "subtitle" && event.aligned_words?.[0]?.text === "Next")).toBe(false);
+
       now += 2000;
       send(`rendered ${id} 100600`);
       send(`drained ${id} 100610`);
       expect((await playback.exited).status).toBe("completed");
+      const successor = playAudioNonBlocking(successorFile, {
+        text: successorText, voice: "fixture", readPlayer: player, durationMs: 1200,
+        longRead: { id: "fixture", chunk_index: 1, chunk_count: 2, chunk_start_ms: 1550 },
+        alignedWords: cached, cloneProjection: successorSpeech,
+      });
+      const successorId = await requests.at(1);
+      send(`audible ${successorId} ${now} 100630 1200 700 1100`);
+      await fixtureCheckpoint();
+      expect(edges().at(-1)?.initial_timing.aligned_words).toEqual(measured);
+      expect(align).toHaveBeenCalledTimes(1);
+      send(`drained ${successorId} 101830`);
+      expect((await successor.exited).status).toBe("completed");
     } finally {
       await player.close();
     }

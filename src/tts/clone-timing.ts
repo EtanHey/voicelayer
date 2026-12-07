@@ -10,7 +10,7 @@ import { alignCloneAudio, type CloneAlignmentRequest } from "./clone-alignment";
 
 let tail = Promise.resolve();
 type TimingInput = Omit<CloneAlignmentRequest, "decoder" | "language" | "signal" | "lowPriority" | "playbackRate" | "canSpawn" | "onChildSpawned" | "onChildrenReaped">;
-/** Current-player work only. Replacements serialize behind cancellation/reaping,
+/** Work owned by the current player, including a ready successor. Jobs serialize behind cancellation/reaping,
  * while audio playback itself never awaits this queue. Files are already at rate. */
 export function startCloneTiming(input: TimingInput, isCurrent: () => boolean, publish: (words: AlignedWordBoundary[]) => void) {
   let resolveReaped!: () => void, rejectReaped!: (error: unknown) => void;
