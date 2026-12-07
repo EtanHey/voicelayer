@@ -1,12 +1,14 @@
 import { describe, expect, it, spyOn } from "bun:test";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setNarrationSource } from "../narration/source";
 import * as socket from "../socket-client";
 import { handleSocketCommand } from "../socket-handlers";
 import type { SocketEvent } from "../socket-protocol";
+import { parseWavAudioInfo } from "../stt-pause-map";
 import { chunkTextForLongRead, speakLongRead, stopPlayback } from "../tts";
 import { NativeReadPlayer } from "../tts/native-read-player";
+import { disposeSeekSlice, prepareSeekPosition } from "../tts/seek-audio";
 import { TEST_TMP } from "./setup/test-tmp";
 
 const helper = process.env.VOICELAYER_NATIVE_READ_FIXTURE;
@@ -15,6 +17,8 @@ if (output === 77) console.log("SKIP muted native read seek: Core Audio has no d
 else if (output !== undefined && output !== 0) throw new Error(`Core Audio output probe failed (${output})`);
 const sampleRate = 24_000;
 const frames = sampleRate * 0.4;
+const tailMs = 250;
+const tailLandingMs = 150;
 
 function wav(frameCount: number): Buffer {
   const bytes = Buffer.alloc(44 + frameCount * 2);
@@ -34,6 +38,24 @@ function wav(frameCount: number): Buffer {
   for (let i = sampleRate * 0.3; i < frameCount; i++) bytes.writeInt16LE(i % 64 - 32, 44 + 2 * i);
   return bytes;
 }
+
+it.skipIf(!Bun.which("ffmpeg"))("bounds a late word seek to the decoded tail and keeps its PCM", async () => {
+  const source = join(TEST_TMP, "late-word-tail.wav");
+  const full = wav(frames);
+  writeFileSync(source, full);
+  const seek = await prepareSeekPosition(source, 440, new AbortController().signal, true);
+  try {
+    expect(seek.offsetMs).toBe(tailLandingMs);
+    const slice = readFileSync(seek.sliceFile!);
+    const info = parseWavAudioInfo(slice);
+    expect(info?.dataSize).toBe(sampleRate * tailMs / 1000 * 2);
+    // The entire word witness comes through within this tail. Compare PCM rather than WAV metadata.
+    expect(slice.subarray(info!.dataOffset, info!.dataOffset + info!.dataSize))
+      .toEqual(full.subarray(44 + sampleRate * tailLandingMs / 1000 * 2));
+  } finally {
+    disposeSeekSlice(seek.sliceFile);
+  }
+});
 
 describe.skipIf(!helper || output === 77)("muted native read seek with Core Audio", () => {
   it("reports empty and unreadable WAVs without losing the helper", async () => {
@@ -64,8 +86,8 @@ describe.skipIf(!helper || output === 77)("muted native read seek with Core Audi
 
   it.each([
     { label: "a valid last-word offset", lastWordMs: 300, landingMs: 300 },
-    { label: "a last-word offset beyond decoded EOF", lastWordMs: 440, landingMs: 0 },
-    { label: "resuming a paused last-word seek beyond decoded EOF", lastWordMs: 440, landingMs: 0, paused: true },
+    { label: "a last-word offset beyond decoded EOF", lastWordMs: 440, landingMs: tailLandingMs },
+    { label: "resuming a paused last-word seek beyond decoded EOF", lastWordMs: 440, landingMs: tailLandingMs, paused: true },
     { label: "scrubbing beyond decoded EOF", lastWordMs: 440, landingMs: null, scrub: true },
     { label: "an empty middle clip", lastWordMs: 300, landingMs: 300, emptyMiddle: true },
   ])("keeps reading after $label", async ({ lastWordMs, landingMs, emptyMiddle, paused, scrub }) => {
