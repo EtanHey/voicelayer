@@ -77,11 +77,14 @@ public struct TeleprompterAView: View {
                    alignment: .topLeading)
             .clipped()
             .overlay(alignment: .bottomLeading) { narrationOriginProbe }
-            .overlay(alignment: .bottomTrailing) {
-                if follow.isBrowsing {
-                    TeleprompterReturnToReadingButton { follow.returnToReading() }
-                        .transition(TeleprompterReturnToReadingButton.transition(reduceMotion: reduceMotion))
+            .overlay(alignment: .bottom) {
+                ZStack {
+                    if follow.isBrowsing {
+                        TeleprompterReturnToReadingButton { follow.returnToReading() }
+                            .transition(TeleprompterReturnToReadingButton.transition(reduceMotion: reduceMotion))
+                    }
                 }
+                .frame(maxWidth: .infinity)
             }
             .animation(.easeOut(duration: 0.18), value: follow.isBrowsing)
         }
@@ -204,8 +207,8 @@ public struct TeleprompterAView: View {
     }
 }
 
-/// V3-8: shown only while browsing. One click puts the text back on the spoken line. A small pill in the column's
-/// corner, in the notch's own quiet ink, so it reads as navigation, not as a playback control.
+/// V3-8: shown only while browsing. One click puts the text back on the spoken line. The capsule sits on the
+/// teleprompter controls' centre line and uses the notch's quiet navigation ink.
 struct TeleprompterReturnToReadingButton: View {
     let action: () -> Void
     @Environment(\.voiceBarNotchAppearance) private var notchAppearance
@@ -219,7 +222,6 @@ struct TeleprompterReturnToReadingButton: View {
     var body: some View {
         NotchCapsuleButton(title: "Back to reading", palette: palette, systemImage: "arrow.down.to.line",
                            tooltip: "Follow the voice again", action: action)
-            .padding(.trailing, 2)
             .accessibilityHint("Scroll the teleprompter back to the word being read")
             .accessibilityIdentifier("teleprompter-return-to-reading")
     }

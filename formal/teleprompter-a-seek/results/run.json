@@ -12,7 +12,7 @@
     "formal/teleprompter-a-seek/OldTimingNoticeMutant.cfg": "4bc81401a94f844d987976b1762a8317dee91f0cd9572ca2785a0c97c2834e53",
     "formal/teleprompter-a-seek/PausedSeekMutant.cfg": "77c948e85009bc72523403fc100a95948327573628155c373a90c7e41e60dc05",
     "formal/teleprompter-a-seek/Fixed.cfg": "d30e3455b40cb3ddef00699f97673481b7091cb86ab34b879af48f99d907673c",
-    "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "3dc0080b0240c0a47f504e7bf6b656242ed5529ad5175a6fa75b3cb6ce4eedb9",
+    "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "957f00f6f44791e104398bf91327dfc25335ec6963ff549642f93821aea41d60",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
     "flow-bar/Tests/VoiceBarUITests/TeleprompterAWiringTests.swift": "6124e60ed65bca7149cf742b387e4bfcf399277b4df1157ad61e006818554208",
     "flow-bar/Sources/VoiceBarUI/TeleprompterPlaybackScrubBar.swift": "79ce9357720b2bd44006d40a4d87f67ec9cdabc5ed9d080844ec289d7b699c30",

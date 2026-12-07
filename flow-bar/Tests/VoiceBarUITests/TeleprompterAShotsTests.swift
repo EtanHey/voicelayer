@@ -74,14 +74,24 @@ final class TeleprompterAShotsTests: XCTestCase {
                 try render(view, appearance: appearance, to: directory.appendingPathComponent(filename))
                 index.append("- [\(filename)](\(filename))")
             }
+            let desktopWidth = Int(VoiceBarNotchContract.material.teleprompterTextWidth) + 36
+            for width in [390, desktopWidth] {
+                let view = TeleprompterAView(
+                    text: Self.text, speechWords: table, isPaused: true, visibleLines: 3,
+                    columnWidth: CGFloat(width) - 36, playbackElapsedMilliseconds: { 9_300 })
+                let filename = "teleprompter-a-browsing-\(width)-\(appearanceName).png"
+                try render(view, appearance: appearance, to: directory.appendingPathComponent(filename), browse: true)
+                index.append("- [\(filename)](\(filename))")
+            }
         }
         try (index.joined(separator: "\n") + "\n").write(to: directory.appendingPathComponent("index.md"),
                                                          atomically: true, encoding: .utf8)
     }
 
-    private func render(_ view: TeleprompterAView, appearance: NSAppearance.Name, to url: URL) throws {
+    private func render(_ view: TeleprompterAView, appearance: NSAppearance.Name, to url: URL,
+                        browse: Bool = false) throws {
         let notchAppearance: VoiceBarNotchAppearance = appearance == .darkAqua ? .dark : .light
-        let size = CGSize(width: TeleprompterA.columnWidth + 36,
+        let size = CGSize(width: view.columnWidth + 36,
                           height: TeleprompterA.bodyHeight(lines: view.visibleLines) + 44)
         let root = view
             .padding(18)
@@ -89,6 +99,7 @@ final class TeleprompterAShotsTests: XCTestCase {
             .background(RoundedRectangle(cornerRadius: 24)
                 .fill(notchAppearance == .dark ? Color.black : Color(red: 0.86, green: 0.88, blue: 0.92)))
             .environment(\.voiceBarNotchAppearance, notchAppearance)
+            .transaction { if browse { $0.disablesAnimations = true } }
         let host = NSHostingView(rootView: root)
         host.appearance = NSAppearance(named: appearance)
         host.frame = NSRect(origin: .zero, size: size)
@@ -103,8 +114,20 @@ final class TeleprompterAShotsTests: XCTestCase {
             window.contentView = nil
         }
         RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        if browse {
+            let catcher = try XCTUnwrap(descendants(host).compactMap { $0 as? TeleprompterScrollCatcher.CatcherView }.first)
+            let centre = catcher.convert(NSPoint(x: catcher.bounds.midX, y: catcher.bounds.midY), to: nil)
+            XCTAssertTrue(catcher.takes(window: window, locationInWindow: centre, deltaY: 30, isPrecise: true))
+            let shown = expectation(for: NSPredicate { [self] _, _ in
+                host.layoutSubtreeIfNeeded()
+                return descendants(host).contains { $0.toolTip == "Follow the voice again" }
+            }, evaluatedWith: nil)
+            wait(for: [shown], timeout: 3)
+        }
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
     }
+
+    private func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(descendants) }
 }

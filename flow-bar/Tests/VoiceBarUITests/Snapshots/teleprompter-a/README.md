@@ -16,4 +16,8 @@ The light frames use the contrast suite's light-glass backdrop; the dark frames 
 | paused | footer "Paused"; tiers unchanged; words are inert |
 | queued-2 | footer "Reading · 1×" plus the "+2 queued" chip |
 
+The `browsing/` comparisons were captured on the M1 Pro (macOS 27.2.1, build 26B131).
+They show the paused browsing state at 545 and 390 pt, with light above dark in each 2× image.
+The fixtures enter browsing through the mounted scroll handler. The diffs mark the capsule's old and new positions.
+
 Contrast (`contrast.md`, asserted by `testContrastTable`): spoken and read ink, and the footer, are ≥ 4.5:1 on every backdrop. **Unread 36 % ink is below 4.5:1** (2.16–2.96:1). That is the SPEC value as built, and it is raised as an open question for the lead.
