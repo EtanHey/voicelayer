@@ -221,7 +221,7 @@ struct TeleprompterReturnToReadingButton: View {
 
     var body: some View {
         NotchCapsuleButton(title: "Back to reading", palette: palette, systemImage: "arrow.down.to.line",
-                           tooltip: "Follow the voice again", action: action)
+                           tooltip: "Follow the voice again", plateBackdrop: palette.controlBackdrop, action: action)
             .accessibilityHint("Scroll the teleprompter back to the word being read")
             .accessibilityIdentifier("teleprompter-return-to-reading")
     }

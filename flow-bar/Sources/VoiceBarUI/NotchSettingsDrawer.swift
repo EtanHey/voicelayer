@@ -267,6 +267,7 @@ struct NotchCapsuleButton: View {
     var ink: Color? = nil
     var accessibilityTitle: String? = nil
     var tooltip: String? = nil
+    var plateBackdrop: Color? = nil
     var valueWidth: CGFloat? = nil
     var size: Size = .regular
     var showsTitle = true
@@ -279,7 +280,7 @@ struct NotchCapsuleButton: View {
 
     var body: some View {
         Button(action: action) { label }
-            .buttonStyle(NotchCapsulePressStyle())
+            .buttonStyle(NotchCapsulePressStyle(plateBackdrop: plateBackdrop))
             .disabled(!isEnabled)
             .background(PillControlTooltip(text: tooltip ?? accessibilityTitle ?? title))
             .accessibilityLabel(accessibilityTitle ?? title)
@@ -329,15 +330,22 @@ extension NotchCapsuleButton {
 struct NotchCapsulePressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isEnabled) private var isEnabled
+    var plateBackdrop: Color? = nil
 
     static func scale(isPressed: Bool, reduceMotion: Bool) -> CGFloat { isPressed && !reduceMotion ? 0.97 : 1 }
     static func opacity(isPressed: Bool, reduceMotion: Bool) -> Double { isPressed && reduceMotion ? 0.7 : 1 }
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(Self.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
-            // Match the plain button style's disabled dimming across the plate and its ink.
+            // Dim the tint and ink for disabled controls and Reduce Motion presses.
             .opacity(isEnabled ? Self.opacity(isPressed: configuration.isPressed, reduceMotion: reduceMotion) : 0.5)
+            .background {
+                if let plateBackdrop {
+                    // Keep content underneath hidden while the ink and tint dim under Reduce Motion.
+                    Capsule().foregroundStyle(plateBackdrop)
+                }
+            }
+            .scaleEffect(Self.scale(isPressed: configuration.isPressed, reduceMotion: reduceMotion))
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
