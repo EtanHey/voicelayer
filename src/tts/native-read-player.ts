@@ -6,13 +6,15 @@ import { runSpeechGeneration } from "./generation-process";
 
 /** The helper's output was reconfigured, so its previous sample timeline is invalid. */
 export const NATIVE_READ_ROUTE_CHANGED = 75;
+/** The helper rejected one clip before scheduling any frames. The transport is still live. */
+export const NATIVE_READ_CLIP_FAILED = -1;
 
 export interface NativeReadClip {
   pid: number;
   started: Promise<boolean>;
   /** True after the last decoded frame was rendered to the shared output. */
   rendered: Promise<boolean>;
-  /** The device drained the clip, or the helper exited after being stopped. */
+  /** A drained or rejected clip, or the exit status of a stopped helper. */
   exited: Promise<number>;
   kill(signal: "SIGTERM" | "SIGKILL"): void;
 }
@@ -109,7 +111,7 @@ export class NativeReadPlayer {
           submit(audio);
           await clip.started.promise;
         } catch {
-          this.finish(transport, id, 1);
+          if (!transport.stopping) this.finish(transport, id, NATIVE_READ_CLIP_FAILED);
         } finally {
           // A replacement may still be waiting for the same WAV after its predecessor stops.
           if (--preparation.consumers === 0) {
@@ -152,6 +154,7 @@ export class NativeReadPlayer {
         if (phase === "started") clip.started.resolve(true);
         if (phase === "rendered") clip.rendered.resolve(true);
         if (phase === "drained") this.finish(transport, id, 0);
+        if (phase === "failed") this.finish(transport, id, NATIVE_READ_CLIP_FAILED);
       }
     }
   }

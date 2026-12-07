@@ -74,9 +74,9 @@ import type { ProjectionRange } from "./tts/structured-speech";
 import { synthesizeWithRetry, type EdgeProsody } from "./tts-health";
 import { sanitizeTtsText } from "./sanitize";
 import { RetainedReadback } from "./tts/retained-readback";
-import { prepareSeekSlice, disposeSeekSlice } from "./tts/seek-audio";
+import { prepareSeekSlice, prepareSeekPosition, disposeSeekSlice } from "./tts/seek-audio";
 import { PlaybackLifecycle, type PlaybackScope, type QueuedPlaybackHandle } from "./tts/playback-lifecycle";
-import { NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
+import { NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -1076,7 +1076,7 @@ export interface PlaybackMetadata extends SoundLayerPlaybackMetadata {
   startPauseOwner?: PlaybackPauseOwner;
   /** Transfer a pause made between chunk players into the next queue job. */
   readAdmission?: { id: string; generation: number; phase: "paused" | "resuming"; owner?: PlaybackPauseOwner };
-  onNaturalEnd?(identity: { id: string; generation: number }): void;
+  onAdvanceRead?(identity: { id: string; generation: number }): void;
   readPlayer?: NativeReadPlayer;
   readySuccessorAudio?(): string | undefined;
   durationMs?: number;
@@ -1334,7 +1334,9 @@ function completeJob(job: PlaybackJob, outcome: PlaybackOutcomeEvent) {
   job.lifecycle.complete();
   void job.lifecycle.playerExited.then(() => { disposeSeekSlice(job.sliceFile); job.sliceFile = undefined; }, () => {});
   // Publish the next chunk's owner before any completion observer can start F5.
-  if (outcome.status === "completed") job.metadata?.onNaturalEnd?.({ id: job.id, generation: job.lifecycle.generation });
+  if (outcome.status === "completed" || (outcome.status === "skipped" && outcome.reason === "player-error")) {
+    job.metadata?.onAdvanceRead?.({ id: job.id, generation: job.lifecycle.generation });
+  }
   broadcast(outcome);
   try {
     job.metadata?.speechArchive?.playerEnded();
@@ -1972,7 +1974,7 @@ class PlaybackQueueManager {
   }
 
   seekPausedWord(utteranceId: string, wordIndex: number, commandId?: string,
-    longRead?: { seek(offsetMs: number): SeekResult; cancelPendingSeek?(): void }): SeekResult {
+    longRead?: LongReadSeek): SeekResult {
     const parked = this.parked;
     if (!parked || parked.job.wordTimeline.utteranceId !== utteranceId) return { outcome: "reject", reason: "stale utterance" };
     if (f5CaptureActive || this.captureAdmission) return { outcome: "reject", reason: "busy" };
@@ -1980,7 +1982,7 @@ class PlaybackQueueManager {
     return job.wordTimeline.seek(wordIndex, offset => {
       if (longRead) {
         longRead.cancelPendingSeek?.();
-        parked.wordSeek = { offsetMs: offset, word: wordIndex, resume: () => longRead.seek(offset) };
+        parked.wordSeek = { offsetMs: offset, word: wordIndex, resume: () => longRead.seek(offset, true) };
         parked.resumeRequested = false;
         parked.owner = "user";
         job.lifecycle.generation++;
@@ -2003,9 +2005,14 @@ class PlaybackQueueManager {
     this.broadcastPlaybackState(parked.job, "paused");
   }
 
-  commitPausedWordSeek(id: string, offsetMs: number): void {
+  commitPausedWordSeek(id: string, requestedOffsetMs: number, offsetMs: number, word: number): void {
     const parked = this.parked;
-    if (!parked?.resumeRequested || parked.wordSeek?.offsetMs !== offsetMs || sessionIdOf(parked.job) !== id) return;
+    if (!parked?.resumeRequested || parked.wordSeek?.offsetMs !== requestedOffsetMs || sessionIdOf(parked.job) !== id) return;
+    if (offsetMs !== requestedOffsetMs) {
+      parked.wordSeek.offsetMs = offsetMs;
+      parked.wordSeek.word = word;
+      ledgerPausedSeek(id, word, offsetMs);
+    }
     ledgerResumed(sessionIdOf(parked.job));
     this.broadcastPlaybackState(parked.job, "resumed");
   }
@@ -2393,7 +2400,7 @@ class PlaybackQueueManager {
           active.transferred = true;
           this.handoff = active;
           ledgerPlayerExited(sessionId);
-          this.finish(next, proc, true);
+          this.finish(next, proc, "completed");
           if (this.handoff === active) {
             this.armWatchdog(active, PLAYER_WATCHDOG_MARGIN_MS, "did not drain after rendering its last frame");
           }
@@ -2421,10 +2428,12 @@ class PlaybackQueueManager {
           console.warn(`[tts] Native read route recovery: clock_offset_ms=${Math.round(clockOffset)} resume_offset_ms=${offset}`);
           if (this.seek(offset).outcome === "accept") return;
         }
-        this.finish(next, proc, exitCode === 0);
+        const status = exitCode === 0 ? "completed"
+          : clip && exitCode === NATIVE_READ_CLIP_FAILED && next.metadata?.longRead ? "skipped" : "failed";
+        this.finish(next, proc, status);
       })
       .catch(() => {
-        this.finish(next, proc, false);
+        this.finish(next, proc, "failed");
       });
   }
 
@@ -2524,7 +2533,7 @@ class PlaybackQueueManager {
     };
   }
 
-  private finish(job: PlaybackJob, proc: ActivePlayback["proc"], succeeded: boolean) {
+  private finish(job: PlaybackJob, proc: ActivePlayback["proc"], status: "completed" | "skipped" | "failed") {
     if (this.current?.proc !== proc || this.current.job !== job) return;
     this.current.timing?.cancel();
     clearTimeout(this.current.watchdog);
@@ -2538,11 +2547,12 @@ class PlaybackQueueManager {
     this.stopProgressTimer();
     this.current = null;
     const longRead = job.metadata?.longRead;
-    if (!succeeded) ledgerStopped(sessionIdOf(job));
-    else if (!longRead || longRead.chunk_index === longRead.chunk_count - 1) ledgerEnded(sessionIdOf(job));
+    const finalChunk = !longRead || longRead.chunk_index === longRead.chunk_count - 1;
+    if (status === "failed" || (status === "skipped" && finalChunk)) ledgerStopped(sessionIdOf(job));
+    else if (status === "completed" && finalChunk) ledgerEnded(sessionIdOf(job));
     if (this.depth() === 0) {
       broadcastPlaybackIdleIfSpeakerClear(
-        succeeded ? job.metadata?.nextState : undefined,
+        status === "completed" ? job.metadata?.nextState : undefined,
       );
     }
     this.emitQueueSnapshot();
@@ -2550,9 +2560,7 @@ class PlaybackQueueManager {
     this.processNext();
     completeJob(
       job,
-      succeeded
-        ? buildPlaybackOutcome(job, "completed", undefined, elapsedMs)
-        : buildPlaybackOutcome(job, "failed", "player-error", elapsedMs),
+      buildPlaybackOutcome(job, status, status === "completed" ? undefined : "player-error", elapsedMs),
     );
   }
 
@@ -3443,7 +3451,9 @@ export function seekSpeechWord(utteranceId: string, wordIndex: number, commandId
   if (activeLongRead) {
     if (activeLongRead.controller.signal.aborted || activeLongRead.wordTimeline.utteranceId !== utteranceId)
       return { outcome: "reject", reason: "stale utterance" };
-    return activeLongRead.wordTimeline.seek(wordIndex, offset => seekPlayback(offset), commandId);
+    const seek = activeLongRead.seek;
+    if (!seek) return { outcome: "noop", reason: "not ready" };
+    return activeLongRead.wordTimeline.seek(wordIndex, offset => seek.seek(offset, true), commandId);
   }
   return playbackQueueManager.seekWord(utteranceId, wordIndex, commandId);
 }
@@ -3469,7 +3479,7 @@ function replayReadback(offsetMs: number, readbackID?: string): SeekResult {
     initialOffsetMs: offsetMs,
     registerSeek: control => {
       const advance = (result: SeekResult) => { if (result.outcome === "accept") generation++; return result; };
-      handle.seek = { ...control, seek: offset => advance(control.seek(offset)), restart: () => advance(control.restart()) };
+      handle.seek = { ...control, seek: (offset, preserveWord) => advance(control.seek(offset, preserveWord)), restart: () => advance(control.restart()) };
     },
     synthesize: async (text, index) => {
       const metadata = chunks[index].metadata;
@@ -3478,15 +3488,16 @@ function replayReadback(offsetMs: number, readbackID?: string): SeekResult {
       return { audioFile: chunks[index].file, durationMs: metadata.durationMs!, wordBoundaries: metadata.wordBoundaries ?? [] };
     },
     canReplay: chunk => existsSync(chunk.audioFile),
-    prepareSeek: (chunk, offset, signal) => prepareSeekSlice(chunk.audioFile, offset, signal),
+    prepareSeek: (chunk, offset, signal) => prepareSeekPosition(chunk.audioFile, offset, signal, false),
     disposeSeek: disposeSeekSlice,
     seekFailed: error => {
       playbackQueueManager.failPausedWordSeek(id);
       broadcast({ type: "error", source: "seek", message: String(error), recoverable: true });
     },
-    seekCommitted: offset => {
-      playbackQueueManager.commitPausedWordSeek(id, offset);
-      ledgerSeek(id, handle.wordTimeline.wordAt(offset) ?? 0);
+    seekCommitted: (offset, requestedOffset) => {
+      const word = handle.wordTimeline.wordAt(offset) ?? 0;
+      playbackQueueManager.commitPausedWordSeek(id, requestedOffset, offset, word);
+      ledgerSeek(id, word);
     },
     play: (chunk, _text, info, position) => {
       let resolveStarted!: (value: boolean) => void;
@@ -3980,19 +3991,20 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
       } : undefined,
       registerSeek: (control) => {
         const advance = (result: SeekResult) => { if (result.outcome === "accept") generation++; return result; };
-        handle.seek = { ...control, seek: offset => advance(control.seek(offset)), restart: () => advance(control.restart()) };
+        handle.seek = { ...control, seek: (offset, preserveWord) => advance(control.seek(offset, preserveWord)), restart: () => advance(control.restart()) };
       },
       canReplay: (chunk) => existsSync(chunk.audioFile),
-      prepareSeek: (chunk, offset, seekSignal) => offset < chunk.durationMs
-        ? prepareSeekSlice(chunk.audioFile, offset, seekSignal) : Promise.resolve(undefined),
+      prepareSeek: (chunk, offset, seekSignal, preserveWord) => offset < chunk.durationMs
+        ? prepareSeekPosition(chunk.audioFile, offset, seekSignal, preserveWord && !!readPlayer) : Promise.resolve({ offsetMs: offset }),
       disposeSeek: disposeSeekSlice,
       seekFailed: error => {
         playbackQueueManager.failPausedWordSeek(id);
         broadcast({ type: "error", source: "seek", message: error instanceof Error ? error.message : String(error), recoverable: true });
       },
-      seekCommitted: offset => {
-        playbackQueueManager.commitPausedWordSeek(id, offset);
-        ledgerSeek(id, handle.wordTimeline.wordAt(offset) ?? 0);
+      seekCommitted: (offset, requestedOffset) => {
+        const word = handle.wordTimeline.wordAt(offset) ?? 0;
+        playbackQueueManager.commitPausedWordSeek(id, requestedOffset, offset, word);
+        ledgerSeek(id, word);
       },
       onDuration: (totalMs, final) => {
         if (final) resolveSynthesized();
@@ -4076,7 +4088,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
             started = true; resolveStarted(true); audioStarted = true; handleStarted();
             firstAudio?.firstAudioStarted(chunk.audioFile);
           },
-          onNaturalEnd: identity => {
+          onAdvanceRead: identity => {
             if (!signal.aborted && info.chunk_index + 1 < info.chunk_count) {
               handle.pendingChunk = { phase: "preparing", identity,
                 info: { id, chunk_index: info.chunk_index + 1, chunk_count: info.chunk_count,

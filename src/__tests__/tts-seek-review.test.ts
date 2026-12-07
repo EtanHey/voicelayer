@@ -204,7 +204,10 @@ describe("seek readiness and exact chunk mapping", () => {
     const done = runLongRead(["A", "B"], "cursor-race", controller.signal, {
       registerSeek: value => { control = value; },
       synthesize: async (_text, index) => ({ audioFile: `${index}.mp3`, durationMs: 1000, wordBoundaries: [] }),
-      prepareSeek: async () => { const result = deferred<string>(); preparations.push(result); return result.promise; },
+      prepareSeek: async (_chunk, offsetMs) => {
+        const result = deferred<string>(); preparations.push(result);
+        return { offsetMs, sliceFile: await result.promise };
+      },
       disposeSeek: () => {},
       play: (_chunk, _text, _info, position) => {
         const exit = deferred<any>(); plays.push({ position, exit });

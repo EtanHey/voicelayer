@@ -124,7 +124,10 @@ describe("REP1 owned long-read restart", () => {
     const done = runLongRead(["A", "B"], "replay-owner", controller.signal, {
       registerSeek: value => { control = value; },
       synthesize: async (_text, i) => chunk(i),
-      prepareSeek: async () => { const result = deferred<string>(); preparations.push(result); return result.promise; },
+      prepareSeek: async (_chunk, offsetMs) => {
+        const result = deferred<string>(); preparations.push(result);
+        return { offsetMs, sliceFile: await result.promise };
+      },
       disposeSeek: file => { if (file) disposed.push(file); },
       play: (_chunk, _text, info, position) => {
         const exit = deferred<any>(); plays.push({ info, position, exit });

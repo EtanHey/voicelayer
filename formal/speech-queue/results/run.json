@@ -111,13 +111,13 @@
     "src/selection-read-queue.ts": "563b79c5ae488665501d93d10d0a04aebaa6b6c7148c67118ba1cef73abbc52d",
     "src/socket-handlers.ts": "1661715474c9e172abbff70ea5103b561eebf848cf6d51f219b9f06122a5b17b",
     "src/socket-protocol.ts": "623d66641517514bdd85097b4d55067d6a55fd7cc36fa341a085527df0321330",
-    "src/tts.ts": "a2e842fa5d83096afaef83cc31c6ef061d7d21280876899e219a1fb0ad39e308",
+    "src/tts.ts": "19af6021a9e152b2a35f729ec1d8aebd8e0481c2fd41d9dc66d294a859fdd64c",
     "src/tts/clone-read-buffer.ts": "c13cebd12668e0fac257347b1e175ab41ea5c72a0d02dae253bd9b48b94a730e",
-    "src/tts/long-read.ts": "c0e957dea47511d7082c261cb5806f0cb3473e40d66b3169a1722af1bd913e54",
+    "src/tts/long-read.ts": "712081ce38103b20e37c7efb7571b13b8004c9f0134231aade098abbdeb2cdce",
     "src/tts/playback-timing.ts": "16aab4ec58c7610a1d28c6c06f12d8316a1de93141861a63bb0489b2b29fce3e",
     "src/tts/prosody-read.ts": "a5b3e2aa17084a786d2bf7d86271fae05742f2a75ba3308b839ef2b634afb1e4",
     "src/tts/prosody.ts": "dcc11b809bda269738dc8f582fbb0b3580fd1299224e21c8282c3522a7af4bb4",
-    "src/tts/retained-readback.ts": "f1aeeb625d89cc58ae5ac29b89699889095e9bae2bf2b8659e38f73c311ba1db",
+    "src/tts/retained-readback.ts": "49db83e8a3929efc43d929ffc51aa905f2323935322daf272630385495db2c0d",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

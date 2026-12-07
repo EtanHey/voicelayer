@@ -33,8 +33,16 @@ export class SpeechWordTimeline {
       const leftIndex = measured.findLastIndex((value, index) => index < i && value !== undefined);
       const rightIndex = measured.findIndex((value, index) => index > i && value !== undefined);
       const to = measured[rightIndex]?.startMs ?? duration;
-      const from = Math.min(measured[leftIndex]?.endMs ?? 0, to);
+      const left = measured[leftIndex];
+      const from = Math.min(left?.endMs ?? 0, to);
       const count = (rightIndex < 0 ? tokens.length : rightIndex) - leftIndex - 1;
+      // When the measured predecessor already reaches EOF, share its final
+      // interval with the untimed words so they remain seekable in this chunk.
+      if (left && rightIndex < 0 && from === duration) {
+        const step = (duration - left.startMs) / (count + 1);
+        return { text: token[0], startMs: left.startMs + step * (i - leftIndex),
+          endMs: i === tokens.length - 1 ? duration : left.startMs + step * (i - leftIndex + 1) };
+      }
       return { text: token[0], startMs: from + (to - from) * (i - leftIndex - 1) / count,
         endMs: from + (to - from) * (i - leftIndex) / count };
     });
