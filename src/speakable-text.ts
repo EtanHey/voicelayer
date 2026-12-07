@@ -97,6 +97,10 @@ function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
     const explicitMeridiem = Boolean(left.marker || right?.marker);
     const clocks = right ? [left, right] : [left];
     if (explicitMeridiem && clocks.some(({ hour }) => hour < 1 || hour > 12)) continue;
+    // Without a written AM/PM, only a clock that is plainly 24-hour (a leading zero, hour 0,
+    // or hour 12 and up) gets one. “10:30” could be morning or evening, so it stays as written.
+    const plainly24Hour = ({ time, hour }: ReturnType<typeof parseClock>) => time.startsWith("0") || hour >= 12;
+    if (!explicitMeridiem && !clocks.some(plainly24Hour)) continue;
 
     // An explicit AM/PM on either end governs the range. Leave it where it was written,
     // with its own timing span if it is a separate display token.

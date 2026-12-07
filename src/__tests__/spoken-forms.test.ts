@@ -17,6 +17,9 @@ const cases = [
   ["Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 3:2",
     "Dec by itself; 0 Dec; Dec 32; 24:00; 21:60; 3:2"],
   ["I may 3 times try. We may 2 of them.", "I may 3 times try. We may 2 of them."],
+  // No written AM/PM and not plainly 24-hour: never invent a meridiem.
+  ["at 10:30, 9:30 and 1:05–3:00", "at 10:30, 9:30 and 1:05–3:00"],
+  ["9:00–17:00", "nine AM to five PM"],
   ["9:30 AM and 3:50PM; 12:00 a.m. or 12:00 PM", "nine thirty AM and three fifty PM; twelve AM. or twelve PM"],
   ["3:00–5:00 PM and 3:00 PM–5:00", "three to five PM and three PM to five"],
   ["11:55 p.m.–1:05 a.m.", "eleven fifty-five PM to one oh five AM."],
