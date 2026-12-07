@@ -36,6 +36,7 @@ const clock = "(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?";
 const rangeGap = "[ \\t]*[–—-][ \\t]*";
 const clockToken = `${clock}(?:[ \\t]*[APap]\\.?[Mm]\\b(?:\\.(?=${rangeGap}${clock}))?)?`;
 const numeric = "[0-9]+(?:\\.[0-9]+)?";
+const numericGap = "(?:[ \\t]*[–—][ \\t]*|[ \\t]+-[ \\t]+)";
 const proseStart = "(?<![\\p{L}\\p{M}\\p{N}_:./\\\\])";
 const proseEnd = "(?![\\p{L}\\p{M}\\p{N}_:/\\\\]|\\.[\\p{L}\\p{N}])";
 const clockPattern = new RegExp(`${proseStart}(${clockToken})(?:(${rangeGap})(${clockToken}))?${proseEnd}`, "gu");
@@ -43,9 +44,7 @@ const clockPattern = new RegExp(`${proseStart}(${clockToken})(?:(${rangeGap})(${
 const datePattern = new RegExp(
   `${proseStart}(?:(${day})([ \\t]+)(${month})|(${month})([ \\t]+)(${day})|(${ordinalDay}))${proseEnd}`, "gu",
 );
-const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${[weekday, month, numeric].map(
-  endpoint => `${endpoint}${rangeGap}${endpoint}`,
-).join("|")})${proseEnd}(?![-–—])`, "gu");
+const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${weekday}${rangeGap}${weekday}|${month}${rangeGap}${month}|${numeric}${numericGap}${numeric})${proseEnd}(?![-–—])`, "gu");
 const ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
 
 function ordinal(raw: string): string {
@@ -74,10 +73,38 @@ export function containsSpokenForm(text: string): boolean {
   return [rangePattern, clockPattern, datePattern].some(pattern => text.search(pattern) !== -1);
 }
 
-function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
+/** Project source-only context onto the text after Markdown and dictionary processing. */
+function spokenFormExclusions(pieces: Piece[], source: string): [number, number][] {
+  const sourceSpans = [...inlineCodeSpanEnds(source, true)];
+  for (const line of source.matchAll(/^[^\r\n]*[\u0590-\u05ff][^\r\n]*/gm)) {
+    sourceSpans.push([line.index, line.index + line[0].length]);
+  }
+  sourceSpans.sort(([a], [b]) => a - b);
+
+  const excluded: [number, number][] = [];
+  let offset = 0, first = 0;
+  for (const piece of pieces) {
+    const end = offset + piece.text.length;
+    while (first < sourceSpans.length && sourceSpans[first][1] <= piece.start) first++;
+    if (piece.protected) {
+      excluded.push([offset, end]);
+    } else for (let i = first; i < sourceSpans.length && sourceSpans[i][0] < piece.end; i++) {
+      const [left, right] = sourceSpans[i];
+      if (right <= piece.start) continue;
+      excluded.push(piece.atomic ? [offset, end] : [
+        offset + Math.max(left, piece.start) - piece.start,
+        offset + Math.min(right, piece.end) - piece.start,
+      ]);
+    }
+    offset = end;
+  }
+  return excluded;
+}
+
+function spokenFormEdits(input: string, sourceExclusions: [number, number][]) {
   const urls = input.matchAll(/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>\])`]+/gi);
   const exclusions = Array.from(urls, m => [m.index, m.index + m[0].length] as const);
-  const excluded = [...codeSpans, ...exclusions].sort(([a], [b]) => a - b);
+  const excluded = [...sourceExclusions, ...exclusions].sort(([a], [b]) => a - b);
   const matches = (pattern: RegExp) => {
     let next = 0;
     return Array.from(input.matchAll(pattern)).filter(m => {
@@ -105,6 +132,7 @@ function spokenFormEdits(input: string, codeSpans: Map<number, number>) {
     // An explicit AM/PM on either end governs the range. Leave it where it was written,
     // with its own timing span if it is a separate display token.
     const append = (clock: ReturnType<typeof parseClock>, start: number) => {
+      if (!explicitMeridiem && !plainly24Hour(clock)) return;
       const end = start + clock.time.length;
       edits.push({ start, end, text: spokenClock(clock, explicitMeridiem) });
       if (clock.marker) {
@@ -515,12 +543,6 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
     const input = pieces.map(p => p.text).join("");
     applyEdits(pieces, input, jsonEdits(input), false);
   }
-  // Add spoken forms before Markdown delimiters disappear, while code and URLs
-  // can still be excluded. Each date component keeps its own display anchor.
-  if (normalizeSpokenForms) {
-    const prose = pieces.map(p => p.text).join("");
-    if (containsSpokenForm(prose)) applyEdits(pieces, prose, spokenFormEdits(prose, inlineSpans()), true, true);
-  }
   // Edge treats bare compounds as paths and drops their first word.
   // Speak the separator explicitly, preserving independent source anchors.
   // Main leaves compounds after non-ASCII boundaries lexical; preserve that speech.
@@ -571,6 +593,14 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
   edit(/`+|\*\*|\*([^*\n]+)\*|~~/g, m => m[1] ?? "");
   edit(/(?<![A-Za-z0-9\u0080-\uffff_])_([^_\n]+)_(?![A-Za-z0-9\u0080-\uffff_])/gu, m => m[1]);
   applyRules(pieces);
+  // Personal rules own their source spans. Preserve source code and Hebrew
+  // context even when Markdown processing removed some of their characters.
+  if (normalizeSpokenForms) {
+    const prose = pieces.map(p => p.text).join("");
+    if (containsSpokenForm(prose)) {
+      applyEdits(pieces, prose, spokenFormEdits(prose, spokenFormExclusions(pieces, displayText)), true, true);
+    }
+  }
   edit(/[A-Za-z0-9\u0590-\u05ff_.-]+/gu, m => {
     // Clone path projection owns the whole path and preserves Hebrew components.
     if (engine === "clone" && /[\\/]/.test((m.input[m.index - 1] ?? "") + (m.input[m.index + m[0].length] ?? ""))) return undefined;
@@ -646,8 +676,8 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
     const stem = extension ? base.slice(0, dot) : base;
     const suffix = base.slice(dot + 1);
     const spokenExtension = extension && rules.some(rule => new RegExp(rule.pattern.source, rule.pattern.flags.replace(/[gy]/g, "")).test(suffix))
-      ? projectSpeakableText(suffix, rules, engine).speechText : extension;
-    const spoken = projectSpeakableText(stem, rules, engine).speechText + (spokenExtension ? ` dot ${spokenExtension}` : "");
+      ? projectSpeakableText(suffix, rules, engine, false).speechText : extension;
+    const spoken = projectSpeakableText(stem, rules, engine, false).speechText + (spokenExtension ? ` dot ${spokenExtension}` : "");
     applyEdits(pieces, pieces.map(p => p.text).join(""), [{start: left, end: right, text: spoken}], true);
   }
   {

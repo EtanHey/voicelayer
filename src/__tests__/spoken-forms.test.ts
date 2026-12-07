@@ -19,7 +19,11 @@ const cases = [
   ["I may 3 times try. We may 2 of them.", "I may 3 times try. We may 2 of them."],
   // No written AM/PM and not plainly 24-hour: never invent a meridiem.
   ["at 10:30, 9:30 and 1:05–3:00", "at 10:30, 9:30 and 1:05–3:00"],
-  ["9:00–17:00", "nine AM to five PM"],
+  ["10:00–14:00 and 12:00–1:00", "10:00 to two PM and noon to 1:00"],
+  ["09:00–17:00", "nine AM to five PM"],
+  ["Call 555-1234. ZIP 90210-1234. Open 2024-2025.md.", "Call 555-1234. ZIP 90210-1234. Open 2024-2025 dot M D."],
+  ["3-5, 3 - 5, 3–5, 3—5", "3-5, 3 to 5, 3 to 5, 3 to 5"],
+  ["הפגישה 21:00, 4 Dec, 3–5.\nMeet at 21:00.", "הפגישה 21:00, 4 Dec, 3–5. Meet at nine PM."],
   ["9:30 AM and 3:50PM; 12:00 a.m. or 12:00 PM", "nine thirty AM and three fifty PM; twelve AM. or twelve PM"],
   ["3:00–5:00 PM and 3:00 PM–5:00", "three to five PM and three PM to five"],
   ["11:55 p.m.–1:05 a.m.", "eleven fifty-five PM to one oh five AM."],
@@ -48,6 +52,16 @@ for (const engine of ["edge", "clone"] as const) {
   test(`${engine} keeps the established pronunciation of hyphenated words`, () => {
     expect(projectSpeakableText("sign-in, e-mail, Qwen3-TTS", [], engine).speechText)
       .toBe(engine === "clone" ? "sign in, e mail, qwen three T T S" : "sign in, e mail, qwen three TTS");
+  });
+
+  test(`${engine} keeps default prose expansion out of dictionary-edited filename stems`, () => {
+    const result = projectSpeakableText("Monday-Friday.md", [{ pattern: /md/g, replacement: "markdown" }], engine);
+    expect(result.speechText).toBe("monday friday dot markdown");
+  });
+
+  test(`${engine} applies source pronunciation before the default spoken form`, () => {
+    const result = projectSpeakableText("See **4 Dec** and 5 Dec.", [{ pattern: /4 Dec/g, replacement: "archive day" }], engine);
+    expect(result.speechText).toBe("See archive day and the fifth of December.");
   });
 
   test(`${engine} leaves URL path components literal when a dictionary rule edits the host`, () => {
