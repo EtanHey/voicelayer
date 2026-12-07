@@ -76,7 +76,10 @@ import { sanitizeTtsText } from "./sanitize";
 import { RetainedReadback } from "./tts/retained-readback";
 import { prepareSeekSlice, prepareSeekPosition, disposeSeekSlice } from "./tts/seek-audio";
 import { PlaybackLifecycle, type PlaybackScope, type QueuedPlaybackHandle } from "./tts/playback-lifecycle";
-import { NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath, type NativeReadClip } from "./tts/native-read-player";
+import {
+  NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath,
+  type NativeReadClip, type NativeReadStart,
+} from "./tts/native-read-player";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -86,7 +89,7 @@ import { STARTUP_CHUNK_MAX_CHARS, CLONE_CHUNK_POLICY, createCloneChunkBudget, pa
 import { createProsodyRead, decodeAudioToPCM, encodePCMToMp3, isStructuredPlan, sliceProjection } from "./tts/prosody-read";
 import { hasActiveVoiceOperation } from "./voice-operation-reservation";
 import { getEffectiveRecordingState } from "./recording-state";
-import { initialPlaybackTiming } from "./tts/playback-timing";
+import { initialPlaybackTiming, type PlaybackSpeechExtent } from "./tts/playback-timing";
 import { SpeechWordTimeline } from "./tts/speech-words";
 import { isPlaybackSpeed, resolvePauseCursorMs } from "./playback/session";
 import { narrationSource, setNarrationSource } from "./narration/source";
@@ -1063,8 +1066,8 @@ export interface PlaybackMetadata extends SoundLayerPlaybackMetadata {
   wordBoundaries?: WordBoundary[];
   /** Timings already measured for this file (replay, or a re-played chunk); broadcast at start. */
   preparedAmplitude?: PlaybackAmplitudeExtraction;
-  /** Full-file samples shared by replacement players and retained readback for this chunk. */
-  amplitudeCache?: { envelope?: PlaybackAmplitudeEnvelope };
+  /** Decoded amplitude and speech extent shared by replacement players for this chunk. */
+  amplitudeCache?: { envelope?: PlaybackAmplitudeEnvelope; speech?: PlaybackSpeechExtent };
   alignedWords?: AlignedWordBoundary[];
   cloneProjection?: ReturnType<typeof projectSpeakableText>;
   prosodyIdentity?: string;
@@ -1160,6 +1163,8 @@ interface ActivePlayback {
   proc: Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
   /** `Date.now() - startedAt` scaled by `rate` is the chunk-local audio position. */
   startedAt?: number;
+  /** Read-global clock origin, in the Mac's uptime domain used by VoiceBar. */
+  nativeClockOriginMs?: number;
   /** Frozen while a replacement file is prepared after the output device changes. */
   routeChangeOffsetMs?: number;
   /** Lane B: the playback speed this player was spawned with (1 = 1×). */
@@ -2394,8 +2399,8 @@ class PlaybackQueueManager {
       const exited = () => { if (!active.transferred) ledgerPlayerExited(sessionId, isPrompt); };
       void proc.exited.then(exited, exited);
       if (clip && !isPrompt) {
-        void clip.rendered.then(rendered => {
-          if (!rendered || this.current !== active || this.handoff ||
+        void clip.rendered.then(async rendered => {
+          if (!rendered || !(await clip.audible) || this.current !== active || this.handoff ||
               this.pending.length || next.resuming || this.seekPreparation || !next.metadata?.readySuccessorAudio?.()) return;
           active.transferred = true;
           this.handoff = active;
@@ -2411,7 +2416,7 @@ class PlaybackQueueManager {
     this.armPlayerWatchdog(active, durationMs);
     if (clip) {
       this.emitQueueSnapshot();
-      void clip.started.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs); });
+      void clip.audible.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs, started); });
     } else this.announcePlayback(active, durationMs);
     proc.exited
       .then((exitCode) => {
@@ -2437,9 +2442,24 @@ class PlaybackQueueManager {
       });
   }
 
-  private announcePlayback(active: ActivePlayback, durationMs: number | null): void {
+  private announcePlayback(active: ActivePlayback, durationMs: number | null, native?: NativeReadStart): void {
     const { job: next, rate } = active;
-    active.startedAt = Date.now() - (next.metadata?.localOffsetMs ?? 0) / rate;
+    const localOffset = next.metadata?.localOffsetMs ?? 0;
+    const startedAt = native?.epochMs ?? Date.now();
+    active.startedAt = startedAt - localOffset / rate;
+    if (native && next.metadata) {
+      const chunkStart = next.metadata.longRead?.chunk_start_ms ?? 0;
+      active.nativeClockOriginMs = native.uptimeMs - (chunkStart + localOffset) / rate;
+      // Keep seek geometry in the original file's coordinates. A whole buffer
+      // provides a decoded estimate, including padding and tempo, for this chunk.
+      if (!localOffset && next.metadata.amplitudeCache) {
+        next.metadata.amplitudeCache.speech = native.speech && {
+          durationMs: native.durationMs * rate,
+          startMs: native.speech.startMs * rate,
+          endMs: native.speech.endMs * rate,
+        };
+      }
+    }
     // A history Replay carries no metadata duration. The probed file length becomes the job's own,
     // so current seeks, the retained readback and the advertised scrubber all share one truth.
     if (next.metadata && !(next.metadata.durationMs! > 0) && durationMs && durationMs > 0) next.metadata.durationMs = durationMs;
@@ -2448,6 +2468,7 @@ class PlaybackQueueManager {
     if (next.metadata) {
       next.metadata.readbackID = readbackID;
       const edge = this.presentation(next, durationMs ?? undefined, rate, readbackID);
+      edge.playback_clock_origin_uptime_ms = active.nativeClockOriginMs;
       next.reanchor = undefined;
       next.lastSpeakingEdge = edge as unknown as Record<string, unknown>;
       noteHeardNarration(next);
@@ -2467,7 +2488,7 @@ class PlaybackQueueManager {
     if (next.resuming) { next.resuming = false; this.broadcastPlaybackState(next, "resumed"); }
     try { next.metadata?.speechArchive?.playerStarted(); }
     catch { console.error("[speech] player-start archive write failed"); }
-    next.metadata?.onStarted?.(Date.now());
+    next.metadata?.onStarted?.(startedAt);
     if (this.current === active && next.metadata?.cloneProjection && durationMs) {
       const generation = next.lifecycle.generation;
       active.timing = startCloneTiming({ ...next.metadata.cloneProjection,
@@ -2529,7 +2550,8 @@ class PlaybackQueueManager {
         // Lane B (QA 11:47 k03-21/k07-29/k04-63): a client clock may move backwards only on a real re-anchor.
         ...(next.reanchor ? { reanchor: next.reanchor } : {}),
         playback_amplitude: next.playbackAmplitude,
-        initial_timing: initialPlaybackTiming(metadata.text, durationMs ?? undefined, metadata.wordBoundaries, metadata.alignedWords),
+        initial_timing: initialPlaybackTiming(metadata.text, durationMs ?? undefined, metadata.wordBoundaries, metadata.alignedWords,
+          metadata.amplitudeCache?.speech),
     };
   }
 
@@ -2758,6 +2780,7 @@ class PlaybackQueueManager {
     ledgerWord(sessionIdOf(job), word);
     broadcast({ type: "playback_position", playback_id: job.id, generation: job.lifecycle.generation,
       utterance_id: job.wordTimeline.utteranceId, offset_ms: Math.round(chunkStart + local), chunk_start_ms: wireStart,
+      playback_clock_origin_uptime_ms: active.nativeClockOriginMs,
       ...(chunkDuration !== undefined ? { chunk_duration_ms: Math.round(chunkStart + chunkDuration) - wireStart } : {}),
       ...(total !== undefined ? { duration_ms: total } : {}),
       ...(active.rate !== 1 ? { playback_rate: active.rate } : {}), word_index: word });

@@ -24,7 +24,7 @@ it("a cancelled scaled clip leaves the shared tempo WAV for its replacement", as
       stdin: {
         write(line: string) {
           const request = JSON.parse(line) as { id: number; path: string };
-          requests.push({ ...request, started: () => stdoutController.enqueue(encoder.encode(`started ${request.id}\n`)) });
+          requests.push({ ...request, started: () => stdoutController.enqueue(encoder.encode(`audible ${request.id} 1234 1000 800 20 780\n`)) });
         },
         flush() {},
       },
@@ -45,6 +45,7 @@ it("a cancelled scaled clip leaves the shared tempo WAV for its replacement", as
     expect(existsSync(request.path)).toBe(true);
     request.started();
     expect(await replacement.started).toBe(true);
+    expect(await replacement.audible).toEqual({ epochMs: 1234, uptimeMs: 1000, durationMs: 800, speech: { startMs: 20, endMs: 780 } });
     await fixtureCheckpoint();
     expect(existsSync(request.path)).toBe(false);
   } finally {

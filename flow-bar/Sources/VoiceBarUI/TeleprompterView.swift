@@ -1006,10 +1006,9 @@ public struct TeleprompterView: View {
             keepingWordOnScreen: keepingWordOnScreen
         )
 
-        guard teleprompterWords.count > 1 else { return }
         if hasServerTimestamps {
             startTimestampAnimation()
-        } else {
+        } else if teleprompterWords.count > 1 {
             startEstimatedAnimation()
         }
     }

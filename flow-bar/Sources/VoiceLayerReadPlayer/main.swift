@@ -45,15 +45,47 @@ private func decode(_ path: String, as format: AVAudioFormat) throws -> AVAudioP
 }
 
 private let reports = DispatchQueue(label: "voiceplayer.reports")
-private func report(_ phase: String, _ id: Int, whileRunning engine: AVAudioEngine? = nil) {
-    let timeMs = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+private func report(_ line: String, whileRunning engine: AVAudioEngine? = nil) {
     reports.async {
         // Core Audio also calls the buffer completions when a configuration
         // change flushes the stopped engine. Those buffers did not play.
         guard engine?.isRunning != false else { return }
-        print("\(phase) \(id) \(timeMs)")
+        print(line)
         fflush(stdout)
     }
+}
+
+private func uptimeMilliseconds() -> Double {
+    Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000
+}
+
+/// Bounds the first highlight estimate by audible activity in the actual
+/// playback buffer, including the decoder's priming and the selected tempo.
+private func speechExtent(_ pcm: AVAudioPCMBuffer) -> (start: Double, end: Double)? {
+    guard let channels = pcm.floatChannelData else { return nil }
+    let rate = pcm.format.sampleRate
+    let window = Int(rate / 100) // 10 ms RMS windows reject isolated clicks and codec ringing.
+    let frames = Int(pcm.frameLength)
+    let floorPower: Float = 0.000025 // About -46 dBFS.
+    var first: Int?
+    var last = 0
+    for start in stride(from: 0, to: frames, by: window) {
+        let end = min(start + window, frames)
+        let threshold = floorPower * Float(end - start)
+        for channel in 0..<Int(pcm.format.channelCount) {
+            var power: Float = 0
+            for frame in start..<end {
+                let sample = channels[channel][frame]
+                power += sample * sample
+            }
+            if power >= threshold {
+                if first == nil { first = start }
+                last = end
+                break
+            }
+        }
+    }
+    return first.map { (Double($0) * 1000 / rate, Double(last) * 1000 / rate) }
 }
 
 private func run() throws {
@@ -78,17 +110,29 @@ private func run() throws {
         } catch {
             // This clip has no frames in the device queue. Earlier fences still own their audio.
             fputs("VoiceLayerReadPlayer: clip \(clip.id): \(error)\n", stderr)
-            report("failed", clip.id)
+            report("failed \(clip.id)")
             continue
         }
+        let durationMs = Double(audio.frameLength) * 1000 / format.sampleRate
+        let speech = speechExtent(audio)
         let fence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
         fence.frameLength = 1
         for channel in 0..<Int(format.channelCount) { fence.floatChannelData![channel][0] = 0 }
-        // One frame gives us a second callback for the physical drain fence. The daemon can submit
-        // a ready successor after render without letting a mic or another player past this fence.
-        report("started", clip.id)
-        player.scheduleBuffer(audio, completionCallbackType: .dataRendered) { _ in report("rendered", clip.id, whileRunning: engine) }
-        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in report("drained", clip.id, whileRunning: engine) }
+        // The one-frame start marker reaches playback immediately before the
+        // first decoded frame. Scheduling alone can be a hardware buffer ahead.
+        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
+            let uptimeMs = uptimeMilliseconds()
+            let epochMs = Date().timeIntervalSince1970 * 1000
+            report("audible \(clip.id) \(epochMs) \(uptimeMs) \(durationMs) \(speech?.start ?? -1) \(speech?.end ?? -1)", whileRunning: engine)
+        }
+        // Render admits a ready successor. The separate end marker still
+        // fences microphone and other players until the device drains.
+        player.scheduleBuffer(audio, completionCallbackType: .dataRendered) { _ in
+            report("rendered \(clip.id) \(uptimeMilliseconds())", whileRunning: engine)
+        }
+        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
+            report("drained \(clip.id) \(uptimeMilliseconds())", whileRunning: engine)
+        }
         if !player.isPlaying { player.play() }
     }
 }
