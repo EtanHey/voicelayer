@@ -26,6 +26,150 @@ function decimal(raw: string): string {
   const [whole, ...parts] = raw.replace(/^-/, "").split(".");
   return (raw.startsWith("-") ? "minus " : "") + cardinal(whole) + parts.map(part => " point " + [...part].map(number).join(" ")).join("");
 }
+const monthNames = "January February March April May June July August September October November December".split(" ");
+const monthAbbreviation = "(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)";
+const month = `(?:${monthNames.join("|")}|${monthAbbreviation}\\.?)`;
+const weekday = "(?:[Mm]onday|[Tt]uesday|[Ww]ednesday|[Tt]hursday|[Ff]riday|[Ss]aturday|[Ss]unday)";
+const ordinalDay = "(?:1st|2nd|3rd|(?:[4-9]|1[0-9]|20|2[4-9]|30)th|21st|22nd|23rd|31st)";
+const day = `(?:${ordinalDay}|0?[1-9]|[12][0-9]|3[01])`;
+const clock = "(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?";
+const rangeGap = "[ \\t]*[–—-][ \\t]*";
+const clockToken = `${clock}(?:[ \\t]*[APap]\\.?[Mm]\\b(?:\\.(?=${rangeGap}${clock}))?)?`;
+const numeric = "[0-9]+(?:\\.[0-9]+)?";
+const numericGap = "(?:[ \\t]*[–—][ \\t]*|[ \\t]+-[ \\t]+)";
+const proseStart = "(?<![\\p{L}\\p{M}\\p{N}_:./\\\\])";
+const proseEnd = "(?![\\p{L}\\p{M}\\p{N}_:/\\\\]|\\.[\\p{L}\\p{N}])";
+const clockPattern = new RegExp(`${proseStart}(${clockToken})(?:(${rangeGap})(${clockToken}))?${proseEnd}`, "gu");
+// A capitalized month distinguishes dates from uses such as the modal “may”.
+const datePattern = new RegExp(
+  `${proseStart}(?:(${day})([ \\t]+)(${month})|(${month})([ \\t]+)(${day})|(${ordinalDay}))${proseEnd}`, "gu",
+);
+const rangePattern = new RegExp(`${proseStart}(?<![-–—])(?:${weekday}${rangeGap}${weekday}|${month}${rangeGap}${month}|${numeric}${numericGap}${numeric})${proseEnd}(?![-–—])`, "gu");
+const ordinals = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth".split(" ");
+
+function ordinal(raw: string): string {
+  const n = Number.parseInt(raw, 10);
+  if (n <= 20) return ordinals[n - 1];
+  if (n === 30) return "thirtieth";
+  return `${tens[Math.floor(n / 10)]}-${ordinals[n % 10 - 1]}`;
+}
+
+function parseClock(raw: string) {
+  const [, time, gap, marker] = /^(\d{1,2}:\d{2}(?::\d{2})?)([ \t]*)([AP]\.?M\.?)?$/i.exec(raw)!;
+  const [hour, minute] = time.split(":").map(Number);
+  return { time, gap, marker, hour, minute };
+}
+
+function spokenClock({ hour, minute }: ReturnType<typeof parseClock>, explicitMeridiem: boolean): string {
+  const minutes = minute === 0 ? "" : ` ${minute < 10 ? "oh " : ""}${number(String(minute))}`;
+  if (explicitMeridiem) return number(String(hour)) + minutes;
+  if (minute === 0 && hour === 0) return "midnight";
+  if (minute === 0 && hour === 12) return "noon";
+  return `${number(String(hour % 12 || 12))}${minutes} ${hour < 12 ? "AM" : "PM"}`;
+}
+
+/** Keep code delimiters through selection conversion when prose would rewrite the contents. */
+export function containsSpokenForm(text: string): boolean {
+  return [rangePattern, clockPattern, datePattern].some(pattern => text.search(pattern) !== -1);
+}
+
+/** Project source-only context onto the text after Markdown and dictionary processing. */
+function spokenFormExclusions(pieces: Piece[], source: string): [number, number][] {
+  const sourceSpans = [...inlineCodeSpanEnds(source, true)];
+  for (const line of source.matchAll(/^[^\r\n]*[\u0590-\u05ff][^\r\n]*/gm)) {
+    sourceSpans.push([line.index, line.index + line[0].length]);
+  }
+  sourceSpans.sort(([a], [b]) => a - b);
+
+  const excluded: [number, number][] = [];
+  let offset = 0, first = 0;
+  for (const piece of pieces) {
+    const end = offset + piece.text.length;
+    while (first < sourceSpans.length && sourceSpans[first][1] <= piece.start) first++;
+    if (piece.protected) {
+      excluded.push([offset, end]);
+    } else for (let i = first; i < sourceSpans.length && sourceSpans[i][0] < piece.end; i++) {
+      const [left, right] = sourceSpans[i];
+      if (right <= piece.start) continue;
+      excluded.push(piece.atomic ? [offset, end] : [
+        offset + Math.max(left, piece.start) - piece.start,
+        offset + Math.min(right, piece.end) - piece.start,
+      ]);
+    }
+    offset = end;
+  }
+  return excluded;
+}
+
+function spokenFormEdits(input: string, sourceExclusions: [number, number][]) {
+  const urls = input.matchAll(/(?:[a-z][\w+.-]*:\/\/|www\.)[^\s<>\])`]+/gi);
+  const exclusions = Array.from(urls, m => [m.index, m.index + m[0].length] as const);
+  const excluded = [...sourceExclusions, ...exclusions].sort(([a], [b]) => a - b);
+  const matches = (pattern: RegExp) => {
+    let next = 0;
+    return Array.from(input.matchAll(pattern)).filter(m => {
+      while (next < excluded.length && excluded[next][1] <= m.index) next++;
+      return next === excluded.length || excluded[next][0] >= m.index + m[0].length;
+    });
+  };
+  const rangeEdit = (text: string, start: number) => {
+    const dash = start + text.search(/[–—-]/u);
+    return { start: dash, end: dash + 1, text: " to " };
+  };
+  const edits = matches(rangePattern).map(m => rangeEdit(m[0], m.index));
+  for (const m of matches(clockPattern)) {
+    const [, first, gap, second] = m;
+    const left = parseClock(first);
+    const right = second ? parseClock(second) : undefined;
+    const explicitMeridiem = Boolean(left.marker || right?.marker);
+    const clocks = right ? [left, right] : [left];
+    if (explicitMeridiem && clocks.some(({ hour }) => hour < 1 || hour > 12)) continue;
+    // Without a written AM/PM, only a clock that is plainly 24-hour (a leading zero, hour 0,
+    // or hour 12 and up) gets one. “10:30” could be morning or evening, so it stays as written.
+    const plainly24Hour = ({ time, hour }: ReturnType<typeof parseClock>) => time.startsWith("0") || hour >= 12;
+    if (!explicitMeridiem && !clocks.some(plainly24Hour)) continue;
+
+    // An explicit AM/PM on either end governs the range. Leave it where it was written,
+    // with its own timing span if it is a separate display token.
+    const append = (clock: ReturnType<typeof parseClock>, start: number) => {
+      if (!explicitMeridiem && !plainly24Hour(clock)) return;
+      const end = start + clock.time.length;
+      edits.push({ start, end, text: spokenClock(clock, explicitMeridiem) });
+      if (clock.marker) {
+        const start = end + clock.gap.length;
+        const label = clock.marker.replace(/\./g, "").toUpperCase();
+        edits.push({ start, end: start + clock.marker.length, text: clock.gap ? label : " " + label });
+      }
+    };
+    append(left, m.index);
+    if (right) {
+      edits.push(rangeEdit(gap, m.index + first.length));
+      append(right, m.index + first.length + gap.length);
+    }
+  }
+  for (const m of matches(datePattern)) {
+    if (m[7]) {
+      edits.push({ start: m.index, end: m.index + m[0].length, text: ordinal(m[7]) });
+      continue;
+    }
+    const dayFirst = m[1] !== undefined;
+    const [first, gap, second] = dayFirst ? m.slice(1, 4) : m.slice(4, 7);
+    const dayText = ordinal(dayFirst ? first : second);
+    const monthText = dayFirst ? second : first;
+    const expandedMonth = monthNames.find(name => name.slice(0, 3) === monthText.slice(0, 3))!;
+    const secondStart = m.index + first.length + gap.length;
+    // The month may carry both an abbreviation dot and the sentence's full stop.
+    // Preserve the full stop before a sentence boundary, and consume a medial abbreviation dot.
+    const end = m.index + m[0].length;
+    const period = dayFirst && monthText.endsWith(".") && /^(?:["'”’)\]]*(?:\s*$|\s+[A-Z]))/.test(input.slice(end)) ? "." : "";
+    edits.push(
+      { start: m.index, end: m.index + first.length, text: dayFirst ? `the ${dayText} of` : expandedMonth },
+      { start: secondStart, end, text: dayFirst ? expandedMonth + period : dayText },
+    );
+  }
+  return edits.sort((a, b) => a.start - b.start);
+}
+
 const rateUnits: Record<string, string> = { h: "hour", hr: "hour", hour: "hour", unit: "unit", item: "item", kg: "kilogram", km: "kilometer", min: "minute", s: "second", day: "day", month: "month", year: "year" };
 const currencies: Record<string, [string, string]> = { $: ["dollar", "dollars"], "€": ["euro", "euros"], "£": ["pound", "pounds"], "¥": ["yen", "yen"], "₪": ["shekel", "shekels"] };
 const currencySymbols: Record<string, string> = { USD: "$", EUR: "€", GBP: "£", JPY: "¥", ILS: "₪" };
@@ -95,7 +239,7 @@ function clonePath(raw: string, rules: readonly PronunciationRule[] = []): strin
       return match?.index === 0 && match[0].length === part.length;
     });
     return (!rules.length || wholeOverride ? [part] : part.split(/[_-]+/))
-      .map(word => projectSpeakableText(word, rules, "clone").speechText).join(" ");
+      .map(word => projectSpeakableText(word, rules, "clone", false).speechText).join(" ");
   }).join(" slash ");
 }
 
@@ -156,7 +300,7 @@ function jsonEdits(input: string): {start: number; end: number; text: string}[] 
   return edits;
 }
 function url(raw: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone"): string {
-  const word = (text: string) => rules.length ? projectSpeakableText(text, rules, engine).speechText : identifier(text, false, engine);
+  const word = (text: string) => rules.length ? projectSpeakableText(text, rules, engine, false).speechText : identifier(text, false, engine);
   try {
     const parsed = new URL(raw.startsWith("www.") ? `https://${raw}` : raw);
     const host = parsed.hostname.replace(/^www\./, "").split(".").map(word).join(" dot ");
@@ -244,7 +388,7 @@ function listBody(text: string, prefix: string): string {
 }
 
 /** Pure projection; clone is the default. Runtime callers choose the actual engine. */
-export function projectSpeakableText(displayText: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone"): SpeakableText {
+export function projectSpeakableText(displayText: string, rules: readonly PronunciationRule[] = [], engine: SpeakableEngine = "clone", normalizeSpokenForms = true): SpeakableText {
   const pieces: Piece[] = displayText ? [{start: 0, end: displayText.length, text: displayText}] : [];
   const edit = (pattern: RegExp, replacement: string | ((m: RegExpExecArray) => string | undefined), protect = false, skip = false, skipLiteral = true) =>
     rewrite(pieces, pattern, typeof replacement === "string" ? () => replacement : replacement, protect, skip, skipLiteral);
@@ -449,6 +593,14 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
   edit(/`+|\*\*|\*([^*\n]+)\*|~~/g, m => m[1] ?? "");
   edit(/(?<![A-Za-z0-9\u0080-\uffff_])_([^_\n]+)_(?![A-Za-z0-9\u0080-\uffff_])/gu, m => m[1]);
   applyRules(pieces);
+  // Personal rules own their source spans. Preserve source code and Hebrew
+  // context even when Markdown processing removed some of their characters.
+  if (normalizeSpokenForms) {
+    const prose = pieces.map(p => p.text).join("");
+    if (containsSpokenForm(prose)) {
+      applyEdits(pieces, prose, spokenFormEdits(prose, spokenFormExclusions(pieces, displayText)), true, true);
+    }
+  }
   edit(/[A-Za-z0-9\u0590-\u05ff_.-]+/gu, m => {
     // Clone path projection owns the whole path and preserves Hebrew components.
     if (engine === "clone" && /[\\/]/.test((m.input[m.index - 1] ?? "") + (m.input[m.index + m[0].length] ?? ""))) return undefined;
@@ -524,8 +676,8 @@ export function projectSpeakableText(displayText: string, rules: readonly Pronun
     const stem = extension ? base.slice(0, dot) : base;
     const suffix = base.slice(dot + 1);
     const spokenExtension = extension && rules.some(rule => new RegExp(rule.pattern.source, rule.pattern.flags.replace(/[gy]/g, "")).test(suffix))
-      ? projectSpeakableText(suffix, rules, engine).speechText : extension;
-    const spoken = projectSpeakableText(stem, rules, engine).speechText + (spokenExtension ? ` dot ${spokenExtension}` : "");
+      ? projectSpeakableText(suffix, rules, engine, false).speechText : extension;
+    const spoken = projectSpeakableText(stem, rules, engine, false).speechText + (spokenExtension ? ` dot ${spokenExtension}` : "");
     applyEdits(pieces, pieces.map(p => p.text).join(""), [{start: left, end: right, text: spoken}], true);
   }
   {

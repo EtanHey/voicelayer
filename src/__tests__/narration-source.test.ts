@@ -16,6 +16,7 @@ import { TEST_TMP } from "./setup/test-tmp";
 
 let requests: NarrationRequest[];
 let ffmpegCalls: string[][];
+let broadcasts: unknown[];
 let failAssembly = false;
 let previous: NarrationSource | undefined;
 let restore: (() => void)[];
@@ -32,7 +33,7 @@ const fakeNarrationLayer: NarrationSource = {
 };
 
 beforeEach(() => {
-  requests = []; ffmpegCalls = []; failAssembly = false;
+  requests = []; ffmpegCalls = []; broadcasts = []; failAssembly = false;
   previous = setNarrationSource(fakeNarrationLayer);
   const spawn = spyOn(Bun, "spawn").mockImplementation(((argv: string[]) => {
     if (argv.some(arg => arg.startsWith("--text="))) throw new Error(`edge-tts must not be spawned: ${argv.join(" ")}`);
@@ -40,15 +41,21 @@ beforeEach(() => {
       ffmpegCalls.push(argv);
       if (!failAssembly) writeFileSync(argv.at(-1)!, "assembled narration");
     }
+    if (argv.includes("concat")) writeFileSync(argv.at(-1)!, "retained narration");
     const exit = deferred<number>();
     if (argv[0] === "which" || argv.includes("-version")) exit.resolve(0);
     else exit.resolve(0); // players finish at once
     return { pid: 4242, exited: exit.promise, kill() { exit.resolve(143); }, stdout: new Blob(["ffmpeg"]).stream() };
   }) as any);
+  const originalSpawnSync = Bun.spawnSync;
+  const probe = spyOn(Bun, "spawnSync").mockImplementation(((argv: string[], options?: Bun.SpawnOptions.OptionsObject<"ignore", "pipe", "pipe">) => {
+    if (argv.includes("format=duration")) return { exitCode: 0, stdout: Buffer.from("2.7\n") };
+    return originalSpawnSync(argv, { ...options, env: process.env });
+  }) as typeof Bun.spawnSync);
   const extract = spyOn(amplitude, "startPlaybackAmplitudeEnvelopeExtraction").mockReturnValue(
     { result: Promise.resolve({ source: "unavailable", sample_interval_ms: 50, samples: [] }), cancel: () => {} } as any);
-  const cast = spyOn(socket, "broadcast").mockImplementation(() => {});
-  restore = [() => spawn.mockRestore(), () => extract.mockRestore(), () => cast.mockRestore()];
+  const cast = spyOn(socket, "broadcast").mockImplementation(event => { broadcasts.push(event); });
+  restore = [() => spawn.mockRestore(), () => probe.mockRestore(), () => extract.mockRestore(), () => cast.mockRestore()];
 });
 
 afterEach(async () => {
@@ -70,6 +77,16 @@ describe("NarrationSource: the single synthesis seam", () => {
     expect(requests.length).toBeGreaterThan(1);
     expect(requests.every(request => request.engine === "edge" && request.voice === "en-US-AndrewNeural" && request.rate === "+0%")).toBe(true);
     expect(requests.map(request => request.text).join(" ").replace(/\s+/g, " ")).toContain("Sentence number 59 talks about Codex");
+  });
+
+  it.each(["edge", "clone"] as const)("sends spoken forms to %s and retains the original read", async engine => {
+    const text = "The window is Tuesday–Wednesday at 04:00.";
+    const handle = tts.speakLongRead(text, { engine, voice: "en-US-AndrewNeural", rate: "+0%" });
+    await handle.done;
+    expect(requests.map(request => [request.engine, request.text]))
+      .toEqual([[engine, "The window is Tuesday to Wednesday at four AM."]]);
+    expect(broadcasts).toContainEqual(expect.objectContaining({ type: "state", state: "speaking", text }));
+    expect(tts.getHistoryEntry()?.text).toBe(text);
   });
 
   it("voice_speak's short path synthesizes through the source", async () => {
