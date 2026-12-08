@@ -25,7 +25,7 @@ export class RetainedReadback {
     try {
       copyFileSync(file, retained);
       const { speechArchive, onStarted, onCompleted, onQueued, onAlignedWords, nextState, onAdvanceRead, readAdmission, startPaused, startPauseOwner, seekSliceFile, localOffsetMs, isSeek, getUtteranceDurationMs,
-        readPlayer, readySuccessorAudio, ...facts } = metadata;
+        readPlayer, readySuccessorAudio, readySuccessorTiming, ...facts } = metadata;
       this.chunks.set(index, { file: retained, metadata: { ...facts,
         utteranceDurationMs: metadata.getUtteranceDurationMs?.() ?? metadata.utteranceDurationMs } });
     } catch { try { unlinkSync(retained); } catch {} } // Failed copies stay unavailable.

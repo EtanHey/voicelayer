@@ -2496,7 +2496,10 @@ class PlaybackQueueManager {
     try { next.metadata?.speechArchive?.playerStarted(); }
     catch { console.error("[speech] player-start archive write failed"); }
     next.metadata?.onStarted?.(startedAt);
-    if (this.current === active && next.metadata?.cloneProjection && durationMs && !next.metadata.alignedWords?.length) {
+    // Live lookahead already measured this chunk. A retained replay still
+    // refreshes alignment against the retained full file after showing its snapshot.
+    if (this.current === active && next.metadata?.cloneProjection && durationMs &&
+        (!next.metadata.alignedWords?.length || next.metadata.retainedReplay)) {
       this.startOwnedCloneTiming(active, { ...next.metadata.cloneProjection,
         audioPath: next.audioFile, durationMs, requestId: next.id,
         chunkId: [next.metadata.prosodyIdentity, next.metadata.longRead?.chunk_index ?? 0].filter(value => value !== undefined).join(":"),
