@@ -33,6 +33,32 @@ final class NotchCapsuleButtonShotsTests: XCTestCase {
         }
     }
 
+    func testBackToReadingPlateHidesContentBeneathItInBothAppearances() throws {
+        let size = CGSize(width: 190, height: 44)
+        for (appearance, name) in Self.appearances {
+            let notchAppearance: VoiceBarNotchAppearance = appearance == .darkAqua ? .dark : .light
+            func capture(over backdrop: Color) throws -> NSBitmapImageRep {
+                let view = TeleprompterReturnToReadingButton {}
+                    .frame(width: size.width, height: size.height)
+                    .background(backdrop)
+                    .environment(\.voiceBarNotchAppearance, notchAppearance)
+                let host = CapsuleOffscreenHost(view, size: size, appearance: appearance)
+                defer { host.close() }
+                let frame = try XCTUnwrap(host.tooltipFrame("Follow the voice again"))
+                XCTAssertEqual(frame.midX, size.width / 2, accuracy: 0.5)
+                XCTAssertEqual(frame.midY, size.height / 2, accuracy: 0.5)
+                return try XCTUnwrap(host.image()?.representations.first as? NSBitmapImageRep)
+            }
+            let red = try capture(over: .red)
+            let blue = try capture(over: .blue)
+            let x = red.pixelsWide / 2
+            let y = red.pixelsHigh / 2
+            XCTAssertNotEqual(red.colorAt(x: 0, y: y), blue.colorAt(x: 0, y: y), "\(name) fixture backdrops")
+            XCTAssertEqual(red.colorAt(x: x, y: y), blue.colorAt(x: x, y: y),
+                           "\(name) capsule must hide the underlying content")
+        }
+    }
+
     private func capsuleContrast(appearance: NSAppearance.Name, prominent: Bool, enabled: Bool) throws
         -> (plate: CGFloat, ink: CGFloat)
     {

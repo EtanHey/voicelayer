@@ -82,7 +82,8 @@ final class TeleprompterFollowL3Tests: XCTestCase {
         let columnFrame = catcher.convert(catcher.bounds, to: nil)
         XCTAssertEqual(buttonFrame.minY, columnFrame.minY, accuracy: 0.5)
         XCTAssertLessThanOrEqual(buttonFrame.maxY, columnFrame.minY + TeleprompterA.lineHeight + 0.5)
-        XCTAssertEqual(buttonFrame.maxX, columnFrame.maxX - 2, accuracy: 0.5)
+        XCTAssertEqual(buttonFrame.midX, columnFrame.midX, accuracy: 0.5,
+                       "Back to reading should share the teleprompter's centre line")
     }
 
     // MARK: - R893 P2: a new read follows its own voice, even with identical text

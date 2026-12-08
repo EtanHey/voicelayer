@@ -124,6 +124,11 @@ public struct VoiceBarNotchContrastPalette: Equatable {
     public let surfaceTint: VoiceBarRGBA
     public let surfaceOverlay: VoiceBarRGBA
 
+    /// Solid base for floating controls that sit over readable content.
+    var controlBackdrop: Color {
+        Color(red: surfaceTint.red, green: surfaceTint.green, blue: surfaceTint.blue)
+    }
+
     public static func resolve(for appearance: VoiceBarNotchAppearance) -> Self {
         switch appearance {
         case .light:
