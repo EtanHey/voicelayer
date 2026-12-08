@@ -4,7 +4,7 @@
   "hashes": {
     "formal/ptt-silence-timeout/PttSilenceTimeout.tla": "c99139d46b32e75499b5a92e745995aab8608a3bf50be5622e61ed1f085cc854",
     "formal/ptt-silence-timeout/checks.json": "240c59f55cb234741af7408c9d742ecf9ff73767959801da1629c06c12451a22",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/ptt-silence-timeout/StallMutant.cfg": "b4efb53c3296eb89a6a359b31e1ec4a09c2840c2740b34768ba95755cb7f1439",
     "formal/ptt-silence-timeout/PauseCountsTowardTimeoutMutant.cfg": "383940d32c63d607c6aee6e44ea9a128b545c33002ecc10595fd94d979a06e47",
@@ -115,8 +115,8 @@
       "kind": "temporal",
       "target": "SettlesAfterSilence",
       "status": "EXPECTED_FAIL",
-      "generated": 420663,
-      "distinct": 79523
+      "generated": 448999,
+      "distinct": 84202
     },
     "NoRenewalMutant": {
       "role": "mutant",

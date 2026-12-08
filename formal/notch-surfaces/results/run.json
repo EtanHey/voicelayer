@@ -4,7 +4,7 @@
   "hashes": {
     "formal/notch-surfaces/NotchSurfaces.tla": "08d8521f57f76d3a2444b8c1a327d871eb64197ccef181c82ea618669258b96d",
     "formal/notch-surfaces/checks.json": "4c2fea7b82a89f86fac4142a388c0aa2ddcce693999d23007b3e6e19bc64ae91",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/notch-surfaces/MutantForgetReading.cfg": "4e657b9dc436dc21b5b4dc8432c9f65bf938e29624fa5756dc8a6e1f787a50f0",
     "formal/notch-surfaces/Old.cfg": "8f57cf4c904cc5bac30fb78ab643847ff85c970d95d17a09812e89624a5f2c36",

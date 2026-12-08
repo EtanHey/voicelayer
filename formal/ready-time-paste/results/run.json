@@ -4,7 +4,7 @@
   "hashes": {
     "formal/ready-time-paste/ReadyTimePaste.tla": "880a6a2df37167e3df6a49e2f0225a76892bb71be69f3652812a6c69fd6ec379",
     "formal/ready-time-paste/checks.json": "01b03d2b48074215803e9572036326d774bace3c4db068922f290df498c129ac",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/ready-time-paste/KickOnlyMutant.cfg": "0c8689061a99e6a3b9ec4fc077a138af7a9e2e4397f722957df4e38a8135f9b7",
     "formal/ready-time-paste/AnyAppMutant.cfg": "c843bfa9632a165e60f4f6d155b8f747fcf122bcd75093aa602b3904e009fc9b",

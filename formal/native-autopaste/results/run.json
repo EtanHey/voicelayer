@@ -4,7 +4,7 @@
   "hashes": {
     "formal/native-autopaste/NativeAutoPaste.tla": "6c14a172fc6434ca3b35fd76a2788ea98144d36ae482881406cb21de6458fa83",
     "formal/native-autopaste/checks.json": "41f5bf70665e895bc0773b97b5ddba47eb9f7c950dd706bcc6d7be8ed8aa3065",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/native-autopaste/Mutant.cfg": "aaace393bffeaccf809599210d5eedbc05324b03b9aedc944f30b9be05ce7864",
     "formal/native-autopaste/MutantFallbackElement.cfg": "bf238ef4d36865f93ca06ce193531c2c516011634136394222b0fb62c8aa500c",

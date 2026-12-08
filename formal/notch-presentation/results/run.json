@@ -4,7 +4,7 @@
   "hashes": {
     "formal/notch-presentation/NotchPresentation.tla": "887cacf684390fdbaf43d3b93b5b8abbef7cff43fa13e4ef5418e915178c72a2",
     "formal/notch-presentation/checks.json": "aa16eb1b8fb5ba95fb48582cdc95d68ea435994b85f643a3c65f022452c8dc39",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/notch-presentation/MutantNoShell.cfg": "bc37b20cedc1993180f1e4bf4c708c191c4a41e54fcda27c7aaa31cb26a5b66d",
     "formal/notch-presentation/MutWideWing.cfg": "b22f3ef5491a57166731040142c9090c0ea4acba918d6dc52ffd676c5169dca3",
@@ -250,7 +250,7 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 213756,
+      "generated": 209811,
       "distinct": 24552
     },
     "MutantNoShell": {
@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 146525,
-      "distinct": 26807
+      "generated": 143060,
+      "distinct": 26438
     },
     "MutTypedTab": {
       "role": "mutant",

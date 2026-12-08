@@ -4,7 +4,7 @@
   "hashes": {
     "formal/playback-session/PlaybackSession.tla": "a29c40d8265386a1d41e50c5074fecb9c3494bcf3d9127ea8a7dfdda90993ab0",
     "formal/playback-session/checks.json": "0e6f2313138e58a3a86e312e79cfb51f5430aae1fd530bf804a068d8e2ce06b6",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/playback-session/ZombieMutant.cfg": "6db2541826eb6e63989404e8d0b60bd62f02378ebe7f904688d5c009af3432da",
     "formal/playback-session/AskClearsQueueMutant.cfg": "c52c09fec38dec786995ad9f33ac8c136601bac5dcf4ba5612f3341d1336c000",
@@ -216,8 +216,8 @@
       "kind": "temporal",
       "target": "ParkedEventuallyReleased",
       "status": "EXPECTED_FAIL",
-      "generated": 190614,
-      "distinct": 60867
+      "generated": 142232,
+      "distinct": 46353
     },
     "AskCancelsReadMutant": {
       "role": "mutant",

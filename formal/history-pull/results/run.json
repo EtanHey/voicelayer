@@ -4,7 +4,7 @@
   "hashes": {
     "formal/history-pull/HistoryPull.tla": "5d9c016493535713681e220358d6f38234558b831b597c116a106bfc39591fbd",
     "formal/history-pull/checks.json": "3e6522f380d08a85e6561a69022f43622c5546e52ff1f30b1e5b3c1328a1ed39",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/history-pull/MutantNoSnap.cfg": "e048491826c6b2a32f5c98b56d47fab1d041c7a95f6aa04e28cddfa99ace3a69",
     "formal/history-pull/MutantSeedFromTarget.cfg": "872bb449d2cbdc119815cd6baa5e3f487b19caf1a30bf09b3a30794e12e26383",
