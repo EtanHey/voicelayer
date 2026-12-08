@@ -120,6 +120,7 @@ private func run() throws {
         for channel in 0..<Int(format.channelCount) { fence.floatChannelData![channel][0] = 0 }
         // The one-frame start marker reaches playback immediately before the
         // first decoded frame. Scheduling alone can be a hardware buffer ahead.
+        report("scheduled \(clip.id) \(uptimeMilliseconds())")
         player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
             let uptimeMs = uptimeMilliseconds()
             let epochMs = Date().timeIntervalSince1970 * 1000

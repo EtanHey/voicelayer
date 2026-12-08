@@ -13,7 +13,7 @@ it("a cancelled scaled clip leaves the shared tempo WAV for its replacement", as
     writeFileSync(argv[argv.indexOf("tempo") - 1], "synthetic WAV");
     return 0;
   });
-  const requests = fixtureBarrier<{ id: number; path: string; started(): void }>();
+  const requests = fixtureBarrier<{ id: number; path: string; scheduled(): void; audible(): void }>();
   const encoder = new TextEncoder();
   const spawn = spyOn(Bun, "spawn").mockImplementation((() => {
     let stdoutController!: ReadableStreamDefaultController<Uint8Array>;
@@ -24,7 +24,11 @@ it("a cancelled scaled clip leaves the shared tempo WAV for its replacement", as
       stdin: {
         write(line: string) {
           const request = JSON.parse(line) as { id: number; path: string };
-          requests.push({ ...request, started: () => stdoutController.enqueue(encoder.encode(`audible ${request.id} 1234 1000 800 20 780\n`)) });
+          requests.push({
+            ...request,
+            scheduled: () => stdoutController.enqueue(encoder.encode(`scheduled ${request.id} 980\n`)),
+            audible: () => stdoutController.enqueue(encoder.encode(`audible ${request.id} 1234 1000 800 20 780\n`)),
+          });
         },
         flush() {},
       },
@@ -43,7 +47,13 @@ it("a cancelled scaled clip leaves the shared tempo WAV for its replacement", as
     await fixtureCheckpoint();
     expect(generate).toHaveBeenCalledTimes(1);
     expect(existsSync(request.path)).toBe(true);
-    request.started();
+    let started = false;
+    void replacement.started.then(value => { started = value; });
+    request.scheduled();
+    await fixtureCheckpoint();
+    expect(started).toBe(false);
+    expect(existsSync(request.path)).toBe(true);
+    request.audible();
     expect(await replacement.started).toBe(true);
     expect(await replacement.audible).toEqual({ epochMs: 1234, uptimeMs: 1000, durationMs: 800, speech: { startMs: 20, endMs: 780 } });
     await fixtureCheckpoint();
