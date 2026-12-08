@@ -4,7 +4,7 @@
   "hashes": {
     "formal/record-while-processing-runtime/RuntimeOwnership.tla": "6c44c026082aa76adec1a083404af78bd83a96ca8e2e0f75409b7b354281a442",
     "formal/record-while-processing-runtime/checks.json": "5c3104a871099586b9a8fae8b0f6ea94c05e79126f1a8d627931869883c8d5de",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/record-while-processing-runtime/StaleGuardMutant.cfg": "83cb5ecb92084d6c675e3a6a53647422420e949aa14f65d409250ded8544868a",
     "formal/record-while-processing-runtime/FailedMicMutant.cfg": "071be25abf6e031596d8ad10798a35116d026827d5c2f9c283efe7a41bb026a1",
@@ -116,8 +116,8 @@
       "kind": "temporal",
       "target": "NoStaleGuard",
       "status": "EXPECTED_FAIL",
-      "generated": 152723,
-      "distinct": 52165
+      "generated": 197516,
+      "distinct": 65214
     },
     "RetargetMutant": {
       "role": "mutant",
@@ -156,16 +156,16 @@
       "kind": "temporal",
       "target": "DeliveryAckBound",
       "status": "EXPECTED_FAIL",
-      "generated": 103977,
-      "distinct": 37582
+      "generated": 155144,
+      "distinct": 51584
     },
     "StallMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "ProcessingSettles",
       "status": "EXPECTED_FAIL",
-      "generated": 103420,
-      "distinct": 31694
+      "generated": 131710,
+      "distinct": 37950
     },
     "FailedMicMutant": {
       "role": "mutant",
@@ -212,8 +212,8 @@
       "kind": "temporal",
       "target": "QueuedCaptureStarts",
       "status": "EXPECTED_FAIL",
-      "generated": 108860,
-      "distinct": 38533
+      "generated": 163209,
+      "distinct": 53266
     }
   }
 }

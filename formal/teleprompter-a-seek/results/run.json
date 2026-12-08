@@ -4,7 +4,7 @@
   "hashes": {
     "formal/teleprompter-a-seek/TeleprompterASeek.tla": "75c769bec699d2a0b7708f08117f50d2417f80c982d2981acbbd00c6257cf9af",
     "formal/teleprompter-a-seek/checks.json": "7c707b98c8b149f3813535b43c92277fe9092ba09c9919f1fa5b20a252e05993",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/teleprompter-a-seek/StaleSlideMutant.cfg": "4fef87e69264ebe439dde8ad036307ba5dde72e26c80a6b146d483c0f8a9b855",
     "formal/teleprompter-a-seek/OldPausedSliderMutant.cfg": "f0d632322bae223d043070805e1afb58baacf74ffe3b0b495003d4c22909158d",

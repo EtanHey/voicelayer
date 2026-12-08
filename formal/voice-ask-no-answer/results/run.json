@@ -4,7 +4,7 @@
   "hashes": {
     "formal/voice-ask-no-answer/VoiceAskNoAnswer.tla": "a450ce0156617af8e30f196160d8d6312df1fda8c5704605f3fd5b2101374c32",
     "formal/voice-ask-no-answer/checks.json": "1e3caf306b1f8febdf5d40ea4b438cfa38c93f56a32f5da3e0a2ca1c2b34f55e",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/voice-ask-no-answer/NeverCloseMutant.cfg": "40b717b8f79acdb60309bd5b6196c04f6f868048a710fe4d16ff5a0cc4c7f282",
     "formal/voice-ask-no-answer/NoPendingCheckMutant.cfg": "ba172e1a8dfba567fd20199564aa0f726d98c0e243a286c00fbef897ba361ec4",

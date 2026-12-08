@@ -4,7 +4,7 @@
   "hashes": {
     "formal/selection-snapshot-startup/SelectionSnapshotStartup.tla": "315894febb9ff2162cbfa7b79473bccd5add999af6544e85efd5cec3a7038fec",
     "formal/selection-snapshot-startup/checks.json": "1f8826f667298f0a2ede6cd4411530fa269c35141bdbfb02ff6726c69c10b2df",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/selection-snapshot-startup/MutantRead.cfg": "e495eae1eeff2868352e1999626063f553a3b918d4bda5970823cd72bead7f83",
     "formal/selection-snapshot-startup/MutantInvalid.cfg": "b2b9312b82cabd969f0eb125e0256e90b4bbf9e80ebb3cca9c2f62ede73b06f7",

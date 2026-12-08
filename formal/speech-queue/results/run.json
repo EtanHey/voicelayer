@@ -4,7 +4,7 @@
   "hashes": {
     "formal/speech-queue/SpeechQueue.tla": "c03ee49144ced04e955ff4dd76fdc60abd3a28b90e10ecb61676dfe9e7d0f9cb",
     "formal/speech-queue/checks.json": "0a405af170290f2d8ef839d3f30566a4e824cafc927f77075f630583c17bb257",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/speech-queue/QueueAdmissionSameQueues.cfg": "5024805754326c91b2a9460e0b369e3c572a21d56ffff228368261f635b1514d",
     "formal/speech-queue/QueueAdmissionFreshClears.cfg": "7ab33c74e1a2e4a54ac887a3ce0a334b676c4e7f01711d59165be1d2ac69574d",
