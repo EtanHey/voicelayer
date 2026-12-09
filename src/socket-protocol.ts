@@ -62,6 +62,8 @@ export interface StateEvent extends RecordingJobIdentity, RecordingJobsSnapshot 
   readback_id?: string;
   /** Global utterance position at player start (including normal chunk handoffs). */
   playback_offset_ms?: number;
+  /** This Mac's uptime at read-global audio position zero, at the current rate. */
+  playback_clock_origin_uptime_ms?: number;
   /** The playing job and its control generation, so pause/resume and their events bind to this exact player (P16). */
   playback_id?: string;
   generation?: number;
@@ -253,8 +255,10 @@ export interface AlignedWordBoundary {
  * New apps prefer aligned_words, matching exact display text and word_index.
  * The caller owns request/chunk/audio/rate freshness before publishing. */
 export type SubtitleEvent = { type: "subtitle";
-  /** Compact startup estimate when full timing rows would crowd the state frame. */
+  /** Compact startup estimate's end offset when full rows would crowd the state frame. */
   estimated_duration_ms?: number;
+  /** Leading silence before a compact startup estimate, in chunk-local audio ms. */
+  estimated_start_ms?: number;
 } & (
   | { words: WordBoundary[]; aligned_words?: never }
   | { words: []; aligned_words: AlignedWordBoundary[]; /** Chunk-local audio length: interpolation never passes it. */ duration_ms?: number }
@@ -347,6 +351,8 @@ export interface PlaybackPositionEvent {
   utterance_id: string;
   /** Read-global audio position (chunk start + chunk-local). */
   offset_ms: number;
+  /** Native reads retain their audible clock through position heartbeats. */
+  playback_clock_origin_uptime_ms?: number;
   chunk_start_ms: number;
   chunk_duration_ms?: number;
   /** The whole read's known total. */

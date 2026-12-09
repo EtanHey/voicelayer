@@ -108,6 +108,7 @@ final class TeleprompterHighlightFloorTests: XCTestCase {
         var text = TeleprompterHighlightFloorTests.text
         var boundaries = TeleprompterHighlightFloorTests.boundaries(TeleprompterHighlightFloorTests.estimated, estimate: true)
         var epoch = 0
+        var rate: Double = 1
         let playback = TeleprompterTestPlaybackClock(elapsed: 2200)
     }
 
@@ -115,9 +116,32 @@ final class TeleprompterHighlightFloorTests: XCTestCase {
         let model: Model
         var body: some View {
             var view = TeleprompterView(text: model.text, wordBoundaries: model.boundaries, playbackEpoch: model.epoch,
-                                       playbackElapsedMilliseconds: { model.playback.elapsed }, wrapWidth: 280)
+                                       playbackElapsedMilliseconds: { Int(Double(model.playback.elapsed) * model.rate) },
+                                       playbackRate: model.rate, wrapWidth: 280)
             view.playbackSleep = model.playback.sleep
             return view.frame(width: 288, height: 78)
+        }
+    }
+
+    func testMountedViewWakesAtTheSpokenWordAtOneAndAHalfAndDoubleSpeed() async {
+        for (rate, onset, next) in [(1.5, 600, 1000), (2.0, 450, 750)] {
+            let model = Model()
+            model.rate = rate
+            model.playback.elapsed = 0
+            model.boundaries = Self.boundaries([900, 1500, 3000, 4500, 6000, 7500], estimate: false)
+            let presentation = TeleprompterTestPresentation()
+            let host = NSHostingView(rootView: Host(model: model))
+            let window = NSWindow(contentRect: CGRect(x: -20000, y: -20000, width: 288, height: 78),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.contentView = host
+            defer { window.contentView = nil; presentation.close(); model.playback.cancel() }
+            await presentation.wait(host, clock: model.playback, for: "First word at \(rate)×") { _ in
+                model.playback.isSuspended(until: onset)
+            }
+            model.playback.advance(to: onset)
+            await presentation.wait(host, clock: model.playback, for: "Second word at \(rate)×") { _ in
+                model.playback.isSuspended(until: next)
+            }
         }
     }
 

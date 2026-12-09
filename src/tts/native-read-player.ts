@@ -9,9 +9,18 @@ export const NATIVE_READ_ROUTE_CHANGED = 75;
 /** The helper rejected one clip before scheduling any frames. The transport is still live. */
 export const NATIVE_READ_CLIP_FAILED = -1;
 
+export interface NativeReadStart {
+  epochMs: number;
+  uptimeMs: number;
+  /** Physical duration of the submitted buffer, at its playback rate. */
+  durationMs: number;
+  speech?: { startMs: number; endMs: number };
+}
+
 export interface NativeReadClip {
   pid: number;
   started: Promise<boolean>;
+  audible: Promise<NativeReadStart | undefined>;
   /** True after the last decoded frame was rendered to the shared output. */
   rendered: Promise<boolean>;
   /** A drained or rejected clip, or the exit status of a stopped helper. */
@@ -22,7 +31,7 @@ export interface NativeReadClip {
 type Transport = {
   child: Bun.Subprocess<"pipe", "pipe", "inherit">;
   clips: Map<number, {
-    started: ReturnType<typeof Promise.withResolvers<boolean>>;
+    audible: ReturnType<typeof Promise.withResolvers<NativeReadStart | undefined>>;
     rendered: ReturnType<typeof Promise.withResolvers<boolean>>;
     exited: ReturnType<typeof Promise.withResolvers<number>>;
   }>;
@@ -89,7 +98,7 @@ export class NativeReadPlayer {
     this.preparation.signal.throwIfAborted();
     const transport = this.transport ?? this.connect();
     const id = ++this.sequence;
-    const clip = { started: Promise.withResolvers<boolean>(), rendered: Promise.withResolvers<boolean>(),
+    const clip = { audible: Promise.withResolvers<NativeReadStart | undefined>(), rendered: Promise.withResolvers<boolean>(),
       exited: Promise.withResolvers<number>() };
     transport.clips.set(id, clip);
     const submit = (audio: string) => {
@@ -109,7 +118,7 @@ export class NativeReadPlayer {
         try {
           audio = await preparation.ready;
           submit(audio);
-          await clip.started.promise;
+          await clip.audible.promise;
         } catch {
           if (!transport.stopping) this.finish(transport, id, NATIVE_READ_CLIP_FAILED);
         } finally {
@@ -122,7 +131,8 @@ export class NativeReadPlayer {
       })();
     }
 
-    return { pid: transport.child.pid, started: clip.started.promise, rendered: clip.rendered.promise, exited: clip.exited.promise,
+    return { pid: transport.child.pid, started: clip.audible.promise.then(Boolean), audible: clip.audible.promise,
+      rendered: clip.rendered.promise, exited: clip.exited.promise,
       kill: signal => this.stop(transport, signal) };
   }
 
@@ -147,11 +157,18 @@ export class NativeReadPlayer {
       const lines = (pending + decoder.decode(bytes, { stream: true })).split("\n");
       pending = lines.pop()!;
       for (const line of lines) {
-        const [phase, token] = line.split(" ");
+        const [phase, token, ...fields] = line.split(" ");
         const id = Number(token);
         const clip = transport.clips.get(id);
         if (!clip || transport.stopping) continue;
-        if (phase === "started") clip.started.resolve(true);
+        if (phase === "audible") {
+          const [epochMs, uptimeMs, durationMs, startMs, endMs] = fields.map(Number);
+          if (fields.length !== 5 || fields.some(field => field === "") ||
+              ![epochMs, uptimeMs, durationMs, startMs, endMs].every(Number.isFinite) ||
+              epochMs <= 0 || uptimeMs < 0 || durationMs <= 0) continue;
+          const speech = startMs >= 0 && endMs > startMs && endMs <= durationMs ? { startMs, endMs } : undefined;
+          clip.audible.resolve({ epochMs, uptimeMs, durationMs, speech });
+        }
         if (phase === "rendered") clip.rendered.resolve(true);
         if (phase === "drained") this.finish(transport, id, 0);
         if (phase === "failed") this.finish(transport, id, NATIVE_READ_CLIP_FAILED);
@@ -163,7 +180,7 @@ export class NativeReadPlayer {
     const clip = transport.clips.get(id);
     if (!clip) return;
     transport.clips.delete(id);
-    clip.started.resolve(false);
+    clip.audible.resolve(undefined);
     clip.rendered.resolve(false);
     clip.exited.resolve(code);
   }

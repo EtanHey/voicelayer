@@ -23,6 +23,13 @@ import { NativeReadPlayer } from "../tts/native-read-player";
 
 const T0 = new Date("2026-11-08T12:00:00.000Z").getTime();
 const at = (ms: number) => setSystemTime(new Date(T0 + ms));
+const nativeStart = () => {
+  const epochMs = Date.now();
+  return {
+    started: Promise.resolve(true),
+    audible: Promise.resolve({ epochMs, uptimeMs: 60_000 + epochMs - T0, durationMs: 10_000 }),
+  };
+};
 const words = ["One", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
   .map((text, i) => ({ offset_ms: i * 1000, duration_ms: 800, text }));
 const text = words.map(word => word.text).join(" ");
@@ -745,9 +752,9 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
       return { rendered: deferred<boolean>(), drained, kill: () => drained.resolve(143) };
     });
     const start = spyOn(native, "start");
-    for (const clip of clips) start.mockReturnValueOnce({
-      pid: 8000, started: Promise.resolve(true), rendered: clip.rendered.promise, exited: clip.drained.promise, kill: clip.kill,
-    });
+    for (const clip of clips) start.mockImplementationOnce(() => ({
+      pid: 8000, ...nativeStart(), rendered: clip.rendered.promise, exited: clip.drained.promise, kill: clip.kill,
+    }));
     const id = "native-handoff";
     const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/native-${index}.mp3`, {
       text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,
@@ -782,10 +789,10 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     const player = new NativeReadPlayer("unused", true, null, []);
     const rendered = deferred<boolean>();
     const drained = deferred<number>();
-    spyOn(player, "start").mockReturnValueOnce({
-      pid: 8000, started: Promise.resolve(true), rendered: rendered.promise,
+    spyOn(player, "start").mockImplementationOnce(() => ({
+      pid: 8000, ...nativeStart(), rendered: rendered.promise,
       exited: drained.promise, kill: () => drained.resolve(143),
-    });
+    }));
     const clip = tts.playAudioNonBlocking(`${TEST_TMP}/f5-predecessor.mp3`, {
       text, voice: "test", durationMs: 10_000, wordBoundaries: words,
       longRead: { id: "f5-handoff", chunk_index: 0, chunk_count: 2, chunk_start_ms: 0 },
@@ -821,10 +828,10 @@ describe("Lane B P0 (QA 11:47 clock rows): the daemon reports its player's posit
     async (_, clockMs, trimMs, trimCode, requestedOffset) => {
       const native = new NativeReadPlayer("unused", true, null, []);
       const exited = deferred<number>();
-      const start = spyOn(native, "start").mockReturnValue({
-        pid: 8000, started: Promise.resolve(true), rendered: Promise.resolve(false),
+      const start = spyOn(native, "start").mockImplementation(() => ({
+        pid: 8000, ...nativeStart(), rendered: Promise.resolve(false),
         exited: exited.promise, kill: () => exited.resolve(143),
-      });
+      }));
       const id = "route-change-read";
       const enqueue = (index: number) => tts.playAudioNonBlocking(`${TEST_TMP}/route-${index}.mp3`, {
         text, voice: "test", durationMs: 10_000, wordBoundaries: words, playbackOffsetMs: index * 10_000,

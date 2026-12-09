@@ -81,6 +81,32 @@ final class TeleprompterClockIntegrityTests: XCTestCase {
         XCTAssertEqual(state.playbackElapsedMilliseconds(), 3500)
     }
 
+    func testNativeChunkKeepsItsAudibleClockAcrossSocketDelivery() {
+        let (state, _) = makeState()
+        state.handleEvent(chunk(0, start: 0, playbackID: "p-1"))
+        now = 103.3
+        var successor = chunk(1, start: 3000, playbackID: "p-2")
+        successor["playback_clock_origin_uptime_ms"] = 100_100.0
+        successor["initial_timing"] = [
+            "type": "subtitle", "words": [],
+            "estimated_start_ms": 940, "estimated_duration_ms": 1840
+        ]
+        state.handleEvent(successor)
+        XCTAssertEqual(state.playbackElapsedMilliseconds(), 3200)
+        XCTAssertEqual(TeleprompterPlaybackPolicy.currentWordIndex(
+            in: TeleprompterContentModel.words(text: state.statusText, wordBoundaries: state.wordBoundaries),
+            elapsedMilliseconds: state.playbackElapsedMilliseconds()), -1)
+
+        now = 104.1
+        state.handleEvent(["type": "playback_position", "playback_id": "p-2", "offset_ms": 3800,
+                           "chunk_start_ms": 3000, "chunk_duration_ms": 3000, "duration_ms": 6000,
+                           "playback_clock_origin_uptime_ms": 100_100.0])
+        XCTAssertEqual(state.playbackElapsedMilliseconds(), 4000)
+        XCTAssertEqual(TeleprompterPlaybackPolicy.currentWordIndex(
+            in: TeleprompterContentModel.words(text: state.statusText, wordBoundaries: state.wordBoundaries),
+            elapsedMilliseconds: state.playbackElapsedMilliseconds()), 0)
+    }
+
     func testAnOlderDaemonsChunkEdgeHoldsTheShownTimeUntilThePlayerCatchesUp() {
         let (state, _) = makeState()
         state.handleEvent(preparing())

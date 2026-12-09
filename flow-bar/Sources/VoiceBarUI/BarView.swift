@@ -1971,6 +1971,7 @@ public struct BarView: View {
                     isReadback: state.isTeleprompterReadback,
                     playbackEpoch: state.playbackEpoch,
                     playbackElapsedMilliseconds: state.playbackElapsedMilliseconds,
+                    playbackRate: state.playbackRate,
                     onSeek: state.seek,
                     onSeekUnavailable: state.reportWordTimingUnavailable,
                     estimatedPlaybackStartMilliseconds: state.playbackChunkStartMilliseconds,

@@ -3222,7 +3222,8 @@ public final class VoiceState {
         if let duration = (event["duration_ms"] as? NSNumber)?.intValue, duration > 0 {
             playbackDurationMilliseconds = max(playbackDurationMilliseconds ?? 0, duration)
         }
-        playbackStartedAt = playbackAmplitudeClock() - Double(offset) / 1000 / rate
+        let now = playbackAmplitudeClock()
+        playbackStartedAt = Self.nativePlaybackOrigin(event, now: now) ?? (now - Double(offset) / 1000 / rate)
         // The client may run a few frames ahead of the player's report; it never steps back for that.
         playbackClockFloorMilliseconds = shown > offset && shown - offset <= 300 ? shown : 0
         if currentPlayback?.id != playbackID, let generation { currentPlayback = (playbackID, generation) }
@@ -3231,6 +3232,15 @@ public final class VoiceState {
     static func playbackRate(_ value: Any?) -> Double {
         guard let rate = (value as? NSNumber)?.doubleValue, rate.isFinite, rate > 0, rate <= 4 else { return 1 }
         return rate
+    }
+
+    /// Native read timestamps share this Mac's uptime clock. Reusing the
+    /// origin avoids adding socket and main-thread delivery time to each edge.
+    private static func nativePlaybackOrigin(_ event: [String: Any], now: TimeInterval) -> TimeInterval? {
+        guard let value = (event["playback_clock_origin_uptime_ms"] as? NSNumber)?.doubleValue,
+              value.isFinite, value / 1000 <= now, abs(value) < Double(Int.max) / 8
+        else { return nil }
+        return value / 1000
     }
 
     /// Lane B (Etan, 2026-11-08): Option+F5 on the text already being read.
@@ -3917,7 +3927,8 @@ public final class VoiceState {
                 let validOffset = offset.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
                 playbackRate = Self.playbackRate(event["playback_rate"])
                 narrationOrigin = Self.narrationOriginName(event["narration_source"] as? String)
-                playbackStartedAt = playbackStart - (validOffset ?? 0) / 1000 / playbackRate
+                let nativeOrigin = Self.nativePlaybackOrigin(event, now: playbackStart)
+                playbackStartedAt = nativeOrigin ?? (playbackStart - (validOffset ?? 0) / 1000 / playbackRate)
                 isPlaybackPreparing = isPreparing
                 playbackReadbackID = event["readback_id"] as? String
                 playbackReadbackDurationMilliseconds = (event["readback_duration_ms"] as? NSNumber)?.intValue
@@ -3993,14 +4004,18 @@ public final class VoiceState {
                     if let number = timing["estimated_duration_ms"] as? NSNumber, number.doubleValue.isFinite,
                        let duration = Int(exactly: number.doubleValue.rounded()), duration > 0 {
                         let tokens = TeleprompterContentModel.displayTokens(statusText)
-                        let span = max(duration, tokens.count)
+                        let rawStart = (timing["estimated_start_ms"] as? NSNumber)?.doubleValue
+                        let opening = rawStart.flatMap { Int(exactly: $0.rounded()) } ?? 0
+                        let endOffset = max(duration, tokens.count)
+                        let startOffset = min(max(0, opening), endOffset - tokens.count)
+                        let span = endOffset - startOffset
                         timing["aligned_words"] = tokens.enumerated().map { index, text -> [String: Any] in
-                            let start = Int(Double(index) / Double(tokens.count) * Double(span))
-                            let end = Int(Double(index + 1) / Double(tokens.count) * Double(span))
+                            let start = startOffset + Int(Double(index) / Double(tokens.count) * Double(span))
+                            let end = startOffset + Int(Double(index + 1) / Double(tokens.count) * Double(span))
                             return ["word_index": index, "text": text, "offset_ms": start,
                                     "duration_ms": end - start, "estimated": true]
                         }
-                        timing["duration_ms"] = span
+                        timing["duration_ms"] = endOffset
                     }
                     handleEvent(timing)
                 }
