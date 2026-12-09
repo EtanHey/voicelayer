@@ -51,7 +51,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Guard against tracked docs.local
-        run: bash scripts/guard-no-docslocal.sh
+        run: |
+          bash scripts/guard-no-docslocal.sh
+          bash scripts/guard-no-personal-device-names.sh
 
   test:
     needs: changes

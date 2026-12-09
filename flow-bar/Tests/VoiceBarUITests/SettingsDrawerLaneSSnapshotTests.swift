@@ -19,7 +19,7 @@ final class SettingsDrawerLaneSSnapshotTests: XCTestCase {
         MicrophonePrioritySnapshot(rows: [
             MicrophonePriorityRow(uid: "wireless", deviceID: "1", label: "Wireless Mic Rx", isConnected: false),
             MicrophonePriorityRow(uid: "builtin", deviceID: "2", label: "MacBook Pro Microphone", isConnected: true),
-            MicrophonePriorityRow(uid: "airpods", deviceID: "3", label: "Master iPhone’s AirPods Pro #2", isConnected: false),
+            MicrophonePriorityRow(uid: "airpods", deviceID: "3", label: "Wireless AirPods Pro Headset #2", isConnected: false),
             MicrophonePriorityRow(uid: "usb", deviceID: "4", label: "USB Audio Device", isConnected: true),
         ], nextDeviceName: "MacBook Pro Microphone", nextDeviceUID: "builtin", nextDeviceID: "2")
     }
