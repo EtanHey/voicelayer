@@ -1,11 +1,9 @@
 /**
  * MCP protocol constants shared by the daemon handler, the Ask outbox and the tool schemas.
  *
- * MCP 2026-07-28 (modern, per-request `_meta`) is served alongside the legacy `initialize` handshake, which stays on
- * 2024-11-05. A dual-era client probes with `server/discover` first; any error sends it back to `initialize`.
+ * The daemon uses the stateful initialize handshake. Requests can still carry the
+ * task extension explicitly in their per-request client capabilities.
  */
-export const MODERN_PROTOCOL = "2026-07-28";
-export const PROTOCOL_META = "io.modelcontextprotocol/protocolVersion";
 export const CLIENT_CAPABILITIES_META = "io.modelcontextprotocol/clientCapabilities";
 export const TASKS_EXTENSION = "io.modelcontextprotocol/tasks";
 /** Longest a task-capable voice_ask blocks before returning its task (`wait_seconds`, clamped 0–90). */

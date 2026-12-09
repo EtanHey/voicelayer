@@ -2,9 +2,9 @@
  * voice_ask as an MCP task (lane c7, T4). Real daemon handler and transport (NDJSON and Content-Length),
  * latch-driven, preload-isolated, no microphone. Synthetic text only.
  *
- * Wire contract (Claude Code docs, "MCP tasks for server authors"; MCP 2026-07-28):
- * - `server/discover` with `_meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"` returns a DiscoverResult
- *   advertising the `io.modelcontextprotocol/tasks` extension. `initialize` keeps 2024-11-05 byte-for-byte.
+ * Wire contract:
+ * - `server/discover` returns method not found so Codex can retry with `initialize`.
+ *   The daemon keeps its 2024-11-05 initialize response byte-for-byte.
  * - a voice_ask `tools/call` whose `_meta["io.modelcontextprotocol/clientCapabilities"].extensions` carries the tasks
  *   extension is answered with `{resultType:"task", taskId, status:"working", ...}`; `tasks/get` serves
  *   working -> completed (top-level `result` = the normal voice_ask result) from the caller-bound outbox.
@@ -213,20 +213,33 @@ for (const framed of [false, true]) {
     }, 5000);
   }
 
-  test(`${transport}: server/discover on 2026-07-28 advertises tasks; initialize keeps 2024-11-05 byte-for-byte`, async () => {
+  test(`${transport}: Codex discovery falls back to byte-identical initialize and lists tools`, async () => {
     const path = await daemon(framed ? "da.sock" : "db.sock", async () => text("unused"));
     const a = await client(path, framed);
-    const discovered = await a.rpc(1, "server/discover", { _meta: modernMeta(false) });
-    expect(discovered.error).toBeUndefined();
-    expect(discovered.result).toMatchObject({ resultType: "complete", capabilities: { tools: {}, extensions: { [TASKS]: {} } } });
-    expect(discovered.result!.supportedVersions).toContain(MODERN);
-    expect((discovered.result!._meta as Record<string, { name: string }>)["io.modelcontextprotocol/serverInfo"].name).toBe("voicelayer");
-    // A modern request for a version we do not speak gets the modern error, never a silent downgrade.
+    const discovered = await a.rpc(0, "server/discover", {
+      _meta: {
+        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+        "io.modelcontextprotocol/clientInfo": { name: "codex-mcp-client", title: "Codex", version: "0.174.0" },
+        "io.modelcontextprotocol/clientCapabilities": {
+          experimental: { "codex/auth-change": {} },
+          extensions: { "codex/connection-lease": {} },
+          elicitation: { form: {}, url: {} },
+        },
+      },
+    });
+    expect(discovered.error).toMatchObject({ code: -32601 });
+    expect(discovered.result).toBeUndefined();
     const future = await a.rpc(2, "server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2099-01-01" } });
-    expect(future.error).toMatchObject({ code: -32022 });
-    const legacy = await client(path, framed);
-    await legacy.rpc(3, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "old", version: "1" } });
-    expect(legacy.raw.get(3)).toMatch(/^\{"jsonrpc":"2\.0","id":3,"result":\{"protocolVersion":"2024-11-05","capabilities":\{"tools":\{\},"logging":\{\}\},"serverInfo":\{"name":"voicelayer","version":"[^"]+"\}\}\}$/);
+    expect(future.error).toMatchObject({ code: -32601 });
+
+    await a.rpc(3, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex-mcp-client", version: "0.174.0" } });
+    expect(a.raw.get(3)).toMatch(/^\{"jsonrpc":"2\.0","id":3,"result":\{"protocolVersion":"2024-11-05","capabilities":\{"tools":\{\},"logging":\{\}\},"serverInfo":\{"name":"voicelayer","version":"[^"]+"\}\}\}$/);
+    a.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    const listed = await a.rpc(4, "tools/list", {});
+    expect(listed.error).toBeUndefined();
+    expect((listed.result?.tools as { name: string }[]).map(tool => tool.name).sort()).toEqual([
+      "voice_ask", "voice_ask_results", "voice_speak",
+    ]);
   }, 5000);
 
   test(`${transport}: with the tasks extension voice_ask returns a task at once; tasks/get goes working -> completed with the original result`, async () => {
@@ -320,8 +333,11 @@ for (const framed of [false, true]) {
     let n = 0;
     const path = await daemon(framed ? "xa.sock" : "xb.sock", (name, args, context) => asks[n++]!.executor(name, args, context));
     const a = await client(path, framed), b = await client(path, framed);
-    for (const peer of [a, b]) await peer.rpc(0, "server/discover", { _meta: { ...modernMeta(false), cwd: "/same/seat",
-      "io.modelcontextprotocol/clientInfo": { name: "same", version: "same" } } });
+    for (const peer of [a, b]) {
+      await peer.rpc(0, "initialize", { protocolVersion: "2025-06-18", capabilities: {},
+        clientInfo: { name: "same", version: "same" }, _meta: { cwd: "/same/seat" } });
+      peer.send({ jsonrpc: "2.0", method: "notifications/initialized" });
+    }
     const scopeA = caller(), scopeB = caller();
     const taskA = expectTask(await a.call(1, scopeA, { message: "q" }, { tasks: true }), "working");
     const taskB = expectTask(await b.call(1, scopeB, { message: "q" }, { tasks: true }), "working");

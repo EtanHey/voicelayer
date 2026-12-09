@@ -11,7 +11,6 @@ import type { AskDeliveryHooks, AskDeliverySession } from "./ask-delivery";
 import { getToolDefinitions } from "./mcp-tools";
 import { formatError } from "./format-response";
 import { PACKAGE_VERSION } from "./version";
-import { MODERN_PROTOCOL, PROTOCOL_META, TASKS_EXTENSION } from "./mcp-protocol";
 import {
   createVoiceToolContext,
   isMcpLoggingLevel,
@@ -89,29 +88,8 @@ export async function handleMcpRequest(
   }
 
   switch (request.method) {
-    case "server/discover": {
-      const meta = request.params?._meta;
-      const requested = meta && typeof meta === "object" ? (meta as Record<string, unknown>)[PROTOCOL_META] : undefined;
-      // Without a modern version this is not a modern probe: keep today's unknown-method answer.
-      if (requested === undefined) {
-        return { jsonrpc: "2.0", id: request.id, error: { code: -32601, message: `Method not found: ${request.method}` } };
-      }
-      if (requested !== MODERN_PROTOCOL) {
-        return { jsonrpc: "2.0", id: request.id, error: { code: -32022, message: "Unsupported protocol version",
-          data: { supported: [MODERN_PROTOCOL], requested } } };
-      }
-      return {
-        jsonrpc: "2.0",
-        id: request.id,
-        result: {
-          resultType: "complete",
-          supportedVersions: [MODERN_PROTOCOL],
-          capabilities: { tools: {}, logging: {}, extensions: { [TASKS_EXTENSION]: {} } },
-          _meta: { "io.modelcontextprotocol/serverInfo": { name: "voicelayer", version: PACKAGE_VERSION } },
-        },
-      };
-    }
-
+    // The bridge replays the stateful handshake after reconnect. Let server/discover
+    // take the same unknown-method path as SDK stdio so clients fall back to initialize.
     case "initialize":
       return {
         jsonrpc: "2.0",
