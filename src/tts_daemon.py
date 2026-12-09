@@ -178,19 +178,19 @@ def cancellable_generation(model, cancelled, *, deadline, max_tokens):
     def checked_segments(generate):
         @wraps(generate)
         def run(*args, **kwargs):
-            check_generation()
+            check_cancelled(cancelled)
             segments = generate(*args, **kwargs)
             audio_seconds = 0.0
             try:
                 for segment in segments:
-                    check_generation()
+                    check_cancelled(cancelled)
                     if segment.token_count >= max_tokens:
                         raise SynthesisLimitReached("codec token cap")
                     audio_seconds += segment.samples / segment.sample_rate
                     if audio_seconds > max_tokens / QWEN_CODEC_FRAMES_PER_SECOND:
                         raise SynthesisLimitReached("audio duration cap")
                     yield segment
-                    check_generation()
+                    check_cancelled(cancelled)
             finally:
                 segments.close()
         return run
@@ -201,9 +201,9 @@ def cancellable_generation(model, cancelled, *, deadline, max_tokens):
             if callable(method):
                 originals[name] = (name in vars(model), method)
                 setattr(model, name, wrap(method))
-        check_generation()
+        check_cancelled(cancelled)
         yield
-        check_generation()
+        check_cancelled(cancelled)
     finally:
         for name, (was_instance_attribute, method) in originals.items():
             if was_instance_attribute:

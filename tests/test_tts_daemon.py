@@ -167,6 +167,38 @@ def test_limit_stops_generation_and_returns_only_retry_audio(monkeypatch, caplog
     assert f"attempt=1/2 reason={reason}" in caplog.text
 
 
+@pytest.mark.parametrize("slow_stage", ["decode", "encode"])
+def test_complete_clip_survives_render_work_past_token_deadline(monkeypatch, slow_stage):
+    now = 0.0
+    attempts = []
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class Model:
+        def _sample_token(self):
+            pass
+
+        def generate(self):
+            nonlocal now
+            self._sample_token()
+            if slow_stage == "decode":
+                now += 13.0
+            yield SimpleNamespace(token_count=2, samples=3840, sample_rate=24000)
+
+    def generate_audio(model, output_path, **kwargs):
+        nonlocal now
+        attempts.append(output_path)
+        assert len(list(model.generate())) == 1
+        if slow_stage == "encode":
+            now += 13.0
+        (Path(output_path) / "synthesis.mp3").write_bytes(b"complete")
+
+    result = synthesize_mp3_bytes(generate_audio, text="Hello.", model=Model(),
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+    assert result == b"complete"
+    assert len(attempts) == 1
+
+
 def test_synthesize_rejects_profile_model_mismatch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):

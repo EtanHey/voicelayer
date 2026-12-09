@@ -1,3 +1,4 @@
+import base64
 import json
 import os
 import socket
@@ -69,8 +70,18 @@ def test_disconnect_stops_generation_and_next_request_succeeds(daemon, text):
     assert set(response.json()) == {"audio_b64", "duration_ms"}
     assert (root / f"closed-{text}").exists()
     assert (root / "cache-cleared").exists()
+    assert not (root / f"limit-{text}").exists()
     assert len((root / f"steps-{text}").read_text().splitlines()) < 300
     assert all(not Path(p).exists() for p in (root / "output-dirs").read_text().splitlines())
+
+
+def test_segments_fixture_can_complete_without_hitting_the_limit(daemon):
+    root, _, client = daemon
+    (root / "unpaced").touch()
+    response = client.post("/synthesize", json=payload(root, "segments"))
+    assert response.status_code == 200
+    assert base64.b64decode(response.json()["audio_b64"]) == b"stub-mp3" * 300
+    assert not (root / "limit-segments").exists()
 
 
 def test_queued_disconnect_does_not_cancel_active_or_next_request(daemon):

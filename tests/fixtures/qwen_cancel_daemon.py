@@ -8,14 +8,16 @@ from types import SimpleNamespace
 
 root = Path(sys.argv[1])
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from tts_daemon import create_app
+from tts_daemon import SynthesisLimitReached, create_app
 
 
 class StepModel:
     segment = SimpleNamespace(audio=b"stub-mp3", token_count=2, samples=3840, sample_rate=24000)
+    fragment = SimpleNamespace(audio=b"stub-mp3", token_count=1, samples=240, sample_rate=24000)
 
     def step(self, text):
-        time.sleep(0.02)
+        if not (root / "unpaced").exists():
+            time.sleep(0.02)
         with (root / f"steps-{text}").open("a") as output:
             output.write("step\n")
 
@@ -30,7 +32,7 @@ class StepModel:
             if text == "segments":
                 for _ in range(300):
                     self.step(text)
-                    yield self.segment
+                    yield self.fragment
                 return
             for _ in range(300 if text in {"slow", "queued"} else 2):
                 self._sample_token(text)
@@ -44,6 +46,9 @@ def generate_audio(model, text, output_path, **kwargs):
         output.write(output_path + "\n")
     try:
         result = b"".join(segment.audio for segment in model.generate(text=text))
+    except SynthesisLimitReached:
+        (root / f"limit-{text}").touch()
+        raise
     except Exception:
         return
     (Path(output_path) / "synthesis.mp3").write_bytes(result)
