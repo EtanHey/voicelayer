@@ -31,6 +31,11 @@ if [ -f scripts/guard-no-docslocal.sh ]; then
   bash scripts/guard-no-docslocal.sh || exit 1
 fi
 
+# Guard 1b — no personal device names in tracked text
+if [ -f scripts/guard-no-personal-device-names.sh ]; then
+  bash scripts/guard-no-personal-device-names.sh || exit 1
+fi
+
 # Release-only branch pushes: a push whose diff vs the remote base is only release-proofs/ files
 # (the release gate's own allow-list, scripts/release_only_diff.py) and whose release gate passes
 # tests nothing new, so it skips the Swift + bun suites below. This is a hook rule, never

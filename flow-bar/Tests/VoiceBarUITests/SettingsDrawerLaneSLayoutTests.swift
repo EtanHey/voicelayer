@@ -41,7 +41,7 @@ final class SettingsDrawerLaneSLayoutTests: XCTestCase {
             .onPreferenceChange(SettingsTextAuditKey.self) { audit = $0 }
         let lines = try Self.paintedLines(view, height: 470)
         let usedFrame = try XCTUnwrap(audit.first { $0.text == "MacBook Pro Microphone" }).frame
-        let nextFrame = try XCTUnwrap(audit.first { $0.text == "Master iPhone’s AirPods Pro #2" }).frame
+        let nextFrame = try XCTUnwrap(audit.first { $0.text == "Wireless AirPods Pro Headset #2" }).frame
         let usbFrame = try XCTUnwrap(audit.first { $0.text == "USB Audio Device" }).frame
         let usedPitch = nextFrame.minY - usedFrame.minY
         let plainPitch = usbFrame.minY - nextFrame.minY
