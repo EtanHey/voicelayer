@@ -16,7 +16,7 @@
     "formal/notch-surface/Fixed.cfg": "40cc0de75cda652284f32e5e3ac430a344f7a54c1598202aaa016e5956ea56d0",
     "flow-bar/Sources/VoiceBarUI/NotchSurface.swift": "bebe044806ddb34b6a1be0a4f3e9f7bb511f5bb9edf3c9a04d5e99263287d4ca",
     "flow-bar/Sources/VoiceBarUI/NotchDrawerDismissal.swift": "279528841bfbf3103547dc90cf3c43fb7662fd489861ef282edcbeae2e50f0c0",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "8468e35477ed763aa1da363e23e79a0a4f0e83ec7ec37804cce67add44761363",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "dd2095e9573469bcab749e73e85ce715c614327262980e217ce759d7b6658eb8",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
