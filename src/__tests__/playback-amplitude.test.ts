@@ -1,4 +1,6 @@
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
+import * as binaries from "../resolve-binary";
+import { fixtureCheckpoint } from "./long-read-fixture-barriers";
 import {
   PLAYBACK_AMPLITUDE_INTERVAL_MS,
   PLAYBACK_AMPLITUDE_MAX_EVENT_SAMPLES,
@@ -171,30 +173,43 @@ describe("playback amplitude", () => {
   });
 
   it("terminates asynchronous decoding as soon as PCM exceeds the byte bound", async () => {
-    const originalSpawn = Bun.spawn;
-    let killed = false;
+    // The fake represents the decoder only. Binary lookup can otherwise
+    // consume it as a version probe or inherit another test's resolver state.
+    const resolve = spyOn(binaries, "resolveBinaryAsync").mockResolvedValue("/fixture/ffmpeg");
+    const exit = Promise.withResolvers<number>();
+    const signals: string[] = [];
     // @ts-ignore — focused process seam for the default async decoder.
-    Bun.spawn = () => ({
-      exited: Promise.resolve(0),
-      stdout: new Blob([new Uint8Array(maximumPcmBytes + 1)]).stream(),
-      kill: () => {
-        killed = true;
+    const spawn = spyOn(Bun, "spawn").mockImplementation(() => ({
+      exited: exit.promise,
+      stdout: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(maximumPcmBytes));
+          controller.enqueue(new Uint8Array(1));
+        },
+      }),
+      kill: (signal: string) => {
+        signals.push(signal);
+        exit.resolve(143);
       },
-    });
+    }));
 
     try {
       const extraction = startPlaybackAmplitudeEnvelopeExtraction(
         "/tmp/oversized.mp3",
       );
 
+      await fixtureCheckpoint();
+      expect(spawn).toHaveBeenCalledTimes(1);
+      expect(signals).toEqual(["SIGTERM"]);
       expect(await extraction.result).toEqual({
         source: "unavailable",
         sample_interval_ms: PLAYBACK_AMPLITUDE_INTERVAL_MS,
         samples: [],
       });
-      expect(killed).toBe(true);
     } finally {
-      Bun.spawn = originalSpawn;
+      exit.resolve(143);
+      spawn.mockRestore();
+      resolve.mockRestore();
     }
   });
 });

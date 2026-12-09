@@ -18,6 +18,8 @@ export interface CloneAlignmentRequest {
   chunkId: string;
   /** Player speed relative to this file. Already rate-adjusted files use 1. */
   playbackRate: number;
+  /** For a ready successor, wall time available on its predecessor's clock. */
+  timeBudgetMs?: number;
   signal?: AbortSignal;
   /** Background integration yields CPU scheduling to dictation. */
   lowPriority?: boolean;
@@ -128,11 +130,13 @@ export async function alignCloneAudio(request: CloneAlignmentRequest, clock: Dea
     return result;
   };
   const expected = lexical(input.speechText);
+  const timeBudgetMs = input.timeBudgetMs ?? input.durationMs / input.playbackRate * .5;
   if (!Number.isFinite(input.durationMs) || input.durationMs <= 0 || !Number.isFinite(input.playbackRate) || input.playbackRate <= 0 ||
+      !Number.isFinite(timeBudgetMs) || timeBudgetMs <= 0 ||
     !input.requestId || !input.chunkId || !/^[a-z]{2,3}$/.test(input.language) || expected.length > 256 || input.ranges.length > 2048 || !validProjection(input)) return untimed("invalid");
   if (input.signal?.aborted) return untimed("cancelled");
   const controller = new AbortController(); let deadline = false, directory: string | undefined;
-  const expiresAt = startedAt + input.durationMs / input.playbackRate * .5;
+  const expiresAt = startedAt + timeBudgetMs;
   const expired = () => { if (clock.now() >= expiresAt) { deadline = true; controller.abort(); } return controller.signal.aborted; };
   let child: ReturnType<typeof Bun.spawn> | undefined, stopFailed = false;
   const abort = () => controller.abort(), stop = () => {

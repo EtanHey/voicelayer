@@ -7,7 +7,7 @@ import { handleSocketCommand } from "../socket-handlers";
 import type { SocketEvent } from "../socket-protocol";
 import { parseWavAudioInfo } from "../stt-pause-map";
 import { chunkTextForLongRead, speakLongRead, stopPlayback } from "../tts";
-import { NativeReadPlayer } from "../tts/native-read-player";
+import { NATIVE_READ_CLIP_FAILED, NativeReadPlayer } from "../tts/native-read-player";
 import { disposeSeekSlice, prepareSeekPosition } from "../tts/seek-audio";
 import { TEST_TMP } from "./setup/test-tmp";
 
@@ -69,15 +69,18 @@ describe.skipIf(!helper || output === 77)("muted native read seek with Core Audi
     try {
       const emptyClip = player.start(empty, 1);
       expect(await emptyClip.started).toBe(false);
+      expect(await emptyClip.audible).toBeUndefined();
       expect(await emptyClip.rendered).toBe(false);
-      expect(await emptyClip.exited).not.toBe(0);
+      expect(await emptyClip.exited).toBe(NATIVE_READ_CLIP_FAILED);
       const unreadableClip = player.start(unreadable, 1);
       expect(unreadableClip.pid).toBe(emptyClip.pid);
       expect(await unreadableClip.started).toBe(false);
-      expect(await unreadableClip.exited).not.toBe(0);
+      expect(await unreadableClip.audible).toBeUndefined();
+      expect(await unreadableClip.exited).toBe(NATIVE_READ_CLIP_FAILED);
       const successor = player.start(valid, 1);
       expect(successor.pid).toBe(emptyClip.pid);
       expect(await successor.started).toBe(true);
+      expect(await successor.audible).toMatchObject({ epochMs: expect.any(Number), uptimeMs: expect.any(Number), durationMs: 400 });
       expect(await successor.exited).toBe(0);
     } finally {
       await player.close();

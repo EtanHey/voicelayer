@@ -762,6 +762,7 @@ public struct TeleprompterView: View {
     public var wordBoundaries: [TeleprompterBoundary] = []
     public var isReadback = false
     public let playbackElapsedMilliseconds: () -> Int
+    public let playbackRate: Double
     public var onSeek: ((Int) -> Void)?
     public var onSeekUnavailable: (() -> Void)?
     public var estimatedPlaybackStartMilliseconds = 0
@@ -777,6 +778,7 @@ public struct TeleprompterView: View {
         isReadback: Bool = false,
         playbackEpoch: Int = 0,
         playbackElapsedMilliseconds: @escaping () -> Int,
+        playbackRate: Double = 1,
         onSeek: ((Int) -> Void)? = nil,
         onSeekUnavailable: (() -> Void)? = nil,
         estimatedPlaybackStartMilliseconds: Int = 0,
@@ -791,6 +793,7 @@ public struct TeleprompterView: View {
         self.isReadback = isReadback
         self.playbackEpoch = playbackEpoch
         self.playbackElapsedMilliseconds = playbackElapsedMilliseconds
+        self.playbackRate = playbackRate.isFinite && playbackRate > 0 ? playbackRate : 1
         self.onSeek = onSeek
         self.onSeekUnavailable = onSeekUnavailable
         self.estimatedPlaybackStartMilliseconds = estimatedPlaybackStartMilliseconds
@@ -916,6 +919,9 @@ public struct TeleprompterView: View {
                 restart()
                 scrollToCurrentWord(with: proxy, animated: false)
             }
+            .onChange(of: playbackRate) { _, _ in
+                restart(keepingWordOnScreen: true)
+            }
             .onChange(of: currentIndex) { _, _ in
                 // Playback glides; explicit timeline jumps land immediately.
                 scrollToCurrentWord(with: proxy, animated: isPlaybackStep)
@@ -1006,10 +1012,9 @@ public struct TeleprompterView: View {
             keepingWordOnScreen: keepingWordOnScreen
         )
 
-        guard teleprompterWords.count > 1 else { return }
         if hasServerTimestamps {
             startTimestampAnimation()
-        } else {
+        } else if teleprompterWords.count > 1 {
             startEstimatedAnimation()
         }
     }
@@ -1031,7 +1036,7 @@ public struct TeleprompterView: View {
 
                 // Wait until the word's offset time
                 if remainingMilliseconds > 0 {
-                    try? await playbackSleep(.milliseconds(remainingMilliseconds))
+                    try? await playbackSleep(.milliseconds(Double(remainingMilliseconds) / playbackRate))
                 }
 
                 if Task.isCancelled { break }
@@ -1057,7 +1062,7 @@ public struct TeleprompterView: View {
                 ) else { continue }
                 let remainingMilliseconds = targetOffsetMilliseconds - highlightElapsedMilliseconds
                 if remainingMilliseconds > 0 {
-                    try? await playbackSleep(.milliseconds(remainingMilliseconds))
+                    try? await playbackSleep(.milliseconds(Double(remainingMilliseconds) / playbackRate))
                 }
                 if Task.isCancelled { break }
                 isPlaybackStep = true

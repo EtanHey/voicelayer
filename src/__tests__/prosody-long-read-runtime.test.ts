@@ -9,11 +9,14 @@ import * as socket from "../socket-client";
 import * as recording from "../recording-state";
 import { beginSpeechArchive, flushSpeechArchives } from "../speech-archive-live";
 import { projectSpeakableText } from "../speakable-text";
-import { awaitCurrentPlayback, chunkTextForLongRead, loadHistory, speakLongRead, stopPlayback } from "../tts";
+import { awaitCurrentPlayback, chunkTextForLongRead, loadHistory, playAudioNonBlocking, resyncPlayback, speakLongRead, stopPlayback } from "../tts";
+import { NativeReadPlayer } from "../tts/native-read-player";
 import { TTS_HISTORY_FILE } from "../paths";
 import { planProsody } from "../tts/prosody";
 import { projectStructuredSpeech } from "../tts/structured-speech";
 import { normalizedSpeechHash } from "../speech-identity";
+import { fixtureBarrier, fixtureCheckpoint } from "./long-read-fixture-barriers";
+import { TEST_TMP } from "./setup/test-tmp";
 
 /** PROSODY (b): structured edge reads synthesize planned utterances and splice later chunks;
  * plain prose is untouched. Every child (edge synth, ffmpeg, player) is a fake. */
@@ -116,6 +119,109 @@ describe("prosody long reads (fake engine, decoder and player children)", () => 
     await h.done;
     expect(texts()).toEqual(["Keep every actual word."]);
     expect(events.find(e => e.long_read?.preparing)?.long_read?.display).toBeUndefined();
+  });
+
+  it("publishes native clone words from audible time and the decoded speech span", async () => {
+    const executable = "fixture-read-player";
+    const spawnFallback = Bun.spawn;
+    const requests = fixtureBarrier<number>();
+    const encoder = new TextEncoder();
+    let output!: ReadableStreamDefaultController<Uint8Array>;
+    const status = Promise.withResolvers<number>();
+    const send = (line: string) => output.enqueue(encoder.encode(line + "\n"));
+    const age = 200;
+    let now = Date.now();
+    spies.push(spyOn(Date, "now").mockImplementation(() => now));
+    const lookahead = fixtureBarrier<{ publish: Parameters<typeof cloneTiming.startCloneTiming>[2] }>();
+    const align = spyOn(cloneTiming, "startCloneTiming").mockImplementation((_input, _isCurrent, publish) => {
+      const finished = Promise.withResolvers<void>();
+      lookahead.push({ publish: words => { publish(words); finished.resolve(); } });
+      return { cancel: finished.resolve, childReaped: finished.promise, cleanupDone: finished.promise };
+    });
+    spies.push(align);
+    Bun.spawn = ((argv: string[], ...options: unknown[]) => {
+      if (argv[0] !== executable) return Reflect.apply(spawnFallback, Bun, [argv, ...options]);
+      return {
+        pid: 7200, exited: status.promise,
+        stdout: new ReadableStream<Uint8Array>({ start(controller) { output = controller; } }),
+        stdin: {
+          write(line: string) { requests.push(JSON.parse(line).id); },
+          flush() {},
+        },
+        kill() { output.close(); status.resolve(143); },
+      };
+    }) as typeof Bun.spawn;
+    const player = new NativeReadPlayer(executable, true, null, []);
+    const file = join(TEST_TMP, "clock-fixture.mp3");
+    const successorFile = join(TEST_TMP, "clock-successor.mp3");
+    const successorText = "Next word.";
+    const successorSpeech = projectSpeakableText(successorText, [], "clone");
+    const measured = [
+      { text: "Next", word_index: 0, offset_ms: 720, duration_ms: 180 },
+      { text: "word.", word_index: 1, offset_ms: 900, duration_ms: 200 },
+    ];
+    let cached: typeof measured | undefined;
+    writeFileSync(file, "synthetic MP3");
+    writeFileSync(successorFile, "synthetic successor MP3");
+    try {
+      const playback = playAudioNonBlocking(file, {
+        text: "First word.", voice: "fixture", readPlayer: player, durationMs: 1550,
+        longRead: { id: "fixture", chunk_index: 0, chunk_count: 2, chunk_start_ms: 0 },
+        readySuccessorTiming: () => ({
+          input: { ...successorSpeech, audioPath: successorFile, durationMs: 1200, chunkId: "1" },
+          store: words => { expect(words).toEqual(measured); cached = measured; },
+        }),
+      });
+      const id = await requests.at(0);
+      const edges = () => events.filter(event => event.state === "speaking" && !event.long_read?.preparing);
+      send(`started ${id} 98700`); // The old event was emitted at submission.
+      await fixtureCheckpoint();
+      expect(edges()).toHaveLength(0);
+
+      // The event reaches the daemon 200 ms after sample zero hit the output.
+      send(`audible ${id} ${now - age} 99000 1600 940 1340`);
+      await fixtureCheckpoint();
+      const [edge] = edges();
+      expect(edge?.playback_clock_origin_uptime_ms).toBe(99000);
+      expect(edge?.initial_timing.aligned_words).toMatchObject([
+        { text: "First", offset_ms: 940, duration_ms: 200, estimated: true },
+        { text: "word.", offset_ms: 1140, duration_ms: 200, estimated: true },
+      ]);
+      expect(edge.initial_timing.duration_ms).toBe(1600);
+      expect(resyncPlayback()).toMatchObject({ outcome: "accept", offset_ms: age });
+      expect(events.findLast(event => event.type === "playback_position")).toMatchObject({
+        offset_ms: age, playback_clock_origin_uptime_ms: 99000,
+      });
+      const heardWord = (uptimeMs: number) => edge.initial_timing.aligned_words.findLast(
+        (word: { offset_ms: number }) => word.offset_ms <= uptimeMs - edge.playback_clock_origin_uptime_ms)?.text;
+      expect(heardWord(99939)).toBeUndefined();
+      expect(heardWord(99940)).toBe("First");
+      expect(heardWord(100140)).toBe("word.");
+      expect(align).toHaveBeenCalledTimes(1);
+      expect(align.mock.calls[0][0]).toMatchObject({ chunkId: "1", timeBudgetMs: 1350 });
+      const prepared = await lookahead.at(0);
+      prepared.publish(measured);
+      expect(events.some(event => event.type === "subtitle" && event.aligned_words?.[0]?.text === "Next")).toBe(false);
+
+      now += 2000;
+      send(`rendered ${id} 100600`);
+      send(`drained ${id} 100610`);
+      expect((await playback.exited).status).toBe("completed");
+      const successor = playAudioNonBlocking(successorFile, {
+        text: successorText, voice: "fixture", readPlayer: player, durationMs: 1200,
+        longRead: { id: "fixture", chunk_index: 1, chunk_count: 2, chunk_start_ms: 1550 },
+        alignedWords: cached, cloneProjection: successorSpeech,
+      });
+      const successorId = await requests.at(1);
+      send(`audible ${successorId} ${now} 100630 1200 700 1100`);
+      await fixtureCheckpoint();
+      expect(edges().at(-1)?.initial_timing.aligned_words).toEqual(measured);
+      expect(align).toHaveBeenCalledTimes(1);
+      send(`drained ${successorId} 101830`);
+      expect((await successor.exited).status).toBe("completed");
+    } finally {
+      await player.close();
+    }
   });
 
   it("a structured read sends each planned utterance to the engine, emphasized ones with top-level prosody", async () => {
