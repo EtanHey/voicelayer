@@ -28,7 +28,7 @@ import asyncio
 import json
 import threading
 from functools import wraps
-from contextlib import asynccontextmanager, contextmanager, redirect_stdout
+from contextlib import asynccontextmanager, contextmanager, nullcontext, redirect_stdout
 from concurrent.futures import ThreadPoolExecutor
 
 import argparse
@@ -49,6 +49,8 @@ import time
 from pathlib import Path
 from time import monotonic
 from typing import Mapping, NamedTuple
+
+from tts_clone_runtime import QwenCloneRuntime, SynthesisStages, replace_method
 
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
 logger = logging.getLogger("tts-daemon")
@@ -516,6 +518,7 @@ def create_app(
     logger.info(f"Using bearer auth token file {token_file}")
 
     model = None
+    clone_runtime = None
     model_load_time = None
     model_lock = threading.RLock()
     model_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="qwen3-model")
@@ -575,11 +578,12 @@ def create_app(
                            stage, baseline.figures())
 
     def unload_model(generation):
-        nonlocal model, idle_timer
+        nonlocal model, clone_runtime, idle_timer
         with model_lock:
             if generation != idle_generation:
                 return
             model = None
+            clone_runtime = None
             idle_timer = None
             gc.collect()
             if "mlx.core" in sys.modules:
@@ -591,8 +595,8 @@ def create_app(
                 model_executor.submit(unload_model, generation)
 
     @contextmanager
-    def resident_model():
-        nonlocal model, model_load_time, idle_timer, idle_generation, first_synthesis
+    def resident_model(stages):
+        nonlocal model, clone_runtime, model_load_time, idle_timer, idle_generation, first_synthesis
         with model_lock:
             idle_generation += 1
             if idle_timer:
@@ -601,8 +605,10 @@ def create_app(
                 if model is None:
                     start = time.monotonic()
                     try:
-                        from mlx_audio.tts.utils import load as load_tts_model
-                        model = load_tts_model(model_path)
+                        with stages.measure("load_ms"):
+                            from mlx_audio.tts.utils import load as load_tts_model
+                            model = load_tts_model(model_path)
+                            clone_runtime = QwenCloneRuntime.for_model(model)
                         model_load_time = time.monotonic() - start
                     except Exception as exc:
                         logger.error("Failed to load model: %s. Download with hf download mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit --local-dir <base-model-directory>", exc)
@@ -695,7 +701,7 @@ def create_app(
         begin_work()
         request.scope["voicelayer.synthesis_admitted"] = True
         cancelled = threading.Event()
-        work = model_executor.submit(synthesize_resident, req, request, cancelled)
+        work = model_executor.submit(synthesize_resident, req, request, cancelled, enqueued=time.perf_counter())
         # A disconnected HTTP task can finish before its model thread unwinds.
         begin_work()
         loop = asyncio.get_running_loop()
@@ -713,22 +719,26 @@ def create_app(
             cancelled.set()
             future.cancel()
 
-    def synthesize_resident(req, request, cancelled):
+    def synthesize_resident(req, request, cancelled, *, enqueued):
         nonlocal first_synthesis
-        check_cancelled(cancelled)
-        with resident_model():
-            try:
-                check_cancelled(cancelled)
-                result = synthesize_loaded(req, request, cancelled)
-                if first_synthesis and isinstance(result, SynthesizeResponse):
-                    first_synthesis = False
-                    check_retirement_baseline("after first synthesis")
-                return result
-            except SynthesisCancelled:
-                clear_generation_cache()
-                raise
+        stages = SynthesisStages(queue_ms=(time.perf_counter() - enqueued) * 1000)
+        try:
+            check_cancelled(cancelled)
+            with resident_model(stages):
+                try:
+                    check_cancelled(cancelled)
+                    result = synthesize_loaded(req, request, cancelled, stages)
+                    if first_synthesis and isinstance(result, SynthesizeResponse):
+                        first_synthesis = False
+                        check_retirement_baseline("after first synthesis")
+                    return result
+                except SynthesisCancelled:
+                    clear_generation_cache()
+                    raise
+        finally:
+            stages.log(req.text)
 
-    def synthesize_loaded(req: SynthesizeRequest, request: Request, cancelled):
+    def synthesize_loaded(req: SynthesizeRequest, request: Request, cancelled, stages):
         """Synthesize speech using a bearer-authenticated WAV under ~/.voicelayer/voices/."""
         guard_request(request)
 
@@ -783,16 +793,26 @@ def create_app(
         start = time.time()
         try:
             from mlx_audio.tts.generate import generate_audio
-            mp3_bytes = synthesize_mp3_bytes(
-                generate_audio,
-                text=req.text,
-                model=model,
-                ref_audio=ref_path,
-                ref_text=req.reference_text,
-                cancelled=cancelled,
-            )
+            conditioning = clone_runtime.condition(ref_path, req.reference_text, stages) if clone_runtime else nullcontext()
+            with conditioning as waveform:
+                def generate_with_reference(**kwargs):
+                    if waveform is not None:
+                        kwargs["ref_audio"] = waveform
+                    with replace_method(model, "generate", stages.timed_segments):
+                        generate_audio(**kwargs)
 
-            audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+                with stages.measure("encode_ms"):
+                    mp3_bytes = synthesize_mp3_bytes(
+                        generate_with_reference,
+                        text=req.text,
+                        model=model,
+                        ref_audio=ref_path,
+                        ref_text=req.reference_text,
+                        cancelled=cancelled,
+                    )
+                    audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+                # The file API encompasses model iteration followed by MP3 encoding.
+                stages.encode_ms = max(0, stages.encode_ms - stages.iteration_ms)
 
             duration_ms = (time.time() - start) * 1000
             logger.info(
@@ -804,7 +824,7 @@ def create_app(
                 duration_ms=duration_ms,
             )
         except Exception as e:
-            logger.error(f"Synthesis failed: {e}")
+            logger.error("Synthesis failed (%s)", type(e).__name__)
             raise HTTPException(500, f"Synthesis failed: {str(e)}")
 
     @app.get("/health")

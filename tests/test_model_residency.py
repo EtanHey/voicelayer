@@ -3,11 +3,81 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from test_tts_daemon_security import FakeModel, install_fake_mlx_audio, synthesize_headers, synthesize_payload
 from tts_daemon import create_app, model_idle_seconds
+
+
+def test_clone_reuses_reference_conditioning_until_the_file_changes(monkeypatch, tmp_path):
+    reads = []
+    embeddings = []
+
+    class Talker:
+        def __call__(self):
+            return ()
+
+    class CloneModel:
+        __module__ = "mlx_audio.tts.models.qwen3_tts.qwen3_tts"
+        sample_rate = 24000
+        speech_tokenizer = None
+
+        def __init__(self):
+            self._icl_cache = {}
+            self.talker = Talker()
+
+        def extract_speaker_embedding(self, audio):
+            embeddings.append(audio)
+            return audio
+
+        def generate(self, *, ref_audio, **kwargs):
+            audio = self.extract_speaker_embedding(ref_audio)
+            yield SimpleNamespace(audio=audio, samples=1, sample_rate=24000, token_count=1)
+
+    def load_reference(path, **kwargs):
+        reads.append(path)
+        return Path(path).read_bytes()
+
+    def generate_file(**kwargs):
+        reference = kwargs["ref_audio"]
+        if isinstance(reference, str):
+            # The stock mlx-audio file API loads a path on every request.
+            reference = load_reference(reference)
+        for segment in kwargs["model"].generate(ref_audio=reference):
+            (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(segment.audio)
+
+    install_fake_mlx_audio(monkeypatch, CloneModel(), generate_file)
+    core = SimpleNamespace(eval=lambda *args: None, clear_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.utils", SimpleNamespace(load_audio=load_reference))
+    runtime = sys.modules.get("tts_clone_runtime")
+    if runtime is not None:
+        monkeypatch.setattr(runtime, "version", lambda _: "0.4.4")
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    clip = voices / "clip.wav"
+    clip.write_bytes(b"first")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        def render():
+            response = client.post("/synthesize", headers=headers, json=synthesize_payload(str(clip)))
+            assert response.status_code == 200
+            return response.json()["audio_b64"]
+
+        first = render()
+        assert render() == first
+        assert reads == [str(clip)]
+        assert embeddings == [b"first"]
+        clip.write_bytes(b"second")
+        assert render() != first
+        assert reads == [str(clip), str(clip)]
+        assert embeddings == [b"first", b"second"]
 
 
 def test_lazy_tts_concurrent_load_idle_reload(monkeypatch, tmp_path):
@@ -70,7 +140,6 @@ def test_request_waits_for_tts_unload_and_retries_failed_load(monkeypatch, tmp_p
         unload_started.set()
         assert unload_release.wait(2)
 
-    from types import SimpleNamespace
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", load)
     monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace(clear_cache=clear_cache))
     monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "0.01")
