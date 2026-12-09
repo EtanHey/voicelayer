@@ -7,8 +7,8 @@
  * file order. Reads the env the preload set, and falls back to /tmp for a run
  * that bypassed the preload entirely.
  *
- * Self-binding sockets use testSocket() directly under the preload run root.
- * Short basenames leave room for deep worktree paths within macOS sun_path.
+ * Self-binding sockets use testSocket() under the preload run root by default.
+ * A suite may supply a private socket directory it creates and cleans up.
  */
 
 import { join, basename } from "path";
@@ -21,7 +21,7 @@ export function testTmp(...parts: string[]): string {
 }
 
 // Independent of ../paths and its cross-suite mocks, like testTmp above.
-export function testSocket(name: string): string {
+export function testSocket(name: string, directory?: string): string {
   const root = process.env.VOICELAYER_TEST_RUN_ROOT;
   if (!root || process.env.VOICELAYER_TEST_ISOLATED !== "1") {
     throw new Error("testSocket requires the isolated test preload");
@@ -29,7 +29,7 @@ export function testSocket(name: string): string {
   if (basename(name) !== name || !/^[a-z0-9-]+\.sock$/.test(name)) {
     throw new Error("testSocket requires a short socket basename");
   }
-  const socket = join(root, name);
+  const socket = join(directory ?? root, name);
   // Reserve one byte for the terminating NUL in macOS's 104-byte sun_path.
   if (Buffer.byteLength(socket) >= 104) {
     throw new Error(`Test socket path exceeds macOS sun_path: ${socket}; use a shallower worktree`);

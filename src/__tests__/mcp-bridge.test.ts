@@ -2,16 +2,24 @@ import { afterEach, expect, test } from "bun:test";
 import { createServer, type Socket } from "node:net";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
-import { mkdirSync, writeFileSync, readFileSync, statSync, symlinkSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, statSync, symlinkSync, rmSync } from "node:fs";
 import { z } from "zod";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { testSocket, testTmp } from "./setup/test-tmp";
+import { testSocket as isolatedSocket, testTmp } from "./setup/test-tmp";
 import { withChildFixtureEnv } from "./setup/child-env";
 
 const rpc = z.looseObject({ id: z.union([z.string(), z.number(), z.null()]).optional(), method: z.string().optional() });
 const cleanups: (() => void | Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
+
+function testSocket(name: string): string {
+  // Keep the socket path short even when the worktree lives deep under ~/.t3.
+  const directory = mkdtempSync("/tmp/vl-bridge-");
+  cleanups.push(() => rmSync(directory, { recursive: true, force: true }));
+  return isolatedSocket(name, directory);
+}
+
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 async function until(check: () => boolean) {
   for (let n = 0; n < 300; n++) { if (check()) return; await pause(10); }
@@ -311,7 +319,9 @@ test("logging restores only acknowledged levels before calls and swallows replay
   await until(() => bridge.messages.length === 4); expect(bridge.messages.at(-1)?.id).toBe("queued");
 });
 test("repeated rejected replays fail queued calls but keep reconnecting in background", async () => {
-  const path = testSocket("reject.sock"); const old = await daemon(path); const bridge = launch(path);
+  const longRunRoot = testTmp("long-worktree-".repeat(8));
+  const path = withChildFixtureEnv({ VOICELAYER_TEST_RUN_ROOT: longRunRoot }, () => testSocket("reject.sock"));
+  const old = await daemon(path); const bridge = launch(path);
   bridge.send(init); await until(() => bridge.messages.length === 1); await old.stop(); await until(() => bridge.retries.length > 0);
   bridge.send({ jsonrpc: "2.0", id: "queued", method: "tools/call" }); let attempts = 0;
   const sockets = new Set<Socket>();
