@@ -1,6 +1,8 @@
 import base64
+import hashlib
 import sys
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +17,8 @@ from test_tts_daemon_security import (  # noqa: E402
     synthesize_headers,
     synthesize_payload,
 )
-from tts_daemon import create_app  # noqa: E402
+import tts_daemon  # noqa: E402
+from tts_daemon import create_app, synthesize_mp3_bytes  # noqa: E402
 
 
 def test_synthesize_uses_mlx_audio_generate_audio_file_api(
@@ -72,9 +75,96 @@ def test_synthesize_uses_mlx_audio_generate_audio_file_api(
             "audio_format": "mp3",
             "join_audio": True,
             "verbose": False,
+            "max_tokens": 85,
         }
     ]
     assert Path(str(calls[0]["output_path"])).name.startswith("voicelayer-tts-")
+
+
+def test_synthesize_discards_runaway_and_retries_once(monkeypatch, tmp_path, caplog, capsys):
+    text = "A short sentence."
+    attempts = []
+
+    class RunawayModel:
+        def generate(self, *, max_tokens=1200):
+            attempts.append(max_tokens)
+            yield SimpleNamespace(token_count=max_tokens, samples=max_tokens * 1920,
+                                  sample_rate=24000)
+
+    def generate_audio(model, output_path, text, max_tokens=1200, **kwargs):
+        print(text)
+        try:
+            list(model.generate(max_tokens=max_tokens))
+        except Exception:
+            # mlx-audio catches ordinary exceptions inside its file API.
+            return
+        (Path(output_path) / "synthesis.mp3").write_bytes(b"uncut audio")
+
+    voices_root = tmp_path / "voices"
+    voices_root.mkdir()
+    sample = voices_root / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret_file = tmp_path / "daemon.secret"
+    install_fake_mlx_audio(monkeypatch, RunawayModel(), generate_audio)
+    app = create_app(auth_token_file=str(secret_file), voices_root=str(voices_root))
+    payload = {**synthesize_payload(str(sample)), "text": text}
+    with TestClient(app) as client:
+        response = client.post("/synthesize", json=payload,
+                               headers=synthesize_headers(secret_file.read_text().strip()))
+
+    assert response.status_code == 500, (
+        f"Expected the runaway to be discarded, got HTTP {response.status_code} "
+        f"after generating {[tokens / 12.5 for tokens in attempts]}s of audio"
+    )
+    assert "exceeded its limits on both attempts" in response.json()["detail"]
+    assert len(attempts) == 2 and attempts[0] == attempts[1] < 1200
+    assert caplog.text.count(hashlib.sha256(text.encode()).hexdigest()[:12]) == 2
+    assert caplog.text.count("reason=codec token cap") == 2
+    assert text not in caplog.text + capsys.readouterr().out
+
+
+@pytest.mark.parametrize("reason", ["audio duration cap", "wall-clock deadline"])
+def test_limit_stops_generation_and_returns_only_retry_audio(monkeypatch, caplog, reason):
+    now = 0.0
+    attempts = []
+    closed = []
+
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class Model:
+        def _sample_token(self):
+            nonlocal now
+            now += 13.0
+
+        def generate(self):
+            try:
+                if len(attempts) == 1:
+                    if reason == "wall-clock deadline":
+                        self._sample_token()
+                        pytest.fail("generation continued beyond the deadline")
+                    for _ in range(4):
+                        yield SimpleNamespace(token_count=40, samples=76800, sample_rate=24000)
+                    pytest.fail("generation continued beyond the cumulative duration cap")
+                yield SimpleNamespace(token_count=10, samples=19200, sample_rate=24000)
+            finally:
+                closed.append(len(attempts))
+
+    def generate_audio(model, output_path, **kwargs):
+        attempts.append(Path(output_path))
+        output_file = Path(output_path) / "synthesis.mp3"
+        output_file.write_bytes(b"partial")
+        list(model.generate())
+        output_file.write_bytes(b"complete")
+
+    result = synthesize_mp3_bytes(generate_audio, text="Hello.", model=Model(),
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+
+    assert result == b"complete"
+    assert closed == [1, 2]
+    assert len(set(attempts)) == 2
+    assert all(not directory.exists() for directory in attempts)
+    assert f"attempt=1/2 reason={reason}" in caplog.text
 
 
 def test_synthesize_rejects_profile_model_mismatch(
