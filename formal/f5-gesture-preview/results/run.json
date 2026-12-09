@@ -4,7 +4,7 @@
   "hashes": {
     "formal/f5-gesture-preview/F5GesturePreview.tla": "0cb096b7364913ffb4cb0592006b5d1bd44bc80e588ea827081ca79664ec764f",
     "formal/f5-gesture-preview/checks.json": "6cc7fd15c7482628a7ec763c5f84a139edfbcf35d15dbe54b0d9631e250a4179",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/f5-gesture-preview/ImmediateAwaitMutant.cfg": "23b72adc737f0ff116ec3c0ceaceda303a3be2f4bd6fd516c13cf22aafe4d0b6",
     "formal/f5-gesture-preview/FutureHintWitness.cfg": "cc720d2e1643f82bc0a258fd05637287966de4017f6f9917e8dd5d96f80944fa",
@@ -14,9 +14,9 @@
     "formal/f5-gesture-preview/Fixed.cfg": "6c013dde2567e6138e2355049f1d98466bf47bfabfee6217cb129f39c2f2f74c",
     "formal/f5-gesture-preview/StaleShowMutant.cfg": "b87699b9abeb202829948576a8af5064b7e6917b871656638d458dba3b1c4e3e",
     "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "763c8185212c7d5dbd22634d1c40eae039f550ff1bad48ee2c47109f5b64a6bc",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "cfdb39cea436c2595f2a72b50f27113d1b1dc94ab598da32c11502d0f14be505",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "acec85bcb4e50cae7e7dbcc05f6be27c601e85b2c0a4a2c2540666c1972c3d5c",
     "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "ab0c3a78d0cee699464260894e5bcd430b055d79e731f3315176fa7ea89852ef",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "8468e35477ed763aa1da363e23e79a0a4f0e83ec7ec37804cce67add44761363",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "dd2095e9573469bcab749e73e85ce715c614327262980e217ce759d7b6658eb8",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

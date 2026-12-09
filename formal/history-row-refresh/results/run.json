@@ -4,7 +4,7 @@
   "hashes": {
     "formal/history-row-refresh/HistoryRowRefresh.tla": "9097deaa700c11b8ea9904b56f3500ff9a84b40779067ff1f090cf84382a8798",
     "formal/history-row-refresh/checks.json": "4fc73eb6f465ddb58127da338f7678b5e75a61603fdd73d55a9159f3715679cf",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/history-row-refresh/OldReload.cfg": "252c69fd9a1deb3f9753fcfe73e7de04e35d325258df0d3c0a8421a7813072d9",
     "formal/history-row-refresh/UnfencedPatch.cfg": "62d9ceaa689aca6f655faaef2555c6d008fc96c713b571107e8e6366ef8e0db2",

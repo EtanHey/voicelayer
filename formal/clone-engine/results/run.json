@@ -4,7 +4,7 @@
   "hashes": {
     "formal/clone-engine/CloneEngine.tla": "04980876cc80907aea8a44e059fd7a62693d7025091f88917214356eaff53be3",
     "formal/clone-engine/checks.json": "51aa705a22474f85ba4b41b962b409a890530bd12618db86e0a96220a260a32f",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/clone-engine/Mutant.cfg": "b48f4e6bd486b6d0c759e1154427ce26febb9cb3794830eb28177262e487b7ad",
     "formal/clone-engine/Old.cfg": "24fd746713abcf046fab50db1dbfac28a8c953069cb99e2f291c99519869b4e5",

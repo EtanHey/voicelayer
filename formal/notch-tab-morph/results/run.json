@@ -4,7 +4,7 @@
   "hashes": {
     "formal/notch-tab-morph/TabMorph.tla": "200dcf994b43da2200b04ec9be9247fd59dee1c99ff1fa250aeb770e45d4bf55",
     "formal/notch-tab-morph/checks.json": "e4a5978565e3263c8c790dccfe7e0eea8cd6c24a93990a2c1b8bc3719066d73a",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/notch-tab-morph/Async.cfg": "ac32fffc87f4372cdbfa7858ba0af334d38df7032071a3dc1a71bf95cd1e67d2",
     "formal/notch-tab-morph/Unguarded.cfg": "407387a01772663cbaf3ff9284d01d4e721d7111140570a996372c8f92ee9cce",

@@ -12,7 +12,9 @@ from receipt_support import tracked_files
 
 # Fresh-HOME M4 maxima * hosted slowdown 3.6 * margin 1.5, rounded up.
 # RecordWhileProcessing: 43.645s -> 235.7s; RuntimeOwnership: 57.605s -> 311.1s.
-TLC_CASE_SECONDS = {"record-while-processing": 240, "record-while-processing-runtime": 330}
+TLC_DIRECTORY_CASE_SECONDS = {"record-while-processing": 240, "record-while-processing-runtime": 330}
+# Liveness explores 951,516 distinct states and can exceed 180 s on hosted macOS.
+TLC_CASE_SECONDS = {("playback-session", "Liveness"): 420}
 
 parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
@@ -66,8 +68,9 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
                    "-config", f"{name}.cfg"]
         if name in {"Current", "Fixed"}: command += ["-dump", "dot,actionlabels", str(run / f"{name}.dot")]
         command += [f'{manifest["module"]}.tla']
+        timeout = TLC_CASE_SECONDS.get((directory.name, name), TLC_DIRECTORY_CASE_SECONDS.get(directory.name, 180))
         result = subprocess.run(command, cwd=directory, env=os.environ, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, timeout=TLC_CASE_SECONDS.get(directory.name, 180))
+                                stderr=subprocess.STDOUT, text=True, timeout=timeout)
         output = result.stdout
         (cache / f"{name}.log").write_text(output)
         if kind == "invariant":

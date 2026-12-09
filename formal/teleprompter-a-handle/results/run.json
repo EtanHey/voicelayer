@@ -4,7 +4,7 @@
   "hashes": {
     "formal/teleprompter-a-handle/TeleprompterAHandle.tla": "94ea89d6737892866b2c01d664688f7d955a1082cf8a60390a9cdb524baa2785",
     "formal/teleprompter-a-handle/checks.json": "8c4cf617695c93de6ad193b79f47554d6571100eda44b3fd287b131e070ae322",
-    "formal/check-model.py": "619da5cb15f1acb7d1c9ecb30fcad693dc8b7ee8eff44252fcf277709bb68b22",
+    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
     "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
     "formal/teleprompter-a-handle/ShrinkReleaseMutant.cfg": "1791cb30ab0b2f853459a62be79a803f1a66c66bcf50ac4ed1849343f03950c9",
     "formal/teleprompter-a-handle/AsyncReleaseMutant.cfg": "41fa547357b57d5a28a43a347511fd583b7cab696022178130639fab13a3c720",
@@ -12,7 +12,7 @@
     "formal/teleprompter-a-handle/SharedHoldMutant.cfg": "0df4e5079fac548275daac98617538f9af9918c8d48e1c3a5e217fa231d7a608",
     "formal/teleprompter-a-handle/Fixed.cfg": "345e0359af8c9fd7590f585ac5d34a10b4756e97913448c95d52afee7dbf2f2e",
     "flow-bar/Sources/VoiceBarUI/TeleprompterAView.swift": "2dff0539e7d159598aa654df9ebdb275828e20fe782588adc8ed8503f17533e0",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "8468e35477ed763aa1da363e23e79a0a4f0e83ec7ec37804cce67add44761363",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "dd2095e9573469bcab749e73e85ce715c614327262980e217ce759d7b6658eb8",
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "f244b8dd806b21dce8e6479d788b25a49bc5de41f676fb36693f867fe6056fa8",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "50401b325d8e12dc2509dad28b29925506ed055a59ecd02f7054f42c0254f0b5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift": "bd89c862237fabb4ae42d9ae460175d188f30737b50767f62ef4ff593ff73199",

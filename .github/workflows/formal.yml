@@ -74,7 +74,9 @@ jobs:
           }
           found = {Path(path).parent.name for path in glob.glob("formal/*/check.sh")}
           assert found == seconds.keys(), "Every formal runner needs a measured budget"
-          matrix = {"include": [{"runner": name, "minutes": max(15, math.ceil(wall * 3.6 * 1.5 / 60))}
+          # Allow the extra four minutes of Liveness headroom on the full playback job.
+          minimum_minutes = {"playback-session": 20}
+          matrix = {"include": [{"runner": name, "minutes": max(minimum_minutes.get(name, 15), math.ceil(wall * 3.6 * 1.5 / 60))}
                                 for name, wall in sorted(seconds.items())]}
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
               output.write("matrix=" + json.dumps(matrix) + "\n")
