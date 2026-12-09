@@ -28,14 +28,16 @@ import asyncio
 import json
 import threading
 from functools import wraps
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager, contextmanager, redirect_stdout
 from concurrent.futures import ThreadPoolExecutor
 
 import argparse
 import ctypes
 import base64
+import hashlib
 import hmac
 import logging
+import math
 import os
 import re
 import secrets
@@ -45,6 +47,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from time import monotonic
 from typing import Mapping, NamedTuple
 
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
@@ -131,9 +134,16 @@ DEFAULT_AUTH_TOKEN_FILE = Path.home() / ".voicelayer" / "daemon.secret"
 DEFAULT_VOICES_DIR = Path.home() / ".voicelayer" / "voices"
 DEFAULT_PORT = 8880
 MAX_REFERENCE_WAV_BYTES = 5 * 1024 * 1024  # 24kHz mono PCM WAV, comfortably >60s
+QWEN_CODEC_FRAMES_PER_SECOND = 12.5  # 24 kHz audio, 1,920 samples per frame
+MLX_AUDIO_DEFAULT_MAX_TOKENS = 1200
 
 
 class SynthesisCancelled(BaseException):
+    pass
+
+
+class SynthesisLimitReached(BaseException):
+    # mlx-audio's file API catches Exception and does not rethrow it.
     pass
 
 
@@ -143,28 +153,39 @@ def check_cancelled(cancelled):
 
 
 @contextmanager
-def cancellable_generation(model, cancelled):
+def cancellable_generation(model, cancelled, *, deadline, max_tokens):
     originals = {}
+
+    def check_generation():
+        check_cancelled(cancelled)
+        if monotonic() >= deadline:
+            raise SynthesisLimitReached("wall-clock deadline")
 
     def checked_step(step):
         @wraps(step)
         def run(*args, **kwargs):
-            check_cancelled(cancelled)
+            check_generation()
             result = step(*args, **kwargs)
-            check_cancelled(cancelled)
+            check_generation()
             return result
         return run
 
     def checked_segments(generate):
         @wraps(generate)
         def run(*args, **kwargs):
-            check_cancelled(cancelled)
+            check_generation()
             segments = generate(*args, **kwargs)
+            audio_seconds = 0.0
             try:
                 for segment in segments:
-                    check_cancelled(cancelled)
+                    check_generation()
+                    if segment.token_count >= max_tokens:
+                        raise SynthesisLimitReached("codec token cap")
+                    audio_seconds += segment.samples / segment.sample_rate
+                    if audio_seconds > max_tokens / QWEN_CODEC_FRAMES_PER_SECOND:
+                        raise SynthesisLimitReached("audio duration cap")
                     yield segment
-                    check_cancelled(cancelled)
+                    check_generation()
             finally:
                 segments.close()
         return run
@@ -175,15 +196,21 @@ def cancellable_generation(model, cancelled):
             if callable(method):
                 originals[name] = (name in vars(model), method)
                 setattr(model, name, wrap(method))
-        check_cancelled(cancelled)
+        check_generation()
         yield
-        check_cancelled(cancelled)
+        check_generation()
     finally:
         for name, (was_instance_attribute, method) in originals.items():
             if was_instance_attribute:
                 setattr(model, name, method)
             else:
                 delattr(model, name)
+
+
+def clear_generation_cache():
+    gc.collect()
+    if "mlx.core" in sys.modules:
+        sys.modules["mlx.core"].clear_cache()
 
 
 def resolve_auth_token_file(token_file: str | None = None) -> Path:
@@ -314,32 +341,58 @@ def synthesize_mp3_bytes(
     model,
     ref_audio: Path,
     ref_text: str,
+    cancelled: threading.Event,
 ) -> bytes:
-    """Run mlx-audio generation and return the MP3 file it writes."""
-    with tempfile.TemporaryDirectory(prefix="voicelayer-tts-") as temp_dir:
-        output_dir = Path(temp_dir)
-        file_prefix = "synthesis"
-        output_file = output_dir / f"{file_prefix}.mp3"
+    """Return a complete MP3, retrying a generation limit once."""
+    # Allow four seconds of padding plus 2.5x the time for 150 words/minute.
+    # The character estimate also covers text with few spaces and long tokens.
+    audio_seconds = 4 + max(len(text.split()), len(text.strip()) / 4)
+    max_tokens = min(
+        MLX_AUDIO_DEFAULT_MAX_TOKENS,
+        math.ceil(audio_seconds * QWEN_CODEC_FRAMES_PER_SECOND),
+    )
+    wall_seconds = max(12, 8 + audio_seconds / 3)
 
-        generate_audio_func(
-            text=text,
-            model=model,
-            ref_audio=str(ref_audio),
-            ref_text=ref_text,
-            output_path=str(output_dir),
-            file_prefix=file_prefix,
-            audio_format="mp3",
-            join_audio=True,
-            verbose=False,
-        )
+    for attempt in (1, 2):
+        try:
+            with tempfile.TemporaryDirectory(prefix="voicelayer-tts-") as temp_dir:
+                output_file = Path(temp_dir) / "synthesis.mp3"
+                with cancellable_generation(
+                    model, cancelled, deadline=monotonic() + wall_seconds, max_tokens=max_tokens
+                ):
+                    # The MLX CLI helper can print transcripts even with verbose=False.
+                    # Synthesis runs on the daemon's single model executor.
+                    with open(os.devnull, "w") as sink, redirect_stdout(sink):
+                        generate_audio_func(
+                            text=text,
+                            model=model,
+                            ref_audio=str(ref_audio),
+                            ref_text=ref_text,
+                            output_path=temp_dir,
+                            file_prefix=output_file.stem,
+                            audio_format="mp3",
+                            join_audio=True,
+                            verbose=False,
+                            max_tokens=max_tokens,
+                        )
 
-        if not output_file.exists():
-            raise RuntimeError(f"mlx-audio did not write {output_file.name}")
+                if not output_file.exists():
+                    raise RuntimeError(f"mlx-audio did not write {output_file.name}")
 
-        mp3_bytes = output_file.read_bytes()
-        if not mp3_bytes:
-            raise RuntimeError(f"mlx-audio wrote empty {output_file.name}")
-        return mp3_bytes
+                mp3_bytes = output_file.read_bytes()
+                if not mp3_bytes:
+                    raise RuntimeError(f"mlx-audio wrote empty {output_file.name}")
+                return mp3_bytes
+        except SynthesisLimitReached as limit:
+            logger.warning(
+                "Qwen synthesis discarded: text_sha256=%s attempt=%d/2 reason=%s",
+                hashlib.sha256(text.encode()).hexdigest()[:12], attempt, limit,
+            )
+
+        clear_generation_cache()
+        check_cancelled(cancelled)
+
+    raise RuntimeError("Qwen synthesis exceeded its limits on both attempts")
 
 
 def model_pin_matches(requested_model: str | None, loaded_model_path: str) -> bool:
@@ -666,19 +719,16 @@ def create_app(
         with resident_model():
             try:
                 check_cancelled(cancelled)
-                with cancellable_generation(model, cancelled):
-                    result = synthesize_loaded(req, request)
+                result = synthesize_loaded(req, request, cancelled)
                 if first_synthesis and isinstance(result, SynthesizeResponse):
                     first_synthesis = False
                     check_retirement_baseline("after first synthesis")
                 return result
             except SynthesisCancelled:
-                gc.collect()
-                if "mlx.core" in sys.modules:
-                    sys.modules["mlx.core"].clear_cache()
+                clear_generation_cache()
                 raise
 
-    def synthesize_loaded(req: SynthesizeRequest, request: Request):
+    def synthesize_loaded(req: SynthesizeRequest, request: Request, cancelled):
         """Synthesize speech using a bearer-authenticated WAV under ~/.voicelayer/voices/."""
         guard_request(request)
 
@@ -739,6 +789,7 @@ def create_app(
                 model=model,
                 ref_audio=ref_path,
                 ref_text=req.reference_text,
+                cancelled=cancelled,
             )
 
             audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")

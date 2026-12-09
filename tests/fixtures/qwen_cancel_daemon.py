@@ -12,6 +12,8 @@ from tts_daemon import create_app
 
 
 class StepModel:
+    segment = SimpleNamespace(audio=b"stub-mp3", token_count=2, samples=3840, sample_rate=24000)
+
     def step(self, text):
         time.sleep(0.02)
         with (root / f"steps-{text}").open("a") as output:
@@ -28,11 +30,11 @@ class StepModel:
             if text == "segments":
                 for _ in range(300):
                     self.step(text)
-                    yield b"stub-mp3"
+                    yield self.segment
                 return
             for _ in range(300 if text in {"slow", "queued"} else 2):
                 self._sample_token(text)
-            yield b"stub-mp3"
+            yield self.segment
         finally:
             (root / f"closed-{text}").touch()
 
@@ -41,7 +43,7 @@ def generate_audio(model, text, output_path, **kwargs):
     with (root / "output-dirs").open("a") as output:
         output.write(output_path + "\n")
     try:
-        result = b"".join(model.generate(text=text))
+        result = b"".join(segment.audio for segment in model.generate(text=text))
     except Exception:
         return
     (Path(output_path) / "synthesis.mp3").write_bytes(result)
