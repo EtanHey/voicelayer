@@ -3,7 +3,7 @@
 VoiceLayer TTS Daemon — Qwen3-TTS zero-shot voice cloning via MLX.
 
 FastAPI server on port 8880. Qwen3-TTS Base (4-bit MLX quantized)
-loads on first synthesis and releases idle Metal/MPS memory.
+loads before the server is ready and releases idle Metal/MPS memory.
 
 Endpoints:
   POST /synthesize  — Generate speech from text + reference audio (cloned voice)
@@ -35,6 +35,7 @@ import argparse
 import ctypes
 import base64
 import hashlib
+from collections import OrderedDict
 import hmac
 import logging
 import math
@@ -50,7 +51,9 @@ from pathlib import Path
 from time import monotonic
 from typing import Mapping, NamedTuple
 
-from tts_clone_runtime import QwenCloneRuntime, SynthesisStages, replace_method
+from tts_clone_runtime import (
+    QwenCloneRuntime, REFERENCE_CACHE_SIZE, SynthesisStages, reference_identity, replace_method,
+)
 
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
 logger = logging.getLogger("tts-daemon")
@@ -336,6 +339,39 @@ def validate_reference_wav_path(
     return resolved
 
 
+def configured_clone_reference(voices_root, model_path):
+    """Read the explicitly selected local clone without touching other profiles."""
+    state = Path(os.environ.get("VOICELAYER_STATE_DIR") or Path.home() / ".local/state/voicelayer")
+    settings_path = Path(os.environ.get("VOICELAYER_TTS_SETTINGS_PATH") or state / "tts-settings.json")
+    try:
+        profiles = json.loads(settings_path.read_text()).get("profiles", {})
+        for kind in ("short", "long"):
+            profile = profiles.get(kind) or {}
+            name = profile.get("voice")
+            if profile.get("engine") != "clone" or not isinstance(name, str):
+                continue
+            if not re.fullmatch(r"[^/\\\x00-\x1f]+", name) or name in (".", ".."):
+                continue
+            profile_path = (voices_root / name / "profile.yaml").resolve()
+            if not profile_path.is_relative_to(voices_root.resolve()) or not profile_path.is_file():
+                continue
+            import yaml
+
+            data = yaml.safe_load(profile_path.read_text())
+            if data.get("engine") != "qwen3-tts" or not model_pin_matches(data.get("model"), model_path):
+                continue
+            clips = data.get("reference_clips") or [{}]
+            clip = data.get("reference_clip") or clips[0].get("path")
+            transcript = data.get("reference_text") or clips[0].get("text")
+            if isinstance(clip, str) and isinstance(transcript, str) and transcript.strip():
+                return clip, transcript
+    except FileNotFoundError:
+        pass
+    except Exception as exc:
+        logger.warning("Cannot read clone prewarm settings (%s)", type(exc).__name__)
+    return None
+
+
 def synthesize_mp3_bytes(
     generate_audio_func,
     *,
@@ -458,8 +494,10 @@ def create_app(
     read_memory=current_process_memory,
     retirement_idle_seconds=RETIREMENT_IDLE_SECONDS,
     server_stopping=lambda: False,
+    preload_model=False,
+    prewarm_reference=None,
 ):
-    """Create the HTTP daemon without loading model weights.
+    """Create the HTTP daemon. Lifespan owns optional model startup.
 
     request_retirement starts a graceful stop with the triggering memory sample, once
     synthesis sessions, responses and model jobs are idle. None disables retirement.
@@ -497,10 +535,17 @@ def create_app(
 
     allowed_hosts = build_allowed_hosts(port)
     allowed_origins = build_allowed_origins(port)
+    startup = None
+    startup_finished = not preload_model
 
     @asynccontextmanager
     async def lifespan(app):
+        nonlocal startup, startup_finished
         try:
+            if preload_model:
+                startup = asyncio.wrap_future(model_executor.submit(preload))
+                await startup
+                startup_finished = True
             yield
         finally:
             if retirement_timer is not None:
@@ -526,7 +571,7 @@ def create_app(
     idle_timer = None
     idle_generation = 0
     retirement_disabled = False
-    first_synthesis = False
+    synthesized_references = OrderedDict()
     retiring = False
     retirement_timer = None
     # Event-loop owned: includes each session, admitted response and submitted model job.
@@ -584,6 +629,7 @@ def create_app(
                 return
             model = None
             clone_runtime = None
+            synthesized_references.clear()
             idle_timer = None
             gc.collect()
             if "mlx.core" in sys.modules:
@@ -596,7 +642,7 @@ def create_app(
 
     @contextmanager
     def resident_model(stages):
-        nonlocal model, clone_runtime, model_load_time, idle_timer, idle_generation, first_synthesis
+        nonlocal model, clone_runtime, model_load_time, idle_timer, idle_generation
         with model_lock:
             idle_generation += 1
             if idle_timer:
@@ -613,7 +659,6 @@ def create_app(
                     except Exception as exc:
                         logger.error("Failed to load model: %s. Download with hf download mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit --local-dir <base-model-directory>", exc)
                         raise HTTPException(503, "Model could not be loaded. Check daemon logs.") from exc
-                    first_synthesis = True
                     check_retirement_baseline("after model load")
                 yield
             finally:
@@ -631,6 +676,24 @@ def create_app(
                 idle_timer.cancel()
         model_executor.submit(unload_model, idle_generation).result()
         model_executor.shutdown(wait=True)
+
+    def preload():
+        stages = SynthesisStages()
+        started = time.perf_counter()
+        with resident_model(stages):
+            if prewarm_reference is not None and clone_runtime is not None:
+                try:
+                    clip, transcript = prewarm_reference
+                    path = validate_reference_wav_path(clip, voices_root_path)
+                    clone_runtime.prewarm(path, transcript, stages)
+                except Exception as exc:
+                    logger.warning("Cannot prewarm configured clone (%s)", type(exc).__name__)
+        logger.info(
+            "tts_startup total_ms=%.2f load_ms=%.2f wav_ms=%.2f speaker_ms=%.2f "
+            "reference_embed_ms=%.2f conditioning_ms=%.2f decode_ms=%.2f",
+            (time.perf_counter() - started) * 1000, stages.load_ms, stages.wav_ms,
+            stages.speaker_ms, stages.reference_embed_ms, stages.conditioning_ms, stages.decode_ms,
+        )
 
     class SynthesizeRequest(BaseModel):
         text: str
@@ -698,6 +761,10 @@ def create_app(
         guard_request(request)
         if not req.text.strip():
             raise HTTPException(400, "text must not be empty")
+        if not startup_finished:
+            if startup is None:
+                raise HTTPException(503, "TTS startup is pending.")
+            await asyncio.shield(startup)
         begin_work()
         request.scope["voicelayer.synthesis_admitted"] = True
         cancelled = threading.Event()
@@ -720,18 +787,13 @@ def create_app(
             future.cancel()
 
     def synthesize_resident(req, request, cancelled, *, enqueued):
-        nonlocal first_synthesis
         stages = SynthesisStages(queue_ms=(time.perf_counter() - enqueued) * 1000)
         try:
             check_cancelled(cancelled)
             with resident_model(stages):
                 try:
                     check_cancelled(cancelled)
-                    result = synthesize_loaded(req, request, cancelled, stages)
-                    if first_synthesis and isinstance(result, SynthesizeResponse):
-                        first_synthesis = False
-                        check_retirement_baseline("after first synthesis")
-                    return result
+                    return synthesize_loaded(req, request, cancelled, stages)
                 except SynthesisCancelled:
                     clear_generation_cache()
                     raise
@@ -793,6 +855,7 @@ def create_app(
         start = time.time()
         try:
             from mlx_audio.tts.generate import generate_audio
+            key = reference_identity(ref_path, req.reference_text) if request_retirement is not None else None
             conditioning = clone_runtime.condition(ref_path, req.reference_text, stages) if clone_runtime else nullcontext()
             with conditioning as waveform:
                 def generate_with_reference(**kwargs):
@@ -815,6 +878,13 @@ def create_app(
                 stages.encode_ms = max(0, stages.encode_ms - stages.iteration_ms)
 
             duration_ms = (time.time() - start) * 1000
+            if key is not None:
+                if key not in synthesized_references:
+                    check_retirement_baseline("after first synthesis for reference")
+                    synthesized_references[key] = None
+                    if len(synthesized_references) > REFERENCE_CACHE_SIZE:
+                        synthesized_references.popitem(last=False)
+                synthesized_references.move_to_end(key)
             logger.info(
                 f"Synthesized {len(req.text)} chars in {duration_ms:.0f}ms"
             )
@@ -830,6 +900,8 @@ def create_app(
     @app.get("/health")
     async def health(request: Request):
         guard_request(request)
+        if not startup_finished:
+            raise HTTPException(503, "TTS startup is pending.")
 
         return {
             "status": "ok",
@@ -871,6 +943,8 @@ def main():
         default="127.0.0.1",
         help="Host to bind to (default: 127.0.0.1)",
     )
+    parser.add_argument("--lazy-model", action="store_true",
+                        help="Load on the first synthesis instead of at service startup.")
     parser.add_argument(
         "--daemon-secret-file",
         "--auth-token-file",
@@ -917,6 +991,8 @@ def main():
             auth_token_file=args.auth_token_file,
             request_retirement=request_retirement if restart_owner_confirmed() else None,
             server_stopping=server_stopping,
+            preload_model=not args.lazy_model,
+            prewarm_reference=None if args.lazy_model else configured_clone_reference(DEFAULT_VOICES_DIR, args.model),
         )
         logger.info(f"Starting TTS daemon on {args.host}:{args.port}")
         server = uvicorn.Server(uvicorn.Config(app, fd=listener.fileno(), log_level="warning"))

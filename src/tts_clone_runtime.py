@@ -3,6 +3,7 @@
 import hashlib
 import logging
 import time
+from collections import OrderedDict
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from functools import wraps
@@ -12,6 +13,30 @@ logger = logging.getLogger("tts-daemon")
 # These are the chunked_decode defaults in the supported mlx-audio release.
 DECODE_CHUNK_TOKENS = 300
 DECODE_CONTEXT_TOKENS = 25
+DECODE_BUCKET_TOKENS = (64, 128, 192, 256, 300, 325)
+REFERENCE_CACHE_SIZE = 3
+
+
+def reference_identity(path, transcript):
+    stat = path.stat()
+    return (path, stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, transcript)
+
+
+@dataclass
+class CachedReference:
+    audio: object
+    transcript: str
+    speaker_embedding: object = None
+    icl_prompt: tuple | None = None
+
+
+def decode_bucket(mx, decoder, window):
+    frames = window.shape[-1]
+    bucket = next(size for size in DECODE_BUCKET_TOKENS if frames <= size)
+    # Future tokens cannot contribute to earlier output in this causal decoder.
+    # Preserve all the left context of the original window.
+    padded = mx.pad(window, [(0, 0), (0, 0), (0, bucket - frames)]) if bucket != frames else window
+    return decoder(padded)
 
 
 @dataclass
@@ -21,6 +46,7 @@ class SynthesisStages:
     reference_ms: float = 0
     wav_ms: float = 0
     speaker_ms: float = 0
+    reference_embed_ms: float = 0
     conditioning_ms: float = 0
     iteration_ms: float = 0
     prefill_ms: float = 0
@@ -63,12 +89,12 @@ class SynthesisStages:
         )
         logger.info(
             "synthesis_stages hash=%s len=%d queue_ms=%.2f load_ms=%.2f "
-            "reference_ms=%.2f wav_ms=%.2f speaker_ms=%.2f prefill_ms=%.2f "
+            "reference_ms=%.2f wav_ms=%.2f speaker_ms=%.2f reference_embed_ms=%.2f prefill_ms=%.2f "
             "token_ms=%.2f decode_ms=%.2f clear_cache_ms=%.2f encode_ms=%.2f "
             "detailed=%s prompt_cache_hit=%s skipped_reference_tokens=%d fixed_decode_windows=%d",
             hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12], len(text),
             self.queue_ms, self.load_ms, self.reference_ms + self.conditioning_ms,
-            self.wav_ms, self.speaker_ms, self.prefill_ms, token_ms,
+            self.wav_ms, self.speaker_ms, self.reference_embed_ms, self.prefill_ms, token_ms,
             self.decode_ms, self.clear_cache_ms, self.encode_ms, self.detailed,
             self.prompt_cache_hit, self.skipped_reference_tokens, self.fixed_decode_windows,
         )
@@ -94,7 +120,7 @@ def replace_method(owner, name, wrap):
 
 def decode_without_discarded_reference(mx, tokenizer, codes, reference_tokens, original, stages):
     """Return the original length and decoded suffix expected by Qwen's ICL trim."""
-    if reference_tokens < DECODE_CHUNK_TOKENS or codes.shape[0] != 1:
+    if reference_tokens <= 0 or codes.shape[0] != 1:
         return original(codes)
 
     total_tokens = codes.shape[1]
@@ -112,35 +138,27 @@ def decode_without_discarded_reference(mx, tokenizer, codes, reference_tokens, o
     usable_samples = valid_len if 0 < valid_len < full_samples else full_samples
     cut = int(reference_tokens / total_tokens * usable_samples)
     skip = cut // (DECODE_CHUNK_TOKENS * hop) * DECODE_CHUNK_TOKENS
-    if skip == 0:
-        return original(codes)
-
     channels_first = mx.transpose(codes, (0, 2, 1))
-    raw_decoder = decoder.chunked_decode.__self__
     chunks = []
     for start in range(skip, total_tokens, DECODE_CHUNK_TOKENS):
         end = min(start + DECODE_CHUNK_TOKENS, total_tokens)
-        window = channels_first[..., start - DECODE_CONTEXT_TOKENS:end]
-        # The bound chunked_decode method bypasses mx.compile. Use the resident
-        # compiled entry on full windows, all of which reuse the same shape.
-        # A variable tail uses the raw entry to avoid first-call JIT per length.
-        if end - start == DECODE_CHUNK_TOKENS:
-            audio = decoder(window)
-            stages.fixed_decode_windows += 1
-        else:
-            audio = raw_decoder(window)
-        if audio.shape[-1] != (end - start + DECODE_CONTEXT_TOKENS) * hop:
+        context = min(start, DECODE_CONTEXT_TOKENS)
+        window = channels_first[..., start - context:end]
+        audio = decode_bucket(mx, decoder, window)
+        if audio.shape[-1] < window.shape[-1] * hop:
             return original(codes)
-        chunks.append(audio.squeeze(1)[..., DECODE_CONTEXT_TOKENS * hop:])
+        stages.fixed_decode_windows += 1
+        chunks.append(audio.squeeze(1)[..., context * hop:window.shape[-1] * hop])
     # Upstream still trims and computes timestamps on a full-length waveform.
     # The prefix is a placeholder for samples it unconditionally discards.
-    prefix = mx.zeros((codes.shape[0], skip * hop), dtype=chunks[0].dtype)
+    if skip:
+        chunks.insert(0, mx.zeros((codes.shape[0], skip * hop), dtype=chunks[0].dtype))
     stages.skipped_reference_tokens += skip
-    return mx.concatenate([prefix, *chunks], axis=-1), lengths
+    return mx.concatenate(chunks, axis=-1), lengths
 
 
 class QwenCloneRuntime:
-    """One cached reference and the decoder attached to a single resident model."""
+    """Reference prompts and the decoder attached to a single resident model."""
 
     @classmethod
     def for_model(cls, model):
@@ -157,9 +175,67 @@ class QwenCloneRuntime:
 
     def __init__(self, model):
         self.model = model
-        self.reference_key = None
-        self.reference_audio = None
-        self.speaker_embedding = None
+        self.references = OrderedDict()
+
+    def target_ids(self, mx, text):
+        chat = f"<|im_start|>assistant\n{text}<|im_end|>\n<|im_start|>assistant\n"
+        return mx.array(self.model.tokenizer.encode(chat))[None, 3:-5]
+
+    def prepare_icl(self, mx, entry, original, text, ref_audio, ref_text, language, stages):
+        def native(target):
+            # The library keys this dictionary by transcript and sum of samples.
+            # Our file identity is stronger and owns the lifetime of cached arrays.
+            original_cache = self.model._icl_cache
+            self.model._icl_cache = {}
+            try:
+                return original(target, ref_audio, ref_text, language=language)
+            finally:
+                self.model._icl_cache = original_cache
+
+        if language != "en" or ref_audio is not entry.audio or ref_text != entry.transcript:
+            return native(text)
+
+        talker = self.model.talker
+        if entry.icl_prompt is None:
+            if self.target_ids(mx, "").shape[1] != 0:
+                return native(text)
+            with stages.measure("reference_embed_ms"):
+                inputs, trailing, pad, codes = native("")
+                # v0.4.4 uses text then EOS, codec BOS, and reference codecs.
+                # The target belongs between the projected reference text and EOS.
+                target_start = inputs.shape[1] - codes.shape[-1] - 2
+                prefix, suffix = inputs[:, :target_start], inputs[:, target_start:]
+                pad_id = self.model.config.talker_config.codec_pad_id
+                codec_pad = talker.get_input_embeddings()(mx.array([[pad_id]]))
+                mx.eval(prefix, suffix, trailing, pad, codes, codec_pad)
+                entry.icl_prompt = prefix, suffix, trailing, pad, codes, codec_pad
+
+        prefix, suffix, trailing, pad, codes, codec_pad = entry.icl_prompt
+        if not text:
+            return mx.concatenate([prefix, suffix], axis=1), trailing, pad, codes
+        target = talker.text_projection(talker.get_text_embeddings()(self.target_ids(mx, text)))
+        return mx.concatenate([prefix, target + codec_pad, suffix], axis=1), trailing, pad, codes
+
+    def prewarm(self, path, transcript, stages):
+        import mlx.core as mx
+
+        tokenizer = self.model.speech_tokenizer
+        if tokenizer is None or not tokenizer.has_encoder:
+            return
+        with self.condition(path, transcript, stages) as audio:
+            _, _, _, ref_codes = self.model._prepare_icl_generation_inputs(
+                "", audio, transcript, language="en",
+            )
+            with stages.measure("decode_ms"):
+                # Prime the window shape for an opening of roughly 2.5 seconds.
+                total = ref_codes.shape[-1] + 32
+                start = ((total - 1) // DECODE_CHUNK_TOKENS) * DECODE_CHUNK_TOKENS
+                frames = total - start + min(start, DECODE_CONTEXT_TOKENS)
+                window = ref_codes[..., -frames:]
+                if window.shape[-1] != frames:
+                    window = mx.pad(window, [(0, 0), (0, 0), (0, frames - window.shape[-1])])
+                mx.eval(decode_bucket(mx, tokenizer.decoder, window))
+                mx.clear_cache()
 
     @contextmanager
     def condition(self, path, transcript, stages):
@@ -169,25 +245,24 @@ class QwenCloneRuntime:
         def cached_embedding(method):
             @wraps(method)
             def run(audio, *args, **kwargs):
-                if audio is not self.reference_audio:
+                if audio is not entry.audio:
                     return method(audio, *args, **kwargs)
-                if self.speaker_embedding is None:
+                if entry.speaker_embedding is None:
                     with stages.measure("speaker_ms"):
-                        self.speaker_embedding = method(audio, *args, **kwargs)
-                return self.speaker_embedding
+                        entry.speaker_embedding = method(audio, *args, **kwargs)
+                return entry.speaker_embedding
             return run
 
         reference_tokens = 0
 
-        def timed_preparation(method):
+        def timed_icl_preparation(method):
             @wraps(method)
-            def run(*args, **kwargs):
+            def run(text, ref_audio, ref_text, language="auto"):
                 nonlocal reference_tokens
                 with stages.measure("conditioning_ms"):
-                    result = method(*args, **kwargs)
+                    result = self.prepare_icl(mx, entry, method, text, ref_audio, ref_text, language, stages)
                     mx.eval(*result)
-                    if len(result) == 4:
-                        reference_tokens = result[3].shape[-1]
+                    reference_tokens = result[3].shape[-1]
                     return result
             return run
 
@@ -227,27 +302,24 @@ class QwenCloneRuntime:
             return run
 
         with stages.measure("reference_ms"):
-            stat = path.stat()
-            key = (path, stat.st_dev, stat.st_ino, stat.st_size,
-                   stat.st_mtime_ns, stat.st_ctime_ns, transcript)
-            stages.prompt_cache_hit = key == self.reference_key
-            if not stages.prompt_cache_hit:
+            key = reference_identity(path, transcript)
+            entry = self.references.get(key)
+            stages.prompt_cache_hit = entry is not None
+            if entry is None:
                 with stages.measure("wav_ms"):
                     audio = load_audio(str(path), sample_rate=self.model.sample_rate, volume_normalize=False)
                     mx.eval(audio)
-                # Bound upstream's codec/token cache to this validated reference.
-                self.model._icl_cache.clear()
-                self.reference_audio = audio
-                self.speaker_embedding = None
-                self.reference_key = key
+                entry = self.references[key] = CachedReference(audio, transcript)
+                if len(self.references) > REFERENCE_CACHE_SIZE:
+                    self.references.popitem(last=False)
+            self.references.move_to_end(key)
 
         with ExitStack() as stack:
             stages.detailed = True
             stack.enter_context(replace_method(self.model, "extract_speaker_embedding", cached_embedding))
-            for name in ("_prepare_icl_generation_inputs", "_prepare_generation_inputs"):
-                stack.enter_context(replace_method(self.model, name, timed_preparation))
+            stack.enter_context(replace_method(self.model, "_prepare_icl_generation_inputs", timed_icl_preparation))
             if tokenizer is not None:
                 stack.enter_context(replace_method(tokenizer, "decode", timed_decode))
             stack.enter_context(replace_method(type(talker), "__call__", timed_prefill))
             stack.enter_context(replace_method(mx, "clear_cache", timed_clear_cache))
-            yield self.reference_audio
+            yield entry.audio
