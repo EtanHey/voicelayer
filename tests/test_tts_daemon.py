@@ -167,6 +167,38 @@ def test_limit_stops_generation_and_returns_only_retry_audio(monkeypatch, caplog
     assert f"attempt=1/2 reason={reason}" in caplog.text
 
 
+@pytest.mark.parametrize("slow_stage", ["decode", "encode"])
+def test_complete_clip_survives_render_work_past_token_deadline(monkeypatch, slow_stage):
+    now = 0.0
+    attempts = []
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class Model:
+        def _sample_token(self):
+            pass
+
+        def generate(self):
+            nonlocal now
+            self._sample_token()
+            if slow_stage == "decode":
+                now += 13.0
+            yield SimpleNamespace(token_count=2, samples=3840, sample_rate=24000)
+
+    def generate_audio(model, output_path, **kwargs):
+        nonlocal now
+        attempts.append(output_path)
+        assert len(list(model.generate())) == 1
+        if slow_stage == "encode":
+            now += 13.0
+        (Path(output_path) / "synthesis.mp3").write_bytes(b"complete")
+
+    result = synthesize_mp3_bytes(generate_audio, text="Hello.", model=Model(),
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+    assert result == b"complete"
+    assert len(attempts) == 1
+
+
 def test_synthesize_rejects_profile_model_mismatch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
@@ -263,19 +295,29 @@ def test_clone_checks_loaded_model_type_not_directory_name(
         assert calls == []
 
 
-def test_model_load_failure_names_provisioned_base_repo(monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("preload_model", [False, True])
+def test_model_load_failure_names_provisioned_base_repo(monkeypatch, tmp_path, caplog, preload_model):
     install_fake_mlx_audio(monkeypatch, FakeModel())
+    attempts = []
 
-    def fail_load(_):
+    def fail_load(path):
+        attempts.append(path)
         raise RuntimeError("fixture model missing")
 
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", fail_load)
+    secret = tmp_path / "daemon.secret"
     app = create_app(model_path="fixture-model",
-                     auth_token_file=str(tmp_path / "daemon.secret"),
-                     voices_root=str(tmp_path / "voices"))
+                     auth_token_file=str(secret),
+                     voices_root=str(tmp_path / "voices"), preload_model=preload_model)
+    headers = synthesize_headers(secret.read_text().strip())
     with TestClient(app) as client:
-        response = client.post("/synthesize", headers=synthesize_headers((tmp_path / "daemon.secret").read_text().strip()), json=synthesize_payload(str(tmp_path / "voices/clip.wav")))
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200
+        assert health.json()["model_loaded"] is False
+        response = client.post("/synthesize", headers=headers,
+                               json=synthesize_payload(str(tmp_path / "voices/clip.wav")))
         assert response.status_code == 503
+    assert attempts == ["fixture-model"] * (2 if preload_model else 1)
     assert "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit" in caplog.text
     assert "hf download" in caplog.text
     assert "Qwen/Qwen3-TTS" not in caplog.text

@@ -167,6 +167,38 @@ def _setup(monkeypatch, tmp_path, generate):
     return voices, sample, secret
 
 
+def test_larger_reference_can_establish_its_own_retirement_baseline(monkeypatch, tmp_path, caplog):
+    from fastapi.testclient import TestClient
+
+    resident = 0
+    retirement = threading.Event()
+    samples = []
+
+    def render(**kwargs):
+        nonlocal resident
+        if Path(kwargs["ref_audio"]).name == "large.wav":
+            resident = HIGH_WATER_BYTES + 1
+        (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(b"stub")
+
+    def read_memory():
+        samples.append(resident)
+        return memory_at(resident)
+
+    voices, sample, secret = _setup(monkeypatch, tmp_path, render)
+    large = voices / "large.wav"
+    large.write_bytes(b"RIFF")
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     request_retirement=lambda _: retirement.set(), read_memory=read_memory,
+                     retirement_idle_seconds=0.01)
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        for clip in (sample, large, large):
+            assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(clip))).status_code == 200
+        assert not retirement.wait(0.08)
+        assert "above its memory limit after first synthesis for reference" in caplog.text
+        assert samples.count(HIGH_WATER_BYTES + 1) == 1
+
+
 def test_retirement_waits_for_the_held_response_and_the_queued_one(monkeypatch, tmp_path):
     """Cross the limit with two admitted requests and the first body still unsent."""
     import httpx

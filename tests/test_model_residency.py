@@ -1,13 +1,295 @@
+import asyncio
+import json
 import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from test_tts_daemon_security import FakeModel, install_fake_mlx_audio, synthesize_headers, synthesize_payload
 from tts_daemon import create_app, model_idle_seconds
+
+
+def test_startup_selects_only_configured_clone_profile(monkeypatch, tmp_path):
+    from tts_daemon import configured_clone_reference
+
+    settings = tmp_path / "tts-settings.json"
+    voices = tmp_path / "voices"
+    chosen = voices / "chosen"
+    chosen.mkdir(parents=True)
+    clip = str(chosen / "sample.wav")
+    (chosen / "profile.yaml").write_text(json.dumps({
+        "engine": "qwen3-tts", "reference_clips": [{"path": clip, "text": "reference"}],
+    }))
+    settings.write_text(json.dumps({"profiles": {
+        "short": {"engine": "edge", "voice": "unused"},
+        "long": {"engine": "clone", "voice": "chosen"},
+    }}))
+    monkeypatch.setenv("VOICELAYER_TTS_SETTINGS_PATH", str(settings))
+    monkeypatch.setitem(sys.modules, "yaml", SimpleNamespace(safe_load=json.loads))
+    assert configured_clone_reference(voices, "stub") == (clip, "reference")
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "clone", "voice": "../chosen"}}}))
+    assert configured_clone_reference(voices, "stub") is None
+
+
+def test_startup_prewarm_uses_the_same_legacy_voice_normalisation_as_settings(monkeypatch, tmp_path):
+    # src/tts-settings.ts maps legacy names (theo, theo_*, huberman*, ben*) to the installed
+    # theo-c4s clone, and ben/ben-c1 to ben-c1, on read without rewriting the file. Prewarm must
+    # warm the profile synthesis will really use, or the first request prepares it cold.
+    from tts_daemon import configured_clone_reference
+
+    settings = tmp_path / "tts-settings.json"
+    voices = tmp_path / "voices"
+    def install(name):
+        folder = voices / name
+        folder.mkdir(parents=True)
+        clip = str(folder / "sample.wav")
+        (folder / "profile.yaml").write_text(json.dumps({
+            "engine": "qwen3-tts", "reference_clips": [{"path": clip, "text": name}],
+        }))
+        return clip
+    stale_theo = install("theo")
+    theo = install("theo-c4s")
+    monkeypatch.setenv("VOICELAYER_TTS_SETTINGS_PATH", str(settings))
+    monkeypatch.setitem(sys.modules, "yaml", SimpleNamespace(safe_load=json.loads))
+
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "clone", "voice": "theo"}}}))
+    assert configured_clone_reference(voices, "stub") == (theo, "theo-c4s")
+    assert stale_theo != theo
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "qwen", "voice": "Huberman_v2"}}}))
+    assert configured_clone_reference(voices, "stub") == (theo, "theo-c4s")
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "edge", "voice": "theo"}}}))
+    assert configured_clone_reference(voices, "stub") is None
+
+    ben = install("ben-c1")
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "clone", "voice": "Ben"}}}))
+    assert configured_clone_reference(voices, "stub") == (ben, "ben-c1")
+
+
+def test_cached_icl_prompt_splices_only_the_new_projected_target():
+    from tts_clone_runtime import CachedReference, QwenCloneRuntime, SynthesisStages
+
+    class Row:
+        def __init__(self, values):
+            self.values = tuple(values)
+            self.shape = (1, len(self.values))
+
+        def __getitem__(self, selection):
+            return Row(self.values[selection[1]])
+
+        def __add__(self, other):
+            return Row(value + other.values[0] for value in self.values)
+
+    mx = SimpleNamespace(
+        array=lambda ids: Row(ids[0] if isinstance(ids[0], list) else ids),
+        concatenate=lambda rows, axis: Row(value for row in rows for value in row.values),
+        eval=lambda *args: None,
+    )
+    talker = SimpleNamespace(
+        text_projection=lambda row: Row(value * 10 for value in row.values),
+        get_text_embeddings=lambda: lambda row: row,
+        get_input_embeddings=lambda: lambda row: row,
+    )
+    def tokenize(chat):
+        target = chat.split("\n")[1].split("<|")[0]
+        return [0] * 3 + [ord(char) for char in target] + [0] * 5
+
+    model = SimpleNamespace(
+        _icl_cache={"stock": None}, talker=talker, tokenizer=SimpleNamespace(encode=tokenize),
+        config=SimpleNamespace(talker_config=SimpleNamespace(codec_pad_id=7)),
+    )
+    runtime = QwenCloneRuntime(model)
+    entry = CachedReference(object(), "reference")
+    original_calls = []
+    codes = SimpleNamespace(shape=(1, 16, 3))
+
+    def original(text, audio, transcript, *, language):
+        original_calls.append(text)
+        assert model._icl_cache == {}
+        return Row([1, 2, 3, 4, 5, 6, 7, 8]), Row([0]), Row([0]), codes
+
+    for text in ("A", "BC"):
+        inputs, _, _, retained_codes = runtime.prepare_icl(
+            mx, entry, original, text, entry.audio, entry.transcript, "en", SynthesisStages(),
+        )
+        assert inputs.values == (1, 2, 3, *(ord(char) * 10 + 7 for char in text), 4, 5, 6, 7, 8)
+        assert retained_codes is codes
+    assert original_calls == [""]
+    assert model._icl_cache == {"stock": None}
+
+
+def test_decoder_right_pads_reusable_shapes_without_losing_left_context():
+    from itertools import accumulate
+    from tts_clone_runtime import decode_bucket
+
+    class Window(tuple):
+        @property
+        def shape(self):
+            return (1, 16, len(self))
+
+    shapes = []
+
+    def decode(window):
+        shapes.append(window.shape[-1])
+        return tuple(accumulate(window))
+
+    mx = SimpleNamespace(pad=lambda input, widths: Window((*input, *([0] * widths[-1][1]))))
+    for frames in (224, 249):
+        reference_then_generated = Window(range(1, frames + 1))
+        output = decode_bucket(mx, decode, reference_then_generated)
+        assert output[:frames] == tuple(accumulate(reference_then_generated))
+    assert shapes == [256, 256]
+
+
+def test_startup_prewarms_on_model_worker_before_reporting_ready(monkeypatch, tmp_path):
+    import httpx
+    from tts_clone_runtime import QwenCloneRuntime
+
+    released = threading.Event()
+    prewarm_started = threading.Event()
+    calls = []
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    clip = voices / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    secret = tmp_path / "secret"
+
+    class Runtime:
+        def prewarm(self, path, transcript, stages):
+            calls.append(("prewarm", threading.get_ident()))
+            assert (path, transcript) == (clip, "reference")
+            prewarm_started.set()
+            assert released.wait(5)
+
+        def condition(self, path, transcript, stages):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    def load(_):
+        calls.append(("load", threading.get_ident()))
+        return FakeModel()
+
+    def render(**kwargs):
+        calls.append(("render", threading.get_ident()))
+        (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(b"stub")
+
+    install_fake_mlx_audio(monkeypatch, FakeModel(), render)
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", load)
+    monkeypatch.setattr(QwenCloneRuntime, "for_model", lambda _: Runtime())
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     preload_model=True, prewarm_reference=(str(clip), "reference"))
+    headers = synthesize_headers(secret.read_text().strip())
+
+    async def exercise():
+        started = asyncio.Event()
+        stopping = asyncio.Event()
+
+        async def lifespan():
+            async with app.router.lifespan_context(app):
+                started.set()
+                await stopping.wait()
+
+        running = asyncio.create_task(lifespan())
+        try:
+            assert await asyncio.to_thread(prewarm_started.wait, 5)
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+                assert not started.is_set()
+                assert (await client.get("/health", headers=headers)).status_code == 503
+                request = asyncio.create_task(client.post(
+                    "/synthesize", headers=headers, json=synthesize_payload(str(clip)),
+                ))
+                await asyncio.sleep(0)
+                assert not request.done()
+                released.set()
+                await asyncio.wait_for(started.wait(), 5)
+                assert (await asyncio.wait_for(request, 5)).status_code == 200
+                assert (await client.get("/health", headers=headers)).json()["model_loaded"]
+        finally:
+            released.set()
+            stopping.set()
+            await running
+
+    asyncio.run(exercise())
+    assert [name for name, _ in calls] == ["load", "prewarm", "render"]
+    assert len({thread for _, thread in calls}) == 1
+
+
+def test_clone_reuses_reference_conditioning_until_the_file_changes(monkeypatch, tmp_path):
+    reads = []
+    embeddings = []
+
+    class Talker:
+        def __call__(self):
+            return ()
+
+    class CloneModel:
+        __module__ = "mlx_audio.tts.models.qwen3_tts.qwen3_tts"
+        sample_rate = 24000
+        speech_tokenizer = None
+
+        def __init__(self):
+            self._icl_cache = {}
+            self.talker = Talker()
+
+        def extract_speaker_embedding(self, audio):
+            embeddings.append(audio)
+            return audio
+
+        def generate(self, *, ref_audio, **kwargs):
+            audio = self.extract_speaker_embedding(ref_audio)
+            yield SimpleNamespace(audio=audio, samples=1, sample_rate=24000, token_count=1)
+
+    def load_reference(path, **kwargs):
+        reads.append(path)
+        return Path(path).read_bytes()
+
+    def generate_file(**kwargs):
+        reference = kwargs["ref_audio"]
+        if isinstance(reference, str):
+            # The stock mlx-audio file API loads a path on every request.
+            reference = load_reference(reference)
+        for segment in kwargs["model"].generate(ref_audio=reference):
+            (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(segment.audio)
+
+    install_fake_mlx_audio(monkeypatch, CloneModel(), generate_file)
+    core = SimpleNamespace(eval=lambda *args: None, clear_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.utils", SimpleNamespace(load_audio=load_reference))
+    import tts_clone_runtime
+
+    monkeypatch.setattr(tts_clone_runtime, "version", lambda _: "0.4.4")
+
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    clip = voices / "clip.wav"
+    clip.write_bytes(b"first")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        def render():
+            response = client.post("/synthesize", headers=headers, json=synthesize_payload(str(clip)))
+            assert response.status_code == 200
+            return response.json()["audio_b64"]
+
+        first = render()
+        assert render() == first
+        assert reads == [str(clip)]
+        assert embeddings == [b"first"]
+        clip.write_bytes(b"second")
+        assert render() != first
+        assert reads == [str(clip), str(clip)]
+        assert embeddings == [b"first", b"second"]
+        other = voices / "other.wav"
+        other.write_bytes(b"alternate")
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(other))).status_code == 200
+        assert render() != first
+        assert reads == [str(clip), str(clip), str(other)]
+        assert embeddings == [b"first", b"second", b"alternate"]
 
 
 def test_lazy_tts_concurrent_load_idle_reload(monkeypatch, tmp_path):
@@ -70,7 +352,6 @@ def test_request_waits_for_tts_unload_and_retries_failed_load(monkeypatch, tmp_p
         unload_started.set()
         assert unload_release.wait(2)
 
-    from types import SimpleNamespace
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", load)
     monkeypatch.setitem(sys.modules, "mlx.core", SimpleNamespace(clear_cache=clear_cache))
     monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "0.01")
