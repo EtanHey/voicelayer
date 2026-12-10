@@ -112,7 +112,7 @@ def test_decoder_right_pads_reusable_shapes_without_losing_left_context():
 
 def test_startup_prewarms_on_model_worker_before_reporting_ready(monkeypatch, tmp_path):
     import httpx
-    import tts_daemon
+    from tts_clone_runtime import QwenCloneRuntime
 
     released = threading.Event()
     prewarm_started = threading.Event()
@@ -144,7 +144,7 @@ def test_startup_prewarms_on_model_worker_before_reporting_ready(monkeypatch, tm
 
     install_fake_mlx_audio(monkeypatch, FakeModel(), render)
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", load)
-    monkeypatch.setattr(tts_daemon.QwenCloneRuntime, "for_model", lambda _: Runtime())
+    monkeypatch.setattr(QwenCloneRuntime, "for_model", lambda _: Runtime())
     app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
                      preload_model=True, prewarm_reference=(str(clip), "reference"))
     headers = synthesize_headers(secret.read_text().strip())

@@ -295,19 +295,29 @@ def test_clone_checks_loaded_model_type_not_directory_name(
         assert calls == []
 
 
-def test_model_load_failure_names_provisioned_base_repo(monkeypatch, tmp_path, caplog):
+@pytest.mark.parametrize("preload_model", [False, True])
+def test_model_load_failure_names_provisioned_base_repo(monkeypatch, tmp_path, caplog, preload_model):
     install_fake_mlx_audio(monkeypatch, FakeModel())
+    attempts = []
 
-    def fail_load(_):
+    def fail_load(path):
+        attempts.append(path)
         raise RuntimeError("fixture model missing")
 
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", fail_load)
+    secret = tmp_path / "daemon.secret"
     app = create_app(model_path="fixture-model",
-                     auth_token_file=str(tmp_path / "daemon.secret"),
-                     voices_root=str(tmp_path / "voices"))
+                     auth_token_file=str(secret),
+                     voices_root=str(tmp_path / "voices"), preload_model=preload_model)
+    headers = synthesize_headers(secret.read_text().strip())
     with TestClient(app) as client:
-        response = client.post("/synthesize", headers=synthesize_headers((tmp_path / "daemon.secret").read_text().strip()), json=synthesize_payload(str(tmp_path / "voices/clip.wav")))
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200
+        assert health.json()["model_loaded"] is False
+        response = client.post("/synthesize", headers=headers,
+                               json=synthesize_payload(str(tmp_path / "voices/clip.wav")))
         assert response.status_code == 503
+    assert attempts == ["fixture-model"] * (2 if preload_model else 1)
     assert "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit" in caplog.text
     assert "hf download" in caplog.text
     assert "Qwen/Qwen3-TTS" not in caplog.text

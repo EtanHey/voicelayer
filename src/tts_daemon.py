@@ -51,10 +51,6 @@ from pathlib import Path
 from time import monotonic
 from typing import Mapping, NamedTuple
 
-from tts_clone_runtime import (
-    QwenCloneRuntime, REFERENCE_CACHE_SIZE, SynthesisStages, reference_identity, replace_method,
-)
-
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
 logger = logging.getLogger("tts-daemon")
 
@@ -502,6 +498,10 @@ def create_app(
     request_retirement starts a graceful stop with the triggering memory sample, once
     synthesis sessions, responses and model jobs are idle. None disables retirement.
     """
+    from tts_clone_runtime import (
+        QwenCloneRuntime, REFERENCE_CACHE_SIZE, SynthesisStages, reference_identity, replace_method,
+    )
+
     try:
         from fastapi import FastAPI, HTTPException, Request
         from fastapi.middleware.cors import CORSMiddleware
@@ -544,7 +544,12 @@ def create_app(
         try:
             if preload_model:
                 startup = asyncio.wrap_future(model_executor.submit(preload))
-                await startup
+                try:
+                    await startup
+                except HTTPException:
+                    # A failed model load is logged by resident_model. Keep the
+                    # listener available for adoption and retry on synthesis.
+                    pass
                 startup_finished = True
             yield
         finally:
