@@ -335,6 +335,20 @@ def validate_reference_wav_path(
     return resolved
 
 
+def effective_clone_choice(profile, voices_root):
+    """Mirror src/tts-settings.ts's read-time legacy voice normalisation (no file rewrite)."""
+    engine, name = profile.get("engine"), profile.get("voice")
+    if not isinstance(name, str) or not name or engine == "edge":
+        return engine, name
+    if re.fullmatch(r"(?i)ben|ben-c1", name) and (voices_root / "ben-c1" / "profile.yaml").is_file():
+        return "clone", "ben-c1"
+    if re.fullmatch(r"(?i)(?:theo|huberman|ben)(?:[-_].*)?", name) and name != "theo-c4s":
+        if (voices_root / "theo-c4s" / "profile.yaml").is_file():
+            return "clone", "theo-c4s"
+        return None, None
+    return engine, name
+
+
 def configured_clone_reference(voices_root, model_path):
     """Read the explicitly selected local clone without touching other profiles."""
     state = Path(os.environ.get("VOICELAYER_STATE_DIR") or Path.home() / ".local/state/voicelayer")
@@ -343,8 +357,8 @@ def configured_clone_reference(voices_root, model_path):
         profiles = json.loads(settings_path.read_text()).get("profiles", {})
         for kind in ("short", "long"):
             profile = profiles.get(kind) or {}
-            name = profile.get("voice")
-            if profile.get("engine") != "clone" or not isinstance(name, str):
+            engine, name = effective_clone_choice(profile, voices_root)
+            if engine != "clone" or not isinstance(name, str):
                 continue
             if not re.fullmatch(r"[^/\\\x00-\x1f]+", name) or name in (".", ".."):
                 continue

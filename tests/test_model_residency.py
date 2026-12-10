@@ -35,6 +35,40 @@ def test_startup_selects_only_configured_clone_profile(monkeypatch, tmp_path):
     assert configured_clone_reference(voices, "stub") is None
 
 
+def test_startup_prewarm_uses_the_same_legacy_voice_normalisation_as_settings(monkeypatch, tmp_path):
+    # src/tts-settings.ts maps legacy names (theo, theo_*, huberman*, ben*) to the installed
+    # theo-c4s clone, and ben/ben-c1 to ben-c1, on read without rewriting the file. Prewarm must
+    # warm the profile synthesis will really use, or the first request prepares it cold.
+    from tts_daemon import configured_clone_reference
+
+    settings = tmp_path / "tts-settings.json"
+    voices = tmp_path / "voices"
+    def install(name):
+        folder = voices / name
+        folder.mkdir(parents=True)
+        clip = str(folder / "sample.wav")
+        (folder / "profile.yaml").write_text(json.dumps({
+            "engine": "qwen3-tts", "reference_clips": [{"path": clip, "text": name}],
+        }))
+        return clip
+    stale_theo = install("theo")
+    theo = install("theo-c4s")
+    monkeypatch.setenv("VOICELAYER_TTS_SETTINGS_PATH", str(settings))
+    monkeypatch.setitem(sys.modules, "yaml", SimpleNamespace(safe_load=json.loads))
+
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "clone", "voice": "theo"}}}))
+    assert configured_clone_reference(voices, "stub") == (theo, "theo-c4s")
+    assert stale_theo != theo
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "qwen", "voice": "Huberman_v2"}}}))
+    assert configured_clone_reference(voices, "stub") == (theo, "theo-c4s")
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "edge", "voice": "theo"}}}))
+    assert configured_clone_reference(voices, "stub") is None
+
+    ben = install("ben-c1")
+    settings.write_text(json.dumps({"profiles": {"short": {"engine": "clone", "voice": "Ben"}}}))
+    assert configured_clone_reference(voices, "stub") == (ben, "ben-c1")
+
+
 def test_cached_icl_prompt_splices_only_the_new_projected_target():
     from tts_clone_runtime import CachedReference, QwenCloneRuntime, SynthesisStages
 
@@ -225,9 +259,9 @@ def test_clone_reuses_reference_conditioning_until_the_file_changes(monkeypatch,
     monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
     monkeypatch.setitem(sys.modules, "mlx.core", core)
     monkeypatch.setitem(sys.modules, "mlx_audio.utils", SimpleNamespace(load_audio=load_reference))
-    runtime = sys.modules.get("tts_clone_runtime")
-    if runtime is not None:
-        monkeypatch.setattr(runtime, "version", lambda _: "0.4.4")
+    import tts_clone_runtime
+
+    monkeypatch.setattr(tts_clone_runtime, "version", lambda _: "0.4.4")
 
     voices = tmp_path / "voices"
     voices.mkdir()
