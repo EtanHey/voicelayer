@@ -137,6 +137,33 @@ DEFAULT_PORT = 8880
 MAX_REFERENCE_WAV_BYTES = 5 * 1024 * 1024  # 24kHz mono PCM WAV, comfortably >60s
 QWEN_CODEC_FRAMES_PER_SECOND = 12.5  # 24 kHz audio, 1,920 samples per frame
 MLX_AUDIO_DEFAULT_MAX_TOKENS = 1200
+# Clone runaway budget (2.4.17 hotfix). With the live 90 s reference, the clone sometimes
+# never emits EOS: the take is babble or a loop ("Bye bye bye ..."), not slow speech.
+# Normal takes measured up to about 77 tokens plus 0.5 per character (short pieces can
+# carry three seconds of quiet around the words); the budget is 1.5x that, so a runaway
+# stops early instead of burning several takes' worth.
+CLONE_TOKEN_FLOOR = 115
+CLONE_TOKENS_PER_SPOKEN_CHAR = 0.75
+CLONE_ATTEMPTS = 5
+# A fresh sample usually ends normally, but some pieces run away in most reference-prompted
+# (ICL) takes. After two, the remaining attempts condition on the reference's speaker
+# embedding alone: the same timbre, no reference transcript to wander into.
+CLONE_ICL_ATTEMPTS = 2
+PLAIN_SPOKEN_CHARS = frozenset(".,;:!?'\"-()")
+
+
+def clone_codec_token_budget(text: str) -> int:
+    """Codec tokens one clone attempt may generate before it counts as a runaway."""
+    # Letters, spaces and punctuation are read about as written. Digits and symbols
+    # expand when spoken ("1,234" or "%"), so each counts as four characters.
+    spoken_chars = sum(
+        1 if char.isalpha() or char.isspace() or char in PLAIN_SPOKEN_CHARS else 4
+        for char in text.strip()
+    )
+    return min(
+        MLX_AUDIO_DEFAULT_MAX_TOKENS,
+        math.ceil(CLONE_TOKEN_FLOOR + CLONE_TOKENS_PER_SPOKEN_CHAR * spoken_chars),
+    )
 
 
 class SynthesisCancelled(BaseException):
@@ -156,6 +183,7 @@ def check_cancelled(cancelled):
 @contextmanager
 def cancellable_generation(model, cancelled, *, deadline, max_tokens):
     originals = {}
+    codec_steps = 0
 
     def check_generation():
         check_cancelled(cancelled)
@@ -165,7 +193,15 @@ def cancellable_generation(model, cancelled, *, deadline, max_tokens):
     def checked_step(step):
         @wraps(step)
         def run(*args, **kwargs):
+            nonlocal codec_steps
             check_generation()
+            # Only the talker's first-codebook sample passes the EOS id; the
+            # code predictor's fifteen samples per frame do not. Reaching the
+            # cap with no EOS stops a runaway before the take is decoded.
+            if kwargs.get("eos_token_id") is not None:
+                if codec_steps >= max_tokens:
+                    raise SynthesisLimitReached("codec token cap")
+                codec_steps += 1
             result = step(*args, **kwargs)
             check_generation()
             return result
@@ -382,6 +418,24 @@ def configured_clone_reference(voices_root, model_path):
     return None
 
 
+@contextmanager
+def speaker_conditioning(model):
+    """Condition generation on the reference's speaker embedding, without its transcript."""
+    from tts_clone_runtime import replace_method
+
+    def drop_reference_text(generate):
+        @wraps(generate)
+        def run(*args, **kwargs):
+            # mlx-audio's file API transcribes a reference that comes without text (and
+            # needs an STT model for it), so the text goes in and is dropped here, where
+            # the model picks ICL or speaker-embedding conditioning.
+            return generate(*args, **{**kwargs, "ref_text": None})
+        return run
+
+    with replace_method(model, "generate", drop_reference_text):
+        yield
+
+
 def synthesize_mp3_bytes(
     generate_audio_func,
     *,
@@ -391,23 +445,21 @@ def synthesize_mp3_bytes(
     ref_text: str,
     cancelled: threading.Event,
 ) -> bytes:
-    """Return a complete MP3, retrying a generation limit once."""
-    # Allow four seconds of padding plus 2.5x the time for 150 words/minute.
-    # The character estimate also covers text with few spaces and long tokens.
-    audio_seconds = 4 + max(len(text.split()), len(text.strip()) / 4)
-    max_tokens = min(
-        MLX_AUDIO_DEFAULT_MAX_TOKENS,
-        math.ceil(audio_seconds * QWEN_CODEC_FRAMES_PER_SECOND),
-    )
-    wall_seconds = max(12, 8 + audio_seconds / 3)
+    """Return a complete MP3, retrying a runaway generation with a fresh sample, then speaker conditioning."""
+    max_tokens = clone_codec_token_budget(text)
+    attempt_seconds = max(12, 8 + max_tokens / QWEN_CODEC_FRAMES_PER_SECOND / 3)
+    # Retries share the two-attempt allowance, so a slow host fails no later than before.
+    request_deadline = monotonic() + 2 * attempt_seconds
 
-    for attempt in (1, 2):
+    for attempt in range(1, CLONE_ATTEMPTS + 1):
+        conditioning = "icl" if attempt <= CLONE_ICL_ATTEMPTS else "speaker"
         try:
             with tempfile.TemporaryDirectory(prefix="voicelayer-tts-") as temp_dir:
                 output_file = Path(temp_dir) / "synthesis.mp3"
                 with cancellable_generation(
-                    model, cancelled, deadline=monotonic() + wall_seconds, max_tokens=max_tokens
-                ):
+                    model, cancelled, max_tokens=max_tokens,
+                    deadline=min(monotonic() + attempt_seconds, request_deadline),
+                ), (speaker_conditioning(model) if conditioning == "speaker" else nullcontext()):
                     # The MLX CLI helper can print transcripts even with verbose=False.
                     # Synthesis runs on the daemon's single model executor.
                     with open(os.devnull, "w") as sink, redirect_stdout(sink):
@@ -421,7 +473,9 @@ def synthesize_mp3_bytes(
                             audio_format="mp3",
                             join_audio=True,
                             verbose=False,
-                            max_tokens=max_tokens,
+                            # One step past the budget lets the per-token check stop
+                            # a runaway before mlx-audio decodes it.
+                            max_tokens=max_tokens + 1,
                         )
 
                 if not output_file.exists():
@@ -430,16 +484,25 @@ def synthesize_mp3_bytes(
                 mp3_bytes = output_file.read_bytes()
                 if not mp3_bytes:
                     raise RuntimeError(f"mlx-audio wrote empty {output_file.name}")
+                if conditioning != "icl":
+                    logger.info(
+                        "Qwen synthesis used speaker conditioning: text_sha256=%s attempt=%d/%d",
+                        hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
+                    )
                 return mp3_bytes
         except SynthesisLimitReached as limit:
             logger.warning(
-                "Qwen synthesis discarded: text_sha256=%s attempt=%d/2 reason=%s",
-                hashlib.sha256(text.encode()).hexdigest()[:12], attempt, limit,
+                "Qwen synthesis discarded: text_sha256=%s attempt=%d/%d conditioning=%s reason=%s",
+                hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
+                conditioning, limit,
             )
 
         clear_generation_cache()
         check_cancelled(cancelled)
+        if monotonic() >= request_deadline:
+            break
 
+    # SpokenLayer matches this exact message to treat the piece as a generation limit.
     raise RuntimeError("Qwen synthesis exceeded its limits on both attempts")
 
 
@@ -883,18 +946,21 @@ def create_app(
                     with replace_method(model, "generate", stages.timed_segments):
                         generate_audio(**kwargs)
 
-                with stages.measure("encode_ms"):
-                    mp3_bytes = synthesize_mp3_bytes(
-                        generate_with_reference,
-                        text=req.text,
-                        model=model,
-                        ref_audio=ref_path,
-                        ref_text=req.reference_text,
-                        cancelled=cancelled,
-                    )
-                    audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
-                # The file API encompasses model iteration followed by MP3 encoding.
-                stages.encode_ms = max(0, stages.encode_ms - stages.iteration_ms)
+                try:
+                    with stages.measure("encode_ms"):
+                        mp3_bytes = synthesize_mp3_bytes(
+                            generate_with_reference,
+                            text=req.text,
+                            model=model,
+                            ref_audio=ref_path,
+                            ref_text=req.reference_text,
+                            cancelled=cancelled,
+                        )
+                        audio_b64 = base64.b64encode(mp3_bytes).decode("ascii")
+                finally:
+                    # The file API encompasses model iteration followed by MP3 encoding.
+                    # A failed request still logs only the time outside model iteration.
+                    stages.encode_ms = max(0, stages.encode_ms - stages.iteration_ms)
 
             duration_ms = (time.time() - start) * 1000
             if key is not None:

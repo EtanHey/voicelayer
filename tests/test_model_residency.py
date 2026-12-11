@@ -144,6 +144,56 @@ def test_decoder_right_pads_reusable_shapes_without_losing_left_context():
     assert shapes == [256, 256]
 
 
+def test_speaker_take_after_icl_take_decodes_without_a_reference_cut(monkeypatch):
+    """A retry conditioned on the speaker embedding alone has no reference codes to drop."""
+    import tts_clone_runtime
+    from tts_clone_runtime import QwenCloneRuntime, SynthesisStages
+
+    cuts = []
+
+    class Talker:
+        def __call__(self):
+            return ()
+
+    class CloneModel:
+        sample_rate = 24000
+
+        def __init__(self):
+            self.talker = Talker()
+            self.speech_tokenizer = SimpleNamespace(decode=lambda codes: codes)
+
+        def extract_speaker_embedding(self, audio):
+            return audio
+
+        def _prepare_icl_generation_inputs(self, text, ref_audio, ref_text, language="auto"):
+            raise AssertionError("prepare_icl is replaced below")
+
+        def _prepare_generation_inputs(self, text, **kwargs):
+            return ()
+
+    core = SimpleNamespace(eval=lambda *args: None, clear_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "mlx", SimpleNamespace(core=core))
+    monkeypatch.setitem(sys.modules, "mlx.core", core)
+    monkeypatch.setitem(sys.modules, "mlx_audio.utils", SimpleNamespace(load_audio=lambda *a, **k: b"ref"))
+    monkeypatch.setattr(tts_clone_runtime, "reference_identity", lambda path, transcript: (path, transcript))
+    monkeypatch.setattr(
+        tts_clone_runtime, "decode_without_discarded_reference",
+        lambda mx, tokenizer, codes, reference_tokens, original, stages: cuts.append(reference_tokens) or (),
+    )
+    model = CloneModel()
+    runtime = QwenCloneRuntime(model)
+    reference_codes = SimpleNamespace(shape=(1, 16, 900))
+    monkeypatch.setattr(runtime, "prepare_icl", lambda *args: ((), (), (), reference_codes))
+
+    with runtime.condition(Path("clip.wav"), "reference", SynthesisStages()) as audio:
+        model._prepare_icl_generation_inputs("piece", audio, "reference")
+        model.speech_tokenizer.decode("icl codes")
+        model._prepare_generation_inputs("piece", ref_audio=audio)
+        model.speech_tokenizer.decode("speaker codes")
+
+    assert cuts == [900, 0]
+
+
 def test_startup_prewarms_on_model_worker_before_reporting_ready(monkeypatch, tmp_path):
     import httpx
     from tts_clone_runtime import QwenCloneRuntime

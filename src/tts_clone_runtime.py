@@ -266,6 +266,16 @@ class QwenCloneRuntime:
                     return result
             return run
 
+        def plain_preparation(method):
+            @wraps(method)
+            def run(*args, **kwargs):
+                # A speaker-embedding take carries no reference codes, so the decoder
+                # must not cut the length an earlier ICL take in this request left.
+                nonlocal reference_tokens
+                reference_tokens = 0
+                return method(*args, **kwargs)
+            return run
+
         tokenizer = self.model.speech_tokenizer
         talker = self.model.talker
         first_talker_call = True
@@ -318,6 +328,7 @@ class QwenCloneRuntime:
             stages.detailed = True
             stack.enter_context(replace_method(self.model, "extract_speaker_embedding", cached_embedding))
             stack.enter_context(replace_method(self.model, "_prepare_icl_generation_inputs", timed_icl_preparation))
+            stack.enter_context(replace_method(self.model, "_prepare_generation_inputs", plain_preparation))
             if tokenizer is not None:
                 stack.enter_context(replace_method(tokenizer, "decode", timed_decode))
             stack.enter_context(replace_method(type(talker), "__call__", timed_prefill))
