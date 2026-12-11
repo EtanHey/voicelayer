@@ -485,7 +485,7 @@ def _model_settings() -> dict:
 
 
 def model_idle_unload_enabled() -> bool:
-    """Presence governs residency (2.4.17): the request-idle timer is opt-in, matching
+    """Presence governs residency (2.4.18): the request-idle timer is opt-in, matching
     modelIdlePolicy() in src/model-residency.ts. A defined VOICELAYER_MODEL_UNLOAD_WHEN_IDLE
     decides alone; a defined VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS (even empty) opts in;
     otherwise only a saved unload_when_idle: true does. Away unload is the daemon's job."""

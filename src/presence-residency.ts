@@ -1,5 +1,5 @@
 /**
- * Models resident only while Etan is there (2.4.17 P1).
+ * Models resident only while Etan is there (2.4.18 P1).
  *
  * Presence = the system HID idle time (keyboard and mouse, IOHIDSystem `HIDIdleTime`, readable by any
  * user process without Input Monitoring) combined with voice use (a take, an Ask, a read, a model

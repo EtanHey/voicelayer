@@ -255,7 +255,7 @@ async function main() {
   });
 
   // Bootstrap only after connection setup; even its first lock attempt stays off the pre-connect path.
-  // 2.4.17 P1: a daemon that boots while Etan is away (no keyboard/mouse input for the away
+  // 2.4.18 P1: a daemon that boots while Etan is away (no keyboard/mouse input for the away
   // threshold, e.g. a headless login) loads nothing until his first input or request.
   if (startPresenceResidency(readProcessParentPid()).warmAtBoot) void runRecognizerBootWarmup();
   void Promise.resolve().then(async () => {

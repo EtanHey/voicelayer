@@ -72,7 +72,7 @@ test("first keyboard/mouse input after parking warms recognizer and clone withou
 });
 
 test("a return warm-up refused mid-reply stays owed and is retried once nothing is busy", async () => {
-  // Live M1 run, 2.4.17: a reply spoken the instant he returned made the recognizer step refuse (voice-busy);
+  // Live M1 run, 2.4.18: a reply spoken the instant he returned made the recognizer step refuse (voice-busy);
   // nothing retried it, so Parakeet stayed unloaded while he was present and the next dictation paid the load.
   const { state, events, presence, advance } = harness();
   advance(T);

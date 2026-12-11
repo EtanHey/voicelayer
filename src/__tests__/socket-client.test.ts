@@ -669,7 +669,7 @@ describe("socket-client", () => {
   });
 });
 
-describe("socket-client clone engine control (2.4.17 presence)", () => {
+describe("socket-client clone engine control (2.4.18 presence)", () => {
   let mockServer: MockServer | null = null;
   afterEach(async () => {
     const client = await import("../socket-client");

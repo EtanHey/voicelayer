@@ -658,7 +658,7 @@ export async function synthesizeCloned(
   // Holds the engine against a presence park for the whole request, and counts as voice use.
   const endModelUse = beginModelUse();
   try {
-    // An engine parked while Etan was away starts now, and this request waits for it (2.4.17 P1).
+    // An engine parked while Etan was away starts now, and this request waits for it (2.4.18 P1).
     await cloneEngineClient.readyForRequest(signal);
     throwIfAbortedSafe(signal);
     const headers = buildDaemonRequestHeaders(true);

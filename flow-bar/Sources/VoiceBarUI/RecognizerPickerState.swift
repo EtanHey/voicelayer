@@ -116,7 +116,7 @@ public struct RecognizerStatusSnapshot: Equatable, Sendable {
     public private(set) var switchAllowed: Bool
     public private(set) var switchRefusalReason: String?
     public let idleUnloadSeconds: Double
-    /// Keyboard, mouse and voice idle seconds before every voice model unloads (2.4.17); nil from older daemons.
+    /// Keyboard, mouse and voice idle seconds before every voice model unloads (2.4.18); nil from older daemons.
     public let awayUnloadSeconds: Double?
     public let source: String
     /// Optional keep-warm switch; nil when this daemon does not report one.
@@ -305,7 +305,7 @@ public struct RecognizerPickerState: Equatable, Sendable {
         return nil
     }
     /// The selected row's one line about residency (S3): loading is automatic, and so is the idle unload.
-    /// With the keep-warm switch reported, every engine's line follows it (2.4.17): off keeps it resident, on unloads when idle.
+    /// With the keep-warm switch reported, every engine's line follows it (2.4.18): off keeps it resident, on unloads when idle.
     /// A Sleeping row says "loads when you dictate" in its status, so this line does not repeat it.
     public func autoLoadLine(for engine: RecognizerPickerEngine) -> String? {
         guard selected == engine, assetsPresent(for: engine) else { return nil }
@@ -316,13 +316,13 @@ public struct RecognizerPickerState: Equatable, Sendable {
             }
             return residency(for: engine) == .loaded ? "Stays loaded between dictations." : nil
         }
-        // 2.4.17: the switch governs every model; with it off only being away unloads them (the away detail says when).
+        // 2.4.18: the switch governs every model; with it off only being away unloads them (the away detail says when).
         if let unloadWhenIdle, !unloadWhenIdle.effective { return "Loads automatically when selected." }
         guard let idleUnloadSeconds else { return "Loads automatically when selected." }
         return "Loads automatically when selected; unloads after \(Self.idleText(idleUnloadSeconds)) idle."
     }
 
-    /// 2.4.17: the selected row's hover/VoiceOver detail says when every voice model leaves memory. It is not
+    /// 2.4.18: the selected row's hover/VoiceOver detail says when every voice model leaves memory. It is not
     /// painted: the row keeps its one line, and the away rule covers more than this recognizer.
     public func awayLine(for engine: RecognizerPickerEngine) -> String? {
         guard selected == engine, let awayUnloadSeconds else { return nil }

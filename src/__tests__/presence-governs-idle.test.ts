@@ -1,4 +1,4 @@
-// 2.4.17 presence governs: while Etan is present, no request-idle timer unloads Whisper or the polish
+// 2.4.18 presence governs: while Etan is present, no request-idle timer unloads Whisper or the polish
 // server. The saved idle_unload_seconds is shortened to stand in for "no requests for more than 600 s";
 // only an explicit opt-in (saved unload_when_idle, or its env) arms the old timer.
 import { afterEach, expect, test } from "bun:test";

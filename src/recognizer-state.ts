@@ -13,7 +13,7 @@ export interface RecognizerStatus {
   last_transcription_backend?: string | null;
   fallback_reason: string | null; switch_allowed: boolean; switch_refusal_reason: string | null;
   idle_unload_seconds: number; source: "settings" | "env" | "default";
-  /** Keyboard, mouse and voice idle seconds before every voice model leaves memory (2.4.17 P1). */
+  /** Keyboard, mouse and voice idle seconds before every voice model leaves memory (2.4.18 P1). */
   away_unload_seconds: number;
   unload_when_idle: boolean; unload_when_idle_locked: boolean; unload_when_idle_env_var: string | null;
 }

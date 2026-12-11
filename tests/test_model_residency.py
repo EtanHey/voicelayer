@@ -396,7 +396,7 @@ def test_strict_decimal_idle_environment_matches_typescript(monkeypatch):
 
 
 def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypatch, tmp_path):
-    """2.4.17 presence governs: with no opt-in, a quiet spell longer than the request-idle window
+    """2.4.18 presence governs: with no opt-in, a quiet spell longer than the request-idle window
     (shortened here from 600 s via the saved idle_unload_seconds) leaves the clone model resident.
     Only a saved unload_when_idle (or its env) arms the old timer; away unload is the daemon's job."""
     loads = []

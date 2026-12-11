@@ -4,7 +4,7 @@ import { getStateDir, safeWriteFileSync } from "./paths";
 
 type Env = Record<string, string | undefined>;
 const DEFAULT_SECONDS = 600;
-/** Lead decision D1 (2.4.17): models leave memory after 30 minutes with no keyboard, mouse or voice use. */
+/** Lead decision D1 (2.4.18): models leave memory after 30 minutes with no keyboard, mouse or voice use. */
 export const DEFAULT_AWAY_SECONDS = 1800;
 const validSeconds = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 2_147_483;
