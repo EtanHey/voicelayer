@@ -448,8 +448,12 @@ def synthesize_mp3_bytes(
     """Return a complete MP3, retrying a runaway generation with a fresh sample, then speaker conditioning."""
     max_tokens = clone_codec_token_budget(text)
     attempt_seconds = max(12, 8 + max_tokens / QWEN_CODEC_FRAMES_PER_SECOND / 3)
-    # Retries share the two-attempt allowance, so a slow host fails no later than before.
-    request_deadline = monotonic() + 2 * attempt_seconds
+    # Retries share 2.4.16's two-attempt allowance, so a slow host fails no later than
+    # before. It is computed from 2.4.16's estimate, not the budget above, which grows
+    # for digits and symbols.
+    legacy_audio_seconds = 4 + max(len(text.split()), len(text.strip()) / 4)
+    legacy_attempt_seconds = max(12, 8 + legacy_audio_seconds / 3)
+    request_deadline = monotonic() + 2 * min(attempt_seconds, legacy_attempt_seconds)
 
     for attempt in range(1, CLONE_ATTEMPTS + 1):
         conditioning = "icl" if attempt <= CLONE_ICL_ATTEMPTS else "speaker"

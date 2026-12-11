@@ -279,7 +279,8 @@ def test_piece_that_runs_away_in_every_icl_take_is_delivered_with_speaker_condit
     """
     caplog.set_level("INFO", logger="tts-daemon")
     text = "on their list and explain any changes to the group with planners."
-    model = IclLoopModel([None] * tts_daemon.CLONE_ATTEMPTS, speaker_take=4 * len(text.split()))
+    # A literal count, so 2.4.16 (which has no retry constants) fails on synthesis itself.
+    model = IclLoopModel([None] * 5, speaker_take=4 * len(text.split()))
 
     result = synthesize_mp3_bytes(icl_generate_audio, text=text, model=model,
                                   ref_audio=Path("fixture.wav"), ref_text="fixture",
@@ -355,6 +356,33 @@ def test_retries_share_the_two_attempt_time_allowance(monkeypatch, caplog):
     # 2.4.16 gave each of its two attempts 12 s, overshooting each by up to one 5 s step.
     assert now <= 2 * (12 + 5.0)
     assert caplog.text.count("reason=wall-clock deadline") == 2
+
+
+@pytest.mark.parametrize("text", ["1234567890" * 10, "%$#@&" * 8])
+def test_digit_heavy_text_keeps_the_two_attempt_time_allowance(monkeypatch, caplog, text):
+    """Digits widen the token budget but not the time 2.4.16 allowed for two attempts."""
+    now = 0.0
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class NeverEnds:
+        def _sample_token(self, logits, **kwargs):
+            nonlocal now
+            now += 0.1
+            return logits
+
+        def generate(self, *, max_tokens=1200, **kwargs):
+            for _ in range(max_tokens):
+                self._sample_token(7, eos_token_id=QWEN_EOS)
+            yield SimpleNamespace(token_count=max_tokens, samples=0, sample_rate=24000)
+
+    with pytest.raises(RuntimeError, match="exceeded its limits on both attempts"):
+        synthesize_mp3_bytes(icl_generate_audio, text=text, model=NeverEnds(),
+                             ref_audio=Path("fixture.wav"), ref_text="fixture", cancelled=Event())
+
+    # 2.4.16: two attempts of max(12, 8 + audio/3) s, audio = 4 + max(words, chars/4),
+    # each overshooting by at most one 0.1 s step.
+    audio = 4 + max(len(text.split()), len(text.strip()) / 4)
+    assert now <= 2 * (max(12, 8 + audio / 3) + 0.1)
 
 
 def test_failed_request_does_not_book_generation_as_encode_time(monkeypatch, tmp_path, caplog):
