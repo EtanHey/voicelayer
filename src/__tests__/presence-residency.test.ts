@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
-import { CloneEngineClient, fileCloneParkMarker } from "../clone-engine-client";
+import { CloneEngineClient, cloneEngineClient, fileCloneParkMarker, type CloneActivity, type CloneEngineHttp, type CloneLoadResult, type CloneUnloadResult } from "../clone-engine-client";
+import { presenceDeps } from "../presence-daemon";
 import { DEFAULT_AWAY_SECONDS, beginModelUse, anyModelInUse, modelAwaySeconds, setModelAwaySeconds } from "../model-residency";
 import { PresenceResidency, type PresenceDeps } from "../presence-residency";
 
@@ -191,101 +192,104 @@ test("poll cadence: fast while parked, otherwise just before the threshold", asy
   expect(presence.nextDelayMs()).toBe(3_000);
 });
 
-// --- clone engine (VoiceBar child) ---
+// --- clone engine (VoiceBar child on 8880) ---
 
-function cloneHarness() {
-  const sent: string[] = [];
-  let reply: "accept" | "reject" | null = "accept";
-  const client = new CloneEngineClient(command => {
-    sent.push(command.action);
-    if (reply) queueMicrotask(() => client.receive({ type: "ack", command: "clone_engine", id: command.id, outcome: reply }));
-    return true;
-  }, 50);
+function cloneHarness(now = () => 1_000_000) {
+  const calls: string[] = [];
+  const reply: { unload: CloneUnloadResult; load: CloneLoadResult; activity: CloneActivity | null } =
+    { unload: "unloaded", load: "loaded", activity: { activeWork: 0, idleS: null } };
+  const http: CloneEngineHttp = {
+    unload: async minIdleS => { calls.push(`unload:${minIdleS}`); return reply.unload; },
+    load: async () => { calls.push("load"); return reply.load; },
+    activity: async () => { calls.push("activity"); return reply.activity; },
+  };
+  const client = new CloneEngineClient(http, () => {}, now);
   const snapshot = (state: string, reason: string | null = null) =>
     client.receive({ type: "clone_engine", state, since: "2026-12-11T00:00:00Z", reason, pid: state === "stopped" ? null : 42, start_with_voicebar: true });
-  return { client, sent, snapshot, setReply: (value: typeof reply) => { reply = value; } };
+  return { client, calls, reply, snapshot };
 }
 
-test("clone park sends VoiceBar's stop (no respawn) and a request after it starts the engine and waits", async () => {
-  const { client, sent, snapshot } = cloneHarness();
+test("presence park drops only the model: 8880 keeps its process, return loads it again", async () => {
+  // 2026-12-11 M4 outage: the old park sent VoiceBar's clone_engine stop, nothing listened on 8880 and
+  // SpokenLayer read-aloud lost Etan's voice. The park is now the engine's own /unload; no socket command.
+  const { client, calls, snapshot } = cloneHarness();
   client.enable();
   snapshot("running");
-  expect(client.resident()).toBe(true);
-  expect(await client.park()).toBe("stopped");
-  expect(sent).toEqual(["stop"]);
-  snapshot("stopped", "user_stop");
+  expect(await client.park(T)).toBe("unloaded");
+  expect(calls).toEqual([`unload:${T}`]);
   expect(client.parkedByPresence).toBe(true);
-
-  let ready = false;
-  const waiting = client.readyForRequest().then(() => { ready = true; });
-  await Bun.sleep(5);
-  expect(sent).toEqual(["stop", "start"]);
-  snapshot("stopped", "user_stop"); // stale snapshot before VoiceBar launches
-  snapshot("starting");
-  await Bun.sleep(5);
-  expect(ready).toBe(false);
-  snapshot("running");
-  await waiting;
-  expect(ready).toBe(true);
+  expect(client.resident()).toBe(true); // the process is still VoiceBar's running child
+  expect(await client.unpark()).toBe("loaded");
+  expect(calls).toEqual([`unload:${T}`, "load"]);
+  expect(client.parkedByPresence).toBe(false);
+  expect(await client.unpark()).toBe("not-parked");
 });
 
-test("a warm engine adds no await: readyForRequest is null unless a park or a load is pending", () => {
-  // The 2.4.18 M4 push caught this: an unconditional await before fetch broke the same-tick cancellation contract.
-  const client = new CloneEngineClient(() => true, 50, () => {});
-  expect(client.readyForRequest()).toBeNull(); // not enabled
-  client.enable(null);
-  expect(client.readyForRequest()).toBeNull(); // no snapshot yet
-  client.receive({ type: "clone_engine", state: "running" });
-  expect(client.readyForRequest()).toBeNull(); // warm
-  client.receive({ type: "clone_engine", state: "starting" });
-  expect(client.readyForRequest()).not.toBeNull(); // loading: wait
-});
-
-test("a request during the return warm-up waits for the loading engine instead of failing over", async () => {
-  const { client, snapshot } = cloneHarness();
+test("an engine still working for any client (in flight, or within the away window) refuses and stays loaded", async () => {
+  const { client, reply, snapshot } = cloneHarness();
   client.enable();
-  snapshot("starting");
-  let ready = false;
-  const waiting = client.readyForRequest().then(() => { ready = true; });
-  await Bun.sleep(5);
-  expect(ready).toBe(false);
   snapshot("running");
-  await waiting;
-  expect(ready).toBe(true);
+  for (const refusal of ["busy", "recent", "unreachable", "error"] as const) {
+    reply.unload = refusal;
+    expect(await client.park(T)).toBe(refusal);
+    expect(client.parkedByPresence).toBe(false);
+  }
 });
 
-test("an engine the user stopped, or one VoiceBar adopted, is never started or stopped by presence", async () => {
-  const { client, sent, snapshot } = cloneHarness();
+test("return: an unreachable engine stays owed; a load the engine answered with an error is not retried", async () => {
+  const { client, reply, snapshot } = cloneHarness();
+  client.enable();
+  snapshot("running");
+  await client.park(T);
+  reply.load = "unreachable";
+  expect(await client.unpark()).toBe("unreachable");
+  expect(client.parkedByPresence).toBe(true);
+  reply.load = "error";
+  expect(await client.unpark()).toBe("error");
+  expect(client.parkedByPresence).toBe(false);
+});
+
+test("an engine the user stopped, or one VoiceBar adopted, is never unloaded by presence", async () => {
+  const { client, calls, snapshot } = cloneHarness();
   client.enable();
   snapshot("stopped", "user_stop");
-  await client.readyForRequest();
-  expect(sent).toEqual([]);
+  expect(await client.park(T)).toBe("not-resident");
   snapshot("running", "adopted_existing");
-  expect(client.resident()).toBe(false);
-  expect(await client.park()).toBe("not-resident");
-  expect(sent).toEqual([]);
+  expect(await client.park(T)).toBe("not-resident");
+  expect(calls).toEqual([]);
 });
 
-test("a rejected stop leaves the engine unparked; a lost snapshot does not stall later requests", async () => {
-  const { client, snapshot, setReply } = cloneHarness();
+test("a client synthesizing on 8880 (a read-aloud) is voice activity, read from the engine's /health", async () => {
+  let now = 5_000_000;
+  const { client, calls, reply, snapshot } = cloneHarness(() => now);
+  await client.refreshActivity();
+  expect(calls).toEqual([]); // a process that never enabled presence never polls
   client.enable();
+  snapshot("stopped", "user_stop");
+  await client.refreshActivity();
+  expect(calls).toEqual([]); // nothing listening
   snapshot("running");
-  setReply("reject");
-  expect(await client.park()).toBe("reject");
-  expect(client.parkedByPresence).toBe(false);
-  snapshot("starting");
-  const started = performance.now();
-  await client.readyForRequest(undefined, 20);
-  expect(performance.now() - started).toBeLessThan(1000);
+  await client.refreshActivity();
+  expect(client.lastActivityMs).toBe(-Infinity); // never worked
+  reply.activity = { activeWork: 0, idleS: 12.5 };
+  await client.refreshActivity();
+  expect(client.lastActivityMs).toBe(now - 12_500);
+  now += 60_000;
+  reply.activity = { activeWork: 1, idleS: 0 };
+  await client.refreshActivity();
+  expect(client.lastActivityMs).toBe(now);
+  reply.activity = null; // unreachable or an older engine: keep what we knew
+  await client.refreshActivity();
+  expect(client.lastActivityMs).toBe(now);
 });
 
-test("a daemon-only restart remembers the engine it parked for the same VoiceBar", async () => {
+test("a daemon-only restart remembers the model it dropped for the same VoiceBar", async () => {
   const path = join(process.env.VOICELAYER_STATE_DIR!, "clone-parked-test.json");
   try {
     const first = cloneHarness();
     first.client.enable(fileCloneParkMarker(path, 4242));
     first.snapshot("running");
-    expect(await first.client.park()).toBe("stopped");
+    expect(await first.client.park(T)).toBe("unloaded");
     const restarted = cloneHarness();
     restarted.client.enable(fileCloneParkMarker(path, 4242));
     expect(restarted.client.parkedByPresence).toBe(true);
@@ -295,13 +299,29 @@ test("a daemon-only restart remembers the engine it parked for the same VoiceBar
   } finally { rmSync(path, { force: true }); }
 });
 
-test("a process that never enabled presence keeps the legacy clone path (no waiting)", async () => {
-  const { client, sent, snapshot } = cloneHarness();
-  snapshot("starting");
-  const started = performance.now();
-  await client.readyForRequest(undefined, 5_000);
-  expect(performance.now() - started).toBeLessThan(100);
-  expect(sent).toEqual([]);
+test("voice use after parking (a read-aloud with no keyboard) is a return: warm, then park again once quiet", async () => {
+  const { state, events, presence, advance } = harness();
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  advance(60);
+  state.lastVoice = state.now; // a synthesis on 8880 while the keyboard stays idle
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(presence.isParked).toBe(false);
+  expect(events).toContain("presence_voice_return");
+  expect(state.warms).toBe(1);
+  advance(60);
+  expect(await presence.tick()).toBe("voice-active"); // still listening: nothing unloads
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  expect(state.parks).toBe(2);
+});
+
+test("the daemon's voice clock includes the clone engine's last work for any client", () => {
+  const recent = Date.now() + 60_000;
+  (cloneEngineClient as unknown as { activityAt: number }).activityAt = recent;
+  try { expect(presenceDeps.lastVoiceActivityMs()).toBeGreaterThanOrEqual(recent); }
+  finally { (cloneEngineClient as unknown as { activityAt: number }).activityAt = -Infinity; }
 });
 
 // --- settings ---

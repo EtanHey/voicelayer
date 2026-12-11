@@ -26,7 +26,6 @@ import { isAbsolute, join, relative, sep } from "path";
 import { homedir } from "os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
-import { cloneEngineClient } from "../clone-engine-client";
 import { beginModelUse } from "../model-residency";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
@@ -655,12 +654,10 @@ export async function synthesizeCloned(
   const expandedPath = refClip.replace(/^~/, process.env.HOME || "~");
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
-  // Holds the engine against a presence park for the whole request, and counts as voice use.
+  // Counts as voice use and holds the presence busy guard for the whole request. A parked engine
+  // keeps its 8880 listener and loads the model on demand, so the request goes straight through.
   const endModelUse = beginModelUse();
   try {
-    // An engine parked while Etan was away starts now, and this request waits for it (2.4.18 P1).
-    const engineReady = cloneEngineClient.readyForRequest(signal);
-    if (engineReady) { await engineReady; throwIfAbortedSafe(signal); }
     const headers = buildDaemonRequestHeaders(true);
     if (!headers) return null;
     const session = cloneSessionContext.getStore();

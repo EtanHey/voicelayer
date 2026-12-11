@@ -36,9 +36,14 @@ async function park(): Promise<boolean> {
     record("polish", result.released, result.released ? "released" : result.reason);
   }
   if (cloneEngineClient.resident()) {
-    // Recheck: a read or Ask may have started while the recognizer unloaded.
+    // Recheck: a read or Ask may have started while the recognizer unloaded. The engine itself refuses
+    // while any client's synthesis is in flight or newer than the away threshold (a read-aloud on 8880).
+    // It drops only the model: the process and its 8880 listener stay up for every other client.
     if (busy()) record("clone", false, "voice-busy");
-    else { const result = await cloneEngineClient.park(); record("clone", result === "stopped", result); }
+    else {
+      const result = await cloneEngineClient.park(modelAwaySeconds());
+      record("clone", result === "unloaded" || result === "not-loaded", result);
+    }
   }
   log("presence_parked", { complete, steps });
   return complete;
@@ -55,7 +60,8 @@ async function warm(): Promise<boolean> {
       return result;
     }, { maxWaitMs: 30_000 }),
   ]);
-  const complete = (clone === "started" || clone === "not-parked") && (recognizer === "no-assets" || !/^(reject|not-run)/.test(recognizer));
+  // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
+  const complete = clone !== "unreachable" && (recognizer === "no-assets" || !/^(reject|not-run)/.test(recognizer));
   log("presence_warm_started", { clone, recognizer, complete });
   return complete;
 }
@@ -80,7 +86,8 @@ export const presenceDeps: PresenceDeps = {
   hidIdleSeconds: cachedHidIdleSeconds,
   awaySeconds: () => modelAwaySeconds(),
   now: () => Date.now(),
-  lastVoiceActivityMs: () => Math.max(lastModelUseMs(), lastBusyAt),
+  // A client synthesizing on 8880 directly (SpokenLayer read-aloud) is someone listening, too.
+  lastVoiceActivityMs: () => Math.max(lastModelUseMs(), lastBusyAt, cloneEngineClient.lastActivityMs),
   busy,
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.resident(),
@@ -103,14 +110,14 @@ export function startPresenceResidency(voicebarPid: number | null, controller = 
     if (generation !== loopGeneration) return;
     timer = setTimeout(async () => {
       try {
-        if (controller === defaultController) await refreshHidIdle();
+        if (controller === defaultController) { await refreshHidIdle(); await cloneEngineClient.refreshActivity(); }
         await controller.tick();
       } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
       loop(controller.nextDelayMs());
     }, delay);
     timer.unref?.();
   };
-  // Boot while away: the clone shell VoiceBar just launched is parked on the first tick.
+  // Boot while away: the model in the clone engine VoiceBar just launched is dropped on the first tick.
   loop(away ? 1_000 : controller.nextDelayMs());
   return { warmAtBoot: !away, controller };
 }

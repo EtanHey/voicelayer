@@ -616,6 +616,10 @@ def create_app(
     retirement_timer = None
     # Event-loop owned: includes each session, admitted response and submitted model job.
     active_work = 0
+    # Monotonic time the last work began or ended; None until the first request. Presence residency
+    # (src/presence-daemon.ts) reads it through /health so a client that calls 8880 directly (an
+    # external read-aloud) counts as someone listening, and /unload refuses while it is recent.
+    last_work_at = None
 
     def retire_if_idle():
         nonlocal retiring
@@ -626,14 +630,16 @@ def create_app(
             retiring = request_retirement(memory)
 
     def begin_work():
-        nonlocal active_work
+        nonlocal active_work, last_work_at
         active_work += 1
+        last_work_at = time.monotonic()
         if retirement_timer is not None:
             retirement_timer.cancel()
 
     def end_work():
-        nonlocal active_work, retirement_timer
+        nonlocal active_work, retirement_timer, last_work_at
         active_work -= 1
+        last_work_at = time.monotonic()
         if (active_work == 0 and request_retirement is not None
                 and not retirement_disabled and not retiring and not closing):
             retirement_timer = asyncio.get_running_loop().call_later(
@@ -706,6 +712,20 @@ def create_app(
                     idle_timer = threading.Timer(model_idle_seconds(), queue_unload, args=(idle_generation,))
                     idle_timer.daemon = True
                     idle_timer.start()
+
+    def unload_for_presence():
+        """Presence park (2.4.18): drop the model, keep this process and its 8880 listener. Runs on
+        the model worker, so it waits for a job already queued; a request after it loads on demand."""
+        nonlocal idle_generation
+        with model_lock:
+            if model is None:
+                return "not-loaded"
+            idle_generation += 1
+            if idle_timer:
+                idle_timer.cancel()
+            generation = idle_generation
+        unload_model(generation)
+        return "unloaded"
 
     def stop_model():
         nonlocal idle_generation, closing
@@ -949,7 +969,44 @@ def create_app(
             "model_loaded": model is not None,
             "model_load_time_s": model_load_time,
             "pid": os.getpid(),
+            "active_work": active_work,
+            "idle_s": None if last_work_at is None else round(time.monotonic() - last_work_at, 3),
         }
+
+    @app.post("/unload")
+    async def unload(request: Request):
+        """Presence park: unload the model only when nothing is in flight and the last work is at
+        least min_idle_s old. The process keeps serving; the next synthesis loads on demand."""
+        guard_request(request)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        raw = body.get("min_idle_s", 0) if isinstance(body, dict) else 0
+        min_idle_s = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0 else 0.0
+        if not startup_finished and startup is not None:
+            await asyncio.shield(startup)
+        if active_work:
+            return {"status": "busy", "active_work": active_work}
+        idle_s = None if last_work_at is None else time.monotonic() - last_work_at
+        if idle_s is not None and idle_s < min_idle_s:
+            return {"status": "recent", "idle_s": round(idle_s, 3)}
+        status = await asyncio.wrap_future(model_executor.submit(unload_for_presence))
+        logger.info("presence unload: %s", status)
+        return {"status": status}
+
+    @app.post("/load")
+    async def load(request: Request):
+        """Return from away: load the model and prewarm the configured reference in this process."""
+        guard_request(request)
+        if not startup_finished and startup is not None:
+            await asyncio.shield(startup)
+        begin_work()
+        try:
+            await asyncio.wrap_future(model_executor.submit(preload))
+        finally:
+            end_work()
+        return {"status": "loaded" if model is not None else "not-loaded", "model_load_time_s": model_load_time}
 
     @app.post("/warmup")
     async def warmup(request: Request):

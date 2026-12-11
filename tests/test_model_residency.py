@@ -449,3 +449,84 @@ def test_idle_unload_opt_in_matches_typescript_policy(monkeypatch, tmp_path):
     settings.write_text('{"version":1}')
     monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "")
     assert model_idle_unload_enabled() is True
+
+
+def _presence_app(monkeypatch, tmp_path, generate=None):
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel(), generate)
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(tmp_path / "model-residency.json"))
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+    return app, synthesize_headers(secret.read_text().strip()), sample, loads
+
+
+def test_presence_unload_keeps_8880_answering_and_reloads_on_demand(monkeypatch, tmp_path):
+    """2.4.18 outage (M4, 17:39): parking stopped the clone process, so nothing listened on 8880 and
+    external clients (SpokenLayer read-aloud) could not speak. A presence park now unloads only the
+    model: the listener stays, /health answers, and the next request admits, loads and synthesizes."""
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 1
+        parked = client.post("/unload", headers=headers, json={"min_idle_s": 0})
+        assert parked.status_code == 200 and parked.json()["status"] == "unloaded"
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200 and health.json()["model_loaded"] is False
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "not-loaded"
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 2
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+
+
+def test_presence_unload_refuses_recent_or_in_flight_synthesis(monkeypatch, tmp_path):
+    """Someone listening to a read-aloud is present even with no keyboard: a synthesis inside the
+    away window, or one in flight, refuses the unload and keeps the model warm."""
+    started, release = threading.Event(), threading.Event()
+    blocked = False
+
+    def generate(**kwargs):
+        if blocked:
+            started.set()
+            assert release.wait(2)
+        (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(b"stub")
+
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path, generate)
+    with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
+        assert client.get("/health", headers=headers).json()["idle_s"] is None
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0 and 0 <= health["idle_s"] < 5
+        recent = client.post("/unload", headers=headers, json={"min_idle_s": 60}).json()
+        assert recent["status"] == "recent"
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        blocked = True
+        request = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        assert started.wait(2)
+        assert client.get("/health", headers=headers).json()["active_work"] > 0
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "busy"
+        release.set()
+        assert request.result().status_code == 200
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert len(loads) == 1
+
+
+def test_presence_load_warms_a_parked_model_without_a_synthesis(monkeypatch, tmp_path):
+    """Return from away: /load brings the model back in the same process, before he asks for speech."""
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/health", headers=headers).json()["model_loaded"] is False
+        warmed = client.post("/load", headers=headers)
+        assert warmed.status_code == 200 and warmed.json()["status"] == "loaded"
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/load", headers=headers).json()["status"] == "loaded"
+        assert len(loads) == 1
+        no_auth = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+        assert client.post("/unload", headers=no_auth, json={"min_idle_s": 0}).status_code == 401
+        assert client.post("/load", headers=no_auth).status_code == 401

@@ -6,13 +6,14 @@
  * request), so pacing the room and talking to voice_ask with no keyboard counts as present.
  *
  *  - Away (HID idle and voice idle both >= the away threshold, nothing in flight): the recognizer
- *    (Parakeet or whisper), the polish server and the clone TTS shell leave memory. The clone shell is
- *    a VoiceBar child; it is parked through VoiceBar's `clone_engine stop`, which clears its restart
- *    intent, so the supervisor does not respawn it.
- *  - Return (the first keyboard or mouse input after parking): recognizer and clone warm up in the
- *    background. A request that arrives before they finish waits on that same load.
- *  - Boot while away (a login with no input, e.g. a headless Mac): no boot warm-up and the clone
- *    shell is parked as soon as VoiceBar reports it. Models load on the first request or input.
+ *    (Parakeet or whisper) and the polish server leave memory, and the clone TTS engine drops its model
+ *    (`POST /unload`). The engine process and its 8880 listener stay up: other clients (SpokenLayer
+ *    read-aloud) call it directly, and a request there loads the model on demand. Voice use includes
+ *    any client's synthesis on 8880, so someone listening to a read-aloud is present.
+ *  - Return (the first keyboard or mouse input after parking, or voice use after it): recognizer and
+ *    clone warm up in the background. A request that arrives first loads what it needs on demand.
+ *  - Boot while away (a login with no input, e.g. a headless Mac): no boot warm-up, and the clone
+ *    engine's model is dropped as soon as VoiceBar reports the engine. Models load on the first request or input.
  *  - Never mid-take, mid-Ask, mid-read, or while a model request holds a model: every step rechecks
  *    `busy` and each unload path keeps its own guard.
  *
@@ -52,6 +53,8 @@ export class PresenceResidency {
   private inflight: Promise<unknown> | null = null;
   private nextParkAt = -Infinity;
   private warmOwed = false;
+  /** When the current park finished; voice use after it is a return even with no keyboard. */
+  private parkedAt = -Infinity;
 
   constructor(private readonly deps: PresenceDeps) {}
 
@@ -71,7 +74,7 @@ export class PresenceResidency {
     const threshold = this.deps.awaySeconds();
     const away = hid !== null && hid >= threshold;
     this.deps.log("presence_boot", { hid_idle_s: hid === null ? null : Math.round(hid), away_after_s: threshold, warmup: !away });
-    if (away) this.parked = true;
+    if (away) { this.parked = true; this.parkedAt = this.deps.now(); }
     return away;
   }
 
@@ -95,10 +98,17 @@ export class PresenceResidency {
       this.deps.log("presence_return", { hid_idle_s: Math.round(hid) });
       return this.warm();
     }
+    if (this.parked && this.deps.lastVoiceActivityMs() > this.parkedAt) {
+      // Voice use with no keyboard after the park (an Ask, a read-aloud on 8880): he is here.
+      this.parked = false;
+      this.nextParkAt = -Infinity;
+      this.deps.log("presence_voice_return", { hid_idle_s: Math.round(hid) });
+      return this.warm();
+    }
     if (voiceIdle < threshold) return "voice-active";
     if (this.deps.busy()) return "busy";
     if (!this.deps.anyResident()) {
-      if (!this.parked) this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: false });
+      if (!this.parked) { this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: false }); this.parkedAt = now; }
       this.parked = true;
       return "parked";
     }
@@ -110,6 +120,7 @@ export class PresenceResidency {
     }), "parked");
     // Even a partial park owes a warm-up on return (something was unloaded, or will be on retry).
     this.parked = true;
+    this.parkedAt = this.deps.now();
     this.warmOwed = false;
     if (!complete) this.nextParkAt = this.deps.now() + PARK_RETRY_MS;
     return complete ? "parked" : "park-incomplete";

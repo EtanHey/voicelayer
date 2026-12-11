@@ -1,28 +1,76 @@
 /**
- * The daemon's view of VoiceBar's clone TTS engine (src/tts_daemon.py, a VoiceBar child).
+ * The daemon's view of VoiceBar's clone TTS engine (src/tts_daemon.py, a VoiceBar child on 127.0.0.1:8880).
  *
- * VoiceBar is the only process allowed to start or signal that Python shell. It publishes
- * `type:"clone_engine"` snapshots to every socket client and accepts `cmd:"clone_engine"`
- * start/stop. A `stop` clears VoiceBar's restart intent, so a stopped engine stays parked
- * (no respawn) until a `start`. Presence residency (src/presence-residency.ts) uses this to
- * retire the shell while Etan is away and to bring it back, warm, when he returns.
+ * VoiceBar owns the process: it publishes `type:"clone_engine"` snapshots to every socket client, and
+ * only VoiceBar starts or signals it. Presence residency (src/presence-residency.ts) never stops that
+ * process. Other clients call 8880 directly (SpokenLayer read-aloud among them), so a stopped process
+ * means nobody can speak in the cloned voice. On 2026-12-11 a 2.4.18 candidate did exactly that on the
+ * M4 while Etan was listening. Instead the park asks the engine to drop its model (`POST /unload`).
+ * The listener stays up, and the next request admits, loads (about 4 s) and synthesizes.
+ * Return calls `POST /load`, and `/health` reports when the engine last worked. A client
+ * synthesizing on 8880 therefore counts as someone listening.
  */
 import { readFileSync, rmSync } from "fs";
 import { safeWriteFileSync } from "./paths";
-import { onCloneEngineMessage, sendControlToBar } from "./socket-client";
+import { onCloneEngineMessage } from "./socket-client";
 import type { CloneEngineEvent } from "./socket-protocol";
 
-export type CloneEngineAck = "accept" | "reject" | "timeout" | "disconnected";
-export type CloneEngineCommandSender = (command: { cmd: "clone_engine"; action: "start" | "stop"; id: string }) => boolean;
-
 const STATES = new Set(["running", "starting", "restarting", "stopped", "failed"]);
+const CLONE_DAEMON_URL = "http://127.0.0.1:8880";
 /** Model load plus reference preparation measured at 5-20 s on the M4; leave room on the M1. */
-export const CLONE_READY_TIMEOUT_MS = 90_000;
+export const CLONE_LOAD_TIMEOUT_MS = 90_000;
 
-/** Survives a daemon-only restart: VoiceBar keeps the engine stopped, so the next daemon must know it parked it. */
+export type CloneUnloadResult = "unloaded" | "not-loaded" | "busy" | "recent" | "unreachable" | "error";
+export type CloneLoadResult = "loaded" | "unreachable" | "error";
+export interface CloneActivity { activeWork: number; idleS: number | null }
+
+/** The engine's own HTTP controls. Injected so tests never reach a real 8880. */
+export interface CloneEngineHttp {
+  /** Drop the model unless work is in flight or the last work is newer than `minIdleS`. */
+  unload(minIdleS: number): Promise<CloneUnloadResult>;
+  /** Load the model and prewarm the configured reference in the running process. */
+  load(): Promise<CloneLoadResult>;
+  /** In-flight work and seconds since the engine last worked; null when unreachable. */
+  activity(): Promise<CloneActivity | null>;
+}
+
+async function daemonFetch(path: string, init: RequestInit, timeoutMs: number): Promise<Response | null> {
+  // qwen3 imports this module, so its header helper is resolved at call time (no import cycle at load).
+  const { buildDaemonRequestHeaders } = await import("./tts/qwen3");
+  const headers = buildDaemonRequestHeaders(init.body !== undefined);
+  if (!headers) return null;
+  try {
+    return await fetch(`${CLONE_DAEMON_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) });
+  } catch { return null; }
+}
+
+export const httpCloneEngine: CloneEngineHttp = {
+  async unload(minIdleS) {
+    const res = await daemonFetch("/unload", { method: "POST", body: JSON.stringify({ min_idle_s: minIdleS }) }, 30_000);
+    if (!res) return "unreachable";
+    if (!res.ok) return "error";
+    const status = ((await res.json().catch(() => null)) as { status?: string } | null)?.status;
+    return status === "unloaded" || status === "not-loaded" || status === "busy" || status === "recent" ? status : "error";
+  },
+  async load() {
+    const res = await daemonFetch("/load", { method: "POST" }, CLONE_LOAD_TIMEOUT_MS);
+    if (!res) return "unreachable";
+    if (!res.ok) return "error";
+    return ((await res.json().catch(() => null)) as { status?: string } | null)?.status === "loaded" ? "loaded" : "error";
+  },
+  async activity() {
+    const res = await daemonFetch("/health", { method: "GET" }, 5_000);
+    if (!res?.ok) return null;
+    const body = (await res.json().catch(() => null)) as { active_work?: unknown; idle_s?: unknown } | null;
+    if (!body || typeof body.active_work !== "number") return null; // an engine older than 2.4.18
+    return { activeWork: body.active_work, idleS: typeof body.idle_s === "number" ? body.idle_s : null };
+  },
+};
+
+/** Survives a daemon-only restart: the next daemon must know the model was dropped for presence. */
 export interface CloneParkMarker { load(): boolean; save(parked: boolean): void }
 
-/** One small file per VoiceBar process; a new VoiceBar starts its engine itself and ignores an old marker. */
+/** One small file per VoiceBar process; a new VoiceBar starts its engine with the model loaded and ignores an old marker. */
 export function fileCloneParkMarker(path: string, voicebarPid: number | null): CloneParkMarker {
   return {
     load() {
@@ -41,16 +89,13 @@ export function fileCloneParkMarker(path: string, voicebarPid: number | null): C
 export class CloneEngineClient {
   private snapshot: CloneEngineEvent | null = null;
   private parked = false;
-  /** Set by our own `start` until the engine reports running, failed or stopped again. */
-  private starting = false;
   private enabled = false;
-  private sequence = 0;
   private marker: CloneParkMarker | null = null;
-  private readonly acks = new Map<string, (ack: CloneEngineAck) => void>();
-  private readonly waiters = new Set<() => void>();
+  private activityAt = -Infinity;
 
-  constructor(private readonly send: CloneEngineCommandSender, private readonly ackTimeoutMs = 5_000,
-    private readonly subscribe: (client: CloneEngineClient) => void = () => {}) {}
+  constructor(private readonly http: CloneEngineHttp = httpCloneEngine,
+    private readonly subscribe: (client: CloneEngineClient) => void = () => {},
+    private readonly now: () => number = Date.now) {}
 
   /** Only the daemon parks the engine; other processes keep the legacy behaviour. */
   enable(marker: CloneParkMarker | null = null): void {
@@ -65,102 +110,52 @@ export class CloneEngineClient {
   }
 
   get state(): CloneEngineEvent["state"] | null { return this.snapshot?.state ?? null; }
-  /** True while this daemon stopped the engine for presence and has not started it again. */
+  /** True while this daemon dropped the engine's model for presence and has not loaded it again. */
   get parkedByPresence(): boolean { return this.parked; }
+  /** Wall ms the engine last worked for any client (read through /health); -Infinity when unknown. */
+  get lastActivityMs(): number { return this.activityAt; }
 
   receive(message: Record<string, unknown>): void {
-    if (message.type === "ack") {
-      const id = typeof message.id === "string" ? message.id : null;
-      const resolve = id ? this.acks.get(id) : undefined;
-      if (resolve && id) { this.acks.delete(id); resolve(message.outcome === "accept" ? "accept" : "reject"); }
-      return;
-    }
     if (typeof message.state !== "string" || !STATES.has(message.state)) return;
     this.snapshot = message as unknown as CloneEngineEvent;
-    if (this.snapshot.state === "running" || this.snapshot.state === "failed") this.starting = false;
-    for (const wake of [...this.waiters]) wake();
   }
 
-  /** An engine this VoiceBar launched and still supervises. An adopted foreign engine is not ours to stop. */
+  /** An engine this VoiceBar launched and still supervises. An adopted foreign engine is not ours to unload. */
   resident(): boolean {
     const snapshot = this.snapshot;
     if (!snapshot || snapshot.reason === "adopted_existing") return false;
     return snapshot.state === "running" || snapshot.state === "starting" || snapshot.state === "restarting";
   }
 
-  request(action: "start" | "stop"): Promise<CloneEngineAck> {
-    const id = `presence-clone-${process.pid}-${++this.sequence}`;
-    return new Promise<CloneEngineAck>(resolve => {
-      const timer = setTimeout(() => { this.acks.delete(id); resolve("timeout"); }, this.ackTimeoutMs);
-      timer.unref?.();
-      this.acks.set(id, ack => { clearTimeout(timer); resolve(ack); });
-      if (!this.send({ cmd: "clone_engine", action, id })) {
-        clearTimeout(timer); this.acks.delete(id); resolve("disconnected");
-      }
-    });
+  /** Read when the engine last worked, so a client synthesizing on 8880 (a read-aloud) keeps Etan present. */
+  async refreshActivity(): Promise<void> {
+    if (!this.enabled || this.snapshot?.state !== "running") return;
+    const activity = await this.http.activity();
+    if (!activity) return;
+    const at = activity.activeWork > 0 ? this.now() : activity.idleS === null ? -Infinity : this.now() - activity.idleS * 1000;
+    this.activityAt = Math.max(this.activityAt, at);
   }
 
-  /** Retire the shell. The flag is set before the command, so a request racing the stop restarts it. */
-  async park(): Promise<"stopped" | "not-resident" | CloneEngineAck> {
+  /** Drop the model, keep the process and its 8880 listener. The engine refuses while work is in
+   * flight or newer than `minIdleS` (someone is listening), which also closes the race with a request. */
+  async park(minIdleS: number): Promise<CloneUnloadResult | "not-resident"> {
     if (!this.resident()) return "not-resident";
-    const wasParked = this.parked;
-    this.setParked(true);
-    const ack = await this.request("stop");
-    if (ack !== "accept") { this.setParked(wasParked); return ack; }
-    return "stopped";
+    const result = await this.http.unload(minIdleS);
+    if (result === "unloaded" || result === "not-loaded") this.setParked(true);
+    return result;
   }
 
-  /** Bring a presence-parked engine back. Its startup loads the model and the configured reference. */
-  async unpark(): Promise<"started" | "not-parked" | CloneEngineAck> {
+  /** Bring the model back in the running engine. An unreachable engine (VoiceBar relaunching it) stays
+   * owed; a load the engine answered with an error is not retried (the next request loads on demand). */
+  async unpark(): Promise<CloneLoadResult | "not-parked"> {
     if (!this.parked) return "not-parked";
-    this.setParked(false); this.starting = true;
-    const ack = await this.request("start");
-    if (ack !== "accept") { this.setParked(true); this.starting = false; return ack; }
-    return "started";
-  }
-
-  /**
-   * Before a cloned synthesis: a parked engine starts and the request waits for it, as does a
-   * request that arrives while the return warm-up is still loading. Never throws; on timeout or
-   * failure the caller keeps today's behaviour (the daemon is unavailable and narration falls back).
-   */
-  readyForRequest(signal?: AbortSignal, timeoutMs = CLONE_READY_TIMEOUT_MS): Promise<void> | null {
-    // Null when there is nothing to wait for, so a warm request reaches the daemon in the same tick (no added await).
-    if (!this.enabled || !this.snapshot || (!this.parked && !this.loadPending())) return null;
-    return this.waitUntilReady(signal, timeoutMs);
-  }
-
-  private loadPending(): boolean {
-    return this.starting || this.snapshot?.state === "starting" || this.snapshot?.state === "restarting";
-  }
-
-  private async waitUntilReady(signal: AbortSignal | undefined, timeoutMs: number): Promise<void> {
-    if (this.parked) await this.unpark();
-    const pending = () => this.loadPending();
-    if (!pending()) return;
-    await new Promise<void>(resolve => {
-      const finish = (timedOut = false) => {
-        clearTimeout(timer); this.waiters.delete(check); signal?.removeEventListener("abort", onAbort);
-        if (timedOut) this.starting = false; // a lost snapshot must not make every later request wait again
-        resolve();
-      };
-      const onAbort = () => finish();
-      const check = () => {
-        const state = this.snapshot?.state;
-        // Our own start is acknowledged before VoiceBar publishes `starting`; a stale `stopped` is not an answer.
-        if (state === "running" || state === "failed" || (state === "stopped" && !this.starting)) finish();
-      };
-      const timer = setTimeout(() => finish(true), timeoutMs);
-      timer.unref?.();
-      this.waiters.add(check);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      check();
-    });
+    const result = await this.http.load();
+    if (result !== "unreachable") this.setParked(false);
+    return result;
   }
 }
 
 // socket-client sits in an import cycle with the TTS path (socket-client -> recording-jobs -> ... -> qwen3 -> here),
-// so nothing from it is touched at module load: the sender resolves at call time and the listener is
-// registered by enable(), which only the daemon calls at runtime.
-export const cloneEngineClient = new CloneEngineClient(command => sendControlToBar(command), 5_000,
+// so nothing from it is touched at module load: the listener is registered by enable(), which only the daemon calls.
+export const cloneEngineClient = new CloneEngineClient(httpCloneEngine,
   client => onCloneEngineMessage(message => client.receive(message)));
