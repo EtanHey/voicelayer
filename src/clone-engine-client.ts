@@ -22,7 +22,8 @@ export const CLONE_LOAD_TIMEOUT_MS = 90_000;
 
 export type CloneUnloadResult = "unloaded" | "not-loaded" | "busy" | "recent" | "unreachable" | "error";
 export type CloneLoadResult = "loaded" | "unreachable" | "error";
-export interface CloneActivity { activeWork: number; idleS: number | null }
+/** `modelLoaded` is the engine's own /health `model_loaded`: a parked or lazily started engine reports false. */
+export interface CloneActivity { activeWork: number; idleS: number | null; modelLoaded: boolean | null }
 
 /** The engine's own HTTP controls. Injected so tests never reach a real 8880. */
 export interface CloneEngineHttp {
@@ -61,9 +62,10 @@ export const httpCloneEngine: CloneEngineHttp = {
   async activity() {
     const res = await daemonFetch("/health", { method: "GET" }, 5_000);
     if (!res?.ok) return null;
-    const body = (await res.json().catch(() => null)) as { active_work?: unknown; idle_s?: unknown } | null;
+    const body = (await res.json().catch(() => null)) as { active_work?: unknown; idle_s?: unknown; model_loaded?: unknown } | null;
     if (!body || typeof body.active_work !== "number") return null; // an engine older than 2.4.18
-    return { activeWork: body.active_work, idleS: typeof body.idle_s === "number" ? body.idle_s : null };
+    return { activeWork: body.active_work, idleS: typeof body.idle_s === "number" ? body.idle_s : null,
+      modelLoaded: typeof body.model_loaded === "boolean" ? body.model_loaded : null };
   },
 };
 
@@ -92,6 +94,8 @@ export class CloneEngineClient {
   private enabled = false;
   private marker: CloneParkMarker | null = null;
   private activityAt = -Infinity;
+  /** The model's state inside the live process, from /health; null until read (then assumed loaded). */
+  private modelLoaded: boolean | null = null;
 
   constructor(private readonly http: CloneEngineHttp = httpCloneEngine,
     private readonly subscribe: (client: CloneEngineClient) => void = () => {},
@@ -127,11 +131,18 @@ export class CloneEngineClient {
     return snapshot.state === "running" || snapshot.state === "starting" || snapshot.state === "restarting";
   }
 
-  /** Read when the engine last worked, so a client synthesizing on 8880 (a read-aloud) keeps Etan present. */
+  /** The process is ours and its model is (or may be) loaded: something presence can unload. A parked or
+   * lazily started engine is not, so a complete park is not repeated every poll. A relaunched engine, or one
+   * another client's request loaded again, reads loaded on the next /health and is unloaded again. */
+  modelResident(): boolean { return this.resident() && this.modelLoaded !== false; }
+
+  /** Read when the engine last worked, so a client synthesizing on 8880 (a read-aloud) keeps Etan present,
+   * and whether its model is loaded. */
   async refreshActivity(): Promise<void> {
     if (!this.enabled || this.snapshot?.state !== "running") return;
     const activity = await this.http.activity();
     if (!activity) return;
+    this.modelLoaded = activity.modelLoaded;
     const at = activity.activeWork > 0 ? this.now() : activity.idleS === null ? -Infinity : this.now() - activity.idleS * 1000;
     this.activityAt = Math.max(this.activityAt, at);
   }
@@ -141,15 +152,20 @@ export class CloneEngineClient {
   async park(minIdleS: number): Promise<CloneUnloadResult | "not-resident"> {
     if (!this.resident()) return "not-resident";
     const result = await this.http.unload(minIdleS);
-    if (result === "unloaded" || result === "not-loaded") this.setParked(true);
+    if (result === "unloaded" || result === "not-loaded") { this.setParked(true); this.modelLoaded = false; }
     return result;
   }
 
-  /** Bring the model back in the running engine. An unreachable engine (VoiceBar relaunching it) stays
-   * owed; a load the engine answered with an error is not retried (the next request loads on demand). */
+  /** Bring the model back in the running engine: one presence parked, or one that started lazily because
+   * it launched while Etan was away. No snapshot yet (VoiceBar not connected) is unreachable, so the warm-up
+   * stays owed; an unreachable engine (VoiceBar relaunching it) too. A load the engine answered with an
+   * error is not retried (the next request loads on demand). */
   async unpark(): Promise<CloneLoadResult | "not-parked"> {
-    if (!this.parked) return "not-parked";
+    if (!this.parked && this.modelLoaded !== false) return "not-parked";
+    if (!this.snapshot) return "unreachable";
+    if (!this.resident()) { this.setParked(false); return "not-parked"; }
     const result = await this.http.load();
+    if (result === "loaded") this.modelLoaded = true;
     if (result !== "unreachable") this.setParked(false);
     return result;
   }

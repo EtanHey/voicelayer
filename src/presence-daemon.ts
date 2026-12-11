@@ -35,7 +35,7 @@ async function park(): Promise<boolean> {
     const result = await releaseSTTPolishServerForMemoryPressure();
     record("polish", result.released, result.released ? "released" : result.reason);
   }
-  if (cloneEngineClient.resident()) {
+  if (cloneEngineClient.modelResident()) {
     // Recheck: a read or Ask may have started while the recognizer unloaded. The engine itself refuses
     // while any client's synthesis is in flight or newer than the away threshold (a read-aloud on 8880).
     // It drops only the model: the process and its 8880 listener stay up for every other client.
@@ -90,7 +90,7 @@ export const presenceDeps: PresenceDeps = {
   lastVoiceActivityMs: () => Math.max(lastModelUseMs(), lastBusyAt, cloneEngineClient.lastActivityMs),
   busy,
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
-    sttPolishServerResident() || cloneEngineClient.resident(),
+    sttPolishServerResident() || cloneEngineClient.modelResident(),
   park, warm, log,
 };
 

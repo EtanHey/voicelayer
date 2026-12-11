@@ -497,6 +497,50 @@ def model_idle_unload_enabled() -> bool:
     return _model_settings().get("unload_when_idle") is True
 
 
+DEFAULT_AWAY_SECONDS = 1800.0
+
+
+def model_away_seconds() -> float:
+    """Presence away threshold, matching modelAwaySeconds() in src/model-residency.ts:
+    a defined VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS (strict decimal, else the default),
+    then a saved away_unload_seconds, then 30 minutes."""
+    raw = os.environ.get("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS")
+    if raw is not None:
+        value = float(raw) if re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw) else math.nan
+    else:
+        value = _model_settings().get("away_unload_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return DEFAULT_AWAY_SECONDS
+    return float(value) if math.isfinite(value) and 0 < value <= 2_147_483 else DEFAULT_AWAY_SECONDS
+
+
+def hid_idle_seconds() -> float | None:
+    """System keyboard/mouse idle (IOHIDSystem HIDIdleTime), the same read as the daemon's
+    readHidIdleSeconds(). No permission prompt. None when unreadable."""
+    try:
+        result = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"],
+                                capture_output=True, text=True, timeout=5)
+        match = re.search(r'"HIDIdleTime" = (\d+)', result.stdout) if result.returncode == 0 else None
+        return int(match.group(1)) / 1e9 if match else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_DIR, hid_reader=None):
+    """(preload_model, prewarm_reference) for the CLI. Presence residency (2.4.18): an engine that
+    starts while Etan is away (a login with no input, or a relaunch while parked) starts lazy:
+    8880 listens, but nothing loads the model or prepares the reference until the first request
+    or the daemon's return /load, which then prepares the configured reference too. Present
+    startup keeps the eager load. Unreadable presence keeps it as well."""
+    if lazy_flag:
+        return False, None
+    hid = (hid_reader or hid_idle_seconds)()
+    if hid is not None and hid >= model_away_seconds():
+        logger.info("presence: started while away (input idle %ds); the model loads on the first request or /load", hid)
+        return False, (lambda: configured_clone_reference(Path(voices_root), model_path))
+    return True, configured_clone_reference(Path(voices_root), model_path)
+
+
 def model_idle_seconds() -> float:
     raw = os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS")
     if raw is None:
@@ -741,9 +785,10 @@ def create_app(
         stages = SynthesisStages()
         started = time.perf_counter()
         with resident_model(stages):
-            if prewarm_reference is not None and clone_runtime is not None:
+            reference = prewarm_reference() if callable(prewarm_reference) else prewarm_reference
+            if reference is not None and clone_runtime is not None:
                 try:
-                    clip, transcript = prewarm_reference
+                    clip, transcript = reference
                     path = validate_reference_wav_path(clip, voices_root_path)
                     clone_runtime.prewarm(path, transcript, stages)
                 except Exception as exc:
@@ -1081,6 +1126,7 @@ def main():
         def server_stopping():
             return bool(server_holder and server_holder[0].should_exit)
 
+        preload_model, prewarm_reference = startup_model_plan(args.lazy_model, args.model)
         app = create_app(
             args.model,
             host=args.host,
@@ -1088,8 +1134,8 @@ def main():
             auth_token_file=args.auth_token_file,
             request_retirement=request_retirement if restart_owner_confirmed() else None,
             server_stopping=server_stopping,
-            preload_model=not args.lazy_model,
-            prewarm_reference=None if args.lazy_model else configured_clone_reference(DEFAULT_VOICES_DIR, args.model),
+            preload_model=preload_model,
+            prewarm_reference=prewarm_reference,
         )
         logger.info(f"Starting TTS daemon on {args.host}:{args.port}")
         server = uvicorn.Server(uvicorn.Config(app, fd=listener.fileno(), log_level="warning"))

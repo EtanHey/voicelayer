@@ -197,7 +197,7 @@ test("poll cadence: fast while parked, otherwise just before the threshold", asy
 function cloneHarness(now = () => 1_000_000) {
   const calls: string[] = [];
   const reply: { unload: CloneUnloadResult; load: CloneLoadResult; activity: CloneActivity | null } =
-    { unload: "unloaded", load: "loaded", activity: { activeWork: 0, idleS: null } };
+    { unload: "unloaded", load: "loaded", activity: { activeWork: 0, idleS: null, modelLoaded: true } };
   const http: CloneEngineHttp = {
     unload: async minIdleS => { calls.push(`unload:${minIdleS}`); return reply.unload; },
     load: async () => { calls.push("load"); return reply.load; },
@@ -271,11 +271,11 @@ test("a client synthesizing on 8880 (a read-aloud) is voice activity, read from 
   snapshot("running");
   await client.refreshActivity();
   expect(client.lastActivityMs).toBe(-Infinity); // never worked
-  reply.activity = { activeWork: 0, idleS: 12.5 };
+  reply.activity = { activeWork: 0, idleS: 12.5, modelLoaded: true };
   await client.refreshActivity();
   expect(client.lastActivityMs).toBe(now - 12_500);
   now += 60_000;
-  reply.activity = { activeWork: 1, idleS: 0 };
+  reply.activity = { activeWork: 1, idleS: 0, modelLoaded: true };
   await client.refreshActivity();
   expect(client.lastActivityMs).toBe(now);
   reply.activity = null; // unreachable or an older engine: keep what we knew
@@ -322,6 +322,121 @@ test("the daemon's voice clock includes the clone engine's last work for any cli
   (cloneEngineClient as unknown as { activityAt: number }).activityAt = recent;
   try { expect(presenceDeps.lastVoiceActivityMs()).toBeGreaterThanOrEqual(recent); }
   finally { (cloneEngineClient as unknown as { activityAt: number }).activityAt = -Infinity; }
+});
+
+// --- review r1 (#1070) ---
+
+test("R1: a warm-up refused during a voice-only return is retried once the busy guard clears, keyboard still idle", async () => {
+  const { state, events, presence, advance } = harness();
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  advance(60);
+  state.lastVoice = state.now; // an Ask starts with the keyboard idle
+  state.busy = true;
+  state.warmResult = false; // the recognizer refuses while that Ask is busy
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(presence.isWarmOwed).toBe(true);
+  expect(await presence.tick()).toBe("voice-active"); // still busy: no retry yet
+  expect(state.warms).toBe(1);
+  state.busy = false; // the Ask finished; voice is still recent and HID still idle
+  state.warmResult = true;
+  advance(3);
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(state.warms).toBe(2);
+  expect(presence.isWarmOwed).toBe(false);
+  expect(events.filter(event => event === "presence_warm_retry")).toHaveLength(1);
+});
+
+/** The real CloneEngineClient composed with the real controller, over a fake engine (review r1 R3). */
+function composed() {
+  let now = 10_000_000;
+  let hid = 0;
+  const engine = { loaded: true, activeWork: 0, lastWorkAt: -Infinity, unloads: 0, loads: 0 };
+  const events: string[] = [];
+  const http: CloneEngineHttp = {
+    unload: async () => { engine.unloads++; engine.loaded = false; return "unloaded"; },
+    load: async () => { engine.loads++; engine.loaded = true; return "loaded"; },
+    activity: async () => ({ activeWork: engine.activeWork, modelLoaded: engine.loaded,
+      idleS: Number.isFinite(engine.lastWorkAt) ? (now - engine.lastWorkAt) / 1000 : null }),
+  };
+  const client = new CloneEngineClient(http, () => {}, () => now);
+  client.enable();
+  client.receive({ type: "clone_engine", state: "running", since: "s", reason: null, pid: 42, start_with_voicebar: true });
+  const presence = new PresenceResidency({
+    hidIdleSeconds: () => hid, awaySeconds: () => T, now: () => now,
+    lastVoiceActivityMs: () => client.lastActivityMs, busy: () => false,
+    anyResident: () => client.modelResident(),
+    park: async () => { const result = await client.park(T); return result === "unloaded" || result === "not-loaded"; },
+    warm: async () => (await client.unpark()) !== "unreachable",
+    log: event => { events.push(event); },
+  });
+  const tick = async () => { await client.refreshActivity(); const result = await presence.tick(); await presence.settled(); return result; };
+  const advance = (seconds: number) => { hid += seconds; now += seconds * 1000; };
+  return { engine, events, client, presence, tick, advance, setHid: (value: number) => { hid = value; }, now: () => now };
+}
+
+test("R3: a complete clone park is not repeated every poll; a reloaded engine is parked again", async () => {
+  const { engine, events, tick, advance } = composed();
+  advance(T);
+  for (let i = 0; i < 4; i++) { expect(await tick()).toBe("parked"); advance(3); }
+  expect(engine.unloads).toBe(1);
+  expect(events.filter(event => event === "presence_away")).toHaveLength(1);
+  // VoiceBar relaunched the engine (a crash) and it loaded eagerly: noticed on the next /health, parked again.
+  engine.loaded = true;
+  expect(await tick()).toBe("parked");
+  expect(engine.unloads).toBe(2);
+});
+
+test("R3: another client loading the parked model is a voice return, then a park once it goes quiet", async () => {
+  const { engine, events, tick, advance, now } = composed();
+  advance(T);
+  expect(await tick()).toBe("parked");
+  advance(60);
+  engine.loaded = true; engine.lastWorkAt = now(); // SpokenLayer synthesized on 8880 (loaded on demand)
+  expect(await tick()).toBe("warming");
+  expect(events).toContain("presence_voice_return");
+  advance(T);
+  expect(await tick()).toBe("parked");
+  expect(engine.unloads).toBe(2);
+});
+
+test("R2: an engine that started lazily while away is never unloaded, and the first input loads it", async () => {
+  const { engine, tick, advance, setHid, presence } = composed();
+  engine.loaded = false; // the engine itself started lazy: the login had no input
+  advance(T);
+  for (let i = 0; i < 3; i++) { expect(await tick()).toBe("parked"); advance(3); }
+  expect(engine.unloads).toBe(0);
+  expect(presence.isParked).toBe(true);
+  setHid(0); // first keyboard input
+  expect(await tick()).toBe("warming");
+  expect(engine.loads).toBe(1);
+  expect(engine.loaded).toBe(true);
+});
+
+test("a lazily started engine is loaded on return though presence never parked it; no snapshot stays owed", async () => {
+  const path = join(process.env.VOICELAYER_STATE_DIR!, "clone-parked-owed.json");
+  try {
+    const first = cloneHarness();
+    first.client.enable(fileCloneParkMarker(path, 7));
+    first.snapshot("running");
+    await first.client.park(T);
+    const restarted = cloneHarness(); // a daemon-only restart before VoiceBar has re-sent its snapshot
+    restarted.client.enable(fileCloneParkMarker(path, 7));
+    expect(await restarted.client.unpark()).toBe("unreachable");
+    expect(restarted.calls).toEqual([]);
+    expect(restarted.client.parkedByPresence).toBe(true);
+  } finally { rmSync(path, { force: true }); }
+  const lazy = cloneHarness();
+  lazy.client.enable();
+  lazy.snapshot("running");
+  lazy.reply.activity = { activeWork: 0, idleS: null, modelLoaded: false };
+  await lazy.client.refreshActivity();
+  expect(lazy.client.modelResident()).toBe(false);
+  expect(await lazy.client.unpark()).toBe("loaded");
+  expect(lazy.client.modelResident()).toBe(true);
+  expect(lazy.calls).toEqual(["activity", "load"]);
 });
 
 // --- settings ---

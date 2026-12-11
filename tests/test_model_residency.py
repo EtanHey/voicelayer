@@ -530,3 +530,82 @@ def test_presence_load_warms_a_parked_model_without_a_synthesis(monkeypatch, tmp
         no_auth = {k: v for k, v in headers.items() if k.lower() != "authorization"}
         assert client.post("/unload", headers=no_auth, json={"min_idle_s": 0}).status_code == 401
         assert client.post("/load", headers=no_auth).status_code == 401
+
+
+def test_engine_started_while_away_loads_nothing_until_load_or_a_request(monkeypatch, tmp_path):
+    """Review r1 R2: a login with no input must leave zero model loaded. VoiceBar launches the clone
+    eagerly, so the engine itself checks keyboard/mouse idle at startup: away means 8880 listens with
+    no model load and no reference preparation (not even the profile read) until /load or a request.
+    Present startup keeps the eager load; unreadable presence is treated as present."""
+    import tts_daemon
+    from tts_clone_runtime import QwenCloneRuntime
+
+    calls = []
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    clip = voices / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(tmp_path / "model-residency.json"))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference",
+                        lambda root, model: calls.append("reference") or (str(clip), "reference"))
+
+    assert tts_daemon.startup_model_plan(True, "stub", voices, hid_reader=lambda: 99_999) == (False, None)
+    assert calls == []
+    preload, reference = tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 5)
+    assert preload is True and reference == (str(clip), "reference") and calls == ["reference"]
+    calls.clear()
+    assert tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: None)[0] is True
+    calls.clear()
+    preload, reference = tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 1800)
+    assert preload is False and callable(reference) and calls == []
+    monkeypatch.setenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "7200")
+    assert tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 1800)[0] is True
+    calls.clear()
+
+    class Runtime:
+        def prewarm(self, path, transcript, stages):
+            calls.append("prewarm")
+
+        def condition(self, path, transcript, stages):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: calls.append("load") or FakeModel())
+    monkeypatch.setattr(QwenCloneRuntime, "for_model", lambda _: Runtime())
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     preload_model=preload, prewarm_reference=reference)
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200 and health.json()["model_loaded"] is False
+        assert calls == []  # away start: nothing loaded, nothing prepared
+        assert client.post("/load", headers=headers).json()["status"] == "loaded"
+        assert calls == ["load", "reference", "prewarm"]  # return warms eagerly, reference included
+
+
+def test_cli_launch_uses_the_presence_startup_plan(monkeypatch, tmp_path):
+    """VoiceBar's production launch (no --lazy-model) reaches create_app through startup_model_plan."""
+    import tts_daemon
+
+    seen = {}
+
+    def plan(lazy_flag, model_path, *args, **kwargs):
+        seen["plan"] = lazy_flag
+        return False, "deferred-reference"
+
+    def capture(*args, **kwargs):
+        seen.update(preload=kwargs["preload_model"], reference=kwargs["prewarm_reference"])
+        raise SystemExit("stop-before-serving")
+
+    monkeypatch.setattr(tts_daemon, "startup_model_plan", plan)
+    monkeypatch.setattr(tts_daemon, "create_app", capture)
+    monkeypatch.setattr(sys, "argv", ["tts_daemon", "--port", "0", "--model", "stub",
+                                      "--daemon-secret-file", str(tmp_path / "secret")])
+    try:
+        tts_daemon.main()
+    except SystemExit as stop:
+        assert str(stop) == "stop-before-serving"
+    assert seen == {"plan": False, "preload": False, "reference": "deferred-reference"}

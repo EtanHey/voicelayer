@@ -105,7 +105,13 @@ export class PresenceResidency {
       this.deps.log("presence_voice_return", { hid_idle_s: Math.round(hid) });
       return this.warm();
     }
-    if (voiceIdle < threshold) return "voice-active";
+    if (voiceIdle < threshold) {
+      // Present by voice alone (an Ask, a read-aloud on 8880), the keyboard still idle: a warm-up a busy
+      // reply refused is retried here too once the busy guard clears, not only after keyboard input.
+      if (this.parked || !this.warmOwed || this.deps.busy()) return "voice-active";
+      this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
+      return this.warm();
+    }
     if (this.deps.busy()) return "busy";
     if (!this.deps.anyResident()) {
       if (!this.parked) { this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: false }); this.parkedAt = now; }
