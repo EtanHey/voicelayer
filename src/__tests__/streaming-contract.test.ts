@@ -297,6 +297,18 @@ describe("validateTimedStream enforces the §5 deadlines", () => {
     expect(validateTimedStream(events, { requestStartMs: 0 }).errors).toEqual([]);
   });
 
+  it("does not apply observedUntilMs to the first-audio deadline of a stream that has an end (review r2 nit)", () => {
+    const cancelled = timed([start(), 50], [end("cancelled", 0, { reason: "client" }), 4_500]);
+    const result = validateTimedStream(cancelled, { requestStartMs: 0, observedUntilMs: 4_500 });
+    expect(result.errors).toEqual([]);
+    expect(result.ok).toBe(true);
+    // A late non-client end still breaches, measured at the end frame, not at observedUntilMs.
+    const late = timed([start(), 50], [end("error", 0, { reason: "stub synthesis error" }), 3_500]);
+    const lateResult = validateTimedStream(late, { requestStartMs: 0, observedUntilMs: 60_000 });
+    expect(lateResult.firstAudioAfterMs).toBe(3_450);
+    expect(lateResult.errors.join("\n")).toContain("limit 3000 ms");
+  });
+
   it("scales every deadline with timeScale (for paced stubs)", () => {
     const events = timed([start(), 1], [audio(0, 0), 40], [end("ok", F), 41]);
     expect(validateTimedStream(events, { requestStartMs: 0, timeScale: 0.01 }).errors.join("\n")).toContain("limit 30 ms");

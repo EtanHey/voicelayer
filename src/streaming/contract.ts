@@ -352,7 +352,8 @@ export interface ValidateTimedStreamOptions extends ValidateStreamOptions {
   requestStartMs: number;
   /**
    * When observation stopped, if the stream has no end frame (the client gave
-   * up or disconnected): the silence from the last frame to here counts as a gap.
+   * up or disconnected): the silence from the last frame to here counts as a gap,
+   * and toward the first-audio deadline. Ignored when the stream has an end.
    */
   observedUntilMs?: number;
   /**
@@ -449,7 +450,9 @@ export function validateTimedStream(
   if (clockStart !== null) {
     firstAudioClock = loadingAt !== null ? "loading" : "generating";
     const limit = firstAudioClock === "loading" ? loadLimit : warmLimit;
-    const until = conclusiveAt ?? options.observedUntilMs ?? null;
+    // observedUntilMs only stands in for a missing end: a stream that ended (a
+    // client cancel included) is judged by its own frames, like trailing silence above.
+    const until = conclusiveAt ?? (hasEnd ? null : options.observedUntilMs ?? null);
     if (until !== null) {
       firstAudioAfterMs = until - clockStart;
       if (firstAudioAfterMs > limit) {
