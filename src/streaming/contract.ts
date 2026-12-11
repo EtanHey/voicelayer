@@ -57,8 +57,10 @@ export interface StartFrame {
 }
 
 /**
- * Sent on every state change after start, and repeated at least every 5 s
- * while queued or loading. Never after the first audio frame.
+ * Sent on every state change after start, and repeated at least every 5 s in
+ * any state (generating included) until the first audio frame. A repeat of the
+ * current state is a heartbeat. Never after the first audio frame; states never
+ * move backward.
  */
 export interface StateFrame {
   type: "state";
@@ -232,8 +234,8 @@ export function validateStream(
           if (state !== null) {
             const from = REQUEST_STATES.indexOf(state);
             const to = REQUEST_STATES.indexOf(parsed.state);
+            // A repeat of the current state is a heartbeat, in any state (lead ruling 2026-12-11 21:20).
             if (to < from) errors.push(`${at}: state moved backwards (${state} -> ${parsed.state})`);
-            else if (to === from && parsed.state === "generating") errors.push(`${at}: repeated generating state (heartbeats are for queued/loading)`);
           }
           state = parsed.state;
         }
@@ -375,9 +377,9 @@ export interface TimedStreamValidation extends StreamValidation {
  * Grammar plus the §5 client deadlines, checked against receive timestamps:
  * start within 2 s of the request; a frame at least every 5 s; first audio
  * within 10 s of the frame announcing loading, else within 3 s of the frame
- * announcing generating. Time spent queued has no first-audio deadline. With
- * no audio, the end frame must meet the same first-audio deadline, unless it
- * is cancelled/client (the client's own choice).
+ * announcing generating. Time spent queued has no first-audio deadline. An
+ * end before any audio is on time only inside the first-audio deadline; a
+ * later one is a breach unless it is cancelled/client (the client's own choice).
  */
 export function validateTimedStream(
   events: readonly TimedLine[],

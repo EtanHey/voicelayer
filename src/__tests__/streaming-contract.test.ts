@@ -179,9 +179,15 @@ describe("validateStream: request states and ids", () => {
     expect(errorsOf([start(), audio(0, 0), state("generating"), end("ok", F)]).join("\n")).toContain("after the first audio frame");
   });
 
-  it("rejects a state that moves backwards or repeats generating", () => {
+  it("rejects a state that moves backwards", () => {
     expect(errorsOf([start({ state: "loading" }), state("queued"), end("cancelled", 0, { reason: "client" })]).join("\n")).toContain("moved backwards");
-    expect(errorsOf([start(), state("generating"), audio(0, 0), end("ok", F)]).join("\n")).toContain("repeated generating");
+    expect(errorsOf([start(), state("loading"), audio(0, 0), end("ok", F)]).join("\n")).toContain("moved backwards");
+  });
+
+  it("accepts a repeated state in any state, generating included, as a heartbeat (lead ruling 21:20)", () => {
+    const lines = [start({ state: "loading" }), state("generating"), state("generating"), state("generating"), audio(0, 0), end("ok", F)];
+    expect(validateStream(lines).errors).toEqual([]);
+    expect(validateStream([start(), state("generating"), audio(0, 0), end("ok", F)]).errors).toEqual([]);
   });
 
   it("rejects audio before generating was announced", () => {
@@ -258,6 +264,37 @@ describe("validateTimedStream enforces the §5 deadlines", () => {
     expect(validateTimedStream(events, { requestStartMs: 0 }).errors).toEqual([]);
     const preempted = timed([start(), 50], [end("cancelled", 0, { reason: "preempted" }), 4_500]);
     expect(validateTimedStream(preempted, { requestStartMs: 0 }).ok).toBe(false);
+  });
+
+  it("accepts a generating -> generating heartbeat stream that keeps every gap under 5 s (lead ruling 21:20)", () => {
+    const events = timed([start({ state: "loading" }), 50], [state("generating"), 1_000], [state("generating"), 5_000],
+      [audio(0, 0), 7_000], [end("ok", F), 7_100]);
+    const result = validateTimedStream(events, { requestStartMs: 0 });
+    expect(result.errors).toEqual([]);
+    expect(result.firstAudioClock).toBe("loading");
+    expect(result.maxGapMs).toBe(4_000);
+  });
+
+  it("rejects loading -> generating followed by a 6 s silence with no generating heartbeat", () => {
+    const events = timed([start({ state: "loading" }), 50], [state("generating"), 1_000], [audio(0, 0), 7_000], [end("ok", F), 7_100]);
+    const errors = validateTimedStream(events, { requestStartMs: 0 }).errors;
+    expect(errors.join("\n")).toContain("6000 ms since the previous frame (limit 5000 ms)");
+    expect(errors.join("\n")).not.toContain("after loading was announced");
+  });
+
+  it("rejects a late no-audio end that is not a client cancel, even with heartbeats", () => {
+    for (const [status, extra] of [["error", { reason: "stub synthesis error" }], ["cancelled", { reason: "engine_stopped" }]] as const) {
+      const events = timed([start(), 50], [state("generating"), 2_000], [end(status, 0, extra), 3_500]);
+      expect(validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n")).toContain("limit 3000 ms");
+    }
+    const onTime = timed([start(), 50], [end("error", 0, { reason: "stub synthesis error" }), 2_900]);
+    expect(validateTimedStream(onTime, { requestStartMs: 0 }).errors).toEqual([]);
+  });
+
+  it("accepts a late client-cancel end with no audio, kept alive by heartbeats", () => {
+    const events = timed([start({ state: "loading" }), 50], [state("generating"), 3_000], [state("generating"), 7_000],
+      [state("generating"), 11_000], [end("cancelled", 0, { reason: "client" }), 12_000]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors).toEqual([]);
   });
 
   it("scales every deadline with timeScale (for paced stubs)", () => {

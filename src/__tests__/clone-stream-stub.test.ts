@@ -434,6 +434,8 @@ describe("clone stream stub: request states and the timed contract", () => {
     const states = result.frames.filter((f) => f.type === "state").map((f) => (f as { state: string }).state);
     expect(states.filter((x) => x === "loading").length).toBeGreaterThanOrEqual(1);
     expect(states[states.length - 1]).toBe("generating");
+    // Lead ruling 21:20: heartbeats continue in generating until the first audio frame.
+    expect(states.filter((x) => x === "generating").length).toBeGreaterThanOrEqual(2);
     expect(result.firstAudioClock).toBe("loading");
     // Past the 3 s warm budget (scaled), inside the 10 s loading budget.
     expect(result.firstAudioAfterMs!).toBeGreaterThan(3_000 * PACE);

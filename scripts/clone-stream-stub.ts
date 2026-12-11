@@ -50,7 +50,7 @@ export const STUB_SCENARIOS = {
   "runaway": "audio runs past expected length + 2 s; the crossing frame is not sent; end runaway_cut/duration_cap",
   error: "two frames, then end error",
   "slow-first-frame": "generating is announced, then the first audio frame arrives after 4 s (past the 3 s warm budget: the warm timeout case)",
-  loading: "state loading for about 3.8 s (a parked engine loading), then generating, then audio",
+  loading: "state loading for about 3.8 s (a parked engine loading), then generating for 1.2 s with one generating heartbeat, then audio",
   "engine-stopped": "two frames, then end cancelled/engine_stopped",
   "engine-gone": "two frames, then the connection closes with no end frame (invalid by design: client error path)",
   unavailable: "503 {\"reason\":\"engine_unavailable\"}",
@@ -61,7 +61,9 @@ export type StubScenario = keyof typeof STUB_SCENARIOS;
 const FIRST_FRAME_MS = 150;
 /** Simulated model load for the loading scenario (the M4's measured ~3.8 s). */
 const LOAD_MS = 3_800;
-/** State heartbeat while queued or loading; the contract requires at least every 5 s. */
+/** After the load, the loading scenario spends this long generating before its first audio, with one explicit generating heartbeat midway. */
+const LOADING_GENERATING_MS = 1_200;
+/** State heartbeat in any state until the first audio frame; the contract requires at least every 5 s. */
 const STATE_HEARTBEAT_MS = 2_000;
 const SLOW_FIRST_FRAME_MS = 4_000;
 const SLOW_CANCEL_STOP_MS = 1_500;
@@ -217,6 +219,8 @@ interface Job {
   ended: boolean;
   /** The last request state sent to the client (start or a state frame). */
   announced: RequestState;
+  /** Set before the first audio frame is queued: no state frame may follow it. */
+  audioStarted: boolean;
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -359,11 +363,12 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state }));
   }
 
-  // Waiting requests stay visibly alive: a state heartbeat while queued or loading.
+  // Waiting requests stay visibly alive: a state heartbeat in any state until the first audio frame
+  // (a repeat of the current state; lead ruling 2026-12-11 21:20).
   const heartbeat = setInterval(() => {
     for (const entry of jobs.values()) {
       const job = entry.job;
-      if (!job || job.ended || job.announced === "generating") continue;
+      if (!job || job.ended || job.audioStarted) continue;
       const frame: Record<string, unknown> = { type: "state", request_id: job.id, state: job.announced };
       if (job.announced === "queued" && job.state === "queued") frame.queue_position = queuePosition(job);
       job.out.pushControl(JSON.stringify(frame));
@@ -397,7 +402,14 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
       if (await stopped()) return;
     }
     announce(job, "generating");
-    await sleep(job.scenario === "slow-first-frame" ? SLOW_FIRST_FRAME_MS : FIRST_FRAME_MS, job);
+    if (job.scenario === "loading") {
+      // Generating can outlast the 5 s gap after a load, so the contract repeats it as a heartbeat.
+      await sleep(LOADING_GENERATING_MS / 2, job);
+      if (!job.ended && !job.stop) job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state: "generating" }));
+      await sleep(LOADING_GENERATING_MS / 2, job);
+    } else {
+      await sleep(job.scenario === "slow-first-frame" ? SLOW_FIRST_FRAME_MS : FIRST_FRAME_MS, job);
+    }
     const runawayBound = job.expectedSamples + STUB_RUNAWAY_EXCESS_SAMPLES;
 
     for (;;) {
@@ -426,6 +438,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
       }
       const line = JSON.stringify({ type: "audio", seq, sample_offset: job.offset, samples, pcm: pcmBase64(job.offset, samples) });
       if (job.stop) continue;
+      job.audioStarted = true;
       const accepted = await job.out.pushAudio(line, samples);
       if (!accepted) {
         // Fenced by a cancel or the reader went away; the loop ends the request.
@@ -459,6 +472,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
         markStopped: generation.resolve,
         ended: false,
         announced: "queued" as RequestState,
+        audioStarted: false,
       };
       const out = new Outbound(
         capacity,
@@ -656,7 +670,7 @@ Stream-only: POST /synthesize needs stream:true (otherwise 501). Endpoints: POST
 DELETE /synthesize/{request_id}, PATCH /synthesize/{request_id} {"priority":"interactive"}, GET /health.
 Always on: DELETE fence and ack, pre-admission tombstones (30 s), 409 on a live or used id,
 one simulated worker with interactive > prefetch > batch and preemption at the next frame,
-start.state plus state frames (queued/loading heartbeats every 2 s, then generating), request_id echoed lowercase.
+start.state plus state frames (heartbeats every 2 s in any state until the first audio), request_id echoed lowercase.
 
 X-Stub-Scenario header:
 ${Object.entries(STUB_SCENARIOS).map(([name, text]) => `  ${name.padEnd(17)} ${text}`).join("\n")}
