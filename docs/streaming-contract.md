@@ -45,9 +45,12 @@ and the client re-asks with a new `request_id` if it still wants the audio.
 
 ## 3. Cancel and selection changes
 - `DELETE /synthesize/{request_id}` (same token). Reply `{"state":"queued"|"running"|"done"|"unknown"}` is sent only after the
-  daemon has stopped generating AND discarded every undelivered frame: no `audio` frame is written to the stream after the
-  reply. The stream then ends with `end{status:"cancelled",reason:"client"}`. Bound: the reply comes within 1 s; past that the
-  daemon replies `{"state":"stopping"}` and still guarantees no further frames.
+  daemon has stopped generating AND discarded every undelivered frame: no `audio` or `state` frame is written to the stream after
+  the reply. The only frame that may follow the reply is the terminal `end{status:"cancelled",reason:"client"}`, which ends the
+  stream. Bound: the reply comes within 1 s; past that the daemon replies `{"state":"stopping"}`, still writes no `audio` or `state`
+  frame after it, and writes that `end` once generation has stopped. A request whose generation already finished but whose
+  response is not yet fully delivered is fenced the same way: the reply is `done`, the undelivered frames are discarded, and the
+  stream ends `end{cancelled,client}` with `total_samples` = the samples actually delivered.
 - Cancel before admission: a DELETE for an id the daemon has not seen leaves a 30 s tombstone and replies `unknown`. A later POST with
   that id gets `start` then immediately `end{cancelled,client}` with no audio.
 - Disconnect = cancel (polled every ~25 ms, as today).
@@ -108,7 +111,7 @@ audio is proportional to words at 2.5 words/s. Pick a scenario per request with 
 | `engine-stopped` | two frames, then `end cancelled/engine_stopped` |
 | `engine-gone` | two frames, then the connection closes with no `end` (invalid by design: the client's error path) |
 | `unavailable` | `503 {"reason":"engine_unavailable"}` |
-| `slow-cancel` | a DELETE while running takes 1.5 s to stop, so the reply is `{"state":"stopping"}` at 1 s; no frame follows it |
+| `slow-cancel` | a DELETE while running takes 1.5 s to stop, so the reply is `{"state":"stopping"}` at 1 s; no `audio` or `state` frame follows it, only the terminal `end{cancelled,client}` at about 1.5 s |
 
 DELETE, PATCH, tombstones, `409` and preemption apply to every request regardless of scenario. Every stream carries `start.state`:
 `generating` when the request runs at once, `queued` behind another request (then `queued` heartbeats with the current
@@ -117,15 +120,18 @@ every 2 s in any state until the first audio frame.
 The stub echoes `request_id` lowercase.
 
 `validateStream(lines, {ackIndex?, requestId?, clientDisconnected?})` checks one response body: `start` first and once, with a
-lowercase `request_id` matching `requestId` case-insensitively; `state` frames never moving backward (a same-state repeat is a
+lowercase UUIDv4 `request_id` matching `requestId` case-insensitively; `state` frames never moving backward (a same-state repeat is a
 heartbeat), matching the request, never after audio, and no audio before `generating`; `seq` contiguous from 0; `sample_offset` contiguity; exactly one `end`, last;
-status/reason pairs; `runaway_cut` ⇒ `cut_at_sample` == `total_samples` == delivered samples; base64 that decodes to
-2 × `samples` bytes; and, given the index of the first line written after a DELETE reply, no audio at or after it.
+status/reason pairs; `total_samples` == the sum of delivered `samples`; `runaway_cut` ⇒ `cut_at_sample` == `total_samples` ==
+delivered samples; numeric `stages` values; base64 that decodes to 2 × `samples` bytes; and, given the index of the first line
+written after a DELETE reply, no `audio` or `state` frame at or after it and an `end` there that is `cancelled/client`. Malformed
+field values are reported as errors, never thrown.
 
 `validateTimedStream(events, {requestStartMs, observedUntilMs?, timeScale?, ...})` takes `{line, atMs}` receive events and adds
 the §5 deadlines: `start` within 2 s of `requestStartMs`; no gap over 5 s between frames (or before `observedUntilMs` when the
 stream has no `end`), heartbeats included; first audio, or an `end` with no audio (other than `cancelled/client`), within 10 s of
-`loading` or else 3 s of `generating`. `timeScale`
+`loading` or else 3 s of `generating`. Receive times, `requestStartMs` and `observedUntilMs` must be finite and in order (equal
+times, one chunk, are fine); otherwise the stream fails rather than slipping past a deadline. `timeScale`
 multiplies every deadline, so a stub run with `--pace p` is checked with `timeScale: p`.
 
 ## Out of v1 (later, each its own change)

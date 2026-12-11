@@ -78,15 +78,19 @@ export interface StubOptions {
   token?: string | null;
   /** Multiplier on every pacing delay; 1 is real time, 0.02 is 50× faster. */
   pace?: number;
-  /** Max undelivered audio frames queued per request (bounded queue). */
+  /** Max undelivered audio frames queued per request (bounded queue); a positive integer, default 4. */
   outboundFrames?: number;
   tombstoneMs?: number;
+  /** State heartbeat interval before pacing, in ms (default 2000; the contract requires at most 5000). */
+  heartbeatMs?: number;
 }
 
 /** Server-side record of what each stream wrote and when cancels were acked (tests). */
 export type StubEvent =
   | { kind: "write"; requestId: string; index: number; type: string }
-  | { kind: "ack"; requestId: string; state: CancelAckState; linesWritten: number; discarded: number };
+  | { kind: "ack"; requestId: string; state: CancelAckState; linesWritten: number; discarded: number }
+  /** Generation ended (its end line, if any, is queued); `undelivered` says lines were still waiting for the reader. */
+  | { kind: "finished"; requestId: string; undelivered: boolean };
 
 export interface StubHandle {
   url: string;
@@ -102,8 +106,10 @@ interface StopRequest {
   reason: CancelReason;
 }
 
+type LineKind = "start" | "state" | "audio" | "end";
+
 class Outbound {
-  private queue: { line: string; samples: number }[] = [];
+  private queue: { line: string; samples: number; kind: LineKind }[] = [];
   private wake: (() => void) | null = null;
   private spaceWaiters: (() => void)[] = [];
   private closed = false;
@@ -164,29 +170,51 @@ class Outbound {
     return this.queue.filter((entry) => entry.samples > 0).length;
   }
 
-  /** Start/end lines bypass the bound. */
-  pushControl(line: string): void {
-    if (this.closed) return;
-    this.queue.push({ line, samples: 0 });
+  /** Start, state and end lines bypass the bound. After a fence no state line is accepted. */
+  pushControl(line: string, kind: Exclude<LineKind, "audio">): void {
+    if (this.closed || (this.fenced && kind === "state")) return;
+    this.queue.push({ line, samples: 0, kind });
     this.notify();
   }
 
-  /** Waits while the bounded queue is full. False once fenced or closed: the frame is dropped. */
-  async pushAudio(line: string, samples: number): Promise<boolean> {
-    while (!this.fenced && !this.closed && this.audioQueued() >= this.capacity) {
+  /**
+   * Waits while the bounded queue is full. False once fenced or closed, or once `stopped()`
+   * (a preempted or stopping request must not hold the worker for a reader that stopped
+   * reading): the frame is dropped and never counted. Frames already queued stay deliverable.
+   */
+  async pushAudio(line: string, samples: number, stopped: () => boolean = () => false): Promise<boolean> {
+    while (!this.fenced && !this.closed && !stopped() && this.audioQueued() >= this.capacity) {
       await new Promise<void>((resolve) => this.spaceWaiters.push(resolve));
     }
-    if (this.fenced || this.closed) return false;
-    this.queue.push({ line, samples });
+    if (this.fenced || this.closed || stopped()) return false;
+    this.queue.push({ line, samples, kind: "audio" });
     this.notify();
     return true;
   }
 
-  /** Cancel fence: no audio is accepted after this, and undelivered audio is dropped. */
+  /** Wakes a pushAudio wait so it can re-check its stop condition. */
+  interrupt(): void {
+    this.releaseSpace();
+  }
+
+  /** True while any line is still waiting to be handed to the server. */
+  undelivered(): boolean {
+    return this.queue.length > 0;
+  }
+
+  /** Replaces a still-undelivered end line; false if there is none. */
+  replaceEnd(line: string): boolean {
+    const entry = this.queue.find((candidate) => candidate.kind === "end");
+    if (!entry) return false;
+    entry.line = line;
+    return true;
+  }
+
+  /** Cancel fence: no audio or state is accepted after this; undelivered audio and state lines are dropped. */
   fence(): { frames: number; samples: number } {
     this.fenced = true;
-    const dropped = this.queue.filter((entry) => entry.samples > 0);
-    this.queue = this.queue.filter((entry) => entry.samples === 0);
+    const dropped = this.queue.filter((entry) => entry.kind === "audio");
+    this.queue = this.queue.filter((entry) => entry.kind !== "audio" && entry.kind !== "state");
     this.releaseSpace();
     return { frames: dropped.length, samples: dropped.reduce((sum, entry) => sum + entry.samples, 0) };
   }
@@ -212,8 +240,8 @@ interface Job {
   stop: StopRequest | null;
   /** Samples queued or delivered so far; a cancel fence subtracts what it dropped. */
   offset: number;
-  stopSignal: Promise<void>;
-  signalStop: () => void;
+  /** Pending sleeps to re-check when the stop request changes. */
+  wakers: Set<() => void>;
   generationStopped: Promise<void>;
   markStopped: () => void;
   ended: boolean;
@@ -275,6 +303,10 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
   const pace = options.pace ?? 1;
   if (!(pace > 0) || !Number.isFinite(pace)) throw new Error("pace must be a positive number");
   const capacity = options.outboundFrames ?? DEFAULT_OUTBOUND_FRAMES;
+  // Capacity 0 would park the first audio frame forever: reading cannot free a slot that never existed.
+  if (!Number.isSafeInteger(capacity) || capacity < 1) throw new Error("outboundFrames must be a positive integer");
+  const heartbeatMs = options.heartbeatMs ?? STATE_HEARTBEAT_MS;
+  if (!(heartbeatMs > 0) || !Number.isFinite(heartbeatMs)) throw new Error("heartbeatMs must be a positive number");
   const tombstoneMs = options.tombstoneMs ?? STUB_TOMBSTONE_MS;
   const token = options.token ?? null;
   const events: StubEvent[] = [];
@@ -287,9 +319,19 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
   let interactiveStreak = 0;
   let stopping = false;
 
-  const sleep = (ms: number, job?: Job) => new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms * pace);
-    void job?.stopSignal.then(() => { clearTimeout(timer); resolve(); });
+  /** Paced sleep that ends early once `interrupts(job)` holds (by default: any stop request). */
+  const sleep = (ms: number, job?: Job, interrupts: (job: Job) => boolean = (j) => j.stop !== null) => new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      job?.wakers.delete(check);
+      resolve();
+    };
+    const check = () => { if (job && interrupts(job)) done(); };
+    const timer = setTimeout(done, ms * pace);
+    if (job) {
+      job.wakers.add(check);
+      check();
+    }
   });
 
   function pruneExpired(now: number): void {
@@ -301,22 +343,40 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     return STREAM_PRIORITIES.indexOf(priority);
   }
 
-  function ordered(): Job[] {
-    return [...queue].sort((a, b) => classRank(a.priority) - classRank(b.priority) || a.arrival - b.arrival);
+  /** The scheduler's choice from `pending` with the given streak; pure. */
+  function choose(pending: readonly Job[], streak: number): { next: Job; protectedTurn: boolean; streak: number } {
+    const batchWaiting = pending.filter((job) => job.priority === "batch").sort((a, b) => a.arrival - b.arrival);
+    let next = [...pending].sort((a, b) => classRank(a.priority) - classRank(b.priority) || a.arrival - b.arrival)[0];
+    let protectedTurn = false;
+    if (batchWaiting.length > 0 && streak >= STUB_BATCH_STARVATION_LIMIT) {
+      next = batchWaiting[0];
+      protectedTurn = true;
+    }
+    const nextStreak = next.priority === "interactive" && batchWaiting.length > 0 ? streak + 1 : 0;
+    return { next, protectedTurn, streak: nextStreak };
+  }
+
+  /** The order the queue will run in, protected batch turns included, without changing any state. */
+  function dispatchOrder(): Job[] {
+    const pending = [...queue];
+    const order: Job[] = [];
+    let streak = interactiveStreak;
+    while (pending.length > 0) {
+      const choice = choose(pending, streak);
+      order.push(choice.next);
+      pending.splice(pending.indexOf(choice.next), 1);
+      streak = choice.streak;
+    }
+    return order;
   }
 
   function pickNext(): Job | null {
     if (queue.length === 0) return null;
-    const batchWaiting = queue.filter((job) => job.priority === "batch").sort((a, b) => a.arrival - b.arrival);
-    let next = ordered()[0];
-    if (batchWaiting.length > 0 && interactiveStreak >= STUB_BATCH_STARVATION_LIMIT) {
-      next = batchWaiting[0];
-      next.protected = true;
-    }
-    if (next.priority === "interactive" && batchWaiting.length > 0) interactiveStreak += 1;
-    else interactiveStreak = 0;
-    queue.splice(queue.indexOf(next), 1);
-    return next;
+    const choice = choose(queue, interactiveStreak);
+    if (choice.protectedTurn) choice.next.protected = true;
+    interactiveStreak = choice.streak;
+    queue.splice(queue.indexOf(choice.next), 1);
+    return choice.next;
   }
 
   function schedule(): void {
@@ -334,7 +394,8 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     if (job.ended) return;
     job.ended = true;
     job.state = "done";
-    if (end) job.out.pushControl(JSON.stringify({ type: "end", ...end }));
+    if (end) job.out.pushControl(JSON.stringify({ type: "end", ...end }), "end");
+    events.push({ kind: "finished", requestId: job.id, undelivered: job.out.undelivered() });
     job.out.close();
     job.markStopped();
     const entry = jobs.get(job.id);
@@ -345,22 +406,28 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     return { status, total_samples: total, duration_ms: samplesToMs(total), ...extra };
   }
 
+  /**
+   * Ask a request to stop. A preemption waiting out a model load can still be
+   * replaced by a cancel (client or engine_stopped), which takes effect at once.
+   */
   function requestStop(job: Job, reason: CancelReason): void {
-    if (job.stop || job.ended) return;
+    if (job.ended) return;
+    if (job.stop && !(job.stop.reason === "preempted" && reason !== "preempted")) return;
     job.stop = { reason };
-    job.signalStop();
+    for (const wake of [...job.wakers]) wake();
+    job.out.interrupt();
   }
 
   function queuePosition(job: Job): number {
-    return ordered().indexOf(job) + (running ? 1 : 0);
+    return dispatchOrder().indexOf(job) + (running ? 1 : 0);
   }
 
   /** Move a request forward to `state` (never back), telling the client. */
   function announce(job: Job, state: RequestState): void {
     const order: readonly RequestState[] = ["queued", "loading", "generating"];
-    if (job.ended || order.indexOf(state) <= order.indexOf(job.announced)) return;
+    if (job.ended || job.out.fenced || order.indexOf(state) <= order.indexOf(job.announced)) return;
     job.announced = state;
-    job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state }));
+    job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state }), "state");
   }
 
   // Waiting requests stay visibly alive: a state heartbeat in any state until the first audio frame
@@ -368,12 +435,13 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
   const heartbeat = setInterval(() => {
     for (const entry of jobs.values()) {
       const job = entry.job;
-      if (!job || job.ended || job.audioStarted) continue;
+      // A DELETE fence ends heartbeats; a deferred preemption (still loading) keeps them.
+      if (!job || job.ended || job.audioStarted || job.out.fenced) continue;
       const frame: Record<string, unknown> = { type: "state", request_id: job.id, state: job.announced };
       if (job.announced === "queued" && job.state === "queued") frame.queue_position = queuePosition(job);
-      job.out.pushControl(JSON.stringify(frame));
+      job.out.pushControl(JSON.stringify(frame), "state");
     }
-  }, STATE_HEARTBEAT_MS * pace);
+  }, heartbeatMs * pace);
 
   async function runJob(job: Job): Promise<void> {
     job.state = "running";
@@ -397,7 +465,9 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     if (job.scenario === "loading") {
       announce(job, "loading");
       const loadStarted = performance.now();
-      await sleep(LOAD_MS, job);
+      // §4: a model load is not interruptible for priority. A preemption waits for the load to
+      // finish; a cancel (DELETE, disconnect, engine stop) still ends the request at once.
+      await sleep(LOAD_MS, job, (j) => j.stop !== null && j.stop.reason !== "preempted");
       loadMs = performance.now() - loadStarted;
       if (await stopped()) return;
     }
@@ -405,7 +475,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     if (job.scenario === "loading") {
       // Generating can outlast the 5 s gap after a load, so the contract repeats it as a heartbeat.
       await sleep(LOADING_GENERATING_MS / 2, job);
-      if (!job.ended && !job.stop) job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state: "generating" }));
+      if (!job.ended && !job.stop) job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state: "generating" }), "state");
       await sleep(LOADING_GENERATING_MS / 2, job);
     } else {
       await sleep(job.scenario === "slow-first-frame" ? SLOW_FIRST_FRAME_MS : FIRST_FRAME_MS, job);
@@ -439,9 +509,10 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
       const line = JSON.stringify({ type: "audio", seq, sample_offset: job.offset, samples, pcm: pcmBase64(job.offset, samples) });
       if (job.stop) continue;
       job.audioStarted = true;
-      const accepted = await job.out.pushAudio(line, samples);
+      const accepted = await job.out.pushAudio(line, samples, () => job.stop !== null);
       if (!accepted) {
-        // Fenced by a cancel or the reader went away; the loop ends the request.
+        // Fenced by a cancel, stopped while waiting for queue space, or the reader went away;
+        // the loop ends the request. The dropped frame was never counted.
         if (!job.stop) requestStop(job, "client");
         continue;
       }
@@ -455,7 +526,6 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
 
   function admit(id: string, priority: StreamPriority, scenario: StubScenario, words: number): Response {
     const job: Job = (() => {
-      const stopSignal = deferred();
       const generation = deferred();
       const partial = {
         id, priority, scenario,
@@ -466,8 +536,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
         protected: false,
         stop: null,
         offset: 0,
-        stopSignal: stopSignal.promise,
-        signalStop: stopSignal.resolve,
+        wakers: new Set<() => void>(),
         generationStopped: generation.promise,
         markStopped: generation.resolve,
         ended: false,
@@ -487,13 +556,13 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     const preempts = running !== null && priority === "interactive" && running.priority !== "interactive" && !running.protected;
     if (running && !preempts) ahead += 1;
     queue.push(job);
-    ahead += ordered().indexOf(job);
+    ahead += dispatchOrder().indexOf(job);
     // Runs at once when nothing is running and nothing is ahead; otherwise it waits queued.
     if (running === null && ahead === 0) job.announced = scenario === "loading" ? "loading" : "generating";
     job.out.pushControl(JSON.stringify({
       type: "start", request_id: id, sample_rate: STREAM_SAMPLE_RATE, channels: STREAM_CHANNELS,
       format: STREAM_FORMAT, state: job.announced, queue_position: ahead,
-    }));
+    }), "start");
     if (preempts && running) requestStop(running, "preempted");
     schedule();
     return new Response(job.out.stream, { status: 200, headers: { "content-type": STREAM_CONTENT_TYPE, "cache-control": "no-store" } });
@@ -567,7 +636,16 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
       return json(200, { state: "unknown" });
     }
     const job = entry.job;
-    if (!job || job.ended) return json(200, { state: "done" });
+    if (!job) return json(200, { state: "done" });
+    if (job.ended) {
+      // Generation is over, but the reader may not have drained the response: the fence still applies.
+      if (!job.out.undelivered()) return json(200, { state: "done" });
+      const dropped = job.out.fence();
+      job.offset -= dropped.samples;
+      job.out.replaceEnd(JSON.stringify({ type: "end", ...endFields("cancelled", job.offset, { reason: "client" }) }));
+      events.push({ kind: "ack", requestId: id, state: "done", linesWritten: job.out.written, discarded: dropped.frames });
+      return json(200, { state: "done" });
+    }
 
     const state: CancelAckState = job.state === "queued" ? "queued" : "running";
     const dropped = job.out.fence();
@@ -600,9 +678,11 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
       return json(400, { reason: "only {\"priority\":\"interactive\"} is supported (no lowering)" });
     }
     pruneExpired(Date.now());
-    const job = jobs.get(id)?.job;
-    if (!job) return json(404, { state: "unknown" });
-    if (job.ended) return json(409, { state: "done" });
+    const entry = jobs.get(id);
+    if (!entry) return json(404, { state: "unknown" });
+    // A spent tombstone id (entry with no job) is done, as DELETE and POST already say.
+    const job = entry.job;
+    if (!job || job.ended) return json(409, { state: "done" });
     if (job.priority !== "interactive") {
       job.priority = "interactive";
       // Promoted requests join the interactive class at its tail: no jumping equals.

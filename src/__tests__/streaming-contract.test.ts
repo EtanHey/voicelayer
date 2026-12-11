@@ -322,3 +322,56 @@ describe("validateTimedStream enforces the §5 deadlines", () => {
     expect(errors).toContain("seq 2, expected 1");
   });
 });
+
+describe("validators: review findings (CodeRabbit on #1068)", () => {
+  it("rejects a state frame written after the cancel ack (the fence covers state frames too)", () => {
+    const lines = [start({ state: "queued" }), state("queued"), end("cancelled", 0, { reason: "client" })];
+    expect(errorsOf(lines, { ackIndex: 1 }).join("\n")).toContain("state frame after the cancel ack");
+    expect(validateStream(lines, { ackIndex: 2 }).errors).toEqual([]);
+  });
+
+  it("requires start.request_id to be a UUIDv4, not just a lowercase string", () => {
+    expect(errorsOf([start({ request_id: "invalid" }), end("cancelled", 0, { reason: "client" })]).join("\n")).toContain("UUIDv4");
+  });
+
+  it("returns errors instead of throwing on fields whose values cannot be stringified", () => {
+    const poisoned = { toString: null };
+    const bySeq = validateStream([start(), audio(0, 0, F, { seq: poisoned }), end("ok", F)]);
+    expect(bySeq.ok).toBe(false);
+    expect(bySeq.errors.join("\n")).toContain("seq must be a non-negative integer");
+    const byOffset = validateStream([start(), audio(0, 0, F, { sample_offset: poisoned }), end("ok", F)]);
+    expect(byOffset.errors.join("\n")).toContain("sample_offset must be a non-negative integer");
+    const byCut = validateStream([start(), audio(0, 0), end("runaway_cut", F, { reason: "duration_cap", cut_at_sample: poisoned })]);
+    expect(byCut.ok).toBe(false);
+    expect(byCut.errors.join("\n")).toContain("runaway_cut needs cut_at_sample");
+    // Ordinary sequence gaps keep the actual and expected numbers.
+    expect(errorsOf([start(), audio(0, 0), audio(2, F), end("ok", 2 * F)]).join("\n")).toContain("seq 2, expected 1");
+  });
+
+  it("counts delivered samples as the sum of audio samples, separately from the claimed offset", () => {
+    const result = validateStream([start(), audio(0, 5, 1), end("ok", 1)]);
+    expect(result.deliveredSamples).toBe(1);
+    expect(result.errors.join("\n")).toContain("sample_offset 5, expected 0");
+    expect(result.errors.join("\n")).not.toContain("total_samples");
+  });
+
+  it("requires every stage value to be a finite number", () => {
+    expect(errorsOf([start(), audio(0, 0), end("ok", F, { stages: { load_ms: "3800" } })]).join("\n")).toContain("stages.load_ms");
+    expect(validateStream([start(), audio(0, 0), end("ok", F, { stages: { load_ms: 3800, extra_ms: 1.5 } })]).errors).toEqual([]);
+  });
+
+  it("rejects non-finite or misordered timestamps instead of passing the deadlines", () => {
+    const nan = timed([start(), Number.NaN], [audio(0, 0), 4_000], [end("ok", F), 4_100]);
+    const result = validateTimedStream(nan, { requestStartMs: 0 });
+    expect(result.ok).toBe(false);
+    expect(result.errors.join("\n")).toContain("line 0: receive time is not a finite number");
+    const good = timed([start(), 50], [audio(0, 0), 100], [end("ok", F), 100]);
+    expect(validateTimedStream(good, { requestStartMs: Number.NaN }).errors.join("\n")).toContain("requestStartMs must be a finite number");
+    expect(validateTimedStream(good, { requestStartMs: 60 }).errors.join("\n")).toContain("start arrived before the request");
+    const open = timed([start({ state: "queued" }), 50], [state("queued"), 2_000]);
+    expect(validateTimedStream(open, { requestStartMs: 0, clientDisconnected: true, observedUntilMs: 1_000 })
+      .errors.join("\n")).toContain("observedUntilMs is before the last frame");
+    // Equal receive times (one chunk) stay valid.
+    expect(validateTimedStream(good, { requestStartMs: 0 }).errors).toEqual([]);
+  });
+});

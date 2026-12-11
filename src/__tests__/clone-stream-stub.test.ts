@@ -60,7 +60,12 @@ async function timedLines(response: Response): Promise<TimedLine[]> {
   for (;;) {
     const { done, value } = await reader.read();
     const atMs = performance.now();
-    if (done) break;
+    if (done) {
+      // A truncated final frame (no newline) is still handed to the validator; a normal trailing newline adds nothing.
+      buffered += decoder.decode();
+      if (buffered !== "") events.push({ line: buffered, atMs });
+      break;
+    }
     buffered += decoder.decode(value, { stream: true });
     let newline = buffered.indexOf("\n");
     while (newline !== -1) {
@@ -384,11 +389,23 @@ describe("clone stream stub CLI", () => {
     try {
       const reader = child.stdout.getReader();
       let banner = "";
-      const deadline = Date.now() + 10_000;
-      while (!banner.includes("\n") && Date.now() < deadline) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        banner += new TextDecoder().decode(value);
+      // The deadline also bounds a pending read: a child that keeps stdout open without a banner
+      // must not hang the test before the finally block can kill and reap it.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const startupTimeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("stub printed no banner within 10 s")), 10_000);
+      });
+      try {
+        while (!banner.includes("\n")) {
+          const { done, value } = await Promise.race([reader.read(), startupTimeout]);
+          if (done) break;
+          banner += new TextDecoder().decode(value);
+        }
+      } catch (error) {
+        await reader.cancel().catch(() => {});
+        throw error;
+      } finally {
+        clearTimeout(timer);
       }
       expect(banner).toContain("listening on http://127.0.0.1:");
       expect(banner).toContain("bearer token required");
@@ -477,5 +494,185 @@ describe("clone stream stub: request states and the timed contract", () => {
     expect(result.errors).toEqual([]);
     expect(result.frames[0]).toMatchObject({ request_id: upper.toLowerCase() });
     expect((await post(s, streamBody("hi", { request_id: upper.toLowerCase() }))).status).toBe(409);
+  });
+});
+
+describe("clone stream stub: review findings (CodeRabbit on #1068)", () => {
+  /** Resolves with the stream's lines, or rejects after `ms` (the stub held the worker). */
+  async function linesWithin(response: Promise<Response>, ms: number): Promise<string[]> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no complete stream within ${ms} ms`)), ms); });
+    try {
+      return await Promise.race([response.then(lines), timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function waitFor(check: () => boolean, ms: number, what: string): Promise<void> {
+    const deadline = performance.now() + ms;
+    while (!check()) {
+      if (performance.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+      await sleep(5);
+    }
+  }
+
+  it("rejects outbound capacities that could never stream", () => {
+    for (const outboundFrames of [0, -1, 1.5, Number.NaN]) {
+      expect(() => startCloneStreamStub({ port: 0, outboundFrames })).toThrow("outboundFrames must be a positive integer");
+    }
+  });
+
+  it("a capacity of 1 still streams", async () => {
+    const s = stub({ outboundFrames: 1 });
+    const result = validateStream(await lines(await post(s, streamBody(words(10)))));
+    expect(result.errors).toEqual([]);
+  });
+
+  it("a preempted prefetch whose reader stopped reading does not hold the worker from an interactive request", async () => {
+    const s = stub({ pace: 0.002, outboundFrames: 2 });
+    const prefetch = streamBody(words(400), { priority: "prefetch" });
+    const prefetchResponse = await post(s, prefetch);
+    const reader = prefetchResponse.body!.getReader();
+    await reader.read();
+    // Stop reading so the socket and the bounded queue fill: the worker waits for queue space.
+    await sleep(400);
+    try {
+      const interactive = streamBody(words(3));
+      const result = validateStream(await linesWithin(post(s, interactive), 3_000));
+      expect(result.errors).toEqual([]);
+      expect(lastEnd(result).status).toBe("ok");
+    } finally {
+      await reader.cancel();
+    }
+  }, 15_000);
+
+  it("queue_position counts the protected batch turn that runs first", async () => {
+    const s = stub();
+    // Every body is read as it arrives, so no reader holds the worker.
+    const read = (r: Promise<Response>) => r.then(lines);
+    const head = read(post(s, streamBody(words(60))));
+    await sleep(20);
+    const batch = streamBody(words(2), { priority: "batch" });
+    const responses = [read(post(s, batch))];
+    await sleep(5);
+    // The third interactive is long, so a fourth arrives while it runs with the streak at 3.
+    const interactives = [streamBody(words(2)), streamBody(words(2)), streamBody(words(60)), streamBody(words(2))];
+    for (const body of interactives) {
+      responses.push(read(post(s, body)));
+      await sleep(5);
+    }
+    await waitFor(() => firstAudio(s.events, interactives[2].request_id) !== -1, 5_000, "the third interactive to run");
+    const late = streamBody(words(2));
+    const lateResponse = await post(s, late);
+    const lateResult = validateStream(await lines(lateResponse));
+    expect(lateResult.errors).toEqual([]);
+    // Ahead of it: the running interactive, the protected batch turn, and the earlier interactive.
+    expect(lateResult.frames[0]).toMatchObject({ type: "start", state: "queued", queue_position: 3 });
+    const heartbeat = lateResult.frames.find((f) => f.type === "state" && (f as { queue_position?: number }).queue_position !== undefined);
+    if (heartbeat) expect((heartbeat as { queue_position: number }).queue_position).toBeLessThanOrEqual(3);
+    for (const r of [head, ...responses]) expect(validateStream(await r).ok).toBe(true);
+    expect(firstAudio(s.events, batch.request_id)).toBeLessThan(firstAudio(s.events, interactives[3].request_id));
+    expect(firstAudio(s.events, interactives[3].request_id)).toBeLessThan(firstAudio(s.events, late.request_id));
+  }, 15_000);
+
+  it("no state heartbeat is written after a DELETE fence, even while generation is still stopping", async () => {
+    const s = stub({ pace: 1, heartbeatMs: 50 });
+    const body = streamBody(words(200));
+    const response = await post(s, body, { "x-stub-scenario": "slow-cancel" });
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = decoder.decode((await reader.read()).value, { stream: true });
+    // Before the first audio frame (150 ms at pace 1): the slow stop keeps the request live 1.5 s.
+    const del = await fetch(`${s.url}/synthesize/${body.request_id}`, { method: "DELETE" });
+    expect(await del.json()).toEqual({ state: "stopping" });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    const ack = s.events.find((e) => e.kind === "ack" && e.requestId === body.request_id);
+    if (ack?.kind !== "ack") throw new Error("no ack event");
+    const afterAck = s.events.slice(s.events.indexOf(ack)).filter((e) => e.kind === "write" && e.requestId === body.request_id);
+    expect(afterAck.map((e) => (e.kind === "write" ? e.type : ""))).toEqual(["end"]);
+    const result = validateStream(splitNdjson(text), { ackIndex: ack.linesWritten });
+    expect(result.errors).toEqual([]);
+    expect(result.deliveredSamples).toBe(0);
+    expect(lastEnd(result)).toMatchObject({ status: "cancelled", reason: "client" });
+  }, 15_000);
+
+  it("an interactive arrival during a prefetch's model load waits for the load, then preempts", async () => {
+    const PACE = 0.1;
+    const s = stub({ pace: PACE });
+    const prefetch = streamBody(words(30), { priority: "prefetch" });
+    const prefetchResponse = post(s, prefetch, { "x-stub-scenario": "loading" });
+    await sleep(50);
+    const interactive = streamBody(words(3));
+    const interactiveResponse = post(s, interactive);
+    const pre = validateStream(await lines(await prefetchResponse));
+    expect(pre.errors).toEqual([]);
+    const end = lastEnd(pre);
+    expect(end).toMatchObject({ status: "cancelled", reason: "preempted", total_samples: 0 });
+    // The load was not cut short by the preemption.
+    expect(end.stages?.load_ms ?? 0).toBeGreaterThanOrEqual(3_800 * PACE - 10);
+    const int = validateStream(await lines(await interactiveResponse));
+    expect(int.errors).toEqual([]);
+    expect(lastEnd(int).status).toBe("ok");
+  });
+
+  it("a DELETE after a deferred preemption still cancels the load at once, ending cancelled/client", async () => {
+    const s = stub({ pace: 0.1 });
+    const prefetch = streamBody(words(30), { priority: "prefetch" });
+    const prefetchResponse = post(s, prefetch, { "x-stub-scenario": "loading" });
+    await sleep(50);
+    const interactiveResponse = post(s, streamBody(words(3)));
+    await sleep(30);
+    const del = await fetch(`${s.url}/synthesize/${prefetch.request_id}`, { method: "DELETE" });
+    expect(await del.json()).toEqual({ state: "running" });
+    const ack = s.events.find((e) => e.kind === "ack" && e.requestId === prefetch.request_id);
+    if (ack?.kind !== "ack") throw new Error("no ack event");
+    const pre = validateStream(await lines(await prefetchResponse), { ackIndex: ack.linesWritten });
+    expect(pre.errors).toEqual([]);
+    expect(lastEnd(pre)).toMatchObject({ status: "cancelled", reason: "client" });
+    expect(validateStream(await lines(await interactiveResponse)).ok).toBe(true);
+  });
+
+  it("DELETE after generation finished but before the reader drained it fences the undelivered audio", async () => {
+    const s = stub({ pace: 0.002, outboundFrames: 5_000 });
+    const body = streamBody(words(1_000));
+    const response = await post(s, body);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = decoder.decode((await reader.read()).value, { stream: true });
+    // Generation never waits (a huge queue), so it finishes while most frames are still undelivered.
+    await waitFor(() => s.events.some((e) => e.kind === "finished" && e.requestId === body.request_id), 12_000, "generation to finish");
+    const finished = s.events.find((e) => e.kind === "finished" && e.requestId === body.request_id);
+    expect(finished).toMatchObject({ undelivered: true });
+    const del = await fetch(`${s.url}/synthesize/${body.request_id}`, { method: "DELETE" });
+    expect(await del.json()).toEqual({ state: "done" });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+    const ack = s.events.find((e) => e.kind === "ack" && e.requestId === body.request_id);
+    if (ack?.kind !== "ack") throw new Error("no ack event");
+    expect(ack.discarded).toBeGreaterThan(0);
+    const result = validateStream(splitNdjson(text), { ackIndex: ack.linesWritten });
+    expect(result.errors).toEqual([]);
+    expect(lastEnd(result)).toMatchObject({ status: "cancelled", reason: "client" });
+    expect(result.deliveredSamples).toBeLessThan(expectedSamplesForWords(1_000));
+  }, 20_000);
+
+  it("PATCH on a spent tombstone id answers 409 done, like DELETE and POST", async () => {
+    const s = stub();
+    const body = streamBody(words(5));
+    await fetch(`${s.url}/synthesize/${body.request_id}`, { method: "DELETE" });
+    expect(validateStream(await lines(await post(s, body))).ok).toBe(true);
+    const patch = await fetch(`${s.url}/synthesize/${body.request_id}`, { method: "PATCH", body: JSON.stringify({ priority: "interactive" }) });
+    expect(patch.status).toBe(409);
+    expect(await patch.json()).toEqual({ state: "done" });
+    const del = await fetch(`${s.url}/synthesize/${body.request_id}`, { method: "DELETE" });
+    expect(await del.json()).toEqual({ state: "done" });
   });
 });

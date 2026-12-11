@@ -134,6 +134,16 @@ function isNonNegativeInt(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+/** A diagnostic spelling of any parsed JSON value; never throws (a `{"toString":null}` object included). */
+function describe(value: unknown): string {
+  if (typeof value === "number" || typeof value === "boolean" || value === null || value === undefined) return String(value);
+  try {
+    return JSON.stringify(value) ?? typeof value;
+  } catch {
+    return typeof value;
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -169,10 +179,13 @@ export function validateStream(
   let audioSeen = false;
   let endIndex = -1;
   let nextSeq = 0;
+  /** Where the next frame must start, from what earlier frames claimed (for gap/overlap reports). */
   let nextOffset = 0;
+  /** Samples the audio frames actually carried: what end.total_samples must equal. */
+  let sampleSum = 0;
   const { ackIndex } = options;
   if (ackIndex !== undefined && !isNonNegativeInt(ackIndex)) {
-    errors.push(`ackIndex must be a non-negative integer, got ${String(ackIndex)}`);
+    errors.push(`ackIndex must be a non-negative integer, got ${describe(ackIndex)}`);
   }
 
   lines.forEach((line, index) => {
@@ -200,7 +213,9 @@ export function validateStream(
           errors.push(`${at}: start.request_id missing`);
         } else {
           startId = parsed.request_id;
-          if (parsed.request_id !== parsed.request_id.toLowerCase()) {
+          if (!isUuidV4(parsed.request_id)) {
+            errors.push(`${at}: start.request_id must be a UUIDv4`);
+          } else if (parsed.request_id !== parsed.request_id.toLowerCase()) {
             errors.push(`${at}: start.request_id must be the lowercase canonical form`);
           }
           if (options.requestId !== undefined && parsed.request_id.toLowerCase() !== options.requestId.toLowerCase()) {
@@ -222,6 +237,9 @@ export function validateStream(
       case "state": {
         if (startSeen === 0) errors.push(`${at}: state before start`);
         if (audioSeen) errors.push(`${at}: state frame after the first audio frame`);
+        if (ackIndex !== undefined && index >= ackIndex) {
+          errors.push(`${at}: state frame after the cancel ack (ack index ${ackIndex})`);
+        }
         if (typeof parsed.request_id !== "string" || (startId !== null && parsed.request_id.toLowerCase() !== startId.toLowerCase())) {
           errors.push(`${at}: state.request_id does not match start`);
         }
@@ -251,14 +269,18 @@ export function validateStream(
         if (ackIndex !== undefined && index >= ackIndex) {
           errors.push(`${at}: audio after the cancel ack (ack index ${ackIndex})`);
         }
-        if (parsed.seq !== nextSeq) {
-          errors.push(`${at}: seq ${String(parsed.seq)}, expected ${nextSeq}`);
+        if (!isNonNegativeInt(parsed.seq)) {
+          errors.push(`${at}: seq must be a non-negative integer, got ${describe(parsed.seq)}`);
+        } else if (parsed.seq !== nextSeq) {
+          errors.push(`${at}: seq ${parsed.seq}, expected ${nextSeq}`);
         }
         if (!isNonNegativeInt(parsed.samples) || parsed.samples === 0) {
           errors.push(`${at}: samples must be a positive integer`);
         }
-        if (parsed.sample_offset !== nextOffset) {
-          errors.push(`${at}: sample_offset ${String(parsed.sample_offset)}, expected ${nextOffset} (gap or overlap)`);
+        if (!isNonNegativeInt(parsed.sample_offset)) {
+          errors.push(`${at}: sample_offset must be a non-negative integer, got ${describe(parsed.sample_offset)}`);
+        } else if (parsed.sample_offset !== nextOffset) {
+          errors.push(`${at}: sample_offset ${parsed.sample_offset}, expected ${nextOffset} (gap or overlap)`);
         }
         if (typeof parsed.pcm !== "string") {
           errors.push(`${at}: pcm missing`);
@@ -273,6 +295,7 @@ export function validateStream(
         nextSeq = (isNonNegativeInt(parsed.seq) ? parsed.seq : nextSeq) + 1;
         const samples = isNonNegativeInt(parsed.samples) ? parsed.samples : 0;
         nextOffset = (isNonNegativeInt(parsed.sample_offset) ? parsed.sample_offset : nextOffset) + samples;
+        sampleSum += samples;
         frames.push(parsed as unknown as AudioFrame);
         return;
       }
@@ -280,7 +303,7 @@ export function validateStream(
         if (startSeen === 0) errors.push(`${at}: end before start`);
         if (endIndex !== -1) errors.push(`${at}: second end frame`);
         else endIndex = index;
-        checkEnd(parsed, at, nextOffset, errors);
+        checkEnd(parsed, at, sampleSum, errors);
         if (ackIndex !== undefined && index >= ackIndex
             && (parsed.status !== "cancelled" || parsed.reason !== "client")) {
           errors.push(`${at}: end after the cancel ack must be cancelled/client`);
@@ -298,7 +321,7 @@ export function validateStream(
   if (endIndex === -1 && !options.clientDisconnected) errors.push("no end frame");
   if (endIndex !== -1 && endIndex !== lines.length - 1) errors.push(`end is line ${endIndex}, not the last line`);
 
-  return { ok: errors.length === 0, errors, frames, deliveredSamples: nextOffset };
+  return { ok: errors.length === 0, errors, frames, deliveredSamples: sampleSum };
 }
 
 function checkEnd(end: Record<string, unknown>, at: string, delivered: number, errors: string[]): void {
@@ -331,13 +354,21 @@ function checkEnd(end: Record<string, unknown>, at: string, delivered: number, e
   if (status === "runaway_cut") {
     if (end.cut_at_sample !== end.total_samples || end.cut_at_sample !== delivered) {
       errors.push(`${at}: runaway_cut needs cut_at_sample == total_samples == delivered samples `
-        + `(${String(end.cut_at_sample)}, ${String(end.total_samples)}, ${delivered})`);
+        + `(${describe(end.cut_at_sample)}, ${describe(end.total_samples)}, ${delivered})`);
     }
   } else if (end.cut_at_sample !== undefined) {
-    errors.push(`${at}: cut_at_sample on a ${String(status)} end`);
+    errors.push(`${at}: cut_at_sample on a ${typeof status === "string" ? status : describe(status)} end`);
   }
-  if (end.stages !== undefined && !isRecord(end.stages)) {
-    errors.push(`${at}: end.stages must be an object`);
+  if (end.stages !== undefined) {
+    if (!isRecord(end.stages)) {
+      errors.push(`${at}: end.stages must be an object`);
+    } else {
+      for (const [name, value] of Object.entries(end.stages)) {
+        if (typeof value !== "number" || !Number.isFinite(value)) {
+          errors.push(`${at}: end.stages.${name} must be a finite number, got ${describe(value)}`);
+        }
+      }
+    }
   }
 }
 
@@ -389,7 +420,15 @@ export function validateTimedStream(
   const grammar = validateStream(events.map((event) => event.line), options);
   const errors = [...grammar.errors];
   const scale = options.timeScale ?? 1;
-  if (!(scale > 0) || !Number.isFinite(scale)) errors.push(`timeScale must be a positive number, got ${String(scale)}`);
+  if (!(scale > 0) || !Number.isFinite(scale)) errors.push(`timeScale must be a positive number, got ${describe(scale)}`);
+  // A NaN compares false against every deadline, so non-finite times are errors up front.
+  if (!Number.isFinite(options.requestStartMs)) errors.push(`requestStartMs must be a finite number, got ${describe(options.requestStartMs)}`);
+  if (options.observedUntilMs !== undefined && !Number.isFinite(options.observedUntilMs)) {
+    errors.push(`observedUntilMs must be a finite number, got ${describe(options.observedUntilMs)}`);
+  }
+  events.forEach((event, i) => {
+    if (!Number.isFinite(event.atMs)) errors.push(`line ${i}: receive time is not a finite number`);
+  });
   const startDeadline = START_DEADLINE_MS * scale;
   const gapLimit = FRAME_GAP_MS * scale;
   const warmLimit = WARM_FIRST_AUDIO_MS * scale;
@@ -403,6 +442,7 @@ export function validateTimedStream(
   let startAfterMs: number | null = null;
   if (events.length > 0) {
     startAfterMs = events[0].atMs - options.requestStartMs;
+    if (startAfterMs < 0) errors.push(`start arrived before the request (${fmt(-startAfterMs)} early)`);
     if (startAfterMs > startDeadline) {
       errors.push(`start arrived ${fmt(startAfterMs)} after the request (limit ${fmt(startDeadline)})`);
     }
@@ -417,6 +457,7 @@ export function validateTimedStream(
   const hasEnd = grammar.frames.some((frame) => frame.type === "end");
   if (!hasEnd && options.observedUntilMs !== undefined && events.length > 0) {
     const gap = options.observedUntilMs - events[events.length - 1].atMs;
+    if (gap < 0) errors.push("observedUntilMs is before the last frame");
     maxGapMs = Math.max(maxGapMs, gap);
     if (gap > gapLimit) errors.push(`no frame for ${fmt(gap)} before observation stopped (limit ${fmt(gapLimit)})`);
   }
