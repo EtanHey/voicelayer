@@ -26,6 +26,16 @@ export type RunawayReason = (typeof RUNAWAY_REASONS)[number];
 export const CANCEL_REASONS = ["client", "preempted", "superseded", "engine_stopped"] as const;
 export type CancelReason = (typeof CANCEL_REASONS)[number];
 
+/** Request states, in the only order they may move: queued -> loading? -> generating. */
+export const REQUEST_STATES = ["queued", "loading", "generating"] as const;
+export type RequestState = (typeof REQUEST_STATES)[number];
+
+/** §5 client deadlines, in milliseconds of receive time. */
+export const START_DEADLINE_MS = 2_000;
+export const FRAME_GAP_MS = 5_000;
+export const WARM_FIRST_AUDIO_MS = 3_000;
+export const LOADING_FIRST_AUDIO_MS = 10_000;
+
 /** States a DELETE /synthesize/{request_id} reply can carry. */
 export type CancelAckState = "queued" | "running" | "done" | "unknown" | "stopping";
 
@@ -42,7 +52,19 @@ export interface StartFrame {
   sample_rate: typeof STREAM_SAMPLE_RATE;
   channels: typeof STREAM_CHANNELS;
   format: typeof STREAM_FORMAT;
+  state: RequestState;
   queue_position: number;
+}
+
+/**
+ * Sent on every state change after start, and repeated at least every 5 s
+ * while queued or loading. Never after the first audio frame.
+ */
+export interface StateFrame {
+  type: "state";
+  request_id: string;
+  state: RequestState;
+  queue_position?: number;
 }
 
 export interface AudioFrame {
@@ -64,7 +86,7 @@ export interface EndFrame {
   stages?: StreamStages;
 }
 
-export type StreamFrame = StartFrame | AudioFrame | EndFrame;
+export type StreamFrame = StartFrame | StateFrame | AudioFrame | EndFrame;
 
 /** Fields a streaming POST /synthesize body adds to today's body. */
 export interface StreamRequestFields {
@@ -81,7 +103,7 @@ export interface ValidateStreamOptions {
    * and an end frame there must be cancelled/client.
    */
   ackIndex?: number;
-  /** The request_id the start frame must carry. */
+  /** The request_id the start frame must carry (compared case-insensitively). */
   requestId?: string;
   /** The client disconnected first, so a missing end frame is allowed. */
   clientDisconnected?: boolean;
@@ -97,6 +119,10 @@ export interface StreamValidation {
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+export function isRequestState(value: unknown): value is RequestState {
+  return (REQUEST_STATES as readonly unknown[]).includes(value);
+}
 
 export function isUuidV4(value: unknown): value is string {
   return typeof value === "string" && UUID_V4.test(value);
@@ -136,6 +162,9 @@ export function validateStream(
   while (lines.length > 0 && lines[lines.length - 1].trim() === "") lines.pop();
 
   let startSeen = 0;
+  let startId: string | null = null;
+  let state: RequestState | null = null;
+  let audioSeen = false;
   let endIndex = -1;
   let nextSeq = 0;
   let nextOffset = 0;
@@ -167,8 +196,19 @@ export function validateStream(
         if (startSeen > 1) errors.push(`${at}: second start frame`);
         if (typeof parsed.request_id !== "string" || parsed.request_id === "") {
           errors.push(`${at}: start.request_id missing`);
-        } else if (options.requestId !== undefined && parsed.request_id !== options.requestId) {
-          errors.push(`${at}: start.request_id ${parsed.request_id} != ${options.requestId}`);
+        } else {
+          startId = parsed.request_id;
+          if (parsed.request_id !== parsed.request_id.toLowerCase()) {
+            errors.push(`${at}: start.request_id must be the lowercase canonical form`);
+          }
+          if (options.requestId !== undefined && parsed.request_id.toLowerCase() !== options.requestId.toLowerCase()) {
+            errors.push(`${at}: start.request_id ${parsed.request_id} != ${options.requestId}`);
+          }
+        }
+        if (!isRequestState(parsed.state)) {
+          errors.push(`${at}: start.state must be one of ${REQUEST_STATES.join("|")}`);
+        } else {
+          state = parsed.state;
         }
         if (parsed.sample_rate !== STREAM_SAMPLE_RATE) errors.push(`${at}: start.sample_rate must be ${STREAM_SAMPLE_RATE}`);
         if (parsed.channels !== STREAM_CHANNELS) errors.push(`${at}: start.channels must be ${STREAM_CHANNELS}`);
@@ -177,8 +217,35 @@ export function validateStream(
         frames.push(parsed as unknown as StartFrame);
         return;
       }
+      case "state": {
+        if (startSeen === 0) errors.push(`${at}: state before start`);
+        if (audioSeen) errors.push(`${at}: state frame after the first audio frame`);
+        if (typeof parsed.request_id !== "string" || (startId !== null && parsed.request_id.toLowerCase() !== startId.toLowerCase())) {
+          errors.push(`${at}: state.request_id does not match start`);
+        }
+        if (parsed.queue_position !== undefined && !isNonNegativeInt(parsed.queue_position)) {
+          errors.push(`${at}: state.queue_position must be a non-negative integer`);
+        }
+        if (!isRequestState(parsed.state)) {
+          errors.push(`${at}: state.state must be one of ${REQUEST_STATES.join("|")}`);
+        } else {
+          if (state !== null) {
+            const from = REQUEST_STATES.indexOf(state);
+            const to = REQUEST_STATES.indexOf(parsed.state);
+            if (to < from) errors.push(`${at}: state moved backwards (${state} -> ${parsed.state})`);
+            else if (to === from && parsed.state === "generating") errors.push(`${at}: repeated generating state (heartbeats are for queued/loading)`);
+          }
+          state = parsed.state;
+        }
+        frames.push(parsed as unknown as StateFrame);
+        return;
+      }
       case "audio": {
         if (startSeen === 0) errors.push(`${at}: audio before start`);
+        if (!audioSeen && state !== null && state !== "generating") {
+          errors.push(`${at}: first audio while the request is still ${state} (generating was never announced)`);
+        }
+        audioSeen = true;
         if (ackIndex !== undefined && index >= ackIndex) {
           errors.push(`${at}: audio after the cancel ack (ack index ${ackIndex})`);
         }
@@ -270,6 +337,126 @@ function checkEnd(end: Record<string, unknown>, at: string, delivered: number, e
   if (end.stages !== undefined && !isRecord(end.stages)) {
     errors.push(`${at}: end.stages must be an object`);
   }
+}
+
+/** One received line with its receive time (any monotonic millisecond clock). */
+export interface TimedLine {
+  line: string;
+  atMs: number;
+}
+
+export interface ValidateTimedStreamOptions extends ValidateStreamOptions {
+  /** When the client sent the POST, on the same clock as atMs. */
+  requestStartMs: number;
+  /**
+   * When observation stopped, if the stream has no end frame (the client gave
+   * up or disconnected): the silence from the last frame to here counts as a gap.
+   */
+  observedUntilMs?: number;
+  /**
+   * Multiplies every deadline. 1 = the contract's real-time deadlines; a stub
+   * run with --pace p is checked with timeScale p.
+   */
+  timeScale?: number;
+}
+
+export interface TimedStreamValidation extends StreamValidation {
+  /** Receive time of start, relative to requestStartMs. */
+  startAfterMs: number | null;
+  /** Longest silence between consecutive frames. */
+  maxGapMs: number;
+  /** First audio (or end, with no audio), relative to the frame that started the first-audio clock. */
+  firstAudioAfterMs: number | null;
+  /** Which clock applied: loading (10 s), generating (3 s), or none (no audio clock started). */
+  firstAudioClock: "loading" | "generating" | null;
+}
+
+/**
+ * Grammar plus the §5 client deadlines, checked against receive timestamps:
+ * start within 2 s of the request; a frame at least every 5 s; first audio
+ * within 10 s of the frame announcing loading, else within 3 s of the frame
+ * announcing generating. Time spent queued has no first-audio deadline. With
+ * no audio, the end frame must meet the same first-audio deadline, unless it
+ * is cancelled/client (the client's own choice).
+ */
+export function validateTimedStream(
+  events: readonly TimedLine[],
+  options: ValidateTimedStreamOptions,
+): TimedStreamValidation {
+  const grammar = validateStream(events.map((event) => event.line), options);
+  const errors = [...grammar.errors];
+  const scale = options.timeScale ?? 1;
+  if (!(scale > 0) || !Number.isFinite(scale)) errors.push(`timeScale must be a positive number, got ${String(scale)}`);
+  const startDeadline = START_DEADLINE_MS * scale;
+  const gapLimit = FRAME_GAP_MS * scale;
+  const warmLimit = WARM_FIRST_AUDIO_MS * scale;
+  const loadLimit = LOADING_FIRST_AUDIO_MS * scale;
+  const fmt = (ms: number) => `${Math.round(ms)} ms`;
+
+  for (let i = 1; i < events.length; i += 1) {
+    if (events[i].atMs < events[i - 1].atMs) errors.push(`line ${i}: receive time goes backwards`);
+  }
+
+  let startAfterMs: number | null = null;
+  if (events.length > 0) {
+    startAfterMs = events[0].atMs - options.requestStartMs;
+    if (startAfterMs > startDeadline) {
+      errors.push(`start arrived ${fmt(startAfterMs)} after the request (limit ${fmt(startDeadline)})`);
+    }
+  }
+
+  let maxGapMs = 0;
+  for (let i = 1; i < events.length; i += 1) {
+    const gap = events[i].atMs - events[i - 1].atMs;
+    maxGapMs = Math.max(maxGapMs, gap);
+    if (gap > gapLimit) errors.push(`line ${i}: ${fmt(gap)} since the previous frame (limit ${fmt(gapLimit)})`);
+  }
+  const hasEnd = grammar.frames.some((frame) => frame.type === "end");
+  if (!hasEnd && options.observedUntilMs !== undefined && events.length > 0) {
+    const gap = options.observedUntilMs - events[events.length - 1].atMs;
+    maxGapMs = Math.max(maxGapMs, gap);
+    if (gap > gapLimit) errors.push(`no frame for ${fmt(gap)} before observation stopped (limit ${fmt(gapLimit)})`);
+  }
+
+  let loadingAt: number | null = null;
+  let generatingAt: number | null = null;
+  let conclusiveAt: number | null = null;
+  // Frames are recorded only for parseable lines, so pair them by re-parsing in order.
+  for (const event of events) {
+    let frame: { type?: unknown; state?: unknown; status?: unknown; reason?: unknown };
+    try {
+      frame = JSON.parse(event.line) as typeof frame;
+    } catch {
+      continue;
+    }
+    if (frame === null || typeof frame !== "object") continue;
+    if (frame.type === "start" || frame.type === "state") {
+      if (frame.state === "loading" && loadingAt === null) loadingAt = event.atMs;
+      if (frame.state === "generating" && generatingAt === null) generatingAt = event.atMs;
+    } else if (conclusiveAt === null && frame.type === "audio") {
+      conclusiveAt = event.atMs;
+    } else if (conclusiveAt === null && frame.type === "end") {
+      // A client cancel is the client's choice, not a missed deadline.
+      if (frame.status === "cancelled" && frame.reason === "client") break;
+      conclusiveAt = event.atMs;
+    }
+  }
+  let firstAudioClock: TimedStreamValidation["firstAudioClock"] = null;
+  let firstAudioAfterMs: number | null = null;
+  const clockStart: number | null = loadingAt ?? generatingAt;
+  if (clockStart !== null) {
+    firstAudioClock = loadingAt !== null ? "loading" : "generating";
+    const limit = firstAudioClock === "loading" ? loadLimit : warmLimit;
+    const until = conclusiveAt ?? options.observedUntilMs ?? null;
+    if (until !== null) {
+      firstAudioAfterMs = until - clockStart;
+      if (firstAudioAfterMs > limit) {
+        errors.push(`first audio ${fmt(firstAudioAfterMs)} after ${firstAudioClock} was announced (limit ${fmt(limit)})`);
+      }
+    }
+  }
+
+  return { ...grammar, ok: errors.length === 0, errors, startAfterMs, maxGapMs, firstAudioAfterMs, firstAudioClock };
 }
 
 /** Split an NDJSON body into lines (drops one trailing newline). */

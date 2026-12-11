@@ -1,8 +1,9 @@
 # VoiceLayer streaming contract v1 (clone synthesis)
 
-Status: published for 2.4.17. Producer: the VoiceLayer clone daemon (streaming mode). Consumer: SpokenLayer's stream client.
-A stub server that speaks this contract (`scripts/clone-stream-stub.ts`) lands first, so a client can be built before the
-daemon streams. Both are checked by the same grammar validator, `validateStream()` in `src/streaming/contract.ts`.
+Status: published for 2.4.17, amended the same day (request states, timed deadlines). Producer: the VoiceLayer clone daemon
+(streaming mode). Consumer: SpokenLayer's stream client. A stub server that speaks this contract (`scripts/clone-stream-stub.ts`)
+lands first, so a client can be built before the daemon streams. Both are checked by the same validators in
+`src/streaming/contract.ts`: `validateStream()` (grammar) and `validateTimedStream()` (grammar plus the §5 deadlines).
 
 ## 1. Call
 `POST /synthesize` on the existing clone daemon (port 8880, same bearer token as today), body = today's fields plus:
@@ -20,8 +21,14 @@ any later POST with that id is a `409`.
 ## 2. Frames
 `Content-Type: application/x-ndjson`, one JSON object per line, flushed per frame. Sample format: PCM signed 16-bit little-endian,
 24,000 Hz, mono.
-1. `{"type":"start","request_id","sample_rate":24000,"channels":1,"format":"s16le","queue_position":n}` — on admission, before
-   any GPU work. Exactly once, first. `queue_position` is the number of requests that will run before this one (0 = next).
+1. `{"type":"start","request_id","sample_rate":24000,"channels":1,"format":"s16le","state":"queued"|"loading"|"generating","queue_position":n}`
+   — on admission, before any GPU work. Exactly once, first. `request_id` is the lowercase canonical UUID: the daemon lowercases
+   the id it was sent, and clients compare ids case-insensitively. `queue_position` is the number of requests that will run
+   before this one (0 = next).
+1a. `{"type":"state","request_id","state":"queued"|"loading"|"generating","queue_position"?}` — sent on every state change after
+   `start`, and repeated at least every 5 s while `queued` or `loading`, so a waiting request is visibly alive. Never sent after
+   the first `audio` frame. States only move forward: `queued` → `loading`? → `generating`. The first `audio` frame comes only
+   after `generating` has been announced (by `start` or a `state` frame).
 2. `{"type":"audio","seq":k,"sample_offset":o,"samples":n,"pcm":"<base64>"}` — `seq` counts up from 0 with no gaps; `sample_offset` of
    frame k equals the offset plus samples of frame k−1 (first is 0). Frames are about 320 ms (7,680 samples); the last may be shorter.
    A frame's audio never overlaps another frame's or includes reference audio. `pcm` decodes to exactly 2 × `samples` bytes.
@@ -64,9 +71,12 @@ and the client re-asks with a new `request_id` if it still wants the audio.
   speaking rate), or on a repetition/silence detector, whichever comes first, plus today's token cap and wall deadline as backstops.
   The client hears at most about 2 s of excess. The client should fade over ~30 ms at `cut_at_sample` and re-request the unconfirmed
   text (from the earliest unconfirmed word, not just the last aligned one).
-- Client timeouts: expect `start` within 2 s (admission); expect the first `audio` within 10 s of `start` if the engine had to load
-  (away/parked), within 3 s otherwise; expect a frame at least every 5 s once audio has started. Past any of these: DELETE, then
-  treat as error.
+- Client timeouts: expect `start` within 2 s (admission). Then a frame at least every 5 s, always (state heartbeats while queued or
+  loading, audio after). The first-audio clock starts at the frame that announces `loading` (10 s) or `generating` (3 s; if it
+  follows `loading`, the 10 s loading clock keeps running instead); time spent `queued` has no first-audio deadline, only the 5 s
+  heartbeat. A request that ends without audio is held to the same first-audio deadline for its `end`, unless it is
+  `cancelled/client` (the client's own choice). Past any of these: DELETE,
+  then treat as error. `validateTimedStream()` checks these against receive timestamps; the grammar-only `validateStream()` cannot.
 - Residency: while the user is present the model stays loaded (no request-idle unload). When they are away (HID idle past the
   setting) the engine is parked; a request admits, loads (about 3.8 s on an M4) and then streams. `stages.load_ms` reports it.
 - Engine stopped mid-stream (restart, update): `end{cancelled,engine_stopped}` if the daemon can still write; otherwise the connection
@@ -91,18 +101,28 @@ audio is proportional to words at 2.5 words/s. Pick a scenario per request with 
 | `ok` (default) | normal stream, `end ok` |
 | `runaway` | audio runs past expected + 2 s; the crossing frame is not sent; `end runaway_cut/duration_cap` |
 | `error` | two frames, then `end error` |
-| `slow-first-frame` | the first audio frame arrives after 4 s (past the 3 s client budget) |
+| `slow-first-frame` | `generating` is announced, then the first audio frame arrives after 4 s: grammar-valid, but past the 3 s warm budget, so `validateTimedStream()` rejects it (the warm timeout case) |
+| `loading` | `state` `loading` for about 3.8 s (a parked engine loading), then `generating`, then audio: inside the 10 s loading budget |
 | `engine-stopped` | two frames, then `end cancelled/engine_stopped` |
 | `engine-gone` | two frames, then the connection closes with no `end` (invalid by design: the client's error path) |
 | `unavailable` | `503 {"reason":"engine_unavailable"}` |
 | `slow-cancel` | a DELETE while running takes 1.5 s to stop, so the reply is `{"state":"stopping"}` at 1 s; no frame follows it |
 
-DELETE, PATCH, tombstones, `409` and preemption apply to every request regardless of scenario.
+DELETE, PATCH, tombstones, `409` and preemption apply to every request regardless of scenario. Every stream carries `start.state`:
+`generating` when the request runs at once, `queued` behind another request (then `queued` heartbeats every 2 s with the
+current `queue_position`, then `generating` when it runs), and `loading` for the `loading` scenario (heartbeats every 2 s).
+The stub echoes `request_id` lowercase.
 
-`validateStream(lines, {ackIndex?, requestId?, clientDisconnected?})` checks one response body: `start` first and once; `seq`
-contiguous from 0; `sample_offset` contiguity; exactly one `end`, last; status/reason pairs; `runaway_cut` ⇒ `cut_at_sample` ==
-`total_samples` == delivered samples; base64 that decodes to 2 × `samples` bytes; and, given the index of the first line written
-after a DELETE reply, no audio at or after it.
+`validateStream(lines, {ackIndex?, requestId?, clientDisconnected?})` checks one response body: `start` first and once, with a
+lowercase `request_id` matching `requestId` case-insensitively; `state` frames forward-only, matching the request, never after
+audio, and no audio before `generating`; `seq` contiguous from 0; `sample_offset` contiguity; exactly one `end`, last;
+status/reason pairs; `runaway_cut` ⇒ `cut_at_sample` == `total_samples` == delivered samples; base64 that decodes to
+2 × `samples` bytes; and, given the index of the first line written after a DELETE reply, no audio at or after it.
+
+`validateTimedStream(events, {requestStartMs, observedUntilMs?, timeScale?, ...})` takes `{line, atMs}` receive events and adds
+the §5 deadlines: `start` within 2 s of `requestStartMs`; no gap over 5 s between frames (or before `observedUntilMs` when the
+stream has no `end`); first audio, or an `end` with no audio (other than `cancelled/client`), within 10 s of `loading` or else 3 s of `generating`. `timeScale`
+multiplies every deadline, so a stub run with `--pace p` is checked with `timeScale: p`.
 
 ## Out of v1 (later, each its own change)
 Prosody `continuation` across pieces (needs a listening bakeoff); suspend/resume preemption; non-1x streaming in VoiceBar; Ask

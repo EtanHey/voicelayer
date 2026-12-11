@@ -9,7 +9,14 @@ import {
   type StubHandle,
   type StubOptions,
 } from "../../scripts/clone-stream-stub";
-import { STREAM_FRAME_SAMPLES, splitNdjson, validateStream, type EndFrame } from "../streaming/contract";
+import {
+  STREAM_FRAME_SAMPLES,
+  splitNdjson,
+  validateStream,
+  validateTimedStream,
+  type EndFrame,
+  type TimedLine,
+} from "../streaming/contract";
 import { testTmp } from "./setup/test-tmp";
 
 // Every stub listens on port 0 (a free port), never the fixed default.
@@ -42,6 +49,27 @@ function streamBody(text: string, extra: Record<string, unknown> = {}) {
 
 async function lines(response: Response): Promise<string[]> {
   return splitNdjson(await response.text());
+}
+
+/** Read a stream, stamping each line with the time its chunk arrived. */
+async function timedLines(response: Response): Promise<TimedLine[]> {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  const events: TimedLine[] = [];
+  let buffered = "";
+  for (;;) {
+    const { done, value } = await reader.read();
+    const atMs = performance.now();
+    if (done) break;
+    buffered += decoder.decode(value, { stream: true });
+    let newline = buffered.indexOf("\n");
+    while (newline !== -1) {
+      events.push({ line: buffered.slice(0, newline), atMs });
+      buffered = buffered.slice(newline + 1);
+      newline = buffered.indexOf("\n");
+    }
+  }
+  return events;
 }
 
 function lastEnd(result: ReturnType<typeof validateStream>): EndFrame {
@@ -172,8 +200,9 @@ describe("clone stream stub: requests", () => {
     expect(await del.json()).toEqual({ state: "queued" });
     const result = validateStream(await lines(await queuedResponse));
     expect(result.errors).toEqual([]);
-    expect(result.frames.map((f) => f.type)).toEqual(["start", "end"]);
-    expect((result.frames[0] as { queue_position: number }).queue_position).toBe(1);
+    // Queued heartbeats may sit between start and end; there is never audio.
+    expect(result.frames.filter((f) => f.type !== "state").map((f) => f.type)).toEqual(["start", "end"]);
+    expect(result.frames[0]).toMatchObject({ state: "queued", queue_position: 1 });
     await (await running).text();
   });
 
@@ -378,5 +407,73 @@ describe("clone stream stub CLI", () => {
       await child.exited;
     }
     expect(await new Response(child.stderr).text()).not.toContain(token);
+  });
+});
+
+describe("clone stream stub: request states and the timed contract", () => {
+  // pace 0.1: every contract deadline is checked at timeScale 0.1 (start 200 ms, gap 500 ms, warm 300 ms, loading 1 s).
+  const PACE = 0.1;
+
+  it("start says generating when the request runs at once, and the timed validator accepts an ok stream", async () => {
+    const s = stub({ pace: PACE });
+    const requestStartMs = performance.now();
+    const events = await timedLines(await post(s, streamBody(words(5))));
+    const result = validateTimedStream(events, { requestStartMs, timeScale: PACE });
+    expect(result.errors).toEqual([]);
+    expect(result.frames[0]).toMatchObject({ type: "start", state: "generating", queue_position: 0 });
+    expect(result.firstAudioClock).toBe("generating");
+  });
+
+  it("loading: state loading for ~3.8 s, then generating, then audio, inside the 10 s loading clock", async () => {
+    const s = stub({ pace: PACE });
+    const requestStartMs = performance.now();
+    const events = await timedLines(await post(s, streamBody(words(5)), { "x-stub-scenario": "loading" }));
+    const result = validateTimedStream(events, { requestStartMs, timeScale: PACE });
+    expect(result.errors).toEqual([]);
+    expect(result.frames[0]).toMatchObject({ state: "loading" });
+    const states = result.frames.filter((f) => f.type === "state").map((f) => (f as { state: string }).state);
+    expect(states.filter((x) => x === "loading").length).toBeGreaterThanOrEqual(1);
+    expect(states[states.length - 1]).toBe("generating");
+    expect(result.firstAudioClock).toBe("loading");
+    // Past the 3 s warm budget (scaled), inside the 10 s loading budget.
+    expect(result.firstAudioAfterMs!).toBeGreaterThan(3_000 * PACE);
+    expect((lastEnd(result).stages?.load_ms ?? 0)).toBeGreaterThanOrEqual(3_800 * PACE - 10);
+  });
+
+  it("a long queue stays alive with queued heartbeats, then generating; timed-valid with no first-audio clock while queued", async () => {
+    const s = stub({ pace: PACE });
+    const head = post(s, streamBody(words(30)));
+    await sleep(30);
+    const requestStartMs = performance.now();
+    const events = await timedLines(await post(s, streamBody(words(3))));
+    await (await head).text();
+    const result = validateTimedStream(events, { requestStartMs, timeScale: PACE });
+    expect(result.errors).toEqual([]);
+    expect(result.frames[0]).toMatchObject({ state: "queued", queue_position: 1 });
+    const heartbeats = result.frames.filter((f) => f.type === "state" && (f as { state: string }).state === "queued");
+    // The head runs ~12 s of audio (1.2 s at this pace): several 2 s heartbeats (200 ms here).
+    expect(heartbeats.length).toBeGreaterThanOrEqual(3);
+    expect(result.maxGapMs).toBeLessThan(5_000 * PACE);
+    // Waiting longer than the warm budget while queued is fine.
+    expect(events[events.length - 1].atMs - requestStartMs).toBeGreaterThan(3_000 * PACE);
+  });
+
+  it("slow-first-frame stays grammar-valid but the timed validator rejects it (warm timeout)", async () => {
+    const s = stub({ pace: PACE });
+    const requestStartMs = performance.now();
+    const events = await timedLines(await post(s, streamBody(words(3)), { "x-stub-scenario": "slow-first-frame" }));
+    expect(validateStream(events.map((e) => e.line)).ok).toBe(true);
+    const result = validateTimedStream(events, { requestStartMs, timeScale: PACE });
+    expect(result.ok).toBe(false);
+    expect(result.errors.join("\n")).toContain("after generating was announced");
+  });
+
+  it("canonicalizes an uppercase request_id to lowercase, and the validator matches it case-insensitively", async () => {
+    const s = stub();
+    const upper = randomUUID().toUpperCase();
+    const result = validateStream(await lines(await post(s, streamBody(words(2), { request_id: upper }))), { requestId: upper });
+    expect(result.errors).toEqual([]);
+    expect(result.frames[0]).toMatchObject({ request_id: upper.toLowerCase() });
+    expect((await post(s, streamBody("hi", { request_id: upper.toLowerCase() }))).status).toBe(409);
   });
 });

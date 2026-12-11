@@ -29,6 +29,7 @@ import {
   type CancelAckState,
   type CancelReason,
   type EndFrame,
+  type RequestState,
   type StreamPriority,
 } from "../src/streaming/contract";
 
@@ -48,7 +49,8 @@ export const STUB_SCENARIOS = {
   ok: "normal stream, end ok",
   "runaway": "audio runs past expected length + 2 s; the crossing frame is not sent; end runaway_cut/duration_cap",
   error: "two frames, then end error",
-  "slow-first-frame": "first audio frame arrives after 4 s (past the 3 s client budget)",
+  "slow-first-frame": "generating is announced, then the first audio frame arrives after 4 s (past the 3 s warm budget: the warm timeout case)",
+  loading: "state loading for about 3.8 s (a parked engine loading), then generating, then audio",
   "engine-stopped": "two frames, then end cancelled/engine_stopped",
   "engine-gone": "two frames, then the connection closes with no end frame (invalid by design: client error path)",
   unavailable: "503 {\"reason\":\"engine_unavailable\"}",
@@ -57,6 +59,10 @@ export const STUB_SCENARIOS = {
 export type StubScenario = keyof typeof STUB_SCENARIOS;
 
 const FIRST_FRAME_MS = 150;
+/** Simulated model load for the loading scenario (the M4's measured ~3.8 s). */
+const LOAD_MS = 3_800;
+/** State heartbeat while queued or loading; the contract requires at least every 5 s. */
+const STATE_HEARTBEAT_MS = 2_000;
 const SLOW_FIRST_FRAME_MS = 4_000;
 const SLOW_CANCEL_STOP_MS = 1_500;
 const FAILING_SCENARIO_FRAMES = 2;
@@ -209,6 +215,8 @@ interface Job {
   generationStopped: Promise<void>;
   markStopped: () => void;
   ended: boolean;
+  /** The last request state sent to the client (start or a state frame). */
+  announced: RequestState;
 }
 
 function deferred(): { promise: Promise<void>; resolve: () => void } {
@@ -339,13 +347,37 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     job.signalStop();
   }
 
+  function queuePosition(job: Job): number {
+    return ordered().indexOf(job) + (running ? 1 : 0);
+  }
+
+  /** Move a request forward to `state` (never back), telling the client. */
+  function announce(job: Job, state: RequestState): void {
+    const order: readonly RequestState[] = ["queued", "loading", "generating"];
+    if (job.ended || order.indexOf(state) <= order.indexOf(job.announced)) return;
+    job.announced = state;
+    job.out.pushControl(JSON.stringify({ type: "state", request_id: job.id, state }));
+  }
+
+  // Waiting requests stay visibly alive: a state heartbeat while queued or loading.
+  const heartbeat = setInterval(() => {
+    for (const entry of jobs.values()) {
+      const job = entry.job;
+      if (!job || job.ended || job.announced === "generating") continue;
+      const frame: Record<string, unknown> = { type: "state", request_id: job.id, state: job.announced };
+      if (job.announced === "queued" && job.state === "queued") frame.queue_position = queuePosition(job);
+      job.out.pushControl(JSON.stringify(frame));
+    }
+  }, STATE_HEARTBEAT_MS * pace);
+
   async function runJob(job: Job): Promise<void> {
     job.state = "running";
     const startedAt = performance.now();
     const queueMs = startedAt - job.admittedAt;
     let seq = 0;
     let firstFrameMs: number | undefined;
-    const stages = () => ({ queue_ms: Math.round(queueMs), load_ms: 0, ...(firstFrameMs !== undefined ? { first_frame_ms: Math.round(firstFrameMs) } : {}) });
+    let loadMs = 0;
+    const stages = () => ({ queue_ms: Math.round(queueMs), load_ms: Math.round(loadMs), ...(firstFrameMs !== undefined ? { first_frame_ms: Math.round(firstFrameMs) } : {}) });
 
     const stopped = async (): Promise<boolean> => {
       if (!job.stop) return false;
@@ -357,6 +389,14 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     };
 
     if (job.stop) { await stopped(); return; }
+    if (job.scenario === "loading") {
+      announce(job, "loading");
+      const loadStarted = performance.now();
+      await sleep(LOAD_MS, job);
+      loadMs = performance.now() - loadStarted;
+      if (await stopped()) return;
+    }
+    announce(job, "generating");
     await sleep(job.scenario === "slow-first-frame" ? SLOW_FIRST_FRAME_MS : FIRST_FRAME_MS, job);
     const runawayBound = job.expectedSamples + STUB_RUNAWAY_EXCESS_SAMPLES;
 
@@ -418,6 +458,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
         generationStopped: generation.promise,
         markStopped: generation.resolve,
         ended: false,
+        announced: "queued" as RequestState,
       };
       const out = new Outbound(
         capacity,
@@ -433,9 +474,11 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     if (running && !preempts) ahead += 1;
     queue.push(job);
     ahead += ordered().indexOf(job);
+    // Runs at once when nothing is running and nothing is ahead; otherwise it waits queued.
+    if (running === null && ahead === 0) job.announced = scenario === "loading" ? "loading" : "generating";
     job.out.pushControl(JSON.stringify({
       type: "start", request_id: id, sample_rate: STREAM_SAMPLE_RATE, channels: STREAM_CHANNELS,
-      format: STREAM_FORMAT, queue_position: ahead,
+      format: STREAM_FORMAT, state: job.announced, queue_position: ahead,
     }));
     if (preempts && running) requestStop(running, "preempted");
     schedule();
@@ -457,7 +500,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
 
   function tombstoneStream(id: string): Response {
     const lines = [
-      { type: "start", request_id: id, sample_rate: STREAM_SAMPLE_RATE, channels: STREAM_CHANNELS, format: STREAM_FORMAT, queue_position: 0 },
+      { type: "start", request_id: id, sample_rate: STREAM_SAMPLE_RATE, channels: STREAM_CHANNELS, format: STREAM_FORMAT, state: "queued", queue_position: 0 },
       { type: "end", status: "cancelled", total_samples: 0, duration_ms: 0, reason: "client" },
     ];
     const body = lines.map((line) => JSON.stringify(line)).join("\n") + "\n";
@@ -591,6 +634,7 @@ export function startCloneStreamStub(options: StubOptions = {}): StubHandle {
     events,
     async stop() {
       stopping = true;
+      clearInterval(heartbeat);
       for (const job of [...queue]) finish(job, endFields("cancelled", 0, { reason: "engine_stopped" }));
       queue.length = 0;
       if (running) requestStop(running, "engine_stopped");
@@ -611,7 +655,8 @@ Usage: bun scripts/clone-stream-stub.ts [--port N] [--token-file PATH | --token 
 Stream-only: POST /synthesize needs stream:true (otherwise 501). Endpoints: POST /synthesize,
 DELETE /synthesize/{request_id}, PATCH /synthesize/{request_id} {"priority":"interactive"}, GET /health.
 Always on: DELETE fence and ack, pre-admission tombstones (30 s), 409 on a live or used id,
-one simulated worker with interactive > prefetch > batch and preemption at the next frame.
+one simulated worker with interactive > prefetch > batch and preemption at the next frame,
+start.state plus state frames (queued/loading heartbeats every 2 s, then generating), request_id echoed lowercase.
 
 X-Stub-Scenario header:
 ${Object.entries(STUB_SCENARIOS).map(([name, text]) => `  ${name.padEnd(17)} ${text}`).join("\n")}

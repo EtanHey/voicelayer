@@ -4,12 +4,18 @@ import {
   base64DecodedLength,
   splitNdjson,
   validateStream,
+  validateTimedStream,
+  type TimedLine,
 } from "../streaming/contract";
 
 const ID = "6f1c2b9e-3d4a-4b5c-8d7e-9f0a1b2c3d4e";
 
 function start(extra: Record<string, unknown> = {}) {
-  return JSON.stringify({ type: "start", request_id: ID, sample_rate: 24000, channels: 1, format: "s16le", queue_position: 0, ...extra });
+  return JSON.stringify({ type: "start", request_id: ID, sample_rate: 24000, channels: 1, format: "s16le", state: "generating", queue_position: 0, ...extra });
+}
+
+function state(value: string, extra: Record<string, unknown> = {}) {
+  return JSON.stringify({ type: "state", request_id: ID, state: value, ...extra });
 }
 
 function audio(seq: number, sampleOffset: number, samples = STREAM_FRAME_SAMPLES, extra: Record<string, unknown> = {}) {
@@ -149,5 +155,121 @@ describe("base64DecodedLength", () => {
       expect(base64DecodedLength(Buffer.alloc(n).toString("base64"))).toBe(n);
     }
     expect(base64DecodedLength("abc")).toBeNull();
+  });
+});
+
+describe("validateStream: request states and ids", () => {
+  it("accepts queued heartbeats, then loading heartbeats, then generating, then audio", () => {
+    const lines = [start({ state: "queued", queue_position: 2 }), state("queued", { queue_position: 1 }), state("queued", { queue_position: 0 }),
+      state("loading"), state("loading"), state("generating"), audio(0, 0), end("ok", F)];
+    expect(validateStream(lines).errors).toEqual([]);
+  });
+
+  it("accepts a queued request cancelled before it ever generates", () => {
+    expect(validateStream([start({ state: "queued" }), state("queued"), end("cancelled", 0, { reason: "client" })]).ok).toBe(true);
+  });
+
+  it("rejects a start without a state, or with an unknown one", () => {
+    const { state: _omit, ...bare } = JSON.parse(start()) as Record<string, unknown>;
+    expect(errorsOf([JSON.stringify(bare), end("ok", 0)]).join("\n")).toContain("start.state");
+    expect(errorsOf([start({ state: "warming" }), end("ok", 0)]).join("\n")).toContain("start.state");
+  });
+
+  it("rejects a state frame after the first audio frame", () => {
+    expect(errorsOf([start(), audio(0, 0), state("generating"), end("ok", F)]).join("\n")).toContain("after the first audio frame");
+  });
+
+  it("rejects a state that moves backwards or repeats generating", () => {
+    expect(errorsOf([start({ state: "loading" }), state("queued"), end("cancelled", 0, { reason: "client" })]).join("\n")).toContain("moved backwards");
+    expect(errorsOf([start(), state("generating"), audio(0, 0), end("ok", F)]).join("\n")).toContain("repeated generating");
+  });
+
+  it("rejects audio before generating was announced", () => {
+    expect(errorsOf([start({ state: "queued" }), audio(0, 0), end("ok", F)]).join("\n")).toContain("generating was never announced");
+    expect(errorsOf([start({ state: "loading" }), audio(0, 0), end("ok", F)]).join("\n")).toContain("still loading");
+  });
+
+  it("rejects a state frame for another request", () => {
+    const other = JSON.stringify({ type: "state", request_id: "00000000-0000-4000-8000-000000000000", state: "generating" });
+    expect(errorsOf([start({ state: "queued" }), other, end("cancelled", 0, { reason: "client" })]).join("\n")).toContain("does not match start");
+  });
+
+  it("compares request ids case-insensitively, and requires the lowercase canonical form in start", () => {
+    expect(validateStream(goodStream(), { requestId: ID.toUpperCase() }).ok).toBe(true);
+    expect(errorsOf([start({ request_id: ID.toUpperCase() }), end("ok", 0)]).join("\n")).toContain("lowercase canonical");
+  });
+});
+
+/** Build timed events: [line, atMs] pairs. */
+function timed(...pairs: [string, number][]): TimedLine[] {
+  return pairs.map(([line, atMs]) => ({ line, atMs }));
+}
+
+describe("validateTimedStream enforces the §5 deadlines", () => {
+  it("accepts a long queue kept alive by heartbeats (no first-audio clock while queued)", () => {
+    const events = timed([start({ state: "queued", queue_position: 3 }), 100], [state("queued"), 4_100], [state("queued"), 8_000],
+      [state("queued"), 12_500], [state("generating"), 15_000], [audio(0, 0), 17_500], [end("ok", F), 17_600]);
+    const result = validateTimedStream(events, { requestStartMs: 0 });
+    expect(result.errors).toEqual([]);
+    expect(result.firstAudioClock).toBe("generating");
+    expect(result.firstAudioAfterMs).toBe(2_500);
+  });
+
+  it("accepts a 3.8 s load, where the 10 s loading clock keeps running through generating", () => {
+    const events = timed([start({ state: "loading" }), 50], [state("loading"), 2_050], [state("generating"), 3_850],
+      [audio(0, 0), 7_000], [end("ok", F), 7_100]);
+    const result = validateTimedStream(events, { requestStartMs: 0 });
+    expect(result.errors).toEqual([]);
+    expect(result.firstAudioClock).toBe("loading");
+  });
+
+  it("rejects a warm first audio after 3 s (slow first frame)", () => {
+    const events = timed([start(), 50], [audio(0, 0), 4_050], [end("ok", F), 4_100]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n")).toContain("after generating was announced (limit 3000 ms)");
+  });
+
+  it("rejects a queued request whose heartbeat goes missing", () => {
+    const events = timed([start({ state: "queued" }), 50], [state("queued"), 4_000], [state("queued"), 10_000],
+      [state("generating"), 11_000], [audio(0, 0), 11_200], [end("ok", F), 11_300]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n")).toContain("6000 ms since the previous frame (limit 5000 ms)");
+  });
+
+  it("rejects a load over 10 s even with heartbeats", () => {
+    const events = timed([start({ state: "loading" }), 50], [state("loading"), 4_050], [state("loading"), 8_050],
+      [state("generating"), 10_000], [audio(0, 0), 10_600], [end("ok", F), 10_700]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n")).toContain("after loading was announced (limit 10000 ms)");
+  });
+
+  it("rejects a late start, and silence before observation stopped", () => {
+    expect(validateTimedStream(timed([start(), 2_500], [audio(0, 0), 2_600], [end("ok", F), 2_700]), { requestStartMs: 0 })
+      .errors.join("\n")).toContain("start arrived 2500 ms after the request");
+    const truncated = timed([start({ state: "queued" }), 50], [state("queued"), 4_000]);
+    expect(validateTimedStream(truncated, { requestStartMs: 0, clientDisconnected: true, observedUntilMs: 9_500 })
+      .errors.join("\n")).toContain("no frame for 5500 ms");
+  });
+
+  it("applies the same deadline to an end that arrives with no audio", () => {
+    const events = timed([start(), 50], [end("error", 0, { reason: "stub synthesis error" }), 3_500]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n")).toContain("limit 3000 ms");
+  });
+
+  it("does not hold a client cancel to the first-audio deadline", () => {
+    const events = timed([start(), 50], [end("cancelled", 0, { reason: "client" }), 4_500]);
+    expect(validateTimedStream(events, { requestStartMs: 0 }).errors).toEqual([]);
+    const preempted = timed([start(), 50], [end("cancelled", 0, { reason: "preempted" }), 4_500]);
+    expect(validateTimedStream(preempted, { requestStartMs: 0 }).ok).toBe(false);
+  });
+
+  it("scales every deadline with timeScale (for paced stubs)", () => {
+    const events = timed([start(), 1], [audio(0, 0), 40], [end("ok", F), 41]);
+    expect(validateTimedStream(events, { requestStartMs: 0, timeScale: 0.01 }).errors.join("\n")).toContain("limit 30 ms");
+    expect(validateTimedStream(events, { requestStartMs: 0, timeScale: 0.1 }).ok).toBe(true);
+  });
+
+  it("rejects receive times that go backwards, and keeps grammar errors", () => {
+    const events = timed([start(), 10], [audio(0, 0), 5], [audio(2, F), 20], [end("ok", 2 * F), 30]);
+    const errors = validateTimedStream(events, { requestStartMs: 0 }).errors.join("\n");
+    expect(errors).toContain("receive time goes backwards");
+    expect(errors).toContain("seq 2, expected 1");
   });
 });
