@@ -124,10 +124,19 @@ export class CloneEngineClient {
    * request that arrives while the return warm-up is still loading. Never throws; on timeout or
    * failure the caller keeps today's behaviour (the daemon is unavailable and narration falls back).
    */
-  async readyForRequest(signal?: AbortSignal, timeoutMs = CLONE_READY_TIMEOUT_MS): Promise<void> {
-    if (!this.enabled || !this.snapshot) return;
+  readyForRequest(signal?: AbortSignal, timeoutMs = CLONE_READY_TIMEOUT_MS): Promise<void> | null {
+    // Null when there is nothing to wait for, so a warm request reaches the daemon in the same tick (no added await).
+    if (!this.enabled || !this.snapshot || (!this.parked && !this.loadPending())) return null;
+    return this.waitUntilReady(signal, timeoutMs);
+  }
+
+  private loadPending(): boolean {
+    return this.starting || this.snapshot?.state === "starting" || this.snapshot?.state === "restarting";
+  }
+
+  private async waitUntilReady(signal: AbortSignal | undefined, timeoutMs: number): Promise<void> {
     if (this.parked) await this.unpark();
-    const pending = () => this.starting || this.snapshot?.state === "starting" || this.snapshot?.state === "restarting";
+    const pending = () => this.loadPending();
     if (!pending()) return;
     await new Promise<void>(resolve => {
       const finish = (timedOut = false) => {

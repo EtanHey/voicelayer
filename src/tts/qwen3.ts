@@ -659,8 +659,8 @@ export async function synthesizeCloned(
   const endModelUse = beginModelUse();
   try {
     // An engine parked while Etan was away starts now, and this request waits for it (2.4.18 P1).
-    await cloneEngineClient.readyForRequest(signal);
-    throwIfAbortedSafe(signal);
+    const engineReady = cloneEngineClient.readyForRequest(signal);
+    if (engineReady) { await engineReady; throwIfAbortedSafe(signal); }
     const headers = buildDaemonRequestHeaders(true);
     if (!headers) return null;
     const session = cloneSessionContext.getStore();

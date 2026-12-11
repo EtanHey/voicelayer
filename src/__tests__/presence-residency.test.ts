@@ -229,6 +229,18 @@ test("clone park sends VoiceBar's stop (no respawn) and a request after it start
   expect(ready).toBe(true);
 });
 
+test("a warm engine adds no await: readyForRequest is null unless a park or a load is pending", () => {
+  // The 2.4.18 M4 push caught this: an unconditional await before fetch broke the same-tick cancellation contract.
+  const client = new CloneEngineClient(() => true, 50, () => {});
+  expect(client.readyForRequest()).toBeNull(); // not enabled
+  client.enable(null);
+  expect(client.readyForRequest()).toBeNull(); // no snapshot yet
+  client.receive({ type: "clone_engine", state: "running" });
+  expect(client.readyForRequest()).toBeNull(); // warm
+  client.receive({ type: "clone_engine", state: "starting" });
+  expect(client.readyForRequest()).not.toBeNull(); // loading: wait
+});
+
 test("a request during the return warm-up waits for the loading engine instead of failing over", async () => {
   const { client, snapshot } = cloneHarness();
   client.enable();
