@@ -241,6 +241,19 @@ final class RecognizerKUICopyTests: XCTestCase {
                        "Loads automatically when selected; unloads after 10 min idle.", "the switch governs Parakeet only")
     }
 
+    func testAwayRuleRidesInTheSelectedRowsDetailNotItsPaintedLine() throws {
+        var event = Self.payload(unloadWhenIdle: false)
+        var status = try XCTUnwrap(event["recognizer_status"] as? [String: Any])
+        status["away_unload_seconds"] = 1800
+        event["recognizer_status"] = status
+        let s = try Self.state(event)
+        XCTAssertEqual(s.awayLine(for: .parakeet), "Voice models unload after 30 min away from your Mac and reload when you return.")
+        XCTAssertNil(s.awayLine(for: .whisper), "only the selected row explains it")
+        XCTAssertTrue(RecognizerPickerView.rowDetail(s, .parakeet).hasSuffix("away from your Mac and reload when you return."))
+        XCTAssertFalse(RecognizerPickerView.rowLine(s, .parakeet).contains("away"), "the row keeps its one painted line")
+        XCTAssertNil(try Self.state(Self.payload()).awayLine(for: .parakeet), "older daemons report no away rule")
+    }
+
     func testVoiceStateSendsK2CommandAndSettlesOnTheHigherRevisionAck() throws {
         let voice = RecognizerBindingTests.voice(); var sent: [[String: Any]] = []; voice.sendCommand = { sent.append($0) }
         voice.setConnectionStatus(true)

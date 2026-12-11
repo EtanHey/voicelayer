@@ -48,6 +48,7 @@ import { handleSocketCommand } from "./socket-handlers";
 import { createMcpDaemon, isSocketLive, logUnhandledNdjsonMessage } from "./mcp-daemon";
 import { registerParakeetDaemonOwner } from "./parakeet-server";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
+import { startPresenceResidency, stopPresenceResidency } from "./presence-daemon";
 import { getConnectionCount, getUptimeSeconds } from "./daemon-health";
 import {
   isProcessAlive,
@@ -254,7 +255,9 @@ async function main() {
   });
 
   // Bootstrap only after connection setup; even its first lock attempt stays off the pre-connect path.
-  void runRecognizerBootWarmup();
+  // 2.4.17 P1: a daemon that boots while Etan is away (no keyboard/mouse input for the away
+  // threshold, e.g. a headless login) loads nothing until his first input or request.
+  if (startPresenceResidency(readProcessParentPid()).warmAtBoot) void runRecognizerBootWarmup();
   void Promise.resolve().then(async () => {
     await initializeVoiceGate();
     await recoverAbandonedUpdate();
@@ -298,6 +301,7 @@ async function main() {
     }
     parentWatchdog?.stop();
     parentWatchdog = null;
+    stopPresenceResidency();
     appendControlLayerEvent("daemon.shutdown", {
       reason,
       uptime_seconds: getUptimeSeconds(),

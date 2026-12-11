@@ -668,3 +668,34 @@ describe("socket-client", () => {
     expect(commands[1].cmd).toBe("replay");
   });
 });
+
+describe("socket-client clone engine control (2.4.17 presence)", () => {
+  let mockServer: MockServer | null = null;
+  afterEach(async () => {
+    const client = await import("../socket-client");
+    client.disconnectFromBar();
+    client.onCloneEngineMessage(null);
+    mockServer?.stop();
+    mockServer = null;
+  });
+
+  it("delivers VoiceBar's clone_engine snapshots and acks to the clone listener, and sends park commands", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const seen: Record<string, unknown>[] = [];
+    const commands: SocketCommand[] = [];
+    client.onCloneEngineMessage(message => seen.push(message));
+    client.onCommand(command => { commands.push(command); });
+    expect(client.sendControlToBar({ cmd: "clone_engine", action: "stop", id: "x-0" })).toBe(false);
+    client.connectToBar(TEST_SOCKET);
+    await Bun.sleep(200);
+    mockServer.sendToAll(JSON.stringify({ type: "clone_engine", state: "running", since: "s", reason: null, pid: 9, start_with_voicebar: true }) + "\n");
+    mockServer.sendToAll(JSON.stringify({ type: "ack", command: "clone_engine", outcome: "accept", id: "x-1" }) + "\n");
+    expect(client.sendControlToBar({ cmd: "clone_engine", action: "stop", id: "x-1" })).toBe(true);
+    await Bun.sleep(100);
+    expect(seen.map(message => message.type)).toEqual(["clone_engine", "ack"]);
+    expect(commands).toEqual([]);
+    expect(mockServer.received.map(line => JSON.parse(line)).filter(line => line.cmd === "clone_engine"))
+      .toEqual([{ cmd: "clone_engine", action: "stop", id: "x-1" }]);
+  });
+});

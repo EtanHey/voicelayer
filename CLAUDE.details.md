@@ -19,6 +19,13 @@
 - The app restarts the child on crashes, clean exits, and broken-mic silence signals unless `/tmp/.voicelayer-daemon-disabled` is present.
 - `bash flow-bar/build-app.sh` may run the retirement script after rebuilding `/Applications/VoiceBar.app`; it must not install a second daemon owner.
 
+## Presence residency (2.4.17 P1)
+- Models stay in memory only while Etan is there (`src/presence-residency.ts`, wiring `src/presence-daemon.ts`). The daemon reads the system keyboard/mouse idle time itself (`ioreg` IOHIDSystem `HIDIdleTime`, no permission prompt; unreadable means nothing unloads) and treats voice use (a take, Ask, read, or any model request, including clone synthesis) as presence too, so talking to voice_ask without touching the keyboard keeps everything warm.
+- Away = keyboard/mouse idle and voice idle both at or past the away threshold (default 30 min, `away_unload_seconds` in `model-residency.json`, env `VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS`). With nothing in flight it unloads the recognizer (Parakeet or an owned whisper-server), stops the polish server and parks the clone TTS shell through VoiceBar's `clone_engine stop`, which clears VoiceBar's restart intent (no respawn). Each step rechecks busy; a refused step retries after 60 s. An adopted foreign clone engine and one the user stopped are never touched.
+- Return = the first keyboard/mouse input after parking: the recognizer warm-up and the clone `start` (model plus configured reference) run in the background. A cloned synthesis that arrives first waits for that load (`CloneEngineClient.readyForRequest`, at most 90 s, then today's fallback). Recognizer requests wait on the same maintenance load.
+- Boot while away (a login with no input): the daemon skips its recognizer boot warm-up and parks the clone shell VoiceBar launched as soon as VoiceBar reports it; models load on the first request or input. The parked flag survives a daemon-only restart for the same VoiceBar (`clone-engine-parked.json` in the state dir).
+- Polling: every 3 s while parked, otherwise just before the threshold (at most 60 s). Settings › Transcription shows the rule in the selected recognizer row's hover/VoiceOver detail.
+
 ## TTS Backends
 - Qwen3-TTS daemon runs on port 8880 and reads `~/.voicelayer/voices/{name}/profile.yaml`.
 - Runaway clip guard. Each Qwen attempt receives a codec-token budget for four seconds plus the larger of one second per word and one second per four characters, rounded up at 12.5 tokens/sec and limited to 1,200 tokens. The daemon checks a separate wall-clock deadline before and after each generated token (eight seconds plus a third of the estimated audio budget, at least 12 seconds). A clip that finished generating is kept even if decoding or MP3 encoding runs past the deadline. A cap hit, excess total audio duration or deadline discards the attempt and logs a SHA-256 prefix. The daemon retries once, then reports a synthesis error if the retry exceeds a limit.
@@ -146,6 +153,7 @@ Recordings backup: `bash scripts/backup-recordings-icloud.sh [--dry-run]` copies
 - Voice samples: `~/.voicelayer/voices/{name}/samples/*.wav`
 
 ## Environment Variables
+- `VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS`: keyboard/mouse and voice idle seconds before every voice model unloads (presence residency), default 1800; overrides `away_unload_seconds` in `model-residency.json`; invalid values fall back to 1800.
 - `VOICELAYER_ASK_NO_ANSWER_SECONDS`: Ask no-answer deadline after prompt playback, default 120 seconds; finite values 5–3600 accepted, invalid values fall back to 120. Explicit `timeout_seconds` overrides it. Any Silero-detected speech permanently cancels this deadline; normal silence/Stop rules then apply. HOLD pauses the no-answer budget; locked Ask stops only after 10 minutes of continuous silence, renewed by speech, with no cap. The take is archived before returning the away result. Agents may make ONE follow-up `voice_speak` or `voice_ask`, then continue as if the user is away.
 - `QA_VOICE_STT_BACKEND`, `QA_VOICE_WHISPER_MODEL`, `QA_VOICE_WISPR_KEY`
 - `VOICELAYER_STT_AGGRESSIVE_FILLERS=1` opts into legacy removal of meaning-bearing English hedges/intensifiers; `QA_VOICE_STT_AGGRESSIVE_FILLERS` remains a legacy alias. Default cleanup preserves those words.

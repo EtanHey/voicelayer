@@ -434,6 +434,9 @@ export function resetSTTPolishServerManagerForTests(): void {
   resetSTTPolishServerManager(false);
 }
 
+/** A polish server this process launched is alive (presence residency's unload inventory). */
+export function sttPolishServerResident(): boolean { return polishProcess !== null; }
+
 export function stopSTTPolishServer(): void {
   resetSTTPolishServerManager(true);
 }

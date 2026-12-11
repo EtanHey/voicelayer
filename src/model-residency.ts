@@ -4,17 +4,21 @@ import { getStateDir, safeWriteFileSync } from "./paths";
 
 type Env = Record<string, string | undefined>;
 const DEFAULT_SECONDS = 600;
+/** Lead decision D1 (2.4.17): models leave memory after 30 minutes with no keyboard, mouse or voice use. */
+export const DEFAULT_AWAY_SECONDS = 1800;
 const validSeconds = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value) && value > 0 && value <= 2_147_483;
 const settingsPath = (env: Env) => env.VOICELAYER_MODEL_SETTINGS_PATH?.trim() || join(getStateDir(env), "model-residency.json");
 
-function savedResidency(env: Env): { idle_unload_seconds: number; unload_when_idle: boolean } {
+/** away_unload_seconds stays undefined unless saved, so an unset threshold follows the default (never frozen into the file). */
+function savedResidency(env: Env): { idle_unload_seconds: number; unload_when_idle: boolean; away_unload_seconds?: number } {
   const path = settingsPath(env);
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (raw && typeof raw === "object") return {
       idle_unload_seconds: "idle_unload_seconds" in raw && validSeconds(raw.idle_unload_seconds) ? raw.idle_unload_seconds : DEFAULT_SECONDS,
       unload_when_idle: "unload_when_idle" in raw && raw.unload_when_idle === true,
+      away_unload_seconds: "away_unload_seconds" in raw && validSeconds(raw.away_unload_seconds) ? raw.away_unload_seconds : undefined,
     };
   } catch {}
   return { idle_unload_seconds: DEFAULT_SECONDS, unload_when_idle: false };
@@ -60,6 +64,38 @@ export function setModelIdleSeconds(seconds: number, env: Env = process.env): vo
   saveResidency({ ...savedResidency(env), idle_unload_seconds: seconds }, env);
 }
 
+/** Seconds without keyboard, mouse or voice use before every voice model leaves memory.
+ * Same precedence as the idle timeout: a defined env value wins (invalid falls back to the default). */
+export function modelAwaySeconds(env: Env = process.env): number {
+  if (env.VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS !== undefined) {
+    const raw = env.VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS;
+    const value = /^\s*[0-9]+(\.[0-9]+)?\s*$/.test(raw) ? Number(raw) : NaN;
+    return validSeconds(value) ? value : DEFAULT_AWAY_SECONDS;
+  }
+  return savedResidency(env).away_unload_seconds ?? DEFAULT_AWAY_SECONDS;
+}
+
+export function setModelAwaySeconds(seconds: number, env: Env = process.env): void {
+  if (!validSeconds(seconds)) throw new Error("Away threshold must be positive and at most 2147483 seconds");
+  saveResidency({ ...savedResidency(env), away_unload_seconds: seconds }, env);
+}
+
+let modelUsers = 0;
+let lastModelUseAt = -Infinity;
+/** Any model request in flight in this process (recognizer, polish, clone synthesis). */
+export function anyModelInUse(): boolean { return modelUsers > 0; }
+/** Wall-clock ms of the last model request start or finish; -Infinity before the first. */
+export function lastModelUseMs(): number { return lastModelUseAt; }
+/** Count one model request for the away clock; the returned function ends it (idempotent). */
+export function beginModelUse(now: () => number = Date.now): () => void {
+  modelUsers++; lastModelUseAt = Math.max(lastModelUseAt, now());
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true; modelUsers--; lastModelUseAt = Math.max(lastModelUseAt, now());
+  };
+}
+
 export class ModelResidency {
   private users = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,10 +112,12 @@ export class ModelResidency {
   async use<T>(work: () => Promise<T>): Promise<T> {
     this.reset();
     this.users++;
+    const endUse = beginModelUse();
     try {
       if (this.unloading) await this.unloading;
       return await work();
     } finally {
+      endUse();
       if (--this.users === 0) this.arm();
     }
   }

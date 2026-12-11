@@ -49,7 +49,7 @@ public struct RecognizerPickerView: View {
 
     /// Everything the row used to paint, for its tooltip and VoiceOver hint.
     static func rowDetail(_ state: RecognizerPickerState, _ engine: RecognizerPickerEngine) -> String {
-        ([blurb(engine), subtitle(state, engine) + "."] + [state.autoLoadLine(for: engine)].compactMap { $0 })
+        ([blurb(engine), subtitle(state, engine) + "."] + [state.autoLoadLine(for: engine), state.awayLine(for: engine)].compactMap { $0 })
             .joined(separator: " ")
     }
 

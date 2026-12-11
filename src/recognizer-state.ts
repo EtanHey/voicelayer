@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
 import { getStateDir, safeWriteFileSync } from "./paths";
 import { readRecognizerAssets } from "./recognizer-assets";
-import { modelIdleSeconds, modelIdlePolicy } from "./model-residency";
+import { modelAwaySeconds, modelIdleSeconds, modelIdlePolicy } from "./model-residency";
 export type Recognizer = "parakeet" | "whisper";
 export type RecognizerPhase = "loading" | "ready" | "sleeping" | "error";
 export interface RecognizerDownloadStatus { state: "idle" | "downloading" | "verifying" | "runtime" | "complete" | "cancelled" | "error"; received_bytes: number; total_bytes: number; error: string | null }
@@ -13,6 +13,8 @@ export interface RecognizerStatus {
   last_transcription_backend?: string | null;
   fallback_reason: string | null; switch_allowed: boolean; switch_refusal_reason: string | null;
   idle_unload_seconds: number; source: "settings" | "env" | "default";
+  /** Keyboard, mouse and voice idle seconds before every voice model leaves memory (2.4.17 P1). */
+  away_unload_seconds: number;
   unload_when_idle: boolean; unload_when_idle_locked: boolean; unload_when_idle_env_var: string | null;
 }
 export function recognizerSettingsPath(): string { return join(getStateDir(), "stt-settings.json"); }
@@ -97,7 +99,7 @@ export function readRecognizerStatus(): RecognizerStatus {
     engines: { parakeet: { ...engines.parakeet, ...readRecognizerAssets("parakeet") }, whisper: { ...engines.whisper, ...readRecognizerAssets("whisper") } },
     last_transcription_backend: lastTranscriptionBackend,
     fallback_reason: fallbackReason, switch_allowed: reason === null, switch_refusal_reason: reason,
-    idle_unload_seconds: modelIdleSeconds(), ...modelIdlePolicy(), source: preference.source };
+    idle_unload_seconds: modelIdleSeconds(), away_unload_seconds: modelAwaySeconds(), ...modelIdlePolicy(), source: preference.source };
 }
 function publish(): void {
   revision++;

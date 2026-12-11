@@ -116,6 +116,8 @@ public struct RecognizerStatusSnapshot: Equatable, Sendable {
     public private(set) var switchAllowed: Bool
     public private(set) var switchRefusalReason: String?
     public let idleUnloadSeconds: Double
+    /// Keyboard, mouse and voice idle seconds before every voice model unloads (2.4.17); nil from older daemons.
+    public let awayUnloadSeconds: Double?
     public let source: String
     /// Optional keep-warm switch; nil when this daemon does not report one.
     public private(set) var unloadWhenIdle: RecognizerUnloadWhenIdle?
@@ -171,6 +173,7 @@ public struct RecognizerStatusSnapshot: Equatable, Sendable {
         self.fallbackReason = payload["fallback_reason"] as? String
         self.switchAllowed = switchAllowed; self.switchRefusalReason = payload["switch_refusal_reason"] as? String
         self.idleUnloadSeconds = idle; self.source = source
+        self.awayUnloadSeconds = idleSeconds(payload["away_unload_seconds"])
         self.unloadWhenIdle = RecognizerUnloadWhenIdle(status: payload)
     }
 
@@ -207,6 +210,8 @@ public struct RecognizerPickerState: Equatable, Sendable {
     public let downloads: [RecognizerPickerEngine: RecognizerDownloadProgress]
     /// The daemon's idle-unload policy; nil when no snapshot reported one.
     public let idleUnloadSeconds: Double?
+    /// The daemon's away threshold; nil when no snapshot reported one.
+    public let awayUnloadSeconds: Double?
     /// The keep-warm switch; nil when the daemon does not report one.
     public let unloadWhenIdle: RecognizerUnloadWhenIdle?
     /// The keep-warm value sent to the daemon and not yet answered.
@@ -219,8 +224,9 @@ public struct RecognizerPickerState: Equatable, Sendable {
                 parakeetAssetsPresent: Bool = false, whisperAssetsPresent: Bool = true,
                 diskBytes: [RecognizerPickerEngine: Int] = [:], downloads: [RecognizerPickerEngine: RecognizerDownloadProgress] = [:],
                 idleUnloadSeconds: Double? = nil, unloadWhenIdle: RecognizerUnloadWhenIdle? = nil,
-                unloadWhenIdlePending: Bool? = nil) {
+                unloadWhenIdlePending: Bool? = nil, awayUnloadSeconds: Double? = nil) {
         self.idleUnloadSeconds = idleUnloadSeconds; self.unloadWhenIdlePending = unloadWhenIdlePending
+        self.awayUnloadSeconds = awayUnloadSeconds
         self.unloadWhenIdle = unloadWhenIdle
         self.selected = selected; self.effective = effective; self.parakeet = parakeet; self.whisper = whisper
         self.disabledReason = disabledReason; self.fallbackReason = fallbackReason; self.commandNotice = notice
@@ -239,7 +245,7 @@ public struct RecognizerPickerState: Equatable, Sendable {
                   diskBytes: [.parakeet: snapshot.parakeet.diskBytes, .whisper: snapshot.whisper.diskBytes],
                   downloads: [.parakeet: snapshot.parakeet.download, .whisper: snapshot.whisper.download].compactMapValues { $0 },
                   idleUnloadSeconds: snapshot.idleUnloadSeconds, unloadWhenIdle: snapshot.unloadWhenIdle,
-                  unloadWhenIdlePending: unloadWhenIdlePending)
+                  unloadWhenIdlePending: unloadWhenIdlePending, awayUnloadSeconds: snapshot.awayUnloadSeconds)
         self.lastTranscriptionBackend = snapshot.lastTranscriptionBackend
     }
     public static let unavailable = RecognizerPickerState(selected: nil, effective: nil,
@@ -312,6 +318,13 @@ public struct RecognizerPickerState: Equatable, Sendable {
         }
         guard let idleUnloadSeconds else { return "Loads automatically when selected." }
         return "Loads automatically when selected; unloads after \(Self.idleText(idleUnloadSeconds)) idle."
+    }
+
+    /// 2.4.17: the selected row's hover/VoiceOver detail says when every voice model leaves memory. It is not
+    /// painted: the row keeps its one line, and the away rule covers more than this recognizer.
+    public func awayLine(for engine: RecognizerPickerEngine) -> String? {
+        guard selected == engine, let awayUnloadSeconds else { return nil }
+        return "Voice models unload after \(Self.idleText(awayUnloadSeconds)) away from your Mac and reload when you return."
     }
 
     /// Row 3 (lead 00:32Z): Sleeping on the SELECTED engine means unloaded (memory pressure, or the switch is on) and

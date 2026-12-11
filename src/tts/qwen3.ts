@@ -26,6 +26,8 @@ import { isAbsolute, join, relative, sep } from "path";
 import { homedir } from "os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
+import { cloneEngineClient } from "../clone-engine-client";
+import { beginModelUse } from "../model-residency";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
 const DAEMON_TIMEOUT_MS = 30_000; // 30s timeout for synthesis
@@ -653,7 +655,12 @@ export async function synthesizeCloned(
   const expandedPath = refClip.replace(/^~/, process.env.HOME || "~");
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  // Holds the engine against a presence park for the whole request, and counts as voice use.
+  const endModelUse = beginModelUse();
   try {
+    // An engine parked while Etan was away starts now, and this request waits for it (2.4.17 P1).
+    await cloneEngineClient.readyForRequest(signal);
+    throwIfAbortedSafe(signal);
     const headers = buildDaemonRequestHeaders(true);
     if (!headers) return null;
     const session = cloneSessionContext.getStore();
@@ -720,5 +727,6 @@ export async function synthesizeCloned(
     return null;
   } finally {
     clearTimeout(timeout);
+    endModelUse();
   }
 }

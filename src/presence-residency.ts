@@ -1,0 +1,154 @@
+/**
+ * Models resident only while Etan is there (2.4.17 P1).
+ *
+ * Presence = the system HID idle time (keyboard and mouse, IOHIDSystem `HIDIdleTime`, readable by any
+ * user process without Input Monitoring) combined with voice use (a take, an Ask, a read, a model
+ * request), so pacing the room and talking to voice_ask with no keyboard counts as present.
+ *
+ *  - Away (HID idle and voice idle both >= the away threshold, nothing in flight): the recognizer
+ *    (Parakeet or whisper), the polish server and the clone TTS shell leave memory. The clone shell is
+ *    a VoiceBar child; it is parked through VoiceBar's `clone_engine stop`, which clears its restart
+ *    intent, so the supervisor does not respawn it.
+ *  - Return (the first keyboard or mouse input after parking): recognizer and clone warm up in the
+ *    background. A request that arrives before they finish waits on that same load.
+ *  - Boot while away (a login with no input, e.g. a headless Mac): no boot warm-up and the clone
+ *    shell is parked as soon as VoiceBar reports it. Models load on the first request or input.
+ *  - Never mid-take, mid-Ask, mid-read, or while a model request holds a model: every step rechecks
+ *    `busy` and each unload path keeps its own guard.
+ *
+ * The daemon reads HID idle itself (not VoiceBar) so the decision, the busy guards and the owners of
+ * every model sit in one process: no new socket event, nothing to resynchronise after a daemon restart.
+ */
+import { join } from "path";
+import { getStateDir } from "./paths";
+
+export interface PresenceDeps {
+  /** Seconds since the last keyboard or mouse event; null when unreadable (then nothing unloads). */
+  hidIdleSeconds(): number | null;
+  awaySeconds(): number;
+  /** Wall-clock milliseconds. */
+  now(): number;
+  /** Wall-clock ms of the last voice or model use; -Infinity when none. */
+  lastVoiceActivityMs(): number;
+  /** A take, Ask, read, synthesis or model request is in flight. */
+  busy(): boolean;
+  /** Something this daemon can unload is in memory. */
+  anyResident(): boolean;
+  /** Unload everything it can; each step rechecks busy. True when nothing unloadable is left. */
+  park(): Promise<boolean>;
+  /** Background warm-up of recognizer and clone. */
+  warm(): Promise<void>;
+  log(event: string, fields?: Record<string, unknown>): void;
+}
+
+export type PresenceTick = "unknown" | "present" | "voice-active" | "busy" | "parked" | "park-incomplete" | "warming" | "pending" | "backoff";
+
+/** After an incomplete park (a guard refused), wait this long before trying again. */
+export const PARK_RETRY_MS = 60_000;
+
+export class PresenceResidency {
+  private parked = false;
+  private inflight: Promise<unknown> | null = null;
+  private nextParkAt = -Infinity;
+
+  constructor(private readonly deps: PresenceDeps) {}
+
+  /** True while models are parked for absence and a return warm-up is owed. */
+  get isParked(): boolean { return this.parked; }
+
+  /** Settles when the current park or warm-up finishes (tests, shutdown). */
+  settled(): Promise<void> { return Promise.resolve(this.inflight).then(() => {}, () => {}); }
+
+  /** Called once at daemon start, before any boot warm-up. True = away at boot: skip the warm-up. */
+  bootAway(): boolean {
+    const hid = this.deps.hidIdleSeconds();
+    const threshold = this.deps.awaySeconds();
+    const away = hid !== null && hid >= threshold;
+    this.deps.log("presence_boot", { hid_idle_s: hid === null ? null : Math.round(hid), away_after_s: threshold, warmup: !away });
+    if (away) this.parked = true;
+    return away;
+  }
+
+  async tick(): Promise<PresenceTick> {
+    if (this.inflight) return "pending";
+    const hid = this.deps.hidIdleSeconds();
+    if (hid === null) return "unknown"; // unreadable presence never unloads anything
+    const threshold = this.deps.awaySeconds();
+    const now = this.deps.now();
+    const voiceIdle = (now - this.deps.lastVoiceActivityMs()) / 1000;
+
+    if (hid < threshold) {
+      if (!this.parked) return "present";
+      // The first keyboard/mouse input after parking: warm before he reaches for it.
+      this.parked = false;
+      this.nextParkAt = -Infinity;
+      this.deps.log("presence_return", { hid_idle_s: Math.round(hid) });
+      return this.run(this.deps.warm().catch(error => {
+        this.deps.log("presence_warm_failed", { reason: error instanceof Error ? error.message : "unknown" });
+      }), "warming");
+    }
+    if (voiceIdle < threshold) return "voice-active";
+    if (this.deps.busy()) return "busy";
+    if (!this.deps.anyResident()) {
+      if (!this.parked) this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: false });
+      this.parked = true;
+      return "parked";
+    }
+    if (now < this.nextParkAt) return "backoff";
+    this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: true });
+    let complete = false;
+    await this.run(this.deps.park().then(done => { complete = done; }, error => {
+      this.deps.log("presence_park_failed", { reason: error instanceof Error ? error.message : "unknown" });
+    }), "parked");
+    // Even a partial park owes a warm-up on return (something was unloaded, or will be on retry).
+    this.parked = true;
+    if (!complete) this.nextParkAt = this.deps.now() + PARK_RETRY_MS;
+    return complete ? "parked" : "park-incomplete";
+  }
+
+  private run<T extends PresenceTick>(work: Promise<unknown>, result: T): Promise<T> {
+    const tracked = work.finally(() => { if (this.inflight === tracked) this.inflight = null; });
+    this.inflight = tracked;
+    return tracked.then(() => result);
+  }
+
+  /** Poll cadence: fast while parked (catch the return edge), otherwise just before the threshold. */
+  nextDelayMs(): number {
+    if (this.parked) return 3_000;
+    const hid = this.deps.hidIdleSeconds();
+    if (hid === null) return 60_000;
+    const voiceIdle = (this.deps.now() - this.deps.lastVoiceActivityMs()) / 1000;
+    const remaining = this.deps.awaySeconds() - Math.min(hid, voiceIdle);
+    return Math.round(Math.min(60, Math.max(3, remaining)) * 1000);
+  }
+}
+
+/** IOHIDSystem HIDIdleTime in seconds via `ioreg` (~20 ms, no permission prompt). Null when unreadable. */
+export function readHidIdleSeconds(): number | null {
+  try {
+    const result = Bun.spawnSync(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"], {
+      stdout: "pipe", stderr: "ignore", env: process.env,
+    });
+    if (result.exitCode !== 0) return null;
+    const match = result.stdout.toString().match(/"HIDIdleTime" = (\d+)/);
+    return match ? Number(match[1]) / 1e9 : null;
+  } catch { return null; }
+}
+
+/** The same read without blocking the daemon's event loop; bounded at 5 s. */
+export async function readHidIdleSecondsAsync(): Promise<number | null> {
+  try {
+    const proc = Bun.spawn(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"], {
+      stdout: "pipe", stderr: "ignore", env: process.env,
+    });
+    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 5_000);
+    try {
+      const [text, code] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+      if (code !== 0) return null;
+      const match = text.match(/"HIDIdleTime" = (\d+)/);
+      return match ? Number(match[1]) / 1e9 : null;
+    } finally { clearTimeout(timer); }
+  } catch { return null; }
+}
+
+export function cloneParkMarkerPath(): string { return join(getStateDir(), "clone-engine-parked.json"); }
