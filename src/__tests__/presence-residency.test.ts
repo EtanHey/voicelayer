@@ -9,7 +9,7 @@ const T = 1800;
 
 /** A fake HID clock: `hid` seconds since the last keyboard/mouse event, `now` wall ms. */
 function harness(overrides: Partial<PresenceDeps> = {}) {
-  const state = { hid: 0, now: 10_000_000, lastVoice: -Infinity, busy: false, resident: true, parks: 0, warms: 0, parkResult: true };
+  const state = { hid: 0, now: 10_000_000, lastVoice: -Infinity, busy: false, resident: true, parks: 0, warms: 0, parkResult: true, warmResult: true };
   const events: string[] = [];
   const deps: PresenceDeps = {
     hidIdleSeconds: () => state.hid,
@@ -19,7 +19,7 @@ function harness(overrides: Partial<PresenceDeps> = {}) {
     busy: () => state.busy,
     anyResident: () => state.resident,
     park: async () => { state.parks++; state.resident = !state.parkResult; return state.parkResult; },
-    warm: async () => { state.warms++; state.resident = true; },
+    warm: async () => { state.warms++; state.resident = true; return state.warmResult; },
     log: event => { events.push(event); },
     ...overrides,
   };
@@ -69,6 +69,53 @@ test("first keyboard/mouse input after parking warms recognizer and clone withou
   advance(5);
   expect(await presence.tick()).toBe("present");
   expect(state.warms).toBe(1);
+});
+
+test("a return warm-up refused mid-reply stays owed and is retried once nothing is busy", async () => {
+  // Live M1 run, 2.4.17: a reply spoken the instant he returned made the recognizer step refuse (voice-busy);
+  // nothing retried it, so Parakeet stayed unloaded while he was present and the next dictation paid the load.
+  const { state, events, presence, advance } = harness();
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  state.hid = 0;
+  state.warmResult = false; // the recognizer step was refused
+  expect(await presence.tick()).toBe("warming");
+  expect(presence.isWarmOwed).toBe(true);
+  expect(presence.nextDelayMs()).toBe(3_000);
+  state.busy = true; // the reply is still speaking: no retry under it
+  advance(3);
+  expect(await presence.tick()).toBe("present");
+  expect(state.warms).toBe(1);
+  state.busy = false;
+  state.warmResult = true;
+  advance(3);
+  expect(await presence.tick()).toBe("warming");
+  expect(state.warms).toBe(2);
+  expect(events).toContain("presence_warm_retry");
+  expect(presence.isWarmOwed).toBe(false);
+  advance(3);
+  expect(await presence.tick()).toBe("present");
+  expect(state.warms).toBe(2);
+});
+
+test("a warm-up that throws is not retried in a loop (the next request loads on demand)", async () => {
+  const { state, presence, advance } = harness({ warm: async () => { state.warms++; throw new Error("load failed"); } });
+  advance(T);
+  await presence.tick();
+  state.hid = 0;
+  expect(await presence.tick()).toBe("warming");
+  advance(3);
+  expect(await presence.tick()).toBe("present");
+  expect(state.warms).toBe(1);
+});
+
+test("a daemon-only restart while the clone was parked owes a warm-up when he is present", async () => {
+  const { state, presence } = harness();
+  expect(presence.bootAway()).toBe(false);
+  presence.oweWarm();
+  expect(await presence.tick()).toBe("warming");
+  expect(state.warms).toBe(1);
+  expect(await presence.tick()).toBe("present");
 });
 
 test("boot while away: no boot warm-up; the first input warms instead", async () => {

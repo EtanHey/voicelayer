@@ -36,8 +36,9 @@ export interface PresenceDeps {
   anyResident(): boolean;
   /** Unload everything it can; each step rechecks busy. True when nothing unloadable is left. */
   park(): Promise<boolean>;
-  /** Background warm-up of recognizer and clone. */
-  warm(): Promise<void>;
+  /** Background warm-up of recognizer and clone. False when a step was refused or could not reach its
+   * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried. */
+  warm(): Promise<boolean>;
   log(event: string, fields?: Record<string, unknown>): void;
 }
 
@@ -50,11 +51,16 @@ export class PresenceResidency {
   private parked = false;
   private inflight: Promise<unknown> | null = null;
   private nextParkAt = -Infinity;
+  private warmOwed = false;
 
   constructor(private readonly deps: PresenceDeps) {}
 
   /** True while models are parked for absence and a return warm-up is owed. */
   get isParked(): boolean { return this.parked; }
+  /** True while he is present but the last warm-up came back incomplete. */
+  get isWarmOwed(): boolean { return this.warmOwed; }
+  /** A daemon-only restart while the clone engine was parked, and he is here: warm on the next tick. */
+  oweWarm(): void { if (!this.parked) this.warmOwed = true; }
 
   /** Settles when the current park or warm-up finishes (tests, shutdown). */
   settled(): Promise<void> { return Promise.resolve(this.inflight).then(() => {}, () => {}); }
@@ -78,14 +84,16 @@ export class PresenceResidency {
     const voiceIdle = (now - this.deps.lastVoiceActivityMs()) / 1000;
 
     if (hid < threshold) {
-      if (!this.parked) return "present";
+      if (!this.parked) {
+        if (!this.warmOwed || this.deps.busy()) return "present";
+        this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
+        return this.warm();
+      }
       // The first keyboard/mouse input after parking: warm before he reaches for it.
       this.parked = false;
       this.nextParkAt = -Infinity;
       this.deps.log("presence_return", { hid_idle_s: Math.round(hid) });
-      return this.run(this.deps.warm().catch(error => {
-        this.deps.log("presence_warm_failed", { reason: error instanceof Error ? error.message : "unknown" });
-      }), "warming");
+      return this.warm();
     }
     if (voiceIdle < threshold) return "voice-active";
     if (this.deps.busy()) return "busy";
@@ -102,8 +110,18 @@ export class PresenceResidency {
     }), "parked");
     // Even a partial park owes a warm-up on return (something was unloaded, or will be on retry).
     this.parked = true;
+    this.warmOwed = false;
     if (!complete) this.nextParkAt = this.deps.now() + PARK_RETRY_MS;
     return complete ? "parked" : "park-incomplete";
+  }
+
+  /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
+  private warm(): Promise<"warming"> {
+    this.warmOwed = true;
+    return this.run(this.deps.warm().then(done => { this.warmOwed = !done; }, error => {
+      this.warmOwed = false; // a failing load is not retried in a loop; the next request loads on demand
+      this.deps.log("presence_warm_failed", { reason: error instanceof Error ? error.message : "unknown" });
+    }), "warming");
   }
 
   private run<T extends PresenceTick>(work: Promise<unknown>, result: T): Promise<T> {
@@ -114,7 +132,7 @@ export class PresenceResidency {
 
   /** Poll cadence: fast while parked (catch the return edge), otherwise just before the threshold. */
   nextDelayMs(): number {
-    if (this.parked) return 3_000;
+    if (this.parked || this.warmOwed) return 3_000;
     const hid = this.deps.hidIdleSeconds();
     if (hid === null) return 60_000;
     const voiceIdle = (this.deps.now() - this.deps.lastVoiceActivityMs()) / 1000;

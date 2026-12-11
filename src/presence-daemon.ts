@@ -44,12 +44,20 @@ async function park(): Promise<boolean> {
   return complete;
 }
 
-async function warm(): Promise<void> {
+async function warm(): Promise<boolean> {
+  // Admission refusals never reach warmSelectedRecognizer, so the step counts as done only when it ran and was not refused.
+  let recognizer: string = "not-run";
   const [clone] = await Promise.all([
     cloneEngineClient.unpark(),
-    runRecognizerBootWarmup(warmSelectedRecognizer, { maxWaitMs: 30_000 }),
+    runRecognizerBootWarmup(async () => {
+      const result = await warmSelectedRecognizer();
+      recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
+      return result;
+    }, { maxWaitMs: 30_000 }),
   ]);
-  log("presence_warm_started", { clone });
+  const complete = (clone === "started" || clone === "not-parked") && (recognizer === "no-assets" || !/^(reject|not-run)/.test(recognizer));
+  log("presence_warm_started", { clone, recognizer, complete });
+  return complete;
 }
 
 // The loop refreshes this with an async `ioreg` before each tick, so the daemon's event loop never waits on it.
@@ -89,17 +97,14 @@ export function startPresenceResidency(voicebarPid: number | null, controller = 
   const generation = loopGeneration;
   cloneEngineClient.enable(fileCloneParkMarker(cloneParkMarkerPath(), voicebarPid));
   const away = controller.bootAway();
+  // A daemon-only restart while the clone engine was parked, and he is here: warm it on the first tick.
+  if (!away && cloneEngineClient.parkedByPresence) controller.oweWarm();
   const loop = (delay: number) => {
     if (generation !== loopGeneration) return;
     timer = setTimeout(async () => {
       try {
         if (controller === defaultController) await refreshHidIdle();
         await controller.tick();
-        // He is here but the clone engine is still parked: a daemon-only restart while parked, or a `start`
-        // that could not reach VoiceBar during the return warm-up. Retry once VoiceBar has reported the engine.
-        if (!controller.isParked && cloneEngineClient.parkedByPresence && cloneEngineClient.state !== null) {
-          log("presence_clone_unpark_retry", { result: await cloneEngineClient.unpark() });
-        }
       } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
       loop(controller.nextDelayMs());
     }, delay);
