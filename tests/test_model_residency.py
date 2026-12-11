@@ -393,3 +393,59 @@ def test_strict_decimal_idle_environment_matches_typescript(monkeypatch):
     for raw, expected in [("1_000", 600), ("0x10", 600), ("1e3", 600), ("+12", 600), (" 12.5 ", 12.5), ("0", 600), ("Infinity", 600)]:
         monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raw)
         assert model_idle_seconds() == expected
+
+
+def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypatch, tmp_path):
+    """2.4.17 presence governs: with no opt-in, a quiet spell longer than the request-idle window
+    (shortened here from 600 s via the saved idle_unload_seconds) leaves the clone model resident.
+    Only a saved unload_when_idle (or its env) arms the old timer; away unload is the daemon's job."""
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    for opted_in, expected_loads in [(False, 1), (True, 2)]:
+        loads.clear()
+        body = {"version": 1, "idle_unload_seconds": 0.03}
+        if opted_in:
+            body["unload_when_idle"] = True
+        settings.write_text(json.dumps(body))
+        secret = tmp_path / f"secret-{opted_in}"
+        app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+        headers = synthesize_headers(secret.read_text().strip())
+        with TestClient(app) as client:
+            def synth():
+                return client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample)))
+            assert synth().status_code == 200
+            time.sleep(0.15)
+            assert client.get("/health", headers=headers).json()["model_loaded"] is (not opted_in)
+            assert synth().status_code == 200
+        assert len(loads) == expected_loads, (opted_in, loads)
+
+
+def test_idle_unload_opt_in_matches_typescript_policy(monkeypatch, tmp_path):
+    from tts_daemon import model_idle_unload_enabled
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    assert model_idle_unload_enabled() is False
+    settings.write_text('{"version":1,"idle_unload_seconds":31}')
+    assert model_idle_unload_enabled() is False
+    settings.write_text('{"version":1,"unload_when_idle":true}')
+    assert model_idle_unload_enabled() is True
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "off")
+    assert model_idle_unload_enabled() is False
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", " Yes ")
+    assert model_idle_unload_enabled() is True
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE")
+    settings.write_text('{"version":1}')
+    monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "")
+    assert model_idle_unload_enabled() is True

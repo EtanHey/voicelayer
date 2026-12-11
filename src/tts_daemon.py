@@ -473,14 +473,35 @@ def model_pin_matches(requested_model: str | None, loaded_model_path: str) -> bo
     return not loaded_candidates.isdisjoint(requested_candidates)
 
 
+def _model_settings() -> dict:
+    path = os.environ.get("VOICELAYER_MODEL_SETTINGS_PATH", "").strip() or str(
+        Path(os.environ.get("VOICELAYER_STATE_DIR", "").strip() or Path.home() / ".local/state/voicelayer") / "model-residency.json"
+    )
+    try:
+        raw = json.loads(Path(path).read_text())
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def model_idle_unload_enabled() -> bool:
+    """Presence governs residency (2.4.17): the request-idle timer is opt-in, matching
+    modelIdlePolicy() in src/model-residency.ts. A defined VOICELAYER_MODEL_UNLOAD_WHEN_IDLE
+    decides alone; a defined VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS (even empty) opts in;
+    otherwise only a saved unload_when_idle: true does. Away unload is the daemon's job."""
+    flag = os.environ.get("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE")
+    if flag is not None:
+        return re.fullmatch(r"(?i)(1|true|on|yes)", flag.strip()) is not None
+    if os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS") is not None:
+        return True
+    return _model_settings().get("unload_when_idle") is True
+
+
 def model_idle_seconds() -> float:
     raw = os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS")
     if raw is None:
-        path = os.environ.get("VOICELAYER_MODEL_SETTINGS_PATH", "").strip() or str(
-            Path(os.environ.get("VOICELAYER_STATE_DIR", "").strip() or Path.home() / ".local/state/voicelayer") / "model-residency.json"
-        )
         try:
-            raw = json.loads(Path(path).read_text()).get("idle_unload_seconds")
+            raw = _model_settings().get("idle_unload_seconds")
             if not isinstance(raw, (int, float)):
                 raw = None
         except (OSError, ValueError, AttributeError):
@@ -681,7 +702,7 @@ def create_app(
                     check_retirement_baseline("after model load")
                 yield
             finally:
-                if model is not None:
+                if model is not None and model_idle_unload_enabled():
                     idle_timer = threading.Timer(model_idle_seconds(), queue_unload, args=(idle_generation,))
                     idle_timer.daemon = True
                     idle_timer.start()

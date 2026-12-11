@@ -305,7 +305,7 @@ public struct RecognizerPickerState: Equatable, Sendable {
         return nil
     }
     /// The selected row's one line about residency (S3): loading is automatic, and so is the idle unload.
-    /// With the keep-warm switch reported, Parakeet's line follows it: off keeps it resident, on unloads when idle.
+    /// With the keep-warm switch reported, every engine's line follows it (2.4.17): off keeps it resident, on unloads when idle.
     /// A Sleeping row says "loads when you dictate" in its status, so this line does not repeat it.
     public func autoLoadLine(for engine: RecognizerPickerEngine) -> String? {
         guard selected == engine, assetsPresent(for: engine) else { return nil }
@@ -316,6 +316,8 @@ public struct RecognizerPickerState: Equatable, Sendable {
             }
             return residency(for: engine) == .loaded ? "Stays loaded between dictations." : nil
         }
+        // 2.4.17: the switch governs every model; with it off only being away unloads them (the away detail says when).
+        if let unloadWhenIdle, !unloadWhenIdle.effective { return "Loads automatically when selected." }
         guard let idleUnloadSeconds else { return "Loads automatically when selected." }
         return "Loads automatically when selected; unloads after \(Self.idleText(idleUnloadSeconds)) idle."
     }

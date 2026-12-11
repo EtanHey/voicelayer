@@ -1,7 +1,7 @@
 import { dlopen, ptr } from "bun:ffi";
 import { residencyBusy } from "./model-residency-busy";
 import { reserveVoiceMaintenance } from "./session-booking";
-import { ModelResidency, modelIdleSeconds } from "./model-residency";
+import { ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
 import { accessSync, constants } from "fs";
 
 import { processingEnv } from "./processing-settings";
@@ -355,7 +355,7 @@ const polishResidency = new ModelResidency(async () => {
     publishSTTPolishServerStatus({ status: "stopped" });
     return true;
   } finally { release(); }
-}, () => modelIdleSeconds(idleEnv), residencyBusy);
+}, () => modelIdleSeconds(idleEnv), residencyBusy, () => modelIdlePolicy(idleEnv).unload_when_idle);
 
 export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureSTTPolishServerOptions & { loadOnDemand?: boolean } = {}): Promise<T> {
   idleEnv = options.env;

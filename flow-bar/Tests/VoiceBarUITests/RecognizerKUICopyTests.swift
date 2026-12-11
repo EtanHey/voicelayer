@@ -238,7 +238,10 @@ final class RecognizerKUICopyTests: XCTestCase {
                        "Loads automatically when selected; unloads after 10 min idle.", "older daemons keep the old line")
         XCTAssertEqual(try Self.state(Self.payload(desired: "whisper", effective: "whisper", parakeet: "sleeping", whisper: "ready",
                                                    unloadWhenIdle: false)).autoLoadLine(for: .whisper),
-                       "Loads automatically when selected; unloads after 10 min idle.", "the switch governs Parakeet only")
+                       "Loads automatically when selected.", "2.4.17: the switch governs Whisper too; off, only being away unloads it")
+        XCTAssertEqual(try Self.state(Self.payload(desired: "whisper", effective: "whisper", parakeet: "sleeping", whisper: "ready",
+                                                   unloadWhenIdle: true)).autoLoadLine(for: .whisper),
+                       "Loads automatically when selected; unloads after 10 min idle.", "switch on keeps the idle unload")
     }
 
     func testAwayRuleRidesInTheSelectedRowsDetailNotItsPaintedLine() throws {

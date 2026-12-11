@@ -82,21 +82,25 @@ export const presenceDeps: PresenceDeps = {
 let timer: ReturnType<typeof setTimeout> | null = null;
 let loopGeneration = 0;
 
-/** Start presence residency. Returns false when the daemon booted away (the caller skips its boot warm-up). */
 let defaultController: PresenceResidency | null = null;
+/** Start presence residency. `warmAtBoot` is false when the daemon booted away (the caller skips its boot warm-up). */
 export function startPresenceResidency(voicebarPid: number | null, controller = (defaultController ??= new PresenceResidency(presenceDeps))): { warmAtBoot: boolean; controller: PresenceResidency } {
   stopPresenceResidency(); // one loop per daemon
   const generation = loopGeneration;
   cloneEngineClient.enable(fileCloneParkMarker(cloneParkMarkerPath(), voicebarPid));
   const away = controller.bootAway();
-  if (cloneEngineClient.parkedByPresence && !away) {
-    // A daemon-only restart while parked, and he is back: bring the engine up with the recognizer.
-    void cloneEngineClient.unpark();
-  }
   const loop = (delay: number) => {
     if (generation !== loopGeneration) return;
     timer = setTimeout(async () => {
-      try { if (controller === defaultController) await refreshHidIdle(); await controller.tick(); } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
+      try {
+        if (controller === defaultController) await refreshHidIdle();
+        await controller.tick();
+        // He is here but the clone engine is still parked: a daemon-only restart while parked, or a `start`
+        // that could not reach VoiceBar during the return warm-up. Retry once VoiceBar has reported the engine.
+        if (!controller.isParked && cloneEngineClient.parkedByPresence && cloneEngineClient.state !== null) {
+          log("presence_clone_unpark_retry", { result: await cloneEngineClient.unpark() });
+        }
+      } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
       loop(controller.nextDelayMs());
     }, delay);
     timer.unref?.();
