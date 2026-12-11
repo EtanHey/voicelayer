@@ -6,6 +6,7 @@
 - Voice Bar is a persistent server on `/tmp/voicelayer.sock` (POSIX sockets + GCD). MCP servers connect as clients.
 - Socket protocol uses NDJSON events: state, speech, transcription, error; commands: stop, replay, toggle.
 - No discovery file — fixed socket path. Voice Bar survives MCP reconnects.
+- Clone streaming (2.4.17): `docs/streaming-contract.md` is the v1 NDJSON contract (`POST /synthesize` with `stream:true`, DELETE fence, PATCH promote, priorities). `validateStream()` in `src/streaming/contract.ts` checks the grammar; `bun scripts/clone-stream-stub.ts --port 18880` serves it from a generated non-voice signal (stream-only, scenarios via `X-Stub-Scenario`).
 
 ## MCP Daemon Ownership
 - Ask delivery (`src/ask-delivery.ts`, model `formal/ask-delivery`): the bridge binds voice calls to a random per-process capability; a captured Ask stays in a private outbox until acked (`delivery_ack {delivery_id, lease_id}`), and the same caller's next voice call gets it (or its pending status) before any new action. At-least-once recovery on the next call, not automatic wake; a restarted bridge never adopts older rows; logs carry ids only.
