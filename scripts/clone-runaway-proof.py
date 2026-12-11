@@ -155,6 +155,8 @@ def main():
     parser.add_argument("--output", type=Path, help="Scratch directory for --daemon (logs only).")
     parser.add_argument("--runs", type=int, default=3)
     args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be at least 1: zero runs would report a clean table with no requests")
     args.reference = args.reference.expanduser().resolve(strict=True)
     args.reference_text = (args.reference_text_file or args.reference.with_suffix(".txt")).read_text().strip()
     assert all(5 <= len(text.split()) <= 24 for text in READ[1:]), "continuations must be 5-24 words"

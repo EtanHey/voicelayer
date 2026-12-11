@@ -428,8 +428,10 @@ def speaker_conditioning(model):
         def run(*args, **kwargs):
             # mlx-audio's file API transcribes a reference that comes without text (and
             # needs an STT model for it), so the text goes in and is dropped here, where
-            # the model picks ICL or speaker-embedding conditioning.
-            return generate(*args, **{**kwargs, "ref_text": None})
+            # the model picks ICL or speaker-embedding conditioning. That path also splits
+            # the text at newlines by default and silently skips a segment that samples EOS
+            # at once, losing its words; ICL never splits, so neither does this.
+            return generate(*args, **{**kwargs, "ref_text": None, "split_pattern": ""})
         return run
 
     with replace_method(model, "generate", drop_reference_text):

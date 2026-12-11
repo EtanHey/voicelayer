@@ -54,17 +54,25 @@ def run_live(reference: Path, takes: int) -> list[tuple[str, int]]:
     return failures
 
 
+def configured_takes() -> int:
+    """Requests per piece; zero would pass without sending a single request."""
+    takes = int(os.environ.get("VOICELAYER_TEST_CLONE_TAKES", "12"))
+    if takes < 1:
+        raise ValueError("VOICELAYER_TEST_CLONE_TAKES must be at least 1")
+    return takes
+
+
 def test_reported_pieces_never_fail_with_a_generation_limit():
     import pytest
 
     if not (LIVE and REFERENCE):
         pytest.skip("live clone check: set VOICELAYER_TEST_CLONE_LIVE=1 and VOICELAYER_TEST_CLONE_REFERENCE")
-    assert run_live(Path(REFERENCE), int(os.environ.get("VOICELAYER_TEST_CLONE_TAKES", "12"))) == []
+    assert run_live(Path(REFERENCE), configured_takes()) == []
 
 
 if __name__ == "__main__":
     if not (LIVE and REFERENCE):
         sys.exit("set VOICELAYER_TEST_CLONE_LIVE=1 and VOICELAYER_TEST_CLONE_REFERENCE")
-    failed = run_live(Path(REFERENCE), int(os.environ.get("VOICELAYER_TEST_CLONE_TAKES", "12")))
+    failed = run_live(Path(REFERENCE), configured_takes())
     print(f"generation-limit or other failures: {len(failed)}")
     sys.exit(1 if failed else 0)

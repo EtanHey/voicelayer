@@ -87,7 +87,7 @@ def test_synthesize_discards_runaway_and_retries_with_fresh_samples(monkeypatch,
     attempts = []
 
     class RunawayModel:
-        def generate(self, *, max_tokens=1200, ref_text=None):
+        def generate(self, *, max_tokens=1200, ref_text=None, **kwargs):
             attempts.append(max_tokens)
             model_reference_texts.append(ref_text)
             yield SimpleNamespace(token_count=max_tokens, samples=max_tokens * 1920,
@@ -235,7 +235,7 @@ class IclLoopModel:
     def _sample_token(self, logits, *, eos_token_id=None, **kwargs):
         return logits
 
-    def generate(self, *, max_tokens=1200, ref_text=None):
+    def generate(self, *, max_tokens=1200, ref_text=None, **kwargs):
         self.reference_texts.append(ref_text)
         stop_after = self.takes.pop(0) if ref_text is not None or not self.speaker_take else self.speaker_take
         steps = 0
@@ -290,6 +290,42 @@ def test_piece_that_runs_away_in_every_icl_take_is_delivered_with_speaker_condit
     assert model.reference_texts == ["fixture"] * tts_daemon.CLONE_ICL_ATTEMPTS + [None]
     assert model.decoded == [4 * len(text.split())]
     assert "used speaker conditioning" in caplog.text
+
+
+def test_speaker_conditioning_keeps_every_line_of_a_multiline_piece():
+    """Speaker conditioning must not split at newlines and silently drop a line.
+
+    mlx-audio 0.4.4's speaker path splits on split_pattern="\\n" by default and skips a
+    segment that samples EOS at once (`if not generated_codes: continue`), so a piece
+    sliced from a multi-line read could come back 200 with words missing.
+    """
+    text = "Hello there.\nGoodbye."
+
+    class SegmentingModel(IclLoopModel):
+        def generate(self, *, text, max_tokens=1200, ref_text=None, split_pattern="\n"):
+            if ref_text is not None:  # ICL: one segment, and it always runs away here
+                self.takes = [None]
+                yield from IclLoopModel.generate(self, max_tokens=max_tokens, ref_text=ref_text)
+                return
+            segments = [s.strip() for s in text.split(split_pattern) if s.strip()] if split_pattern else [text]
+            for segment in segments:
+                # The second line samples EOS at once when it is a segment of its own.
+                self.takes = [0 if segment == "Goodbye." else 4 * len(segment.split())]
+                for result in IclLoopModel.generate(self, max_tokens=max_tokens, ref_text="spoken"):
+                    if result.token_count:
+                        yield SimpleNamespace(**vars(result), words=segment)
+
+    def generate_audio(model, output_path, text, max_tokens=1200, ref_text=None, **kwargs):
+        spoken = [result.words for result in model.generate(text=text, max_tokens=max_tokens,
+                                                            ref_text=ref_text)
+                  if hasattr(result, "words")]
+        (Path(output_path) / "synthesis.mp3").write_bytes(" ".join(spoken).encode())
+
+    result = synthesize_mp3_bytes(generate_audio, text=text, model=SegmentingModel([]),
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+
+    assert b"Goodbye." in result
 
 
 @pytest.mark.parametrize("text", REPORTED_PIECES)
