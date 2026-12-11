@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from test_tts_daemon_security import FakeModel, install_fake_mlx_audio, synthesize_headers, synthesize_payload
@@ -609,3 +611,115 @@ def test_cli_launch_uses_the_presence_startup_plan(monkeypatch, tmp_path):
     except SystemExit as stop:
         assert str(stop) == "stop-before-serving"
     assert seen == {"plan": False, "preload": False, "reference": "deferred-reference"}
+
+
+def test_out_of_range_saved_threshold_never_stops_the_clone_from_listening(monkeypatch, tmp_path):
+    """Review r2 R4: a valid-JSON but absurd away_unload_seconds (10**400) made float() overflow inside
+    the startup plan, unwinding main() and closing the reserved 8880 listener before uvicorn started.
+    Any malformed saved value must fall back to 30 minutes and leave the listener serving."""
+    import tts_daemon
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    for saved in ["1" + "0" * 400, "-" + "1" + "0" * 400, "1e400", "-1e400", '"600"', "true", "0", "NaN"]:
+        settings.write_text('{"version":1,"away_unload_seconds":%s}' % saved)
+        assert tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: 1799)[0] is True, saved
+        assert tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: 1800)[0] is False, saved
+
+
+def test_out_of_range_saved_threshold_keeps_the_cli_listener_open(monkeypatch, tmp_path):
+    """Review r2 R4 through main(): the reserved listener is still open when the app is built."""
+    import socket
+    import tts_daemon
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    settings.write_text('{"version":1,"away_unload_seconds":1%s}' % ("0" * 400))
+    opened = []
+    real_socket = socket.socket
+
+    class RecordingSocket(real_socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            opened.append(self)
+
+    seen = {}
+
+    def capture(*args, **kwargs):
+        listener = opened[-1]
+        seen.update(preload=kwargs["preload_model"], listening=listener.fileno() != -1 and listener.getsockname()[1] > 0)
+        raise SystemExit("stop-before-serving")
+
+    monkeypatch.setattr(tts_daemon.socket, "socket", RecordingSocket)
+    monkeypatch.setattr(tts_daemon, "hid_idle_seconds", lambda: 1800)
+    monkeypatch.setattr(tts_daemon, "create_app", capture)
+    monkeypatch.setattr(sys, "argv", ["tts_daemon", "--port", "0", "--model", "stub",
+                                      "--daemon-secret-file", str(tmp_path / "secret")])
+    try:
+        tts_daemon.main()
+    except SystemExit as stop:
+        assert str(stop) == "stop-before-serving"
+    assert seen == {"preload": False, "listening": True}  # away at the default 1800 s, 8880 still reserved
+
+
+def _swift_clone_residency_keys() -> list[str]:
+    source = (Path(__file__).resolve().parents[1] / "flow-bar/Sources/VoiceBar/CloneEngineRuntime.swift").read_text()
+    import re
+    match = re.search(r"residencyEnvironmentKeys\s*=\s*\[([^\]]*)\]", source)
+    return re.findall(r'"([A-Z0-9_]+)"', match.group(1)) if match else []
+
+
+def test_clone_launch_and_mcp_daemon_reach_the_same_away_decision(monkeypatch, tmp_path):
+    """Review r2 R2: VoiceBar starts the MCP daemon with its own environment but the clone with a small
+    explicit one (CloneEngineController.launchEnvironment). The clone's environment is rebuilt here from
+    the Swift allowlist, the daemon's is the whole parent, and the two must decide "away" identically
+    for an override, a non-default settings path and a non-default state dir."""
+    import shutil
+    import subprocess
+    import tts_daemon
+
+    bun = shutil.which("bun") or next((p for p in ("/opt/homebrew/bin/bun", str(Path.home() / ".bun/bin/bun"))
+                                       if Path(p).exists()), None)
+    if bun is None:
+        pytest.skip("bun is unavailable, so the TypeScript side cannot run")
+    repo = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    (home / ".local/state/voicelayer").mkdir(parents=True)
+    (home / ".local/state/voicelayer/model-residency.json").write_text('{"version":1,"away_unload_seconds":5000}')
+    custom = tmp_path / "custom.json"
+    custom.write_text('{"version":1,"away_unload_seconds":600}')
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "model-residency.json").write_text('{"version":1,"away_unload_seconds":600}')
+    cases = [
+        ("override", {"VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS": "600"}, 900),
+        ("override-above-default", {"VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS": "7200"}, 5500),
+        ("settings-path", {"VOICELAYER_MODEL_SETTINGS_PATH": str(custom)}, 900),
+        ("state-dir", {"VOICELAYER_STATE_DIR": str(state)}, 900),
+        ("default-home", {}, 2000),
+    ]
+    keys = _swift_clone_residency_keys()
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    monkeypatch.setenv("HOME", str(home))
+    decisions = {}
+    for name, residency, hid in cases:
+        parent = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "fixture", **residency}
+        daemon = subprocess.run([bun, "-e", 'import { modelAwaySeconds } from "./src/model-residency.ts";'
+                                 "console.log(modelAwaySeconds())"],
+                                cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
+        assert daemon.returncode == 0, daemon.stderr[-400:]
+        daemon_away = hid >= float(daemon.stdout.strip())
+        for key in ("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"):
+            monkeypatch.delenv(key, raising=False)
+        for key in keys:
+            if key in parent:
+                monkeypatch.setenv(key, parent[key])
+        clone_away = tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: hid)[0] is False
+        decisions[name] = (daemon_away, clone_away)
+    assert decisions == {"override": (True, True), "override-above-default": (False, False),
+                         "settings-path": (True, True), "state-dir": (True, True), "default-home": (False, False)}
+    assert keys == ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]

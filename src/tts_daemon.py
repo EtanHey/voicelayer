@@ -503,7 +503,8 @@ DEFAULT_AWAY_SECONDS = 1800.0
 def model_away_seconds() -> float:
     """Presence away threshold, matching modelAwaySeconds() in src/model-residency.ts:
     a defined VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS (strict decimal, else the default),
-    then a saved away_unload_seconds, then 30 minutes."""
+    then a saved away_unload_seconds, then 30 minutes. Never raises: JSON integers are unbounded
+    in Python (10**400 would overflow a float), so the bounds are checked before any conversion."""
     raw = os.environ.get("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS")
     if raw is not None:
         value = float(raw) if re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw) else math.nan
@@ -511,7 +512,9 @@ def model_away_seconds() -> float:
         value = _model_settings().get("away_unload_seconds")
         if not isinstance(value, (int, float)) or isinstance(value, bool):
             return DEFAULT_AWAY_SECONDS
-    return float(value) if math.isfinite(value) and 0 < value <= 2_147_483 else DEFAULT_AWAY_SECONDS
+    if not 0 < value <= 2_147_483:  # exact int/float comparison, no float(int) overflow; NaN fails too
+        return DEFAULT_AWAY_SECONDS
+    return float(value)
 
 
 def hid_idle_seconds() -> float | None:
@@ -534,8 +537,13 @@ def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_D
     startup keeps the eager load. Unreadable presence keeps it as well."""
     if lazy_flag:
         return False, None
-    hid = (hid_reader or hid_idle_seconds)()
-    if hid is not None and hid >= model_away_seconds():
+    try:
+        hid = (hid_reader or hid_idle_seconds)()
+        away = hid is not None and hid >= model_away_seconds()
+    except Exception as error:  # the presence check must never stop 8880 from serving
+        logger.warning("presence: startup check failed (%s); loading eagerly", type(error).__name__)
+        away = False
+    if away:
         logger.info("presence: started while away (input idle %ds); the model loads on the first request or /load", hid)
         return False, (lambda: configured_clone_reference(Path(voices_root), model_path))
     return True, configured_clone_reference(Path(voices_root), model_path)

@@ -58,6 +58,23 @@ enum CloneEngineProbe {
 }
 
 extension CloneEngineController {
+    /// Presence residency (2.4.18): the clone decides at startup whether Etan is away, so it reads
+    /// the same away threshold and settings file as the MCP daemon, which inherits VoiceBar's
+    /// environment. Only these keys pass through; everything else stays out.
+    static let residencyEnvironmentKeys = ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS",
+                                           "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]
+
+    /// Deliberately no inherited API keys, Python injection, proxy or QA configuration.
+    /// The daemon can retire above 8 GiB while this controller is still its parent.
+    /// A replacement VoiceBar can adopt an orphan without granting it restart authority.
+    static func launchEnvironment(home: String, inherited: [String: String], ownerPID: Int32) -> [String: String] {
+        var env = ["HOME": home, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8",
+                   "PYTHONDONTWRITEBYTECODE": "1", "VOICELAYER_CLONE_RESTART_OWNER": "voicebar",
+                   "VOICELAYER_CLONE_RESTART_OWNER_PID": String(ownerPID)]
+        for key in residencyEnvironmentKeys { env[key] = inherited[key] }
+        return env
+    }
+
     /// QA/candidate apps never probe or start the resident engine. Tests inject their own runtime.
     static func production(defaults: UserDefaults, executable: URL,
                            environment: [String: String] = ProcessInfo.processInfo.environment) -> CloneEngineController? {
@@ -88,12 +105,7 @@ extension CloneEngineController {
                 process.executableURL = URL(fileURLWithPath: python)
                 process.arguments = [script.path, "--host", "127.0.0.1", "--port", "8880"]
                 process.currentDirectoryURL = URL(fileURLWithPath: config.workingDirectory)
-                // Deliberately no inherited API keys, Python injection, proxy or QA configuration.
-                // The daemon can retire above 8 GiB while this controller is still its parent.
-                // A replacement VoiceBar can adopt an orphan without granting it restart authority.
-                process.environment = ["HOME": home, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin", "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
-                                       "VOICELAYER_CLONE_RESTART_OWNER": "voicebar",
-                                       "VOICELAYER_CLONE_RESTART_OWNER_PID": String(getpid())]
+                process.environment = launchEnvironment(home: home, inherited: environment, ownerPID: getpid())
                 process.standardInput = FileHandle.nullDevice
                 log.attach(to: process)
                 return process
