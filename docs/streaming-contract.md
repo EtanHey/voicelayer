@@ -68,7 +68,7 @@ and the client re-asks with a new `request_id` if it still wants the audio.
 - Not interruptible (an interactive request waits for these to finish): prefill of a running request, a model load, and a
   running non-stream (file-mode) job's final decode. Interactive behind interactive waits its turn (no preemption among equals).
   These waits are measured and published per Mac.
-- Batch is never starved forever: after 3 consecutive interactive admissions while a batch request waits, the batch request runs next,
+- Batch is never starved forever: after 3 consecutive interactive dispatches (the worker picking up an interactive request) while a batch request waits, the batch request runs next,
   and that turn is not preempted.
 
 ## 5. Errors, timeouts, residency

@@ -42,7 +42,7 @@ export const STUB_TOMBSTONE_MS = 30_000;
 export const STUB_CANCEL_ACK_BOUND_MS = 1_000;
 /** Runaway cut: expected length plus this much audio. */
 export const STUB_RUNAWAY_EXCESS_SAMPLES = 2 * STREAM_SAMPLE_RATE;
-/** After this many consecutive interactive picks while a batch waits, the batch runs. */
+/** After this many consecutive interactive dispatches (worker pickups) while a batch waits, the batch runs (contract §4). */
 export const STUB_BATCH_STARVATION_LIMIT = 3;
 
 export const STUB_SCENARIOS = {

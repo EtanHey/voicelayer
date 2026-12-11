@@ -290,7 +290,7 @@ describe("clone stream stub: priority and preemption", () => {
     expect(validateStream(await lines(await interactive)).ok).toBe(true);
   });
 
-  it("a waiting batch runs after 3 consecutive interactive admissions", async () => {
+  it("a waiting batch runs after 3 consecutive interactive dispatches", async () => {
     const s = stub();
     const head = post(s, streamBody(words(60)));
     await sleep(20);
