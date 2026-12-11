@@ -75,26 +75,32 @@ def test_synthesize_uses_mlx_audio_generate_audio_file_api(
             "audio_format": "mp3",
             "join_audio": True,
             "verbose": False,
-            "max_tokens": 85,
+            # 115 + 0.75 x 11 spoken characters = 124 tokens, plus the step that stops a runaway.
+            "max_tokens": 125,
         }
     ]
     assert Path(str(calls[0]["output_path"])).name.startswith("voicelayer-tts-")
 
 
-def test_synthesize_discards_runaway_and_retries_once(monkeypatch, tmp_path, caplog, capsys):
+def test_synthesize_discards_runaway_and_retries_with_fresh_samples(monkeypatch, tmp_path, caplog, capsys):
     text = "A short sentence."
     attempts = []
 
     class RunawayModel:
-        def generate(self, *, max_tokens=1200):
+        def generate(self, *, max_tokens=1200, ref_text=None, **kwargs):
             attempts.append(max_tokens)
+            model_reference_texts.append(ref_text)
             yield SimpleNamespace(token_count=max_tokens, samples=max_tokens * 1920,
                                   sample_rate=24000)
 
+    reference_texts = []
+    model_reference_texts = []
+
     def generate_audio(model, output_path, text, max_tokens=1200, **kwargs):
         print(text)
+        reference_texts.append(kwargs.get("ref_text"))
         try:
-            list(model.generate(max_tokens=max_tokens))
+            list(model.generate(max_tokens=max_tokens, ref_text=kwargs.get("ref_text")))
         except Exception:
             # mlx-audio catches ordinary exceptions inside its file API.
             return
@@ -117,9 +123,16 @@ def test_synthesize_discards_runaway_and_retries_once(monkeypatch, tmp_path, cap
         f"after generating {[tokens / 12.5 for tokens in attempts]}s of audio"
     )
     assert "exceeded its limits on both attempts" in response.json()["detail"]
-    assert len(attempts) == 2 and attempts[0] == attempts[1] < 1200
-    assert caplog.text.count(hashlib.sha256(text.encode()).hexdigest()[:12]) == 2
-    assert caplog.text.count("reason=codec token cap") == 2
+    assert len(attempts) == tts_daemon.CLONE_ATTEMPTS and len(set(attempts)) == 1 and attempts[0] < 1200
+    assert caplog.text.count(hashlib.sha256(text.encode()).hexdigest()[:12]) == tts_daemon.CLONE_ATTEMPTS
+    assert caplog.text.count("reason=codec token cap") == tts_daemon.CLONE_ATTEMPTS
+    icl = tts_daemon.CLONE_ICL_ATTEMPTS
+    # mlx-audio's file API always gets the transcript, so it never tries to transcribe the
+    # reference; later attempts drop it where the model picks its conditioning.
+    assert reference_texts == [payload["reference_text"]] * tts_daemon.CLONE_ATTEMPTS
+    assert model_reference_texts[:icl] == [payload["reference_text"]] * icl
+    assert model_reference_texts[icl:] == [None] * (tts_daemon.CLONE_ATTEMPTS - icl)
+    assert caplog.text.count("conditioning=speaker") == tts_daemon.CLONE_ATTEMPTS - icl
     assert text not in caplog.text + capsys.readouterr().out
 
 
@@ -143,7 +156,7 @@ def test_limit_stops_generation_and_returns_only_retry_audio(monkeypatch, caplog
                         self._sample_token()
                         pytest.fail("generation continued beyond the deadline")
                     for _ in range(4):
-                        yield SimpleNamespace(token_count=40, samples=76800, sample_rate=24000)
+                        yield SimpleNamespace(token_count=10, samples=76800, sample_rate=24000)
                     pytest.fail("generation continued beyond the cumulative duration cap")
                 yield SimpleNamespace(token_count=10, samples=19200, sample_rate=24000)
             finally:
@@ -164,7 +177,7 @@ def test_limit_stops_generation_and_returns_only_retry_audio(monkeypatch, caplog
     assert closed == [1, 2]
     assert len(set(attempts)) == 2
     assert all(not directory.exists() for directory in attempts)
-    assert f"attempt=1/2 reason={reason}" in caplog.text
+    assert f"attempt=1/{tts_daemon.CLONE_ATTEMPTS} conditioning=icl reason={reason}" in caplog.text
 
 
 @pytest.mark.parametrize("slow_stage", ["decode", "encode"])
@@ -197,6 +210,243 @@ def test_complete_clip_survives_render_work_past_token_deadline(monkeypatch, slo
                                   cancelled=Event())
     assert result == b"complete"
     assert len(attempts) == 1
+
+
+# The two pieces from the 2.4.16 report (synthetic harness text, recovered by sha256 prefix
+# 2d15f72e6473 and 277af9336fc2), plus a three-word continuation, the worst case measured.
+REPORTED_PIECES = [
+    "by the porch. At first divers typically gather the remaining notes",
+    "and review the next steps before lunch for examiners. Later on examiners typically bring the draft along",
+    "by the workshop.",
+]
+QWEN_EOS = 2150
+
+
+class IclLoopModel:
+    """Mirror mlx-audio 0.4.4 _generate_icl: sample until EOS or max_tokens, then decode once."""
+
+    def __init__(self, takes, speaker_take=None):
+        self.takes = list(takes)  # tokens before EOS per ICL attempt; None never stops
+        self.speaker_take = speaker_take  # tokens before EOS without a reference transcript
+        self.reference_texts = []
+        self.steps = []
+        self.decoded = []
+
+    def _sample_token(self, logits, *, eos_token_id=None, **kwargs):
+        return logits
+
+    def generate(self, *, max_tokens=1200, ref_text=None, **kwargs):
+        self.reference_texts.append(ref_text)
+        stop_after = self.takes.pop(0) if ref_text is not None or not self.speaker_take else self.speaker_take
+        steps = 0
+        for step in range(max_tokens):
+            token = QWEN_EOS if step == stop_after else 7
+            # The talker's first-codebook sample passes the EOS id; the code predictor's do not.
+            if self._sample_token(token, eos_token_id=QWEN_EOS) == QWEN_EOS:
+                break
+            for _ in range(15):
+                self._sample_token(0)
+            steps += 1
+        self.steps.append(steps)
+        self.decoded.append(steps)
+        yield SimpleNamespace(token_count=steps, samples=steps * 1920, sample_rate=24000)
+
+
+def icl_generate_audio(model, output_path, max_tokens=1200, ref_text=None, **kwargs):
+    assert ref_text is not None, "mlx-audio transcribes a reference passed without its text"
+    list(model.generate(max_tokens=max_tokens, ref_text=ref_text))
+    (Path(output_path) / "synthesis.mp3").write_bytes(b"complete")
+
+
+@pytest.mark.parametrize("text", REPORTED_PIECES)
+def test_reported_piece_survives_two_runaway_takes(text, caplog):
+    """2.4.16 rejected a normal piece once two samples in a row failed to stop."""
+    model = IclLoopModel([None, None, 4 * len(text.split())])
+
+    result = synthesize_mp3_bytes(icl_generate_audio, text=text, model=model,
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+
+    assert result == b"complete"
+    assert caplog.text.count("reason=codec token cap") == 2
+
+
+def test_piece_that_runs_away_in_every_icl_take_is_delivered_with_speaker_conditioning(caplog):
+    """Some pieces run away in most reference-prompted takes; fresh samples alone kept failing.
+
+    With the live 90 s reference this read piece ran away in 8 of 12 ICL takes on the M4 and
+    in none of 8 takes conditioned on the speaker embedding alone (docs.local/2.4.17/hotfix).
+    """
+    caplog.set_level("INFO", logger="tts-daemon")
+    text = "on their list and explain any changes to the group with planners."
+    # A literal count, so 2.4.16 (which has no retry constants) fails on synthesis itself.
+    model = IclLoopModel([None] * 5, speaker_take=4 * len(text.split()))
+
+    result = synthesize_mp3_bytes(icl_generate_audio, text=text, model=model,
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+
+    assert result == b"complete"
+    assert model.reference_texts == ["fixture"] * tts_daemon.CLONE_ICL_ATTEMPTS + [None]
+    assert model.decoded == [4 * len(text.split())]
+    assert "used speaker conditioning" in caplog.text
+
+
+def test_speaker_conditioning_keeps_every_line_of_a_multiline_piece():
+    """Speaker conditioning must not split at newlines and silently drop a line.
+
+    mlx-audio 0.4.4's speaker path splits on split_pattern="\\n" by default and skips a
+    segment that samples EOS at once (`if not generated_codes: continue`), so a piece
+    sliced from a multi-line read could come back 200 with words missing.
+    """
+    text = "Hello there.\nGoodbye."
+
+    class SegmentingModel(IclLoopModel):
+        def generate(self, *, text, max_tokens=1200, ref_text=None, split_pattern="\n"):
+            if ref_text is not None:  # ICL: one segment, and it always runs away here
+                self.takes = [None]
+                yield from IclLoopModel.generate(self, max_tokens=max_tokens, ref_text=ref_text)
+                return
+            segments = [s.strip() for s in text.split(split_pattern) if s.strip()] if split_pattern else [text]
+            for segment in segments:
+                # The second line samples EOS at once when it is a segment of its own.
+                self.takes = [0 if segment == "Goodbye." else 4 * len(segment.split())]
+                for result in IclLoopModel.generate(self, max_tokens=max_tokens, ref_text="spoken"):
+                    if result.token_count:
+                        yield SimpleNamespace(**vars(result), words=segment)
+
+    def generate_audio(model, output_path, text, max_tokens=1200, ref_text=None, **kwargs):
+        spoken = [result.words for result in model.generate(text=text, max_tokens=max_tokens,
+                                                            ref_text=ref_text)
+                  if hasattr(result, "words")]
+        (Path(output_path) / "synthesis.mp3").write_bytes(" ".join(spoken).encode())
+
+    result = synthesize_mp3_bytes(generate_audio, text=text, model=SegmentingModel([]),
+                                  ref_audio=Path("fixture.wav"), ref_text="fixture",
+                                  cancelled=Event())
+
+    assert b"Goodbye." in result
+
+
+@pytest.mark.parametrize("text", REPORTED_PIECES)
+def test_runaway_is_discarded_at_its_budget_before_decoding(text):
+    """A runaway stops at the token budget; only the finished take reaches the decoder."""
+    model = IclLoopModel([None, 4 * len(text.split())])
+
+    synthesize_mp3_bytes(icl_generate_audio, text=text, model=model,
+                         ref_audio=Path("fixture.wav"), ref_text="fixture", cancelled=Event())
+
+    assert model.decoded == [4 * len(text.split())]
+    assert len(model.steps) == 1  # the runaway never yielded a segment
+
+
+# Worst codec tokens to EOS of a normal take (the requested words, no babble) per piece,
+# n=12-32 takes each with the live 90 s reference on the M1 (docs.local/2.4.17/hotfix).
+# Short pieces can carry three seconds of quiet around the words. The budget keeps 1.5x.
+MEASURED_WORST_NEED = [
+    ("by the platform.", 83),
+    ("Florists normally review the schedule.", 92),
+    ("by the porch. At first divers typically gather the remaining notes", 64),
+    ("and review the next steps before lunch for examiners. Later on examiners typically "
+     "bring the draft along", 84),
+    ("At first hosts normally keep a copy of the outline and review the next steps before "
+     "lunch for hosts and all their guests.", 89),
+    ("At first hosts normally keep a copy of the outline and review the next steps before "
+     "lunch for hosts. The next day hosts normally bring the draft along and explain how the "
+     "recent changes affect the schedule for hosts. Later on hosts normally check the order "
+     "of the tasks and write a short update for everyone in the group.", 224),
+]
+
+
+@pytest.mark.parametrize(("text", "worst"), MEASURED_WORST_NEED)
+def test_budget_keeps_headroom_over_measured_need(text, worst):
+    assert tts_daemon.clone_codec_token_budget(text) >= 1.5 * worst
+
+
+def test_spoken_digits_and_symbols_widen_the_budget():
+    assert (tts_daemon.clone_codec_token_budget("It cost 1,234,567 dollars.")
+            > tts_daemon.clone_codec_token_budget("It cost a lot of dollars."))
+    assert tts_daemon.clone_codec_token_budget("x" * 5000) == 1200
+
+
+def test_retries_share_the_two_attempt_time_allowance(monkeypatch, caplog):
+    """More retries never let a slow host fail later than 2.4.16's two attempts did."""
+    now = 0.0
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class SlowModel:
+        def _sample_token(self, logits, **kwargs):
+            nonlocal now
+            now += 5.0
+            return logits
+
+        def generate(self, *, max_tokens=1200, **kwargs):
+            for _ in range(max_tokens):
+                self._sample_token(7, eos_token_id=QWEN_EOS)
+            yield SimpleNamespace(token_count=max_tokens, samples=0, sample_rate=24000)
+
+    with pytest.raises(RuntimeError, match="exceeded its limits on both attempts"):
+        synthesize_mp3_bytes(icl_generate_audio, text="Hello.", model=SlowModel(),
+                             ref_audio=Path("fixture.wav"), ref_text="fixture", cancelled=Event())
+
+    # 2.4.16 gave each of its two attempts 12 s, overshooting each by up to one 5 s step.
+    assert now <= 2 * (12 + 5.0)
+    assert caplog.text.count("reason=wall-clock deadline") == 2
+
+
+@pytest.mark.parametrize("text", ["1234567890" * 10, "%$#@&" * 8])
+def test_digit_heavy_text_keeps_the_two_attempt_time_allowance(monkeypatch, caplog, text):
+    """Digits widen the token budget but not the time 2.4.16 allowed for two attempts."""
+    now = 0.0
+    monkeypatch.setattr(tts_daemon, "monotonic", lambda: now)
+
+    class NeverEnds:
+        def _sample_token(self, logits, **kwargs):
+            nonlocal now
+            now += 0.1
+            return logits
+
+        def generate(self, *, max_tokens=1200, **kwargs):
+            for _ in range(max_tokens):
+                self._sample_token(7, eos_token_id=QWEN_EOS)
+            yield SimpleNamespace(token_count=max_tokens, samples=0, sample_rate=24000)
+
+    with pytest.raises(RuntimeError, match="exceeded its limits on both attempts"):
+        synthesize_mp3_bytes(icl_generate_audio, text=text, model=NeverEnds(),
+                             ref_audio=Path("fixture.wav"), ref_text="fixture", cancelled=Event())
+
+    # 2.4.16: two attempts of max(12, 8 + audio/3) s, audio = 4 + max(words, chars/4),
+    # each overshooting by at most one 0.1 s step.
+    audio = 4 + max(len(text.split()), len(text.strip()) / 4)
+    assert now <= 2 * (max(12, 8 + audio / 3) + 0.1)
+
+
+def test_failed_request_does_not_book_generation_as_encode_time(monkeypatch, tmp_path, caplog):
+    """The synthesis_stages row of a failed request counts discarded generation as token time."""
+    import time as real_time
+
+    class SlowRunaway:
+        def generate(self, *, max_tokens=1200, **kwargs):
+            real_time.sleep(0.1)
+            yield SimpleNamespace(token_count=max_tokens, samples=0, sample_rate=24000)
+
+    install_fake_mlx_audio(monkeypatch, SlowRunaway(), icl_generate_audio)
+    voices_root = tmp_path / "voices"
+    voices_root.mkdir()
+    sample = voices_root / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret_file = tmp_path / "daemon.secret"
+    app = create_app(auth_token_file=str(secret_file), voices_root=str(voices_root))
+    with caplog.at_level("INFO", logger="tts-daemon"), TestClient(app) as client:
+        response = client.post("/synthesize", json=synthesize_payload(str(sample)),
+                               headers=synthesize_headers(secret_file.read_text().strip()))
+
+    assert response.status_code == 500
+    stages = next(line for line in caplog.text.splitlines() if "synthesis_stages" in line)
+    encode_ms = float(stages.split("encode_ms=")[1].split()[0])
+    token_ms = float(stages.split("token_ms=")[1].split()[0])
+    assert token_ms >= 90, stages
+    assert encode_ms < token_ms / 4, stages
 
 
 def test_synthesize_rejects_profile_model_mismatch(
