@@ -194,7 +194,8 @@ describe("seek review regressions", () => {
     expect(cuts.values.every(cut => !existsSync(cut.argv.at(-1)))).toBe(true);
   });
 
-  describe("w11 r2: a seek accepted while the scaled-rate decode is pending", () => {
+  // The afconvert decode before SoX exists only on macOS; Linux players never decode, so the race cannot occur there.
+  describe.skipIf(process.platform !== "darwin")("w11 r2: a seek accepted while the scaled-rate decode is pending", () => {
     // The resident stack at 1.5x takes the SoX branch, which decodes its MP3 input before SoX may start.
     async function scaled(body: () => Promise<void>) {
       spies.push(spyOn(paths, "isDefaultVoiceBarSocketPath").mockReturnValue(true));
