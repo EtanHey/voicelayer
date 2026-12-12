@@ -114,7 +114,11 @@ const SIGNAL_EXIT: Record<string, number> = { SIGTERM: 143, SIGKILL: 137, SIGINT
  * decoded WAV sits beside the source and is removed when the player exits. `pid` is a stable negative placeholder.
  */
 export function playWithTempoInput(source: string, argvFor: (input: string) => string[], options: {
-  owns?: () => boolean;
+  /**
+   * Asked once the input is decoded, before SoX may start. A promise lets the owner hold the start while something
+   * newer (a pending seek) decides; `kill()` during that wait settles the handle without spawning.
+   */
+  owns?: () => boolean | Promise<boolean>;
   spawn?: (argv: string[]) => Player;
   decoder?: string | null;
   timeoutMs?: number;
@@ -136,7 +140,11 @@ export function playWithTempoInput(source: string, argvFor: (input: string) => s
       started.resolve(false); exited.resolve(stopCode()); return;
     }
     const dispose = () => { if (input !== source) remove(input); };
-    if (stopped !== undefined || (options.owns && !options.owns())) {
+    let owned = stopped === undefined;
+    if (owned && options.owns) {
+      try { owned = await options.owns(); } catch { owned = false; }
+    }
+    if (stopped !== undefined || !owned) {
       dispose(); started.resolve(false); exited.resolve(stopCode()); return;
     }
     try {

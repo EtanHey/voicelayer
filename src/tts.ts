@@ -358,7 +358,7 @@ type FilePlayer = Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
  * (`playWithTempoInput`), prepared off the event loop; `started` is set for that player only, and it spawns SoX only
  * if `owns()` still holds after the decode. Everything else spawns at once, as before.
  */
-export function startFilePlayer(file: string, rate: number, owns: () => boolean, options: {
+export function startFilePlayer(file: string, rate: number, owns: () => boolean | Promise<boolean>, options: {
   player?: string;
   isResidentStack?: boolean;
   tempoPlayer?: string | null;
@@ -1413,7 +1413,7 @@ class PlaybackQueueManager {
   private drainWaiters = new Set<() => void>();
   private conversions = new Set<Promise<void>>();
   private alignments = new Set<Promise<void>>();
-  private seekPreparation?: { job: PlaybackJob; controller: AbortController };
+  private seekPreparation?: { job: PlaybackJob; controller: AbortController; settled?: Promise<void> };
   private parked?: ParkedPlayback;
   /** Lane B: a read voice_ask parked. It holds no player, never freezes the queue (the prompt must play),
    * is never replaced by new speech, and is restored by the ask's end. */
@@ -1973,6 +1973,20 @@ class PlaybackQueueManager {
     return true;
   }
 
+  /**
+   * w11 r2: whether a scaled player whose input just decoded may start SoX. A seek accepted while the decode ran
+   * wins: the start waits for that seek to settle. A committed seek terminates this unstarted handle and the restart
+   * plays the slice; a seek that failed or was dropped lets the decoded original start at its own position.
+   */
+  private async tempoStartEligible(owner: ActivePlayback | undefined): Promise<boolean> {
+    for (;;) {
+      if (!owner || this.current !== owner) return false;
+      const pending = this.seekPreparation;
+      if (pending?.job !== owner.job || !pending.settled) return true;
+      await pending.settled;
+    }
+  }
+
   private cancelSeekPreparation(): void {
     this.seekPreparation?.controller.abort();
     this.seekPreparation = undefined;
@@ -1988,7 +2002,7 @@ class PlaybackQueueManager {
     if (offset === 0 || offset === duration) {
       this.commitSeek(job, offset);
     } else {
-      const preparation = { job, controller: new AbortController() };
+      const preparation: NonNullable<typeof this.seekPreparation> = { job, controller: new AbortController() };
       this.seekPreparation = preparation;
       const conversion = (async () => {
         try {
@@ -2009,6 +2023,7 @@ class PlaybackQueueManager {
           }
         }
       })();
+      preparation.settled = conversion;
       job.lifecycle.track(conversion);
       this.conversions.add(conversion);
       void conversion.then(() => {
@@ -2413,7 +2428,7 @@ class PlaybackQueueManager {
       if (clip) proc = clip;
       else {
         // w11: a scaled SoX player decodes its input first; it starts only if this job still owns playback.
-        const player = startFilePlayer(file, rate, () => owner !== undefined && this.current === owner);
+        const player = startFilePlayer(file, rate, () => this.tempoStartEligible(owner));
         proc = player.proc;
         tempoStarted = player.started;
       }
