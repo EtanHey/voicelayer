@@ -80,7 +80,7 @@ import {
   NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath,
   type NativeReadClip, type NativeReadStart,
 } from "./tts/native-read-player";
-import { decodeTempoInputSync } from "./tts/tempo-input";
+import { needsTempoInputDecode, playWithTempoInput, type TempoInputPlayback } from "./tts/tempo-input";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -331,8 +331,8 @@ export function buildPlaybackArgv(
   /** T9: the SoX `play` binary for a scaled resident speed; resolved lazily when omitted, null forces afplay. */
   tempoPlayer?: string | null,
   /**
-   * w11: the file SoX reads on the scaled branch. SoX ignores the MP3 gapless tag (late start, cut tail), so the
-   * player passes `decodeTempoInputSync` (src/tts/tempo-input.ts); called only when that branch is taken.
+   * w11: maps the file to the one SoX reads on the scaled branch; called only when that branch is taken. SoX ignores
+   * the MP3 gapless tag (late start, cut tail), so `startFilePlayer` passes Core Audio's decode (tempo-input.ts).
    */
   tempoInput: (audioFile: string) => string = (file) => file,
 ): string[] {
@@ -349,6 +349,32 @@ export function buildPlaybackArgv(
   if (player !== "afplay") return [player, ...speed, audioFile];
   if (isResidentStack) return [player, ...speed, audioFile];
   return [player, "-v", "0", ...speed, audioFile];
+}
+
+type FilePlayer = Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
+
+/**
+ * The per-file player. w11: a scaled resident speed plays SoX on Core Audio's decode of a compressed file
+ * (`playWithTempoInput`), prepared off the event loop; `started` is set for that player only, and it spawns SoX only
+ * if `owns()` still holds after the decode. Everything else spawns at once, as before.
+ */
+export function startFilePlayer(file: string, rate: number, owns: () => boolean, options: {
+  player?: string;
+  isResidentStack?: boolean;
+  tempoPlayer?: string | null;
+  spawn?: (argv: string[]) => FilePlayer;
+  decoder?: string | null;
+  decodeTimeoutMs?: number;
+} = {}): { proc: FilePlayer | TempoInputPlayback; started?: Promise<boolean> } {
+  const player = options.player ?? getAudioPlayer();
+  const spawn = options.spawn ?? ((argv: string[]) => Bun.spawn(argv, { stdout: "ignore", stderr: "ignore" }));
+  let tempo = false;
+  const argv = buildPlaybackArgv(player, file, options.isResidentStack, rate, options.tempoPlayer, input => { tempo = true; return input; });
+  if (!tempo || !needsTempoInputDecode(file)) return { proc: spawn(argv) };
+  const playback = playWithTempoInput(file,
+    input => buildPlaybackArgv(player, file, options.isResidentStack, rate, options.tempoPlayer, () => input),
+    { owns, spawn, decoder: options.decoder, timeoutMs: options.decodeTimeoutMs });
+  return { proc: playback, started: playback.started };
 }
 
 /** Get platform-appropriate audio player command for MP3 files. */
@@ -2374,7 +2400,8 @@ class PlaybackQueueManager {
     const rate = currentPlaybackSpeed();
     let proc: ActivePlayback["proc"];
     let clip: NativeReadClip | undefined;
-    let tempoInput: string | undefined;
+    let tempoStarted: Promise<boolean> | undefined;
+    let owner: ActivePlayback | undefined;
     try {
       const file = next.sliceFile ?? next.audioFile;
       const readPlayer = next.metadata?.readPlayer;
@@ -2383,21 +2410,14 @@ class PlaybackQueueManager {
         if (successor) readPlayer.prepare(successor, rate);
         clip = readPlayer.start(file, rate);
       }
-      proc = clip ?? Bun.spawn(buildPlaybackArgv(getAudioPlayer(), file, undefined, rate, undefined, source => {
-        const input = decodeTempoInputSync(source);
-        if (input !== source) tempoInput = input;
-        return input;
-      }), {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
-      if (tempoInput) {
-        const decoded = tempoInput;
-        const dispose = () => { try { unlinkSync(decoded); } catch {} };
-        void proc.exited.then(dispose, dispose);
+      if (clip) proc = clip;
+      else {
+        // w11: a scaled SoX player decodes its input first; it starts only if this job still owns playback.
+        const player = startFilePlayer(file, rate, () => owner !== undefined && this.current === owner);
+        proc = player.proc;
+        tempoStarted = player.started;
       }
     } catch {
-      if (tempoInput) { try { unlinkSync(tempoInput); } catch {} }
       if (this.depth() === 0) {
         broadcastPlaybackIdleIfSpeakerClear();
       }
@@ -2414,6 +2434,7 @@ class PlaybackQueueManager {
     next.lifecycle.track(proc.exited);
     const active: ActivePlayback = { job: next, proc, rate };
     this.current = active;
+    owner = active;
     {
       // Lane B: the session ledger learns of every player first, before any completion observer runs.
       const sessionId = sessionIdOf(next);
@@ -2442,6 +2463,10 @@ class PlaybackQueueManager {
     if (clip) {
       this.emitQueueSnapshot();
       void clip.audible.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs, started); });
+    } else if (tempoStarted) {
+      // The clock starts when SoX does, after its input is decoded.
+      this.emitQueueSnapshot();
+      void tempoStarted.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs); });
     } else this.announcePlayback(active, durationMs);
     proc.exited
       .then((exitCode) => {
