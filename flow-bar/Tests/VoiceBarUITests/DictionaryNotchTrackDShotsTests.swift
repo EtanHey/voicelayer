@@ -131,29 +131,77 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
         try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             let suffix = appearance == .dark ? "dark" : "light"
-            let scenes: [(String, AnyView)] = [
-                ("dictionary", AnyView(Self.drawer(appearance, sheet: nil, selected: "personal:Marlowe Grid"))),
-                ("add-term", AnyView(Self.drawer(appearance, sheet: DictionaryTermEdit()))),
-                ("edit-term", AnyView(Self.drawer(appearance, sheet: Self.editing))),
-                ("add-term-error", AnyView(Self.drawer(appearance, sheet: Self.conflicting))),
+            let scenes: [(name: String, makeView: () -> AnyView)] = [
+                ("dictionary", { AnyView(Self.drawer(appearance, sheet: nil, selected: "personal:Marlowe Grid")) }),
+                ("add-term", { AnyView(Self.drawer(appearance, sheet: DictionaryTermEdit())) }),
+                ("edit-term", { AnyView(Self.drawer(appearance, sheet: Self.editing)) }),
+                ("add-term-error", { AnyView(Self.drawer(appearance, sheet: Self.conflicting)) }),
             ]
-            for (name, view) in scenes {
+            for (name, makeView) in scenes {
                 let id = "\(name)-\(suffix)"
-                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)")
-                let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
                 let reference = references.appendingPathComponent("\(id).png")
-                if record { try png.write(to: reference) }
-                let expected = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)")
-                let a = try Self.rgba(actual), e = try Self.rgba(expected)
-                var changed = Int.max
-                if a.count == e.count {
-                    changed = stride(from: 0, to: a.count, by: 4).filter { offset in
-                        (0 ..< 4).contains { abs(Int(a[offset + $0]) - Int(e[offset + $0])) > 16 }
-                    }.count
+                if record {
+                    let bitmap = try Self.render(makeView(), appearance: appearance, name: "golden-\(id)")
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+                    try png.write(to: reference)
+                    let saved = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)))
+                    XCTAssertLessThanOrEqual(try Self.changedPixels(bitmap, Self.rgba(saved)), Self.goldenPixelBudget,
+                                             "\(id): saved reference differs from its capture")
+                    continue
                 }
-                XCTAssertLessThanOrEqual(changed, 25, "\(id): \(changed) pixels changed")
+                let expected = try Self.rgba(XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)"))
+                // w12: under load a render is sometimes laid out wrong (the M4 pre-push; the M1 with 12 busy cores,
+                // 4 in 336 interleaved renders). In edit-term-light the Correct field drew 1 pt taller and everything
+                // below it moved 2 px; dictionary-light came out 40854 px off, the M4's exact push-5 count. The wrong
+                // layout is present at the first frame and unchanged 15 s later, so waiting longer cannot fix it, and
+                // a new window renders the scene right. So a mismatch re-renders in a fresh window, at most three
+                // renders; a real regression fails all three. The tolerance is unchanged; each retry is logged and
+                // its frame kept.
+                let counts = try Self.goldenRenders(makeView, appearance: appearance, id: id, expected: expected)
+                XCTAssertLessThanOrEqual(counts.last!, Self.goldenPixelBudget,
+                                         "\(id): pixels changed in each of \(counts.count) fresh renders: \(counts)")
             }
         }
+    }
+
+    static let goldenRenderAttempts = 3
+    /// Pixels allowed to differ by more than 16/255 in any RGBA channel.
+    static let goldenPixelBudget = 25
+
+    /// Compares a fresh drawer and window with `expected` on each attempt, at most
+    /// `goldenRenderAttempts` renders. Returns the changed-pixel count of each render; the last one is the verdict.
+    static func goldenRenders(_ makeView: () -> AnyView, appearance: VoiceBarNotchAppearance, id: String,
+                              expected: [UInt8]) throws -> [Int] {
+        var counts: [Int] = []
+        for attempt in 1 ... goldenRenderAttempts {
+            if attempt > 1 { print("GOLDEN RERENDER attempt \(attempt)/\(goldenRenderAttempts) \(id)") }
+            let actual = try render(makeView(), appearance: appearance, name: "golden-\(id)")
+            counts.append(try changedPixels(actual, expected))
+            if counts[counts.count - 1] <= goldenPixelBudget { break }
+            try keepMismatch(actual, id: "\(id)-render\(attempt)")
+            RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+        }
+        if counts.count > 1 { print("GOLDEN RERENDER \(id): changed pixels per render \(counts)") }
+        return counts
+    }
+
+    /// Pixels where any RGBA channel differs by more than 16/255; `Int.max` when the sizes differ.
+    static func changedPixels(_ actual: NSBitmapImageRep, _ expected: [UInt8]) throws -> Int {
+        let a = try rgba(actual)
+        guard a.count == expected.count else { return Int.max }
+        return stride(from: 0, to: a.count, by: 4).filter { offset in
+            (0 ..< 4).contains { abs(Int(a[offset + $0]) - Int(expected[offset + $0])) > 16 }
+        }.count
+    }
+
+    /// Keeps a mismatching render under the package's ignored `.build.noindex/golden-mismatches/` for diagnosis.
+    static func keepMismatch(_ bitmap: NSBitmapImageRep, id: String) throws {
+        let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../.build.noindex/golden-mismatches/ui-dictionary").standardized
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("\(id).png")
+        try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+        print("GOLDEN MISMATCH kept \(url.path)")
     }
 
     static func hostModel() -> String {
