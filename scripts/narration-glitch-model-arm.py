@@ -8,11 +8,12 @@ syntheses and freezes, per take:
 - the PCM mlx-audio hands to its MP3 writer (tapped before the first encode, float, as the model produced it),
 - the MP3 bytes the daemon returns (the first encode),
 - the decoder-window layout of the successful attempt (tts_clone_runtime windows, in output samples),
-- the attempt count (runaway retries) and conditioning.
+- the number of observed audio writes.
 
 Nothing is played. Text is synthetic and is never printed; logs carry piece ids and hashes only. Audio stays in
 --scratch (outside the repo). Feed the frozen takes through the model-free stages with
-VOICELAYER_GLITCH_FROZEN=<scratch>/frozen VOICELAYER_GLITCH_FROZEN_TAKE=<k> bun test src/__tests__/narration-glitch-capture.test.ts.
+VOICELAYER_GLITCH_FULL=1 VOICELAYER_GLITCH_FROZEN=<scratch>/frozen VOICELAYER_GLITCH_FROZEN_TAKE=<k> \
+  bun test src/__tests__/narration-glitch-capture.test.ts.
 
     ~/.voicelayer/venv/bin/python scripts/narration-glitch-model-arm.py \\
       --manifest <capture>/manifest.json --profile ~/.voicelayer/voices/<voice>/profile.yaml \\
@@ -143,7 +144,7 @@ def main():
                         "text": piece["text"], "reference_wav": str(reference), "reference_text": reference_text})
                     row = {"request": piece["request"], "piece": piece["index"], "sha": piece["sha"], "take": take,
                            "status": response.status_code, "seconds": round(time.monotonic() - started, 2),
-                           "attempts": len(tap["writes"]), "windows": tap["windows"][-1:] or []}
+                           "audio_writes": len(tap["writes"]), "windows": tap["windows"][-1:] or []}
                     if response.status_code == 200:
                         import base64
                         body = response.json()
@@ -159,7 +160,7 @@ def main():
                                        tap_peak=round(float(abs(pcm).max()), 4), tap_over_full_scale=int((abs(pcm) > 1).sum()))
                     index.append(row)
                     print(f"piece {n + 1}/{len(pieces)} take {take + 1}/{args.takes}: {row['status']} "
-                          f"{row['seconds']}s attempts={row['attempts']} sha={piece['sha'][:12]}", flush=True)
+                          f"{row['seconds']}s audio_writes={row['audio_writes']} sha={piece['sha'][:12]}", flush=True)
                 else:
                     continue
                 break

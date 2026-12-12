@@ -102,8 +102,13 @@ jobs:
         run: python3 -m pytest -q tests/test_tts_daemon_cancel.py tests/test_tts_daemon.py tests/test_tts_daemon_security.py tests/test_model_residency.py tests/test_tts_high_water.py
         if: needs.changes.outputs.release_only != 'true'
 
+      - name: Install narration detector test dependencies
+        run: python3 -m pip install numpy==2.2.6 scipy==1.16.2
+        if: needs.changes.outputs.release_only != 'true'
+
       - name: Run tests
         env:
+          CI: 'true'
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
         run: bun test
         if: needs.changes.outputs.release_only != 'true'

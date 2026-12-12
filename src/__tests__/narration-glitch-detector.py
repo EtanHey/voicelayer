@@ -8,8 +8,8 @@ impulses found within 2 samples). The other gates are the w8 plan's synthetic ga
 - seam step: at each known join, the sample step must not exceed the request's in-signal p99 step and 0.045;
 - chirps: every expected chirp is found once (normalized correlation >= 0.90), in order, within 1 ms of its place,
   and no chirp is found twice;
-- silence: no run of >= 5 ms below -60 dBFS RMS inside continuous tone;
-- span: decoded length within 0.1 % (and 2 ms) of the expected length, anchor lag <= 1 ms;
+- silence: no 5 ms sliding window below -60 dBFS RMS inside continuous tone;
+- span: absolute decoded length error at most the smaller of 0.1% and 2 ms, anchor lag <= 1 ms;
 - encode: a spliced chunk's final MP3 decodes to its pre-encode PCM (lag 0, same length).
 
 Output: one JSON object on stdout. No audio is played.
@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 from scipy import ndimage, signal
@@ -26,7 +27,7 @@ from scipy.io import wavfile
 SEAM_SECONDS = 0.035
 CHIRP_CORRELATION = 0.90
 SILENCE_DBFS = -60.0
-SILENCE_MIN_MS = 5.0
+SILENCE_MIN_MS = 5
 EDGE_SILENCE_MS = 40
 
 
@@ -85,6 +86,26 @@ def selftest():
     return {"clean": found["clean"], "injected": found["injected"], "expected": expected, "pass": bool(ok)}
 
 
+def gate_controls():
+    """Exercise the request gates on known sample counts before any file encoding."""
+    rate = 24000
+    expected = rate * 10
+    drift = rate * 3 // 1000
+    time = np.arange(expected + drift) / rate
+    tone = 0.2 * np.sin(2 * np.pi * (311 * time + 2 * time ** 2))
+    hole = tone[:expected].copy()
+    # Start one sample past a millisecond boundary, well inside the search region.
+    hole_start = 502 * rate // 1000 + 1
+    hole[hole_start:hole_start + rate * 5 // 1000] = 0
+    request = {"id": "control", "path": "prosody", "engine": "clone", "pieces": [], "seams": [],
+               "injection": "none", "expectedSamples": expected, "ffmpeg": "witness", "ideal": "reference"}
+    result = {}
+    for name, witness in [("off_frame_hole", hole), ("boundary_drift", tone)]:
+        with patch(__name__ + ".load", side_effect=[(rate, witness), (rate, tone[:expected])]):
+            result[name] = judge_request({"rate": rate}, request, chirp_ms=20)["failures"]
+    return result
+
+
 def chirp_template(rate, f0, f1, ms, amplitude=0.12):
     n = round(ms * rate / 1000)
     t = np.arange(n) / rate
@@ -129,20 +150,18 @@ def lag_samples(reference, witness, span=1200):
 
 
 def silence_runs(rate, x, start, end):
-    frame = max(1, round(rate / 1000))
-    runs, current = [], 0
-    for at in range(start, max(start, end - frame + 1), frame):
-        rms = np.sqrt(np.mean(x[at:at + frame] ** 2)) if at + frame <= len(x) else 0.0
-        db = 20 * np.log10(max(rms, 1e-12))
-        if db < SILENCE_DBFS:
-            current += 1
-        else:
-            if current * 1000 / rate * frame >= SILENCE_MIN_MS:
-                runs.append({"end_s": round(at / rate, 4), "ms": current * frame * 1000 / rate})
-            current = 0
-    if current * frame * 1000 / rate >= SILENCE_MIN_MS:
-        runs.append({"end_s": round(end / rate, 4), "ms": current * frame * 1000 / rate})
-    return runs
+    window = (rate * SILENCE_MIN_MS + 999) // 1000
+    samples = x[start:end]
+    if len(samples) < window:
+        return []
+    power = np.r_[0, np.cumsum(samples ** 2, dtype=np.float64)]
+    quiet = power[window:] - power[:-window] < window * 10 ** (SILENCE_DBFS / 10)
+    boundaries = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
+    return [
+        {"end_s": round((start + stop + window - 1) / rate, 4),
+         "ms": (stop + window - 1 - first) * 1000 / rate}
+        for first, stop in boundaries.reshape(-1, 2)
+    ]
 
 
 def judge_request(manifest, request, chirp_ms):
@@ -165,7 +184,7 @@ def judge_request(manifest, request, chirp_ms):
             out["failures"].append(f"anchor lag {out['lag']} samples")
     drift = len(y) - expected
     out["span_drift_samples"] = drift
-    if abs(drift) > max(0.001 * expected, 2 * rate / 1000):
+    if abs(drift) * 1000 > min(expected, 2 * rate):
         out["failures"].append(f"span drift {drift} samples")
 
     steps = np.abs(np.diff(y, prepend=y[0]))
@@ -378,7 +397,9 @@ def judge_model_arm(frozen):
         inside = [b for b in windows.get("boundaries_in_output", []) if 0 < b < len(tap)]
         rows.append({
             "sha": row["sha"][:12], "request": row["request"], "piece": row["piece"], "take": row["take"],
-            "attempts": row["attempts"], "seconds": row["seconds"], "samples": {"tap": len(tap), "mp3": len(mp3)},
+            # Older frozen indexes labeled this same counter "attempts".
+            "audio_writes": row.get("audio_writes", row.get("attempts")), "seconds": row["seconds"],
+            "samples": {"tap": len(tap), "mp3": len(mp3)},
             "mp3_lag": onset_lag(tap, mp3, 2000) if len(mp3) > 2000 else 0,
             "tap_clicks": [round(i / rate, 4) for i in tap_clicks],
             "encode_only_clicks": [round(i / rate, 4) for i in mp3_clicks if not any(abs(i - t) <= tol for t in tap_clicks)],
@@ -404,7 +425,6 @@ def judge_model_arm(frozen):
             "takes_with_audible_last_22ms": sum(1 for r in judged if r["tail22_peak_dbfs"] > -42),
             "takes_with_window_boundary_inside": sum(1 for r in judged if r["window_boundaries_inside"]),
             "mp3_lags": sorted({r["mp3_lag"] for r in judged}),
-            "retried_takes": sum(1 for r in judged if r["attempts"] > 1),
             "failed_requests": sum(1 for r in rows if r.get("skipped")),
         },
     }
@@ -415,7 +435,7 @@ def main():
         print(json.dumps(judge_model_arm(Path(sys.argv[2]))))
         return
     if len(sys.argv) == 2 and sys.argv[1] == "--selftest":
-        print(json.dumps({"selftest": selftest()}))
+        print(json.dumps({"selftest": selftest(), "gate_controls": gate_controls()}))
         return
     root = Path(sys.argv[1])
     manifest = json.loads((root / "manifest.json").read_text())
