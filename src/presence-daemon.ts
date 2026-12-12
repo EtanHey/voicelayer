@@ -71,7 +71,8 @@ async function warm(retry = false): Promise<boolean> {
         return result;
       }, { maxWaitMs: 30_000 }) : Promise.resolve(),
     ]);
-    // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
+    // A load the engine answered with an error, or one that timed out (its worker keeps loading; a retry would only queue
+    // another load behind it), is not retried: the next request loads on demand. Only an unreachable engine stays owed.
     warmPending.clone = clone === "unreachable";
     warmPending.recognizer = !(recognizer === "done" || recognizer === "no-assets" || loadFailed || !/^(reject|not-run)/.test(recognizer));
     const complete = !warmPending.clone && !warmPending.recognizer;

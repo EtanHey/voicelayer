@@ -936,3 +936,40 @@ def test_switching_idle_unload_off_keeps_an_armed_clone_timer_from_dropping_the_
             assert time.monotonic() < deadline
             time.sleep(0.02)
     assert len(loads) == 1
+
+
+def test_presence_load_is_maintenance_not_client_voice_activity(monkeypatch, tmp_path):
+    """2.4.19 review r1 (F4, clone side): /load is the presence daemon's own warm-up. It still blocks
+    /unload (busy) like before, but /health must not report it as client work: a /load that outlives
+    its 90 s client timeout read as someone listening on every health sample, so the daemon never saw
+    him leave. A client synthesis queued behind that load still reads as activity."""
+    load_started, release_load = threading.Event(), threading.Event()
+    loads = []
+    app, headers, sample, _ = _presence_app(monkeypatch, tmp_path)
+
+    def slow_load(path):
+        loads.append(path)
+        load_started.set()
+        assert release_load.wait(5)
+        return FakeModel()
+
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", slow_load)
+    with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
+        warming = pool.submit(lambda: client.post("/load", headers=headers))
+        assert load_started.wait(2)
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0, health  # the daemon's maintenance, not a listener
+        assert health["idle_s"] is None, health
+        assert health["maintenance_work"] == 1, health
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "busy"
+        reading = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        deadline = time.monotonic() + 2
+        while client.get("/health", headers=headers).json()["active_work"] == 0:  # a real client, queued behind the load
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        release_load.set()
+        assert warming.result().json()["status"] == "loaded"
+        assert reading.result().status_code == 200
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0 and health["maintenance_work"] == 0 and health["idle_s"] is not None
+    assert len(loads) == 1
