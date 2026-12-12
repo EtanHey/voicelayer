@@ -257,6 +257,22 @@ final class RecognizerKUICopyTests: XCTestCase {
         XCTAssertNil(try Self.state(Self.payload()).awayLine(for: .parakeet), "older daemons report no away rule")
     }
 
+    func testAnEqualRevisionReadRefreshesTheAwayThreshold() throws {
+        // The daemon reports a changed away_unload_seconds without bumping the engine revision (CodeRabbit on #1070).
+        func snapshot(away: Int, switchAllowed: Bool) throws -> RecognizerStatusSnapshot {
+            var status = try XCTUnwrap(Self.payload(unloadWhenIdle: false)["recognizer_status"] as? [String: Any])
+            status["away_unload_seconds"] = away; status["switch_allowed"] = switchAllowed
+            return try XCTUnwrap(RecognizerStatusSnapshot(payload: status))
+        }
+        let accepted = try snapshot(away: 1800, switchAllowed: true)
+        let refreshed = accepted.updatingSwitchPermission(from: try snapshot(away: 600, switchAllowed: false))
+        XCTAssertEqual(refreshed.awayUnloadSeconds, 600)
+        XCTAssertEqual(RecognizerPickerState(snapshot: refreshed).awayLine(for: .parakeet),
+                       "Voice models unload after 10 min away from your Mac and reload when you return.")
+        XCTAssertEqual(refreshed.revision, accepted.revision)
+        XCTAssertEqual(refreshed.phase, accepted.phase, "engine fields stay revision-owned")
+    }
+
     func testVoiceStateSendsK2CommandAndSettlesOnTheHigherRevisionAck() throws {
         let voice = RecognizerBindingTests.voice(); var sent: [[String: Any]] = []; voice.sendCommand = { sent.append($0) }
         voice.setConnectionStatus(true)

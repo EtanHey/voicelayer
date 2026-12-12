@@ -204,5 +204,8 @@ export async function setRecognizerResidency(engine: Recognizer, action: "load" 
     }
   }
   finally { if (acquired) finishRecognizerTransition(); }
-  return { outcome, ...(reason ? { reason } : {}), recognizer_status: readRecognizerStatus() };
+  // load_failed: the provider started loading and failed (terminal until a request or explicit Load), unlike a
+  // refusal before any provider work (busy, downloading, assets missing), which a caller may retry.
+  return { outcome, ...(reason ? { reason } : {}), ...(loading && outcome === "reject" ? { load_failed: true as const } : {}),
+    recognizer_status: readRecognizerStatus() };
 }

@@ -51,35 +51,41 @@ async function park(): Promise<boolean> {
 
 async function warm(): Promise<boolean> {
   // Admission refusals never reach warmSelectedRecognizer, so the step counts as done only when it ran and was not refused.
+  // A provider that started loading and failed is terminal, not a refusal: retrying every 3 s would start another
+  // process each time. The next request, or an explicit Load, tries again.
   let recognizer: string = "not-run";
+  let loadFailed = false;
   const [clone] = await Promise.all([
     cloneEngineClient.unpark(),
     runRecognizerBootWarmup(async () => {
       const result = await warmSelectedRecognizer();
       recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
+      loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
       return result;
     }, { maxWaitMs: 30_000 }),
   ]);
   // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
-  const complete = clone !== "unreachable" && (recognizer === "no-assets" || !/^(reject|not-run)/.test(recognizer));
-  log("presence_warm_started", { clone, recognizer, complete });
+  const complete = clone !== "unreachable" && (recognizer === "no-assets" || loadFailed || !/^(reject|not-run)/.test(recognizer));
+  log("presence_warm_started", { clone, recognizer, complete, ...(loadFailed ? { recognizer_load_failed: true } : {}) });
   return complete;
 }
 
 // The loop refreshes this with an async `ioreg` before each tick, so the daemon's event loop never waits on it.
 // Between reads, idle time grows with the clock until an input resets it (the next read sees that).
-let hidReading: { seconds: number; at: number } | null = null;
+// null = never read: boot takes one bounded synchronous read for the warm-up decision. After that a failed read
+// is "unreadable" until the next async refresh, never a synchronous retry that a stuck ioreg could hold.
+let hidReading: { seconds: number; at: number } | "unreadable" | null = null;
 function cachedHidIdleSeconds(): number | null {
-  if (!hidReading) {
-    const seconds = readHidIdleSeconds(); // boot only: one synchronous read before the warm-up decision
-    if (seconds === null) return null;
-    hidReading = { seconds, at: Date.now() };
+  if (hidReading === null) {
+    const seconds = readHidIdleSeconds();
+    hidReading = seconds === null ? "unreadable" : { seconds, at: Date.now() };
   }
+  if (hidReading === "unreadable") return null;
   return hidReading.seconds + (Date.now() - hidReading.at) / 1000;
 }
 async function refreshHidIdle(): Promise<void> {
   const seconds = await readHidIdleSecondsAsync();
-  hidReading = seconds === null ? null : { seconds, at: Date.now() };
+  hidReading = seconds === null ? "unreadable" : { seconds, at: Date.now() };
 }
 
 export const presenceDeps: PresenceDeps = {
@@ -111,6 +117,8 @@ export function startPresenceResidency(voicebarPid: number | null, controller = 
     timer = setTimeout(async () => {
       try {
         if (controller === defaultController) { await refreshHidIdle(); await cloneEngineClient.refreshActivity(); }
+        // Stopped while those reads were awaited (daemon shutdown): no tick, so no late clone /load or park.
+        if (generation !== loopGeneration) return;
         await controller.tick();
       } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
       loop(controller.nextDelayMs());

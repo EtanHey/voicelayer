@@ -81,7 +81,10 @@ export class PresenceResidency {
   async tick(): Promise<PresenceTick> {
     if (this.inflight) return "pending";
     const hid = this.deps.hidIdleSeconds();
-    if (hid === null) return "unknown"; // unreadable presence never unloads anything
+    if (hid === null) {
+      // Unreadable keyboard/mouse never unloads anything, but voice use after a park still proves he is here.
+      return this.voiceReturned() ? this.voiceReturn(null) : "unknown";
+    }
     const threshold = this.deps.awaySeconds();
     const now = this.deps.now();
     const voiceIdle = (now - this.deps.lastVoiceActivityMs()) / 1000;
@@ -98,13 +101,7 @@ export class PresenceResidency {
       this.deps.log("presence_return", { hid_idle_s: Math.round(hid) });
       return this.warm();
     }
-    if (this.parked && this.deps.lastVoiceActivityMs() > this.parkedAt) {
-      // Voice use with no keyboard after the park (an Ask, a read-aloud on 8880): he is here.
-      this.parked = false;
-      this.nextParkAt = -Infinity;
-      this.deps.log("presence_voice_return", { hid_idle_s: Math.round(hid) });
-      return this.warm();
-    }
+    if (this.voiceReturned()) return this.voiceReturn(hid);
     if (voiceIdle < threshold) {
       // Present by voice alone (an Ask, a read-aloud on 8880), the keyboard still idle: a warm-up a busy
       // reply refused is retried here too once the busy guard clears, not only after keyboard input.
@@ -125,11 +122,23 @@ export class PresenceResidency {
       this.deps.log("presence_park_failed", { reason: error instanceof Error ? error.message : "unknown" });
     }), "parked");
     // Even a partial park owes a warm-up on return (something was unloaded, or will be on retry).
+    // The return boundary is the park's start: voice use while it ran (a read-aloud finishing on 8880)
+    // is a return on the next tick, not swallowed by a boundary taken after the awaited park.
     this.parked = true;
-    this.parkedAt = this.deps.now();
+    this.parkedAt = now;
     this.warmOwed = false;
     if (!complete) this.nextParkAt = this.deps.now() + PARK_RETRY_MS;
     return complete ? "parked" : "park-incomplete";
+  }
+
+  /** Voice use after the park (an Ask, a read-aloud on 8880) with no keyboard: he is here. */
+  private voiceReturned(): boolean { return this.parked && this.deps.lastVoiceActivityMs() > this.parkedAt; }
+
+  private voiceReturn(hid: number | null): Promise<"warming"> {
+    this.parked = false;
+    this.nextParkAt = -Infinity;
+    this.deps.log("presence_voice_return", { hid_idle_s: hid === null ? null : Math.round(hid) });
+    return this.warm();
   }
 
   /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
@@ -158,17 +167,20 @@ export class PresenceResidency {
   }
 }
 
-/** IOHIDSystem HIDIdleTime in seconds via `ioreg` (~20 ms, no permission prompt). Null when unreadable. */
+/** IOHIDSystem HIDIdleTime in seconds via `ioreg` (~20 ms, no permission prompt). Null when unreadable.
+ * Synchronous, so the daemon calls it once at boot only; a stuck ioreg is killed after 2 s. */
 export function readHidIdleSeconds(): number | null {
   try {
     const result = Bun.spawnSync(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"], {
-      stdout: "pipe", stderr: "ignore", env: process.env,
+      stdout: "pipe", stderr: "ignore", env: process.env, timeout: HID_SYNC_READ_TIMEOUT_MS, killSignal: "SIGKILL",
     });
     if (result.exitCode !== 0) return null;
     const match = result.stdout.toString().match(/"HIDIdleTime" = (\d+)/);
     return match ? Number(match[1]) / 1e9 : null;
   } catch { return null; }
 }
+
+export const HID_SYNC_READ_TIMEOUT_MS = 2_000;
 
 /** The same read without blocking the daemon's event loop; bounded at 5 s. */
 export async function readHidIdleSecondsAsync(): Promise<number | null> {

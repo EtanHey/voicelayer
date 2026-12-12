@@ -439,6 +439,67 @@ test("a lazily started engine is loaded on return though presence never parked i
   expect(lazy.calls).toEqual(["activity", "load"]);
 });
 
+// --- CodeRabbit on #1070 ---
+
+test("voice use while the park itself ran is a return on the next tick, not swallowed", async () => {
+  // A read-aloud on 8880 finishes while the recognizer unloads (the clone answers "recent"): the return boundary
+  // is the park's start, so that synthesis still warms everything on the next tick.
+  const { state, events, deps, advance } = harness();
+  const presence = new PresenceResidency({ ...deps, park: async () => {
+    state.parks++; state.now += 2_000; state.lastVoice = state.now - 1_000; state.resident = true; return false;
+  } });
+  advance(T);
+  expect(await presence.tick()).toBe("park-incomplete");
+  advance(3);
+  expect(await presence.tick()).toBe("warming");
+  expect(events).toContain("presence_voice_return");
+  await presence.settled();
+  expect(state.warms).toBe(1);
+  expect(presence.isParked).toBe(false);
+});
+
+test("voice use after a park is a return even while keyboard/mouse idle is unreadable", async () => {
+  let hid: number | null = 0;
+  const { state, events, deps, advance } = harness();
+  const presence = new PresenceResidency({ ...deps, hidIdleSeconds: () => (hid === null ? null : state.hid) });
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  hid = null; // ioreg stops answering
+  advance(60);
+  expect(await presence.tick()).toBe("unknown"); // nothing proves he is here yet; nothing unloads either
+  state.lastVoice = state.now; // an Ask, keyboard untouched
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(state.warms).toBe(1);
+  expect(events).toContain("presence_voice_return");
+  expect(state.parks).toBe(1);
+});
+
+test("a lazily started engine that is still starting keeps the return warm-up owed until /health reports it", async () => {
+  const { client, calls, reply, snapshot } = cloneHarness();
+  client.enable();
+  snapshot("starting"); // VoiceBar relaunched the engine while he was away; it starts lazy
+  let owed = 0;
+  const presence = new PresenceResidency({
+    hidIdleSeconds: () => 0, awaySeconds: () => T, now: () => 1_000_000, lastVoiceActivityMs: () => -Infinity,
+    busy: () => false, anyResident: () => client.modelResident(), park: async () => true, log: () => {},
+    warm: async () => { owed++; return (await client.unpark()) !== "unreachable"; },
+  });
+  presence.oweWarm();
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(presence.isWarmOwed).toBe(true); // residency unknown while starting: not cleared
+  expect(calls).toEqual([]);
+  snapshot("running");
+  reply.activity = { activeWork: 0, idleS: null, modelLoaded: false }; // it did start lazy
+  await client.refreshActivity();
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(calls).toEqual(["activity", "load"]);
+  expect(presence.isWarmOwed).toBe(false);
+  expect(owed).toBe(2);
+});
+
 // --- settings ---
 
 const settings = join(process.env.VOICELAYER_STATE_DIR!, "away-test.json");

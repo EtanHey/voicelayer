@@ -9,13 +9,15 @@ final class CloneEngineControllerTests: XCTestCase {
                          "VOICELAYER_MODEL_SETTINGS_PATH": "/fixture/model-residency.json",
                          "VOICELAYER_STATE_DIR": "/fixture/state",
                          "OPENAI_API_KEY": "fixture", "PYTHONPATH": "/fixture/inject", "HTTPS_PROXY": "http://fixture",
-                         "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS": "5", "QA_VOICE_SOCKET_PATH": "/fixture/sock",
+                         "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "1", "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS": "5",
+                         "VOICELAYER_MODEL_SETTINGS_TMP": "/fixture/not-forwarded", "QA_VOICE_SOCKET_PATH": "/fixture/sock",
                          "HOME": "/inherited/home", "PATH": "/inherited/bin"]
         let env = CloneEngineController.launchEnvironment(home: "/fixture/home", inherited: inherited, ownerPID: 4242)
         XCTAssertEqual(env, ["HOME": "/fixture/home", "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
                              "LANG": "en_US.UTF-8", "PYTHONDONTWRITEBYTECODE": "1",
                              "VOICELAYER_CLONE_RESTART_OWNER": "voicebar", "VOICELAYER_CLONE_RESTART_OWNER_PID": "4242",
                              "VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS": "600",
+                             "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "1", "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS": "5",
                              "VOICELAYER_MODEL_SETTINGS_PATH": "/fixture/model-residency.json",
                              "VOICELAYER_STATE_DIR": "/fixture/state"])
         // Unset residency keys stay unset, so the clone falls back exactly as the MCP daemon does.

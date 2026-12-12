@@ -519,6 +519,45 @@ def test_presence_unload_refuses_recent_or_in_flight_synthesis(monkeypatch, tmp_
         assert len(loads) == 1
 
 
+def test_synthesis_admitted_while_an_unload_is_queued_keeps_the_model(monkeypatch, tmp_path):
+    """CodeRabbit on #1070: /unload checks active_work on the event loop, then queues the unload on
+    the model worker. A synthesis admitted in that gap must cancel the unload, never have the model
+    dropped in front of it. A latch holds the queued unload on the worker until the synthesis is
+    admitted, which forces that interleaving."""
+    import tts_daemon
+
+    queued, gate = threading.Event(), threading.Event()
+
+    class LatchedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            if getattr(fn, "__name__", "") == "unload_for_presence":
+                def held(*a, **k):
+                    queued.set()
+                    assert gate.wait(5)
+                    return fn(*a, **k)
+                return super().submit(held, *args, **kwargs)
+            return super().submit(fn, *args, **kwargs)
+
+    monkeypatch.setattr(tts_daemon, "ThreadPoolExecutor", LatchedExecutor)
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 1
+        unload = pool.submit(lambda: client.post("/unload", headers=headers, json={"min_idle_s": 0}))
+        assert queued.wait(5)  # the checks passed and the unload sits on the worker
+        speech = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        deadline = time.monotonic() + 5
+        while client.get("/health", headers=headers).json()["active_work"] == 0:
+            assert time.monotonic() < deadline, "synthesis was never admitted"
+            time.sleep(0.01)
+        gate.set()
+        assert unload.result().json()["status"] == "busy"
+        assert speech.result().status_code == 200
+        assert len(loads) == 1  # never unloaded under the admitted synthesis, so no reload
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "unloaded"
+
+
 def test_presence_load_warms_a_parked_model_without_a_synthesis(monkeypatch, tmp_path):
     """Return from away: /load brings the model back in the same process, before he asks for speech."""
     app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
@@ -713,13 +752,64 @@ def test_clone_launch_and_mcp_daemon_reach_the_same_away_decision(monkeypatch, t
                                 cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
         assert daemon.returncode == 0, daemon.stderr[-400:]
         daemon_away = hid >= float(daemon.stdout.strip())
-        for key in ("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"):
-            monkeypatch.delenv(key, raising=False)
-        for key in keys:
-            if key in parent:
-                monkeypatch.setenv(key, parent[key])
+        _clone_environment(monkeypatch, keys, parent)
         clone_away = tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: hid)[0] is False
         decisions[name] = (daemon_away, clone_away)
     assert decisions == {"override": (True, True), "override-above-default": (False, False),
                          "settings-path": (True, True), "state-dir": (True, True), "default-home": (False, False)}
-    assert keys == ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]
+    assert keys == _RESIDENCY_KEYS
+
+
+_RESIDENCY_KEYS = ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE",
+                   "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]
+
+
+def _clone_environment(monkeypatch, keys, parent):
+    """The clone sees only the allowlisted residency keys VoiceBar forwards from its own environment."""
+    for key in _RESIDENCY_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    for key in keys:
+        if key in parent:
+            monkeypatch.setenv(key, parent[key])
+
+
+def test_clone_launch_and_mcp_daemon_agree_on_the_request_idle_opt_in(monkeypatch, tmp_path):
+    """CodeRabbit on #1070: the clone's request-idle timer reads VOICELAYER_MODEL_UNLOAD_WHEN_IDLE and
+    VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS, the same residency settings the MCP daemon reports in Settings.
+    With them dropped from the clone's environment, an env opt-in showed as on while the clone never
+    unloaded, and an env opt-out lost to a saved opt-in. Same comparison as above, for the idle policy."""
+    import shutil
+    import subprocess
+    import tts_daemon
+
+    bun = shutil.which("bun") or next((p for p in ("/opt/homebrew/bin/bun", str(Path.home() / ".bun/bin/bun"))
+                                       if Path(p).exists()), None)
+    if bun is None:
+        pytest.skip("bun is unavailable, so the TypeScript side cannot run")
+    repo = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    (home / ".local/state/voicelayer").mkdir(parents=True)
+    (home / ".local/state/voicelayer/model-residency.json").write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":90}')
+    cases = [
+        ("env-opt-in", {"VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "1"}),
+        ("env-opt-out-beats-saved", {"VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "0"}),
+        ("env-seconds", {"VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS": "45"}),
+        ("saved-only", {}),
+    ]
+    keys = _swift_clone_residency_keys()
+    monkeypatch.setenv("HOME", str(home))
+    policies = {}
+    for name, residency in cases:
+        parent = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "fixture", **residency}
+        daemon = subprocess.run([bun, "-e", 'import { modelIdlePolicy, modelIdleSeconds } from "./src/model-residency.ts";'
+                                 "console.log(JSON.stringify([modelIdlePolicy().unload_when_idle, modelIdleSeconds()]))"],
+                                cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
+        assert daemon.returncode == 0, daemon.stderr[-400:]
+        enabled, seconds = json.loads(daemon.stdout)
+        _clone_environment(monkeypatch, keys, parent)
+        policies[name] = ((enabled, float(seconds)),
+                          (tts_daemon.model_idle_unload_enabled(), float(tts_daemon.model_idle_seconds())))
+    assert policies == {"env-opt-in": ((True, 90.0), (True, 90.0)),
+                        "env-opt-out-beats-saved": ((False, 90.0), (False, 90.0)),
+                        "env-seconds": ((True, 45.0), (True, 45.0)),
+                        "saved-only": ((True, 90.0), (True, 90.0))}

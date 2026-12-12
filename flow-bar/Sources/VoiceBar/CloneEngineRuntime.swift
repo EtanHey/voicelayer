@@ -58,10 +58,12 @@ enum CloneEngineProbe {
 }
 
 extension CloneEngineController {
-    /// Presence residency (2.4.18): the clone decides at startup whether Etan is away, so it reads
-    /// the same away threshold and settings file as the MCP daemon, which inherits VoiceBar's
-    /// environment. Only these keys pass through; everything else stays out.
+    /// Model residency (2.4.18): the clone decides at startup whether Etan is away and whether its
+    /// request-idle timer is opted in, so it reads the same residency settings as the MCP daemon,
+    /// which inherits VoiceBar's environment: the away threshold, the idle opt-in and timer length,
+    /// and where the settings file lives. Only these keys pass through; everything else stays out.
     static let residencyEnvironmentKeys = ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS",
+                                           "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS",
                                            "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]
 
     /// Deliberately no inherited API keys, Python injection, proxy or QA configuration.

@@ -672,6 +672,11 @@ def create_app(
     # (src/presence-daemon.ts) reads it through /health so a client that calls 8880 directly (an
     # external read-aloud) counts as someone listening, and /unload refuses while it is recent.
     last_work_at = None
+    # Bumped on every admission. /unload records it with its checks and the model worker refuses
+    # the unload if it moved, so a synthesis admitted after the checks never has the model dropped
+    # in front of it. admission_lock makes the check and the drop atomic against begin_work().
+    work_generation = 0
+    admission_lock = threading.Lock()
 
     def retire_if_idle():
         nonlocal retiring
@@ -682,8 +687,10 @@ def create_app(
             retiring = request_retirement(memory)
 
     def begin_work():
-        nonlocal active_work, last_work_at
-        active_work += 1
+        nonlocal active_work, last_work_at, work_generation
+        with admission_lock:
+            work_generation += 1
+            active_work += 1
         last_work_at = time.monotonic()
         if retirement_timer is not None:
             retirement_timer.cancel()
@@ -765,18 +772,27 @@ def create_app(
                     idle_timer.daemon = True
                     idle_timer.start()
 
-    def unload_for_presence():
+    def unload_for_presence(checked_generation):
         """Presence park (2.4.18): drop the model, keep this process and its 8880 listener. Runs on
-        the model worker, so it waits for a job already queued; a request after it loads on demand."""
-        nonlocal idle_generation
+        the model worker, so it waits for a job already queued; a request after it loads on demand.
+        Work admitted since /unload's checks (checked_generation) refuses the unload as busy."""
+        nonlocal idle_generation, model, clone_runtime, idle_timer
         with model_lock:
-            if model is None:
-                return "not-loaded"
-            idle_generation += 1
-            if idle_timer:
-                idle_timer.cancel()
-            generation = idle_generation
-        unload_model(generation)
+            with admission_lock:
+                if work_generation != checked_generation:
+                    return "busy"
+                if model is None:
+                    return "not-loaded"
+                idle_generation += 1
+                if idle_timer:
+                    idle_timer.cancel()
+                model = None
+                clone_runtime = None
+                synthesized_references.clear()
+                idle_timer = None
+            gc.collect()
+            if "mlx.core" in sys.modules:
+                sys.modules["mlx.core"].clear_cache()
         return "unloaded"
 
     def stop_model():
@@ -1044,7 +1060,7 @@ def create_app(
         idle_s = None if last_work_at is None else time.monotonic() - last_work_at
         if idle_s is not None and idle_s < min_idle_s:
             return {"status": "recent", "idle_s": round(idle_s, 3)}
-        status = await asyncio.wrap_future(model_executor.submit(unload_for_presence))
+        status = await asyncio.wrap_future(model_executor.submit(unload_for_presence, work_generation))
         logger.info("presence unload: %s", status)
         return {"status": status}
 

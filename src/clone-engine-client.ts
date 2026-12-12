@@ -159,8 +159,11 @@ export class CloneEngineClient {
   /** Bring the model back in the running engine: one presence parked, or one that started lazily because
    * it launched while Etan was away. No snapshot yet (VoiceBar not connected) is unreachable, so the warm-up
    * stays owed; an unreachable engine (VoiceBar relaunching it) too. A load the engine answered with an
-   * error is not retried (the next request loads on demand). */
+   * error is not retried (the next request loads on demand). An engine of ours whose model state is not
+   * known yet (still starting, or /health unread) may have started lazily, so it stays owed too until
+   * /health says loaded (done) or unloaded (load it). */
   async unpark(): Promise<CloneLoadResult | "not-parked"> {
+    if (!this.parked && this.modelLoaded === null && this.resident()) return "unreachable";
     if (!this.parked && this.modelLoaded !== false) return "not-parked";
     if (!this.snapshot) return "unreachable";
     if (!this.resident()) { this.setParked(false); return "not-parked"; }

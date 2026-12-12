@@ -117,7 +117,8 @@ public struct RecognizerStatusSnapshot: Equatable, Sendable {
     public private(set) var switchRefusalReason: String?
     public let idleUnloadSeconds: Double
     /// Keyboard, mouse and voice idle seconds before every voice model unloads (2.4.18); nil from older daemons.
-    public let awayUnloadSeconds: Double?
+    /// A setting, not engine state: equal-revision reads refresh it.
+    public private(set) var awayUnloadSeconds: Double?
     public let source: String
     /// Optional keep-warm switch; nil when this daemon does not report one.
     public private(set) var unloadWhenIdle: RecognizerUnloadWhenIdle?
@@ -188,6 +189,7 @@ public struct RecognizerStatusSnapshot: Equatable, Sendable {
         updated.switchAllowed = currentRead.switchAllowed
         updated.switchRefusalReason = currentRead.switchRefusalReason
         updated.unloadWhenIdle = currentRead.unloadWhenIdle
+        updated.awayUnloadSeconds = currentRead.awayUnloadSeconds
         return updated
     }
 }
