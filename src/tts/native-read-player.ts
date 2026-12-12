@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSpeechGeneration } from "./generation-process";
+import { decodeTempoInput } from "./tempo-input";
 
 /** The helper's output was reconfigured, so its previous sample timeline is invalid. */
 export const NATIVE_READ_ROUTE_CHANGED = 75;
@@ -80,6 +81,8 @@ export class NativeReadPlayer {
     private readonly muted: boolean,
     private readonly sox: string | null,
     private readonly tempoParams: readonly string[],
+    /** w11: Core Audio decoder for SoX's input (null keeps the original file) and its deadline (tempo-input.ts). */
+    private readonly decode: { decoder?: string | null; timeoutMs?: number } = {},
   ) {}
 
   supportsRate(rate: number): boolean { return !this.routeChanged && (rate === 1 || this.sox !== null); }
@@ -198,9 +201,16 @@ export class NativeReadPlayer {
     const ready = Promise.resolve().then(async () => {
       this.scratch ??= mkdtempSync(join(tmpdir(), "voicelayer-tempo-"));
       const output = join(this.scratch, `${++this.sequence}.wav`);
-      const exit = await runSpeechGeneration([this.sox!, path, "-e", "floating-point", "-b", "32", output,
-        "tempo", "-s", String(rate), ...this.tempoParams], this.preparation.signal);
-      if (exit !== 0) throw new Error("Could not render SoX playback tempo");
+      // w11: SoX ignores the MP3 gapless tag, so it tempo-scales Core Audio's decode (see tempo-input.ts).
+      const input = await decodeTempoInput(path, join(this.scratch, `${++this.sequence}.decoded.wav`),
+        this.preparation.signal, this.decode.decoder, this.decode.timeoutMs);
+      try {
+        const exit = await runSpeechGeneration([this.sox!, input, "-e", "floating-point", "-b", "32", output,
+          "tempo", "-s", String(rate), ...this.tempoParams], this.preparation.signal);
+        if (exit !== 0) throw new Error("Could not render SoX playback tempo");
+      } finally {
+        if (input !== path) { try { rmSync(input, { force: true }); } catch {} }
+      }
       return output;
     });
     const preparation = { ready, consumers: 0 };

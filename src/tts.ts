@@ -80,6 +80,7 @@ import {
   NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath,
   type NativeReadClip, type NativeReadStart,
 } from "./tts/native-read-player";
+import { needsTempoInputDecode, playWithTempoInput, type TempoInputPlayback } from "./tts/tempo-input";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -298,7 +299,8 @@ let ttsCounter = 0;
 /**
  * T9 (reported 2026-11-09: speech sounded hollow at changed playback speeds). afplay's -r/-q 1 is
  * Apple's spectral time-pitch, whose phasiness is what sounds hollow on speech. A scaled speed on the resident stack
- * plays through SoX's WSOLA `tempo -s` (speech, pitch-preserving, streamed, so there is no pre-render delay).
+ * plays through SoX's WSOLA `tempo -s` (speech, pitch-preserving, streamed). w11: SoX reads Core Audio's decode of the
+ * chunk, never the MP3 itself (src/tts/tempo-input.ts), so the stream starts after a ~30 ms decode.
  *
  * Codex round 1: with SoX's default speech profile a 20 ms burst ending at EOF vanished at 2× for some file lengths
  * (4.013 s), and no pad recovered it. Root cause (offline sweeps, file to file): not end truncation (a tone running to
@@ -328,6 +330,11 @@ export function buildPlaybackArgv(
   rate = 1,
   /** T9: the SoX `play` binary for a scaled resident speed; resolved lazily when omitted, null forces afplay. */
   tempoPlayer?: string | null,
+  /**
+   * w11: maps the file to the one SoX reads on the scaled branch; called only when that branch is taken. SoX ignores
+   * the MP3 gapless tag (late start, cut tail), so `startFilePlayer` passes Core Audio's decode (tempo-input.ts).
+   */
+  tempoInput: (audioFile: string) => string = (file) => file,
 ): string[] {
   // Lane B: 1× is a real speed step. The Linux players get their own pitch-preserving tempo so the scaled player
   // clock matches the audio.
@@ -335,13 +342,39 @@ export function buildPlaybackArgv(
   // T9: only the resident stack is audible; a muted harness keeps afplay -v 0 (the silence guarantee below).
   if (scaled && player === "afplay" && isResidentStack) {
     const sox = tempoPlayer === undefined ? pitchPreservingTempoPlayer() : tempoPlayer;
-    if (sox) return [sox, "-q", audioFile, "tempo", "-s", String(rate), ...TEMPO_WSOLA_PARAMS];
+    if (sox) return [sox, "-q", tempoInput(audioFile), "tempo", "-s", String(rate), ...TEMPO_WSOLA_PARAMS];
   }
   const speed = !scaled ? [] : player === "afplay" ? ["-r", String(rate), "-q", "1"]
     : player === "mpv" ? [`--speed=${rate}`] : player === "ffplay" ? ["-af", `atempo=${rate}`] : [];
   if (player !== "afplay") return [player, ...speed, audioFile];
   if (isResidentStack) return [player, ...speed, audioFile];
   return [player, "-v", "0", ...speed, audioFile];
+}
+
+type FilePlayer = Pick<ReturnType<typeof Bun.spawn>, "pid" | "exited" | "kill">;
+
+/**
+ * The per-file player. w11: a scaled resident speed plays SoX on Core Audio's decode of a compressed file
+ * (`playWithTempoInput`), prepared off the event loop; `started` is set for that player only, and it spawns SoX only
+ * if `owns()` still holds after the decode. Everything else spawns at once, as before.
+ */
+export function startFilePlayer(file: string, rate: number, owns: () => boolean | Promise<boolean>, options: {
+  player?: string;
+  isResidentStack?: boolean;
+  tempoPlayer?: string | null;
+  spawn?: (argv: string[]) => FilePlayer;
+  decoder?: string | null;
+  decodeTimeoutMs?: number;
+} = {}): { proc: FilePlayer | TempoInputPlayback; started?: Promise<boolean> } {
+  const player = options.player ?? getAudioPlayer();
+  const spawn = options.spawn ?? ((argv: string[]) => Bun.spawn(argv, { stdout: "ignore", stderr: "ignore" }));
+  let tempo = false;
+  const argv = buildPlaybackArgv(player, file, options.isResidentStack, rate, options.tempoPlayer, input => { tempo = true; return input; });
+  if (!tempo || !needsTempoInputDecode(file)) return { proc: spawn(argv) };
+  const playback = playWithTempoInput(file,
+    input => buildPlaybackArgv(player, file, options.isResidentStack, rate, options.tempoPlayer, () => input),
+    { owns, spawn, decoder: options.decoder, timeoutMs: options.decodeTimeoutMs });
+  return { proc: playback, started: playback.started };
 }
 
 /** Get platform-appropriate audio player command for MP3 files. */
@@ -1380,7 +1413,7 @@ class PlaybackQueueManager {
   private drainWaiters = new Set<() => void>();
   private conversions = new Set<Promise<void>>();
   private alignments = new Set<Promise<void>>();
-  private seekPreparation?: { job: PlaybackJob; controller: AbortController };
+  private seekPreparation?: { job: PlaybackJob; controller: AbortController; settled?: Promise<void> };
   private parked?: ParkedPlayback;
   /** Lane B: a read voice_ask parked. It holds no player, never freezes the queue (the prompt must play),
    * is never replaced by new speech, and is restored by the ask's end. */
@@ -1940,6 +1973,20 @@ class PlaybackQueueManager {
     return true;
   }
 
+  /**
+   * w11 r2: whether a scaled player whose input just decoded may start SoX. A seek accepted while the decode ran
+   * wins: the start waits for that seek to settle. A committed seek terminates this unstarted handle and the restart
+   * plays the slice; a seek that failed or was dropped lets the decoded original start at its own position.
+   */
+  private async tempoStartEligible(owner: ActivePlayback | undefined): Promise<boolean> {
+    for (;;) {
+      if (!owner || this.current !== owner) return false;
+      const pending = this.seekPreparation;
+      if (pending?.job !== owner.job || !pending.settled) return true;
+      await pending.settled;
+    }
+  }
+
   private cancelSeekPreparation(): void {
     this.seekPreparation?.controller.abort();
     this.seekPreparation = undefined;
@@ -1955,7 +2002,7 @@ class PlaybackQueueManager {
     if (offset === 0 || offset === duration) {
       this.commitSeek(job, offset);
     } else {
-      const preparation = { job, controller: new AbortController() };
+      const preparation: NonNullable<typeof this.seekPreparation> = { job, controller: new AbortController() };
       this.seekPreparation = preparation;
       const conversion = (async () => {
         try {
@@ -1976,6 +2023,7 @@ class PlaybackQueueManager {
           }
         }
       })();
+      preparation.settled = conversion;
       job.lifecycle.track(conversion);
       this.conversions.add(conversion);
       void conversion.then(() => {
@@ -2367,6 +2415,8 @@ class PlaybackQueueManager {
     const rate = currentPlaybackSpeed();
     let proc: ActivePlayback["proc"];
     let clip: NativeReadClip | undefined;
+    let tempoStarted: Promise<boolean> | undefined;
+    let owner: ActivePlayback | undefined;
     try {
       const file = next.sliceFile ?? next.audioFile;
       const readPlayer = next.metadata?.readPlayer;
@@ -2375,10 +2425,13 @@ class PlaybackQueueManager {
         if (successor) readPlayer.prepare(successor, rate);
         clip = readPlayer.start(file, rate);
       }
-      proc = clip ?? Bun.spawn(buildPlaybackArgv(getAudioPlayer(), file, undefined, rate), {
-        stdout: "ignore",
-        stderr: "ignore",
-      });
+      if (clip) proc = clip;
+      else {
+        // w11: a scaled SoX player decodes its input first; it starts only if this job still owns playback.
+        const player = startFilePlayer(file, rate, () => this.tempoStartEligible(owner));
+        proc = player.proc;
+        tempoStarted = player.started;
+      }
     } catch {
       if (this.depth() === 0) {
         broadcastPlaybackIdleIfSpeakerClear();
@@ -2396,6 +2449,7 @@ class PlaybackQueueManager {
     next.lifecycle.track(proc.exited);
     const active: ActivePlayback = { job: next, proc, rate };
     this.current = active;
+    owner = active;
     {
       // Lane B: the session ledger learns of every player first, before any completion observer runs.
       const sessionId = sessionIdOf(next);
@@ -2424,6 +2478,10 @@ class PlaybackQueueManager {
     if (clip) {
       this.emitQueueSnapshot();
       void clip.audible.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs, started); });
+    } else if (tempoStarted) {
+      // The clock starts when SoX does, after its input is decoded.
+      this.emitQueueSnapshot();
+      void tempoStarted.then(started => { if (started && this.current === active) this.announcePlayback(active, durationMs); });
     } else this.announcePlayback(active, durationMs);
     proc.exited
       .then((exitCode) => {

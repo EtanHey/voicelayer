@@ -9,6 +9,8 @@ import * as health from "../tts-health";
 import * as qwen from "../tts/qwen3";
 import * as binaries from "../resolve-binary";
 import * as booking from "../session-booking";
+import * as paths from "../paths";
+import { AFCONVERT_PATH } from "../tts/tempo-input";
 import { handleVoiceAsk } from "../handlers";
 import { handleSocketCommand } from "../socket-handlers";
 import { resolveBinaryAsync, resolveBinary, __setBinarySpawnForTests, __resetBinarySpawnForTests } from "../resolve-binary";
@@ -23,12 +25,13 @@ afterEach(async () => { tts.stopPlayback(); await tts.awaitCurrentPlayback(); fo
 describe("seek review regressions", () => {
   let players: ReturnType<typeof fixtureBarrier<any>>, cuts: ReturnType<typeof fixtureBarrier<any>>;
   let decodes: ReturnType<typeof fixtureBarrier<any>>, events: any[], now: number;
+  let tempoDecodes: ReturnType<typeof fixtureBarrier<any>>;
   let holdDecode: boolean, synthWords: any[];
   let envelope: amplitude.PlaybackAmplitudeEnvelope;
   let recordingSpy: ReturnType<typeof spyOn>, localSpy: ReturnType<typeof spyOn>;
   const source = `${TEST_TMP}/review-seek-source.mp3`;
   beforeEach(() => {
-    players = fixtureBarrier(); cuts = fixtureBarrier(); decodes = fixtureBarrier(); events = [];
+    players = fixtureBarrier(); cuts = fixtureBarrier(); decodes = fixtureBarrier(); tempoDecodes = fixtureBarrier(); events = [];
     now = 100000; holdDecode = false; synthWords = []; envelope = unavailable;
     writeFileSync(source, "source");
     spies.push(spyOn(Date, "now").mockImplementation(() => now));
@@ -53,6 +56,10 @@ describe("seek review regressions", () => {
       if (argv[0] === "which") exit.resolve(0);
       else if (argv[1] === "-version") exit.resolve(argv[0] === "/fake/ffmpeg" ? 0 : 1);
       else if (argv.includes("concat")) { writeFileSync(argv.at(-1)!, "history"); exit.resolve(0); }
+      else if (argv[0] === AFCONVERT_PATH) {
+        // w11: the scaled SoX path's Core Audio decode. A pid no process can hold: an abort signals its group.
+        Object.assign(proc, { pid: 1_999_000_000 + pid, stderr: new Blob([]).stream() }); tempoDecodes.push(child);
+      }
       else if (argv.includes("-ss")) cuts.push(child);
       else players.push(child);
       return proc;
@@ -185,6 +192,81 @@ describe("seek review regressions", () => {
     expect(events.filter(event => event.state === "speaking").at(-1).playback_offset_ms).toBe(550);
     tts.stopPlayback(); await tts.awaitCurrentPlayback();
     expect(cuts.values.every(cut => !existsSync(cut.argv.at(-1)))).toBe(true);
+  });
+
+  // The afconvert decode before SoX exists only on macOS; Linux players never decode, so the race cannot occur there.
+  describe.skipIf(process.platform !== "darwin")("w11 r2: a seek accepted while the scaled-rate decode is pending", () => {
+    // The resident stack at 1.5x takes the SoX branch, which decodes its MP3 input before SoX may start.
+    async function scaled(body: () => Promise<void>) {
+      spies.push(spyOn(paths, "isDefaultVoiceBarSocketPath").mockReturnValue(true));
+      const resolve = binaries.resolveBinary;
+      spies.push(spyOn(binaries, "resolveBinary").mockImplementation(((name: string, ...rest: any[]) =>
+        name === "play" ? "/fake/play" : (resolve as any)(name, ...rest)) as any));
+      expect(tts.setPlaybackSpeed(1.5).outcome).not.toBe("reject");
+      try { await body(); } finally {
+        for (const decode of tempoDecodes.values) releaseDecode(decode);
+        tts.stopPlayback(); await tts.awaitCurrentPlayback(); tts.setPlaybackSpeed(1);
+      }
+    }
+    function releaseDecode(decode: any) { writeFileSync(decode.argv.at(-1), "decoded"); decode.exit.resolve(0); }
+    const speaking = () => events.filter(event => event.state === "speaking");
+    const outcomes = () => events.filter(event => event.type === "playback_outcome");
+    const isTempo = (child: any) => child.argv.includes("tempo") && child.argv.includes("1.5");
+
+    async function seekDuringDecode() {
+      const handle = tts.playAudioNonBlocking(source, { text: "Source", voice: "fixture", durationMs: 8000 });
+      const decode = await tempoDecodes.at(0);
+      expect(decode.argv[decode.argv.length - 2]).toBe(source);
+      expect(tts.seekPlayback(4000)).toMatchObject({ outcome: "accept", offset_ms: 4000 });
+      const cut = await cuts.at(0);
+      releaseDecode(decode); await checkpoint();
+      return { handle, cut };
+    }
+    async function slicePlays(handle: { exited: Promise<unknown> }, cut: any) {
+      expect(cut.killed).toBe(false);
+      completeCut(0);
+      const slice = await players.at(players.values.length); await checkpoint();
+      expect(isTempo(slice)).toBe(true);
+      expect(slice.argv).toContain(cut.argv.at(-1));
+      expect(speaking()).toHaveLength(1);
+      expect(speaking()[0].playback_offset_ms).toBe(4000);
+      slice.exit.resolve(0); await handle.exited; await checkpoint();
+      expect(outcomes().map(event => event.status)).toEqual(["completed"]);
+    }
+
+    it("never starts SoX at the old position, then plays the slice", async () => {
+      await scaled(async () => {
+        const { handle, cut } = await seekDuringDecode();
+        expect(players.values).toHaveLength(0);
+        expect(speaking()).toHaveLength(0);
+        await slicePlays(handle, cut);
+        expect(players.values).toHaveLength(1);
+      });
+    });
+    it("an old-position player exiting before the slice is ready cannot cancel the seek", async () => {
+      await scaled(async () => {
+        const { handle, cut } = await seekDuringDecode();
+        // The reviewer's ordering: whatever started at the old position finishes before the slice is ready.
+        for (const player of players.values) player.exit.resolve(0);
+        await checkpoint();
+        expect(outcomes()).toHaveLength(0);
+        await slicePlays(handle, cut);
+      });
+    });
+    it("a seek whose slice fails lets the decoded original start at its own position", async () => {
+      await scaled(async () => {
+        const { handle, cut } = await seekDuringDecode();
+        completeCut(0, 8); expect(cut.killed).toBe(false);
+        const original = await players.at(0); await checkpoint();
+        expect(isTempo(original)).toBe(true);
+        expect(original.argv).not.toContain(source);
+        expect(events.some(event => event.type === "error" && event.source === "seek")).toBe(true);
+        expect(speaking()).toHaveLength(1);
+        expect(speaking()[0].playback_offset_ms ?? 0).toBe(0);
+        original.exit.resolve(0); await handle.exited; await checkpoint();
+        expect(outcomes().map(event => event.status)).toEqual(["completed"]);
+      });
+    });
   });
 });
 
