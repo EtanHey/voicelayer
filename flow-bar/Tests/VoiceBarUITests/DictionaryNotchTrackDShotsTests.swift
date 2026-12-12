@@ -131,19 +131,23 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
         try FileManager.default.createDirectory(at: references, withIntermediateDirectories: true)
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             let suffix = appearance == .dark ? "dark" : "light"
-            let scenes: [(String, AnyView)] = [
-                ("dictionary", AnyView(Self.drawer(appearance, sheet: nil, selected: "personal:Marlowe Grid"))),
-                ("add-term", AnyView(Self.drawer(appearance, sheet: DictionaryTermEdit()))),
-                ("edit-term", AnyView(Self.drawer(appearance, sheet: Self.editing))),
-                ("add-term-error", AnyView(Self.drawer(appearance, sheet: Self.conflicting))),
+            let scenes: [(name: String, makeView: () -> AnyView)] = [
+                ("dictionary", { AnyView(Self.drawer(appearance, sheet: nil, selected: "personal:Marlowe Grid")) }),
+                ("add-term", { AnyView(Self.drawer(appearance, sheet: DictionaryTermEdit())) }),
+                ("edit-term", { AnyView(Self.drawer(appearance, sheet: Self.editing)) }),
+                ("add-term-error", { AnyView(Self.drawer(appearance, sheet: Self.conflicting)) }),
             ]
-            for (name, view) in scenes {
+            for (name, makeView) in scenes {
                 let id = "\(name)-\(suffix)"
                 let reference = references.appendingPathComponent("\(id).png")
                 if record {
-                    let png = try XCTUnwrap(try Self.render(view, appearance: appearance, name: "golden-\(id)")
-                        .representation(using: .png, properties: [:]))
+                    let bitmap = try Self.render(makeView(), appearance: appearance, name: "golden-\(id)")
+                    let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                     try png.write(to: reference)
+                    let saved = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)))
+                    XCTAssertLessThanOrEqual(try Self.changedPixels(bitmap, Self.rgba(saved)), Self.goldenPixelBudget,
+                                             "\(id): saved reference differs from its capture")
+                    continue
                 }
                 let expected = try Self.rgba(XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)"))
                 // w12: under load a render is sometimes laid out wrong (the M4 pre-push; the M1 with 12 busy cores,
@@ -153,7 +157,7 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
                 // a new window renders the scene right. So a mismatch re-renders in a fresh window, at most three
                 // renders; a real regression fails all three. The tolerance is unchanged; each retry is logged and
                 // its frame kept.
-                let counts = try Self.goldenRenders(view, appearance: appearance, id: id, expected: expected)
+                let counts = try Self.goldenRenders(makeView, appearance: appearance, id: id, expected: expected)
                 XCTAssertLessThanOrEqual(counts.last!, Self.goldenPixelBudget,
                                          "\(id): pixels changed in each of \(counts.count) fresh renders: \(counts)")
             }
@@ -164,13 +168,14 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
     /// Pixels allowed to differ by more than 16/255 in any RGBA channel.
     static let goldenPixelBudget = 25
 
-    /// Renders `view` and compares it with `expected`, re-rendering in a fresh window after a mismatch, at most
+    /// Compares a fresh drawer and window with `expected` on each attempt, at most
     /// `goldenRenderAttempts` renders. Returns the changed-pixel count of each render; the last one is the verdict.
-    static func goldenRenders(_ view: AnyView, appearance: VoiceBarNotchAppearance, id: String,
+    static func goldenRenders(_ makeView: () -> AnyView, appearance: VoiceBarNotchAppearance, id: String,
                               expected: [UInt8]) throws -> [Int] {
         var counts: [Int] = []
         for attempt in 1 ... goldenRenderAttempts {
-            let actual = try render(view, appearance: appearance, name: "golden-\(id)")
+            if attempt > 1 { print("GOLDEN RERENDER attempt \(attempt)/\(goldenRenderAttempts) \(id)") }
+            let actual = try render(makeView(), appearance: appearance, name: "golden-\(id)")
             counts.append(try changedPixels(actual, expected))
             if counts[counts.count - 1] <= goldenPixelBudget { break }
             try keepMismatch(actual, id: "\(id)-render\(attempt)")
