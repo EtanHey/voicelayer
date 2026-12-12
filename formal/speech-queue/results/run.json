@@ -111,7 +111,7 @@
     "src/selection-read-queue.ts": "563b79c5ae488665501d93d10d0a04aebaa6b6c7148c67118ba1cef73abbc52d",
     "src/socket-handlers.ts": "1661715474c9e172abbff70ea5103b561eebf848cf6d51f219b9f06122a5b17b",
     "src/socket-protocol.ts": "3bb1929688e82815ca5c5be16760c59e78a2fc749c370c53e537d38908922594",
-    "src/tts.ts": "1ab39b8abe96fdd0b641d444d6516ed25a7e5e40f74a21026ac3bafa1bc4fd1a",
+    "src/tts.ts": "af78770e2e4c4d19ff3a96245d49545305eef76f662101526b2bb195fc4f9f15",
     "src/tts/clone-read-buffer.ts": "c13cebd12668e0fac257347b1e175ab41ea5c72a0d02dae253bd9b48b94a730e",
     "src/tts/long-read.ts": "712081ce38103b20e37c7efb7571b13b8004c9f0134231aade098abbdeb2cdce",
     "src/tts/playback-timing.ts": "34ee2a2e927d6a7f4bfdee1372c1540a47535eae9e858e9fd0ef824350b279c5",
