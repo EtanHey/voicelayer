@@ -1,6 +1,6 @@
 /** Daemon wiring for presence residency (src/presence-residency.ts): real models, real HID clock. */
 import { cloneEngineClient, fileCloneParkMarker } from "./clone-engine-client";
-import { anyModelInUse, lastModelUseMs, modelAwaySeconds } from "./model-residency";
+import { anyModelInUse, asPresenceMaintenance, lastModelUseMs, modelAwaySeconds } from "./model-residency";
 import { residencyBusy } from "./model-residency-busy";
 import { parakeetServer } from "./parakeet-server";
 import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
@@ -49,25 +49,35 @@ async function park(): Promise<boolean> {
   return complete;
 }
 
-async function warm(): Promise<boolean> {
-  // Admission refusals never reach warmSelectedRecognizer, so the step counts as done only when it ran and was not refused.
-  // A provider that started loading and failed is terminal, not a refusal: retrying every 3 s would start another
-  // process each time. The next request, or an explicit Load, tries again.
-  let recognizer: string = "not-run";
-  let loadFailed = false;
-  const [clone] = await Promise.all([
-    cloneEngineClient.unpark(),
-    runRecognizerBootWarmup(async () => {
-      const result = await warmSelectedRecognizer();
-      recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
-      loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
-      return result;
-    }, { maxWaitMs: 30_000 }),
-  ]);
-  // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
-  const complete = clone !== "unreachable" && (recognizer === "no-assets" || loadFailed || !/^(reject|not-run)/.test(recognizer));
-  log("presence_warm_started", { clone, recognizer, complete, ...(loadFailed ? { recognizer_load_failed: true } : {}) });
-  return complete;
+/** Which warm-up steps are still owed. A return owes both; a retry reruns only what is still owed, so an
+ * unreachable clone never restarts a recognizer that already loaded or failed while loading. */
+const warmPending = { clone: true, recognizer: true };
+
+async function warm(retry = false): Promise<boolean> {
+  if (!retry) { warmPending.clone = true; warmPending.recognizer = true; }
+  // Maintenance, not voice use: a retry loop must never keep him "present" by itself.
+  return asPresenceMaintenance(async () => {
+    // Admission refusals never reach warmSelectedRecognizer, so the step counts as done only when it ran and was not refused.
+    // A provider that started loading and failed is terminal, not a refusal: retrying every 3 s would start another
+    // process each time. The next request, or an explicit Load, tries again.
+    let recognizer: string = warmPending.recognizer ? "not-run" : "done";
+    let loadFailed = false;
+    const [clone] = await Promise.all([
+      warmPending.clone ? cloneEngineClient.unpark() : Promise.resolve("done" as const),
+      warmPending.recognizer ? runRecognizerBootWarmup(async () => {
+        const result = await warmSelectedRecognizer();
+        recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
+        loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
+        return result;
+      }, { maxWaitMs: 30_000 }) : Promise.resolve(),
+    ]);
+    // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
+    warmPending.clone = clone === "unreachable";
+    warmPending.recognizer = !(recognizer === "done" || recognizer === "no-assets" || loadFailed || !/^(reject|not-run)/.test(recognizer));
+    const complete = !warmPending.clone && !warmPending.recognizer;
+    log("presence_warm_started", { clone, recognizer, complete, retry, ...(loadFailed ? { recognizer_load_failed: true } : {}) });
+    return complete;
+  });
 }
 
 // The loop refreshes this with an async `ioreg` before each tick, so the daemon's event loop never waits on it.
@@ -97,6 +107,7 @@ export const presenceDeps: PresenceDeps = {
   busy,
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.modelResident(),
+  cloneActivityUnknown: () => cloneEngineClient.activityUnknown(),
   park, warm, log,
 };
 

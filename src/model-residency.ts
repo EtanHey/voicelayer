@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync, renameSync, rmSync } from "fs";
 import { join } from "path";
 import { getStateDir, safeWriteFileSync } from "./paths";
@@ -86,13 +87,19 @@ let lastModelUseAt = -Infinity;
 export function anyModelInUse(): boolean { return modelUsers > 0; }
 /** Wall-clock ms of the last model request start or finish; -Infinity before the first. */
 export function lastModelUseMs(): number { return lastModelUseAt; }
+const maintenance = new AsyncLocalStorage<true>();
+/** Run presence maintenance (a warm-up and its retries): model uses inside still count as in use, so nothing
+ * unloads a model mid-load, but they never advance the away clock. A retry is not someone using voice. */
+export function asPresenceMaintenance<T>(work: () => Promise<T>): Promise<T> { return maintenance.run(true, work); }
+
 /** Count one model request for the away clock; the returned function ends it (idempotent). */
 export function beginModelUse(now: () => number = Date.now): () => void {
-  modelUsers++; lastModelUseAt = Math.max(lastModelUseAt, now());
+  const human = maintenance.getStore() !== true;
+  modelUsers++; if (human) lastModelUseAt = Math.max(lastModelUseAt, now());
   let ended = false;
   return () => {
     if (ended) return;
-    ended = true; modelUsers--; lastModelUseAt = Math.max(lastModelUseAt, now());
+    ended = true; modelUsers--; if (human) lastModelUseAt = Math.max(lastModelUseAt, now());
   };
 }
 

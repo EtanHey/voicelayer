@@ -353,12 +353,12 @@ test("R1: a warm-up refused during a voice-only return is retried once the busy 
 function composed() {
   let now = 10_000_000;
   let hid = 0;
-  const engine = { loaded: true, activeWork: 0, lastWorkAt: -Infinity, unloads: 0, loads: 0 };
+  const engine = { loaded: true, activeWork: 0, lastWorkAt: -Infinity, unloads: 0, loads: 0, healthDown: false };
   const events: string[] = [];
   const http: CloneEngineHttp = {
     unload: async () => { engine.unloads++; engine.loaded = false; return "unloaded"; },
     load: async () => { engine.loads++; engine.loaded = true; return "loaded"; },
-    activity: async () => ({ activeWork: engine.activeWork, modelLoaded: engine.loaded,
+    activity: async () => engine.healthDown ? null : ({ activeWork: engine.activeWork, modelLoaded: engine.loaded,
       idleS: Number.isFinite(engine.lastWorkAt) ? (now - engine.lastWorkAt) / 1000 : null }),
   };
   const client = new CloneEngineClient(http, () => {}, () => now);
@@ -368,6 +368,7 @@ function composed() {
     hidIdleSeconds: () => hid, awaySeconds: () => T, now: () => now,
     lastVoiceActivityMs: () => client.lastActivityMs, busy: () => false,
     anyResident: () => client.modelResident(),
+    cloneActivityUnknown: () => client.activityUnknown(),
     park: async () => { const result = await client.park(T); return result === "unloaded" || result === "not-loaded"; },
     warm: async () => (await client.unpark()) !== "unreachable",
     log: event => { events.push(event); },
@@ -498,6 +499,118 @@ test("a lazily started engine that is still starting keeps the return warm-up ow
   expect(calls).toEqual(["activity", "load"]);
   expect(presence.isWarmOwed).toBe(false);
   expect(owed).toBe(2);
+});
+
+// --- 2.4.19 hardening (2.4.18 release review, should-fix findings 3, 5, 6) ---
+
+test("F3: a failed /health read of our running engine defers the park until a fresh sample", async () => {
+  // A direct 8880 client (a read-aloud) starts after a long quiet spell, and this tick's /health read
+  // times out. The old activity time says idle, so the park used to unload the recognizer and polish
+  // before the engine could answer busy. Unknown activity from a live engine of ours is not idleness.
+  const { engine, events, tick, advance, presence } = composed();
+  advance(T);
+  engine.healthDown = true;
+  engine.activeWork = 1;
+  expect(await tick()).toBe("deferred");
+  advance(3);
+  expect(await tick()).toBe("deferred");
+  expect(engine.unloads).toBe(0);
+  expect(events).not.toContain("presence_away");
+  expect(events.filter(event => event === "presence_park_deferred")).toHaveLength(1); // once per streak
+  expect(presence.isParked).toBe(false);
+  engine.healthDown = false; // the fresh sample shows the read in flight: he is listening
+  expect(await tick()).toBe("voice-active");
+  engine.activeWork = 0;
+  engine.lastWorkAt = Number.NEGATIVE_INFINITY;
+  advance(T); // the read finished long ago; a fresh sample says idle
+  expect(await tick()).toBe("parked");
+  expect(engine.unloads).toBe(1);
+});
+
+test("F3: unknown activity is only ours to defer on: adopted, stopped and never-read engines park as before", async () => {
+  const { client, reply, snapshot } = cloneHarness();
+  client.enable();
+  snapshot("running");
+  expect(client.activityUnknown()).toBe(false); // nothing read yet: the first tick refreshes before deciding
+  reply.activity = null;
+  await client.refreshActivity();
+  expect(client.activityUnknown()).toBe(true);
+  snapshot("running", "adopted_existing"); // not ours to unload, so not ours to defer on
+  expect(client.activityUnknown()).toBe(false);
+  snapshot("stopped", "user_stop");
+  expect(client.activityUnknown()).toBe(false);
+  snapshot("failed", "health_unavailable"); // VoiceBar missed one probe; the child is still alive
+  expect(client.activityUnknown()).toBe(true);
+  snapshot("running");
+  reply.activity = { activeWork: 0, idleS: 5_000, modelLoaded: true };
+  await client.refreshActivity();
+  expect(client.activityUnknown()).toBe(false);
+});
+
+test("F5: with keyboard/mouse idle unreadable, an owed warm-up is retried on recent voice once busy clears", async () => {
+  let readable = true;
+  const { state, events, deps, advance } = harness();
+  const presence = new PresenceResidency({ ...deps, hidIdleSeconds: () => (readable ? state.hid : null) });
+  advance(T);
+  expect(await presence.tick()).toBe("parked");
+  readable = false; // ioreg stops answering
+  advance(60);
+  state.lastVoice = state.now; // an Ask, keyboard untouched
+  state.busy = true;
+  state.warmResult = false; // the recognizer refuses while that Ask is speaking
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(presence.isWarmOwed).toBe(true);
+  expect(await presence.tick()).toBe("unknown"); // still busy: no retry yet
+  expect(state.warms).toBe(1);
+  state.busy = false; // the Ask ended; voice is recent, HID still unreadable
+  state.warmResult = true;
+  advance(3);
+  expect(await presence.tick()).toBe("warming");
+  await presence.settled();
+  expect(state.warms).toBe(2);
+  expect(presence.isWarmOwed).toBe(false);
+  expect(events.filter(event => event === "presence_warm_retry")).toHaveLength(1);
+  advance(T); // voice no longer recent and HID still unreadable: nothing more, nothing unloads
+  expect(await presence.tick()).toBe("unknown");
+  expect(state.warms).toBe(2);
+  expect(state.parks).toBe(1);
+});
+
+test("F6: a transient VoiceBar health miss on our live child keeps the return warm-up owed", async () => {
+  const { client, calls, snapshot } = cloneHarness();
+  client.enable();
+  snapshot("running");
+  expect(await client.park(T)).toBe("unloaded");
+  snapshot("failed", "health_unavailable"); // one failed probe; pid still present, another probe scheduled
+  expect(await client.unpark()).toBe("unreachable");
+  expect(client.parkedByPresence).toBe(true);
+  expect(calls).toEqual([`unload:${T}`]);
+  snapshot("running"); // the next probe answered
+  expect(await client.unpark()).toBe("loaded");
+  expect(client.parkedByPresence).toBe(false);
+  expect(calls).toEqual([`unload:${T}`, "load"]);
+});
+
+test("F6: an explicit stop, a failure with no live child, or adoption still ends the owed warm-up", async () => {
+  for (const [state, reason] of [["stopped", "user_stop"], ["running", "adopted_existing"]] as const) {
+    const { client, calls, snapshot } = cloneHarness();
+    client.enable();
+    snapshot("running");
+    await client.park(T);
+    snapshot(state, reason);
+    expect(await client.unpark()).toBe("not-parked");
+    expect(client.parkedByPresence).toBe(false);
+    expect(calls).toEqual([`unload:${T}`]);
+  }
+  const { client, calls, snapshot } = cloneHarness();
+  client.enable();
+  snapshot("running");
+  await client.park(T);
+  client.receive({ type: "clone_engine", state: "failed", since: "s", reason: "port_occupied", pid: null, start_with_voicebar: true });
+  expect(await client.unpark()).toBe("not-parked");
+  expect(client.parkedByPresence).toBe(false);
+  expect(calls).toEqual([`unload:${T}`]);
 });
 
 // --- settings ---

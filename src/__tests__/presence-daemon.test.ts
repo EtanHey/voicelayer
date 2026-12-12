@@ -95,3 +95,62 @@ test("a recognizer that failed inside its provider is not retried as owed; a ref
   warm.mockResolvedValue({ outcome: "accept", recognizer_status: {} } as never);
   expect(await presenceDeps.warm()).toBe(true);
 });
+
+// --- 2.4.19 hardening (2.4.18 release review, should-fix finding 4) ---
+
+test("F4: a retry reruns only the provider still owed; a new return warms both again", async () => {
+  const unpark = spyOn(cloneClient.cloneEngineClient, "unpark").mockResolvedValue("unreachable");
+  spies.push(unpark, spyOn(bootWarmup, "runRecognizerBootWarmup").mockImplementation(async warm => { await warm(); }));
+  const warm = spyOn(recognizer, "warmSelectedRecognizer").mockResolvedValue({ outcome: "accept", recognizer_status: {} } as never);
+  spies.push(warm);
+  expect(await presenceDeps.warm()).toBe(false); // the return: recognizer warmed, clone unreachable (VoiceBar relaunching it)
+  expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([1, 1]);
+  expect(await presenceDeps.warm(true)).toBe(false); // retry: only the clone is owed
+  expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([1, 2]);
+  unpark.mockResolvedValue("loaded");
+  expect(await presenceDeps.warm(true)).toBe(true);
+  expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([1, 3]);
+  // A provider that failed while loading is terminal for the cycle: the clone retry never restarts it.
+  warm.mockResolvedValue({ outcome: "reject", reason: "parakeet exited during startup", load_failed: true, recognizer_status: {} } as never);
+  unpark.mockResolvedValue("unreachable");
+  expect(await presenceDeps.warm()).toBe(false); // a new return warms both again
+  expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([2, 4]);
+  expect(await presenceDeps.warm(true)).toBe(false);
+  expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([2, 5]);
+});
+
+test("F4: a presence warm-up is maintenance, not voice use: it never advances the away clock", async () => {
+  const { ModelResidency, lastModelUseMs, anyModelInUse } = await import("../model-residency");
+  const residency = new ModelResidency(async () => {}, () => 600, () => false, () => false);
+  let heldDuringLoad = false;
+  spies.push(spyOn(cloneClient.cloneEngineClient, "unpark").mockResolvedValue("not-parked"));
+  spies.push(spyOn(bootWarmup, "runRecognizerBootWarmup").mockImplementation(async warm => { await warm(); }));
+  // A healthy recognizer still enters ModelResidency.use when start() is called again (the real chain:
+  // setRecognizerResidency -> parakeetServer.start / ensureServer -> residency.use).
+  spies.push(spyOn(recognizer, "warmSelectedRecognizer").mockImplementation(async () => {
+    await residency.use(async () => { await Promise.resolve(); heldDuringLoad = anyModelInUse(); });
+    return { outcome: "accept", recognizer_status: {} } as never;
+  }));
+  const before = lastModelUseMs();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  expect(await presenceDeps.warm()).toBe(true);
+  expect(heldDuringLoad).toBe(true); // still a model user while loading: nothing unloads it mid-load
+  expect(lastModelUseMs()).toBe(before);
+  await residency.use(async () => {}); // a real request outside the warm-up still counts
+  expect(lastModelUseMs()).toBeGreaterThan(before);
+});
+
+test("F4: the maintenance scope survives the real boot-warm-up admission path", async () => {
+  const { ModelResidency, lastModelUseMs } = await import("../model-residency");
+  const residency = new ModelResidency(async () => {}, () => 600, () => false, () => false);
+  spies.push(spyOn(cloneClient.cloneEngineClient, "unpark").mockResolvedValue("not-parked"));
+  let ran = false;
+  spies.push(spyOn(recognizer, "warmSelectedRecognizer").mockImplementation(async () => {
+    await residency.use(async () => { ran = true; });
+    return { outcome: "accept", recognizer_status: {} } as never;
+  }));
+  const before = lastModelUseMs();
+  await presenceDeps.warm();
+  expect(ran).toBe(true); // the real runRecognizerBootWarmup admitted and ran the warm-up
+  expect(lastModelUseMs()).toBe(before);
+});

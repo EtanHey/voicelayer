@@ -619,21 +619,19 @@ def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_D
 
 
 def model_idle_seconds() -> float:
+    """Request-idle window, matching modelIdleSeconds() in src/model-residency.ts. Never raises:
+    as in model_away_seconds(), a saved JSON integer is bounds-checked before float() (10**400
+    would overflow), so an absurd saved value falls back to 600 instead of failing startup."""
     raw = os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS")
-    if raw is None:
-        try:
-            raw = _model_settings().get("idle_unload_seconds")
-            if not isinstance(raw, (int, float)):
-                raw = None
-        except (OSError, ValueError, AttributeError):
-            pass
-    if isinstance(raw, str) and not re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw):
+    if raw is not None:
+        value = float(raw) if re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw) else math.nan
+    else:
+        value = _model_settings().get("idle_unload_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return 600
+    if not 0 < value <= 2_147_483:  # exact int/float comparison, no float(int) overflow; NaN fails too
         return 600
-    try:
-        value = float(raw) if not isinstance(raw, bool) else 0
-        return value if 0 < value <= 2_147_483 else 600
-    except (TypeError, ValueError):
-        return 600
+    return float(value)
 
 
 def create_app(
@@ -796,10 +794,14 @@ def create_app(
             logger.warning("Clone daemon above its memory limit %s; keeping it running: %s",
                            stage, baseline.figures())
 
-    def unload_model(generation):
+    def unload_model(generation, idle=False):
         nonlocal model, clone_runtime, idle_timer
         with model_lock:
             if generation != idle_generation:
+                return
+            if idle and not model_idle_unload_enabled():
+                # Unload when idle was switched off after this timer was armed: the model stays.
+                idle_timer = None
                 return
             model = None
             clone_runtime = None
@@ -812,7 +814,7 @@ def create_app(
     def queue_unload(generation):
         with model_lock:
             if not closing:
-                model_executor.submit(unload_model, generation)
+                model_executor.submit(unload_model, generation, True)
 
     @contextmanager
     def resident_model(stages):

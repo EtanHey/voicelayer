@@ -96,6 +96,8 @@ export class CloneEngineClient {
   private activityAt = -Infinity;
   /** The model's state inside the live process, from /health; null until read (then assumed loaded). */
   private modelLoaded: boolean | null = null;
+  /** The last /health read of a live engine failed: its activity since then is unknown. */
+  private activityReadFailed = false;
 
   constructor(private readonly http: CloneEngineHttp = httpCloneEngine,
     private readonly subscribe: (client: CloneEngineClient) => void = () => {},
@@ -131,6 +133,21 @@ export class CloneEngineClient {
     return snapshot.state === "running" || snapshot.state === "starting" || snapshot.state === "restarting";
   }
 
+  /** VoiceBar missed one /health probe of its own child, which is still alive and is probed again: a
+   * transient state, not a stop. An explicit stop, a failure without a live child and adoption are not this. */
+  private transientHealthMiss(): boolean {
+    const snapshot = this.snapshot;
+    return snapshot?.state === "failed" && snapshot.reason === "health_unavailable" && snapshot.pid !== null;
+  }
+
+  /** Our live engine (running, or between VoiceBar probes) whose last /health read failed: a client may be
+   * synthesizing on 8880 right now, so its activity is unknown until a fresh read. The park waits for one. */
+  activityUnknown(): boolean {
+    if (!this.enabled || this.snapshot?.reason === "adopted_existing") return false;
+    if (this.transientHealthMiss()) return true;
+    return this.snapshot?.state === "running" && this.activityReadFailed;
+  }
+
   /** The process is ours and its model is (or may be) loaded: something presence can unload. A parked or
    * lazily started engine is not, so a complete park is not repeated every poll. A relaunched engine, or one
    * another client's request loaded again, reads loaded on the next /health and is unloaded again. */
@@ -141,6 +158,7 @@ export class CloneEngineClient {
   async refreshActivity(): Promise<void> {
     if (!this.enabled || this.snapshot?.state !== "running") return;
     const activity = await this.http.activity();
+    this.activityReadFailed = !activity;
     if (!activity) return;
     this.modelLoaded = activity.modelLoaded;
     const at = activity.activeWork > 0 ? this.now() : activity.idleS === null ? -Infinity : this.now() - activity.idleS * 1000;
@@ -166,6 +184,8 @@ export class CloneEngineClient {
     if (!this.parked && this.modelLoaded === null && this.resident()) return "unreachable";
     if (!this.parked && this.modelLoaded !== false) return "not-parked";
     if (!this.snapshot) return "unreachable";
+    // One missed VoiceBar probe of a live child is VoiceBar about to probe again, like a relaunch: stay owed.
+    if (this.transientHealthMiss()) return "unreachable";
     if (!this.resident()) { this.setParked(false); return "not-parked"; }
     const result = await this.http.load();
     if (result === "loaded") this.modelLoaded = true;
