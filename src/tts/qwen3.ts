@@ -26,6 +26,7 @@ import { isAbsolute, join, relative, sep } from "path";
 import { homedir } from "os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
+import { beginModelUse } from "../model-residency";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
 const DAEMON_TIMEOUT_MS = 30_000; // 30s timeout for synthesis
@@ -653,6 +654,9 @@ export async function synthesizeCloned(
   const expandedPath = refClip.replace(/^~/, process.env.HOME || "~");
 
   let timeout: ReturnType<typeof setTimeout> | undefined;
+  // Counts as voice use and holds the presence busy guard for the whole request. A parked engine
+  // keeps its 8880 listener and loads the model on demand, so the request goes straight through.
+  const endModelUse = beginModelUse();
   try {
     const headers = buildDaemonRequestHeaders(true);
     if (!headers) return null;
@@ -720,5 +724,6 @@ export async function synthesizeCloned(
     return null;
   } finally {
     clearTimeout(timeout);
+    endModelUse();
   }
 }

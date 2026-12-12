@@ -668,3 +668,34 @@ describe("socket-client", () => {
     expect(commands[1].cmd).toBe("replay");
   });
 });
+
+describe("socket-client clone engine control (2.4.18 presence)", () => {
+  let mockServer: MockServer | null = null;
+  afterEach(async () => {
+    const client = await import("../socket-client");
+    client.disconnectFromBar();
+    client.onCloneEngineMessage(null);
+    mockServer?.stop();
+    mockServer = null;
+  });
+
+  it("delivers VoiceBar's clone_engine snapshots (replayed to a late listener) and never sends a clone command", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const seen: Record<string, unknown>[] = [];
+    const commands: SocketCommand[] = [];
+    client.onCommand(command => { commands.push(command); });
+    client.connectToBar(TEST_SOCKET);
+    await Bun.sleep(200);
+    mockServer.sendToAll(JSON.stringify({ type: "clone_engine", state: "running", since: "s", reason: null, pid: 9, start_with_voicebar: true }) + "\n");
+    await Bun.sleep(100);
+    client.onCloneEngineMessage(message => seen.push(message));
+    expect(seen.map(message => message.state)).toEqual(["running"]);
+    mockServer.sendToAll(JSON.stringify({ type: "clone_engine", state: "restarting", since: "s", reason: null, pid: 9, start_with_voicebar: true }) + "\n");
+    await Bun.sleep(100);
+    expect(seen.map(message => message.state)).toEqual(["running", "restarting"]);
+    expect(commands).toEqual([]);
+    // Presence never starts or stops VoiceBar's clone process: other clients use its 8880 listener.
+    expect(mockServer.received.map(line => JSON.parse(line)).filter(line => line.cmd === "clone_engine")).toEqual([]);
+  });
+});

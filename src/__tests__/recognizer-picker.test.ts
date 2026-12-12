@@ -1,7 +1,7 @@
 import { test, expect, beforeEach, afterEach, spyOn } from "bun:test";
 import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync, rmdirSync } from "fs";
 import { testTmp } from "./setup/test-tmp";
-import { selectRecognizer, type RecognizerTransitionDeps } from "../recognizer-controller";
+import { selectRecognizer, warmSelectedRecognizer, type RecognizerTransitionDeps } from "../recognizer-controller";
 import { readRecognizerStatus, configureRecognizerBusyProbe, recognizerSettingsPath, onRecognizerStatusChange,
   beginRecognizerRequest, finishRecognizerRequest, noteRecognizerEngine, noteRecognizerEffective, confirmRecognizerCleanup, recognizerRecovery, setRecognizerRecoveryWhisper, beginRecognizerMaintenance, finishRecognizerTransition } from "../recognizer-state";
 import { parseCommand } from "../socket-protocol";
@@ -227,4 +227,17 @@ test("unprovisioned engine is refused before cleanup, preference or load", async
   const { calls, deps } = ops(); deps.assetsPresent = () => false;
   expect(await selectRecognizer("parakeet", deps)).toMatchObject({ outcome: "reject", reason: "assets-not-present" });
   expect(calls).toEqual([]); expect(existsSync(recognizerSettingsPath())).toBe(false);
+});
+
+test("a residency load that fails inside the provider reports load_failed; a refusal before provider work does not", async () => {
+  // Presence warm-ups retry refusals every 3 s but must not restart a provider that cannot load (#1070 review).
+  const { calls, deps } = ops(); deps.startP = deps.startW = async () => { calls.push("start"); throw new Error("fixture load failure"); };
+  configureRecognizerBusyProbe(() => "voice-busy");
+  const refused = await warmSelectedRecognizer(deps);
+  expect(refused).toMatchObject({ outcome: "reject", reason: "voice-busy" });
+  expect(refused && "load_failed" in refused).toBe(false);
+  expect(calls).toEqual([]);
+  configureRecognizerBusyProbe(() => null);
+  expect(await warmSelectedRecognizer(deps)).toMatchObject({ outcome: "reject", load_failed: true });
+  expect(calls).toContain("start");
 });

@@ -46,6 +46,16 @@ export interface VoiceBarConnectionOptions {
   onDisconnected?: () => void;
 }
 
+// VoiceBar owns the clone engine; it publishes `type:"clone_engine"` snapshots, which are not
+// SocketCommands, so they bypass parseCommand. The daemon only reads them (it never starts or stops the engine).
+// VoiceBar sends its latest snapshot once per connection, so a late listener gets that one replayed.
+let cloneEngineListener: ((message: Record<string, unknown>) => void) | null = null;
+let lastCloneEngineSnapshot: Record<string, unknown> | null = null;
+export function onCloneEngineMessage(listener: ((message: Record<string, unknown>) => void) | null): void {
+  cloneEngineListener = listener;
+  if (listener && lastCloneEngineSnapshot) listener(lastCloneEngineSnapshot);
+}
+
 // A History AVAudioPlayer lives in VoiceBar, outside the daemon queue. Ask must
 // request its synchronous stop receipt, without making Ask depend on the app.
 const historyGates = new Map<string, {
@@ -272,6 +282,11 @@ function startConnection(): void {
           try {
             const raw = JSON.parse(line);
             if (raw.cmd === "update_gate_drain_ack") { connectionOptions.onDrainReply?.(raw); continue; }
+            if (raw?.type === "clone_engine") {
+              lastCloneEngineSnapshot = raw;
+              try { cloneEngineListener?.(raw); } catch { console.error("[socket-client] Clone engine listener failed"); }
+              continue;
+            }
           } catch { /* normal parser reports malformed commands */ }
           const command = parseCommand(line);
           if (command?.cmd === "history_playback_ready") {

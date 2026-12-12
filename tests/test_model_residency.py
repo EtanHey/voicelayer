@@ -7,6 +7,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from fastapi.testclient import TestClient
 from test_tts_daemon_security import FakeModel, install_fake_mlx_audio, synthesize_headers, synthesize_payload
@@ -443,3 +445,421 @@ def test_strict_decimal_idle_environment_matches_typescript(monkeypatch):
     for raw, expected in [("1_000", 600), ("0x10", 600), ("1e3", 600), ("+12", 600), (" 12.5 ", 12.5), ("0", 600), ("Infinity", 600)]:
         monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raw)
         assert model_idle_seconds() == expected
+
+
+def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypatch, tmp_path):
+    """2.4.18 presence governs: with no opt-in, a quiet spell longer than the request-idle window
+    (shortened here from 600 s via the saved idle_unload_seconds) leaves the clone model resident.
+    Only a saved unload_when_idle (or its env) arms the old timer; away unload is the daemon's job."""
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    for opted_in, expected_loads in [(False, 1), (True, 2)]:
+        loads.clear()
+        body = {"version": 1, "idle_unload_seconds": 0.03}
+        if opted_in:
+            body["unload_when_idle"] = True
+        settings.write_text(json.dumps(body))
+        secret = tmp_path / f"secret-{opted_in}"
+        app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+        headers = synthesize_headers(secret.read_text().strip())
+        with TestClient(app) as client:
+            def synth():
+                return client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample)))
+            assert synth().status_code == 200
+            time.sleep(0.15)
+            assert client.get("/health", headers=headers).json()["model_loaded"] is (not opted_in)
+            assert synth().status_code == 200
+        assert len(loads) == expected_loads, (opted_in, loads)
+
+
+def test_idle_unload_opt_in_matches_typescript_policy(monkeypatch, tmp_path):
+    from tts_daemon import model_idle_unload_enabled
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    assert model_idle_unload_enabled() is False
+    settings.write_text('{"version":1,"idle_unload_seconds":31}')
+    assert model_idle_unload_enabled() is False
+    settings.write_text('{"version":1,"unload_when_idle":true}')
+    assert model_idle_unload_enabled() is True
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "off")
+    assert model_idle_unload_enabled() is False
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", " Yes ")
+    assert model_idle_unload_enabled() is True
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE")
+    settings.write_text('{"version":1}')
+    monkeypatch.setenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "")
+    assert model_idle_unload_enabled() is True
+
+
+def _presence_app(monkeypatch, tmp_path, generate=None):
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel(), generate)
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(tmp_path / "model-residency.json"))
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+    return app, synthesize_headers(secret.read_text().strip()), sample, loads
+
+
+def test_presence_unload_keeps_8880_answering_and_reloads_on_demand(monkeypatch, tmp_path):
+    """2.4.18 outage (M4, 17:39): parking stopped the clone process, so nothing listened on 8880 and
+    external clients (SpokenLayer read-aloud) could not speak. A presence park now unloads only the
+    model: the listener stays, /health answers, and the next request admits, loads and synthesizes."""
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 1
+        parked = client.post("/unload", headers=headers, json={"min_idle_s": 0})
+        assert parked.status_code == 200 and parked.json()["status"] == "unloaded"
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200 and health.json()["model_loaded"] is False
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "not-loaded"
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 2
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+
+
+def test_presence_unload_refuses_recent_or_in_flight_synthesis(monkeypatch, tmp_path):
+    """Someone listening to a read-aloud is present even with no keyboard: a synthesis inside the
+    away window, or one in flight, refuses the unload and keeps the model warm."""
+    started, release = threading.Event(), threading.Event()
+    blocked = False
+
+    def generate(**kwargs):
+        if blocked:
+            started.set()
+            assert release.wait(2)
+        (Path(kwargs["output_path"]) / "synthesis.mp3").write_bytes(b"stub")
+
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path, generate)
+    with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
+        assert client.get("/health", headers=headers).json()["idle_s"] is None
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0 and 0 <= health["idle_s"] < 5
+        recent = client.post("/unload", headers=headers, json={"min_idle_s": 60}).json()
+        assert recent["status"] == "recent"
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        blocked = True
+        request = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        assert started.wait(2)
+        assert client.get("/health", headers=headers).json()["active_work"] > 0
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "busy"
+        release.set()
+        assert request.result().status_code == 200
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert len(loads) == 1
+
+
+def test_synthesis_admitted_while_an_unload_is_queued_keeps_the_model(monkeypatch, tmp_path):
+    """CodeRabbit on #1070: /unload checks active_work on the event loop, then queues the unload on
+    the model worker. A synthesis admitted in that gap must cancel the unload, never have the model
+    dropped in front of it. A latch holds the queued unload on the worker until the synthesis is
+    admitted, which forces that interleaving."""
+    import tts_daemon
+
+    queued, gate = threading.Event(), threading.Event()
+
+    class LatchedExecutor(ThreadPoolExecutor):
+        def submit(self, fn, *args, **kwargs):
+            if getattr(fn, "__name__", "") == "unload_for_presence":
+                def held(*a, **k):
+                    queued.set()
+                    assert gate.wait(5)
+                    return fn(*a, **k)
+                return super().submit(held, *args, **kwargs)
+            return super().submit(fn, *args, **kwargs)
+
+    monkeypatch.setattr(tts_daemon, "ThreadPoolExecutor", LatchedExecutor)
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        assert len(loads) == 1
+        unload = pool.submit(lambda: client.post("/unload", headers=headers, json={"min_idle_s": 0}))
+        assert queued.wait(5)  # the checks passed and the unload sits on the worker
+        speech = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        deadline = time.monotonic() + 5
+        while client.get("/health", headers=headers).json()["active_work"] == 0:
+            assert time.monotonic() < deadline, "synthesis was never admitted"
+            time.sleep(0.01)
+        gate.set()
+        assert unload.result().json()["status"] == "busy"
+        assert speech.result().status_code == 200
+        assert len(loads) == 1  # never unloaded under the admitted synthesis, so no reload
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "unloaded"
+
+
+def test_presence_load_warms_a_parked_model_without_a_synthesis(monkeypatch, tmp_path):
+    """Return from away: /load brings the model back in the same process, before he asks for speech."""
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    with TestClient(app) as client:
+        assert client.get("/health", headers=headers).json()["model_loaded"] is False
+        warmed = client.post("/load", headers=headers)
+        assert warmed.status_code == 200 and warmed.json()["status"] == "loaded"
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/load", headers=headers).json()["status"] == "loaded"
+        assert len(loads) == 1
+        no_auth = {k: v for k, v in headers.items() if k.lower() != "authorization"}
+        assert client.post("/unload", headers=no_auth, json={"min_idle_s": 0}).status_code == 401
+        assert client.post("/load", headers=no_auth).status_code == 401
+
+
+def test_engine_started_while_away_loads_nothing_until_load_or_a_request(monkeypatch, tmp_path):
+    """Review r1 R2: a login with no input must leave zero model loaded. VoiceBar launches the clone
+    eagerly, so the engine itself checks keyboard/mouse idle at startup: away means 8880 listens with
+    no model load and no reference preparation (not even the profile read) until /load or a request.
+    Present startup keeps the eager load; unreadable presence is treated as present."""
+    import tts_daemon
+    from tts_clone_runtime import QwenCloneRuntime
+
+    calls = []
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    clip = voices / "clip.wav"
+    clip.write_bytes(b"RIFF")
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(tmp_path / "model-residency.json"))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference",
+                        lambda root, model: calls.append("reference") or (str(clip), "reference"))
+
+    assert tts_daemon.startup_model_plan(True, "stub", voices, hid_reader=lambda: 99_999) == (False, None)
+    assert calls == []
+    preload, reference = tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 5)
+    assert preload is True and reference == (str(clip), "reference") and calls == ["reference"]
+    calls.clear()
+    assert tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: None)[0] is True
+    calls.clear()
+    preload, reference = tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 1800)
+    assert preload is False and callable(reference) and calls == []
+    monkeypatch.setenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "7200")
+    assert tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 1800)[0] is True
+    calls.clear()
+
+    class Runtime:
+        def prewarm(self, path, transcript, stages):
+            calls.append("prewarm")
+
+        def condition(self, path, transcript, stages):
+            from contextlib import nullcontext
+            return nullcontext()
+
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: calls.append("load") or FakeModel())
+    monkeypatch.setattr(QwenCloneRuntime, "for_model", lambda _: Runtime())
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices),
+                     preload_model=preload, prewarm_reference=reference)
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        health = client.get("/health", headers=headers)
+        assert health.status_code == 200 and health.json()["model_loaded"] is False
+        assert calls == []  # away start: nothing loaded, nothing prepared
+        assert client.post("/load", headers=headers).json()["status"] == "loaded"
+        assert calls == ["load", "reference", "prewarm"]  # return warms eagerly, reference included
+
+
+def test_cli_launch_uses_the_presence_startup_plan(monkeypatch, tmp_path):
+    """VoiceBar's production launch (no --lazy-model) reaches create_app through startup_model_plan."""
+    import tts_daemon
+
+    seen = {}
+
+    def plan(lazy_flag, model_path, *args, **kwargs):
+        seen["plan"] = lazy_flag
+        return False, "deferred-reference"
+
+    def capture(*args, **kwargs):
+        seen.update(preload=kwargs["preload_model"], reference=kwargs["prewarm_reference"])
+        raise SystemExit("stop-before-serving")
+
+    monkeypatch.setattr(tts_daemon, "startup_model_plan", plan)
+    monkeypatch.setattr(tts_daemon, "create_app", capture)
+    monkeypatch.setattr(sys, "argv", ["tts_daemon", "--port", "0", "--model", "stub",
+                                      "--daemon-secret-file", str(tmp_path / "secret")])
+    try:
+        tts_daemon.main()
+    except SystemExit as stop:
+        assert str(stop) == "stop-before-serving"
+    assert seen == {"plan": False, "preload": False, "reference": "deferred-reference"}
+
+
+def test_out_of_range_saved_threshold_never_stops_the_clone_from_listening(monkeypatch, tmp_path):
+    """Review r2 R4: a valid-JSON but absurd away_unload_seconds (10**400) made float() overflow inside
+    the startup plan, unwinding main() and closing the reserved 8880 listener before uvicorn started.
+    Any malformed saved value must fall back to 30 minutes and leave the listener serving."""
+    import tts_daemon
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    for saved in ["1" + "0" * 400, "-" + "1" + "0" * 400, "1e400", "-1e400", '"600"', "true", "0", "NaN"]:
+        settings.write_text('{"version":1,"away_unload_seconds":%s}' % saved)
+        assert tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: 1799)[0] is True, saved
+        assert tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: 1800)[0] is False, saved
+
+
+def test_out_of_range_saved_threshold_keeps_the_cli_listener_open(monkeypatch, tmp_path):
+    """Review r2 R4 through main(): the reserved listener is still open when the app is built."""
+    import socket
+    import tts_daemon
+
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    settings.write_text('{"version":1,"away_unload_seconds":1%s}' % ("0" * 400))
+    opened = []
+    real_socket = socket.socket
+
+    class RecordingSocket(real_socket):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            opened.append(self)
+
+    seen = {}
+
+    def capture(*args, **kwargs):
+        listener = opened[-1]
+        seen.update(preload=kwargs["preload_model"], listening=listener.fileno() != -1 and listener.getsockname()[1] > 0)
+        raise SystemExit("stop-before-serving")
+
+    monkeypatch.setattr(tts_daemon.socket, "socket", RecordingSocket)
+    monkeypatch.setattr(tts_daemon, "hid_idle_seconds", lambda: 1800)
+    monkeypatch.setattr(tts_daemon, "create_app", capture)
+    monkeypatch.setattr(sys, "argv", ["tts_daemon", "--port", "0", "--model", "stub",
+                                      "--daemon-secret-file", str(tmp_path / "secret")])
+    try:
+        tts_daemon.main()
+    except SystemExit as stop:
+        assert str(stop) == "stop-before-serving"
+    assert seen == {"preload": False, "listening": True}  # away at the default 1800 s, 8880 still reserved
+
+
+def _swift_clone_residency_keys() -> list[str]:
+    source = (Path(__file__).resolve().parents[1] / "flow-bar/Sources/VoiceBar/CloneEngineRuntime.swift").read_text()
+    import re
+    match = re.search(r"residencyEnvironmentKeys\s*=\s*\[([^\]]*)\]", source)
+    return re.findall(r'"([A-Z0-9_]+)"', match.group(1)) if match else []
+
+
+def test_clone_launch_and_mcp_daemon_reach_the_same_away_decision(monkeypatch, tmp_path):
+    """Review r2 R2: VoiceBar starts the MCP daemon with its own environment but the clone with a small
+    explicit one (CloneEngineController.launchEnvironment). The clone's environment is rebuilt here from
+    the Swift allowlist, the daemon's is the whole parent, and the two must decide "away" identically
+    for an override, a non-default settings path and a non-default state dir."""
+    import shutil
+    import subprocess
+    import tts_daemon
+
+    bun = shutil.which("bun") or next((p for p in ("/opt/homebrew/bin/bun", str(Path.home() / ".bun/bin/bun"))
+                                       if Path(p).exists()), None)
+    if bun is None:
+        pytest.skip("bun is unavailable, so the TypeScript side cannot run")
+    repo = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    (home / ".local/state/voicelayer").mkdir(parents=True)
+    (home / ".local/state/voicelayer/model-residency.json").write_text('{"version":1,"away_unload_seconds":5000}')
+    custom = tmp_path / "custom.json"
+    custom.write_text('{"version":1,"away_unload_seconds":600}')
+    state = tmp_path / "state"
+    state.mkdir()
+    (state / "model-residency.json").write_text('{"version":1,"away_unload_seconds":600}')
+    cases = [
+        ("override", {"VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS": "600"}, 900),
+        ("override-above-default", {"VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS": "7200"}, 5500),
+        ("settings-path", {"VOICELAYER_MODEL_SETTINGS_PATH": str(custom)}, 900),
+        ("state-dir", {"VOICELAYER_STATE_DIR": str(state)}, 900),
+        ("default-home", {}, 2000),
+    ]
+    keys = _swift_clone_residency_keys()
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
+    monkeypatch.setenv("HOME", str(home))
+    decisions = {}
+    for name, residency, hid in cases:
+        parent = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "fixture", **residency}
+        daemon = subprocess.run([bun, "-e", 'import { modelAwaySeconds } from "./src/model-residency.ts";'
+                                 "console.log(modelAwaySeconds())"],
+                                cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
+        assert daemon.returncode == 0, daemon.stderr[-400:]
+        daemon_away = hid >= float(daemon.stdout.strip())
+        _clone_environment(monkeypatch, keys, parent)
+        clone_away = tts_daemon.startup_model_plan(False, "stub", tmp_path, hid_reader=lambda: hid)[0] is False
+        decisions[name] = (daemon_away, clone_away)
+    assert decisions == {"override": (True, True), "override-above-default": (False, False),
+                         "settings-path": (True, True), "state-dir": (True, True), "default-home": (False, False)}
+    assert keys == _RESIDENCY_KEYS
+
+
+_RESIDENCY_KEYS = ["VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE",
+                   "VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "VOICELAYER_MODEL_SETTINGS_PATH", "VOICELAYER_STATE_DIR"]
+
+
+def _clone_environment(monkeypatch, keys, parent):
+    """The clone sees only the allowlisted residency keys VoiceBar forwards from its own environment."""
+    for key in _RESIDENCY_KEYS:
+        monkeypatch.delenv(key, raising=False)
+    for key in keys:
+        if key in parent:
+            monkeypatch.setenv(key, parent[key])
+
+
+def test_clone_launch_and_mcp_daemon_agree_on_the_request_idle_opt_in(monkeypatch, tmp_path):
+    """CodeRabbit on #1070: the clone's request-idle timer reads VOICELAYER_MODEL_UNLOAD_WHEN_IDLE and
+    VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS, the same residency settings the MCP daemon reports in Settings.
+    With them dropped from the clone's environment, an env opt-in showed as on while the clone never
+    unloaded, and an env opt-out lost to a saved opt-in. Same comparison as above, for the idle policy."""
+    import shutil
+    import subprocess
+    import tts_daemon
+
+    bun = shutil.which("bun") or next((p for p in ("/opt/homebrew/bin/bun", str(Path.home() / ".bun/bin/bun"))
+                                       if Path(p).exists()), None)
+    if bun is None:
+        pytest.skip("bun is unavailable, so the TypeScript side cannot run")
+    repo = Path(__file__).resolve().parents[1]
+    home = tmp_path / "home"
+    (home / ".local/state/voicelayer").mkdir(parents=True)
+    (home / ".local/state/voicelayer/model-residency.json").write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":90}')
+    cases = [
+        ("env-opt-in", {"VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "1"}),
+        ("env-opt-out-beats-saved", {"VOICELAYER_MODEL_UNLOAD_WHEN_IDLE": "0"}),
+        ("env-seconds", {"VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS": "45"}),
+        ("saved-only", {}),
+    ]
+    keys = _swift_clone_residency_keys()
+    monkeypatch.setenv("HOME", str(home))
+    policies = {}
+    for name, residency in cases:
+        parent = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "fixture", **residency}
+        daemon = subprocess.run([bun, "-e", 'import { modelIdlePolicy, modelIdleSeconds } from "./src/model-residency.ts";'
+                                 "console.log(JSON.stringify([modelIdlePolicy().unload_when_idle, modelIdleSeconds()]))"],
+                                cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
+        assert daemon.returncode == 0, daemon.stderr[-400:]
+        enabled, seconds = json.loads(daemon.stdout)
+        _clone_environment(monkeypatch, keys, parent)
+        policies[name] = ((enabled, float(seconds)),
+                          (tts_daemon.model_idle_unload_enabled(), float(tts_daemon.model_idle_seconds())))
+    assert policies == {"env-opt-in": ((True, 90.0), (True, 90.0)),
+                        "env-opt-out-beats-saved": ((False, 90.0), (False, 90.0)),
+                        "env-seconds": ((True, 45.0), (True, 45.0)),
+                        "saved-only": ((True, 90.0), (True, 90.0))}

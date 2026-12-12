@@ -137,7 +137,8 @@ sys.stdin.read()
 def test_voicebar_launcher_names_itself_as_the_restart_owner():
     launcher = (Path(__file__).resolve().parents[1] / "flow-bar/Sources/VoiceBar/CloneEngineRuntime.swift").read_text()
     assert f'"{RESTART_OWNER_ENV}": "voicebar"' in launcher
-    assert f'"{RESTART_OWNER_PID_ENV}": String(getpid())' in launcher
+    assert f'"{RESTART_OWNER_PID_ENV}": String(ownerPID)' in launcher
+    assert "launchEnvironment(home: home, inherited: environment, ownerPID: getpid())" in launcher
 
 
 def _serve(app):

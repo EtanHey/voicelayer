@@ -1,0 +1,137 @@
+/** Daemon wiring for presence residency (src/presence-residency.ts): real models, real HID clock. */
+import { cloneEngineClient, fileCloneParkMarker } from "./clone-engine-client";
+import { anyModelInUse, lastModelUseMs, modelAwaySeconds } from "./model-residency";
+import { residencyBusy } from "./model-residency-busy";
+import { parakeetServer } from "./parakeet-server";
+import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
+import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
+import { setRecognizerResidency, warmSelectedRecognizer } from "./recognizer-controller";
+import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident } from "./stt-polish-server";
+import { whisperServerLaunchRecord } from "./whisper-server";
+
+let lastBusyAt = -Infinity;
+const log = (event: string, fields: Record<string, unknown> = {}) =>
+  console.error("[voicelayer] " + JSON.stringify({ event, ...fields, at: new Date().toISOString() }));
+
+function busy(): boolean {
+  const value = residencyBusy() || anyModelInUse();
+  if (value) lastBusyAt = Date.now();
+  return value;
+}
+
+async function park(): Promise<boolean> {
+  const steps: Record<string, string> = {};
+  let complete = true;
+  const record = (name: string, ok: boolean, detail: string) => { steps[name] = detail; if (!ok) complete = false; };
+  if (parakeetServer.pid !== null) {
+    const result = await setRecognizerResidency("parakeet", "unload");
+    record("parakeet", result.outcome === "accept", result.outcome + (result.reason ? `:${result.reason}` : ""));
+  }
+  if (whisperServerLaunchRecord()) {
+    const result = await setRecognizerResidency("whisper", "unload");
+    record("whisper", result.outcome === "accept", result.outcome + (result.reason ? `:${result.reason}` : ""));
+  }
+  if (sttPolishServerResident()) {
+    const result = await releaseSTTPolishServerForMemoryPressure();
+    record("polish", result.released, result.released ? "released" : result.reason);
+  }
+  if (cloneEngineClient.modelResident()) {
+    // Recheck: a read or Ask may have started while the recognizer unloaded. The engine itself refuses
+    // while any client's synthesis is in flight or newer than the away threshold (a read-aloud on 8880).
+    // It drops only the model: the process and its 8880 listener stay up for every other client.
+    if (busy()) record("clone", false, "voice-busy");
+    else {
+      const result = await cloneEngineClient.park(modelAwaySeconds());
+      record("clone", result === "unloaded" || result === "not-loaded", result);
+    }
+  }
+  log("presence_parked", { complete, steps });
+  return complete;
+}
+
+async function warm(): Promise<boolean> {
+  // Admission refusals never reach warmSelectedRecognizer, so the step counts as done only when it ran and was not refused.
+  // A provider that started loading and failed is terminal, not a refusal: retrying every 3 s would start another
+  // process each time. The next request, or an explicit Load, tries again.
+  let recognizer: string = "not-run";
+  let loadFailed = false;
+  const [clone] = await Promise.all([
+    cloneEngineClient.unpark(),
+    runRecognizerBootWarmup(async () => {
+      const result = await warmSelectedRecognizer();
+      recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
+      loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
+      return result;
+    }, { maxWaitMs: 30_000 }),
+  ]);
+  // An engine that answered with a load error is not retried (the next request loads on demand); only an unreachable one stays owed.
+  const complete = clone !== "unreachable" && (recognizer === "no-assets" || loadFailed || !/^(reject|not-run)/.test(recognizer));
+  log("presence_warm_started", { clone, recognizer, complete, ...(loadFailed ? { recognizer_load_failed: true } : {}) });
+  return complete;
+}
+
+// The loop refreshes this with an async `ioreg` before each tick, so the daemon's event loop never waits on it.
+// Between reads, idle time grows with the clock until an input resets it (the next read sees that).
+// null = never read: boot takes one bounded synchronous read for the warm-up decision. After that a failed read
+// is "unreadable" until the next async refresh, never a synchronous retry that a stuck ioreg could hold.
+let hidReading: { seconds: number; at: number } | "unreadable" | null = null;
+function cachedHidIdleSeconds(): number | null {
+  if (hidReading === null) {
+    const seconds = readHidIdleSeconds();
+    hidReading = seconds === null ? "unreadable" : { seconds, at: Date.now() };
+  }
+  if (hidReading === "unreadable") return null;
+  return hidReading.seconds + (Date.now() - hidReading.at) / 1000;
+}
+async function refreshHidIdle(): Promise<void> {
+  const seconds = await readHidIdleSecondsAsync();
+  hidReading = seconds === null ? "unreadable" : { seconds, at: Date.now() };
+}
+
+export const presenceDeps: PresenceDeps = {
+  hidIdleSeconds: cachedHidIdleSeconds,
+  awaySeconds: () => modelAwaySeconds(),
+  now: () => Date.now(),
+  // A client synthesizing on 8880 directly (SpokenLayer read-aloud) is someone listening, too.
+  lastVoiceActivityMs: () => Math.max(lastModelUseMs(), lastBusyAt, cloneEngineClient.lastActivityMs),
+  busy,
+  anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
+    sttPolishServerResident() || cloneEngineClient.modelResident(),
+  park, warm, log,
+};
+
+let timer: ReturnType<typeof setTimeout> | null = null;
+let loopGeneration = 0;
+
+let defaultController: PresenceResidency | null = null;
+/** Start presence residency. `warmAtBoot` is false when the daemon booted away (the caller skips its boot warm-up). */
+export function startPresenceResidency(voicebarPid: number | null, controller = (defaultController ??= new PresenceResidency(presenceDeps))): { warmAtBoot: boolean; controller: PresenceResidency } {
+  stopPresenceResidency(); // one loop per daemon
+  const generation = loopGeneration;
+  cloneEngineClient.enable(fileCloneParkMarker(cloneParkMarkerPath(), voicebarPid));
+  const away = controller.bootAway();
+  // A daemon-only restart while the clone engine was parked, and he is here: warm it on the first tick.
+  if (!away && cloneEngineClient.parkedByPresence) controller.oweWarm();
+  const loop = (delay: number) => {
+    if (generation !== loopGeneration) return;
+    timer = setTimeout(async () => {
+      try {
+        if (controller === defaultController) { await refreshHidIdle(); await cloneEngineClient.refreshActivity(); }
+        // Stopped while those reads were awaited (daemon shutdown): no tick, so no late clone /load or park.
+        if (generation !== loopGeneration) return;
+        await controller.tick();
+      } catch (error) { log("presence_tick_failed", { reason: error instanceof Error ? error.message : "unknown" }); }
+      loop(controller.nextDelayMs());
+    }, delay);
+    timer.unref?.();
+  };
+  // Boot while away: the model in the clone engine VoiceBar just launched is dropped on the first tick.
+  loop(away ? 1_000 : controller.nextDelayMs());
+  return { warmAtBoot: !away, controller };
+}
+
+export function stopPresenceResidency(): void {
+  loopGeneration++;
+  if (timer) clearTimeout(timer);
+  timer = null;
+}

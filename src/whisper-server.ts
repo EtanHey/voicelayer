@@ -12,7 +12,7 @@ import { availableWhisperModelPath, requireWhisperModelPath, whisperAssetPath, w
 
 import { assertRecognizerNotDownloading } from "./recognizer-state";
 import { residencyBusy } from "./model-residency-busy";
-import { ModelResidency } from "./model-residency";
+import { ModelResidency, modelIdlePolicy } from "./model-residency";
 import { homedir } from "os";
 import { join } from "path";
 import { existsSync } from "fs";
@@ -169,7 +169,7 @@ const whisperResidency = new ModelResidency(async () => {
     return false;
   }
   return true;
-}, undefined, residencyBusy);
+}, undefined, residencyBusy, () => modelIdlePolicy().unload_when_idle);
 const launchPromises = new Map<number, Promise<number>>();
 const ensureOperations = new Set<Promise<number>>();
 const startingChildren = new Set<KillableWhisperServerProcess>();

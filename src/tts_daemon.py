@@ -542,14 +542,87 @@ def model_pin_matches(requested_model: str | None, loaded_model_path: str) -> bo
     return not loaded_candidates.isdisjoint(requested_candidates)
 
 
+def _model_settings() -> dict:
+    path = os.environ.get("VOICELAYER_MODEL_SETTINGS_PATH", "").strip() or str(
+        Path(os.environ.get("VOICELAYER_STATE_DIR", "").strip() or Path.home() / ".local/state/voicelayer") / "model-residency.json"
+    )
+    try:
+        raw = json.loads(Path(path).read_text())
+        return raw if isinstance(raw, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def model_idle_unload_enabled() -> bool:
+    """Presence governs residency (2.4.18): the request-idle timer is opt-in, matching
+    modelIdlePolicy() in src/model-residency.ts. A defined VOICELAYER_MODEL_UNLOAD_WHEN_IDLE
+    decides alone; a defined VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS (even empty) opts in;
+    otherwise only a saved unload_when_idle: true does. Away unload is the daemon's job."""
+    flag = os.environ.get("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE")
+    if flag is not None:
+        return re.fullmatch(r"(?i)(1|true|on|yes)", flag.strip()) is not None
+    if os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS") is not None:
+        return True
+    return _model_settings().get("unload_when_idle") is True
+
+
+DEFAULT_AWAY_SECONDS = 1800.0
+
+
+def model_away_seconds() -> float:
+    """Presence away threshold, matching modelAwaySeconds() in src/model-residency.ts:
+    a defined VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS (strict decimal, else the default),
+    then a saved away_unload_seconds, then 30 minutes. Never raises: JSON integers are unbounded
+    in Python (10**400 would overflow a float), so the bounds are checked before any conversion."""
+    raw = os.environ.get("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS")
+    if raw is not None:
+        value = float(raw) if re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw) else math.nan
+    else:
+        value = _model_settings().get("away_unload_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return DEFAULT_AWAY_SECONDS
+    if not 0 < value <= 2_147_483:  # exact int/float comparison, no float(int) overflow; NaN fails too
+        return DEFAULT_AWAY_SECONDS
+    return float(value)
+
+
+def hid_idle_seconds() -> float | None:
+    """System keyboard/mouse idle (IOHIDSystem HIDIdleTime), the same read as the daemon's
+    readHidIdleSeconds(). No permission prompt. None when unreadable."""
+    try:
+        result = subprocess.run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4", "-r", "-k", "HIDIdleTime"],
+                                capture_output=True, text=True, timeout=5)
+        match = re.search(r'"HIDIdleTime" = (\d+)', result.stdout) if result.returncode == 0 else None
+        return int(match.group(1)) / 1e9 if match else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_DIR, hid_reader=None):
+    """(preload_model, prewarm_reference) for the CLI. Presence residency (2.4.18): an engine that
+    starts while Etan is away (a login with no input, or a relaunch while parked) starts lazy:
+    8880 listens, but nothing loads the model or prepares the reference until the first request
+    or the daemon's return /load, which then prepares the configured reference too. Present
+    startup keeps the eager load. Unreadable presence keeps it as well."""
+    if lazy_flag:
+        return False, None
+    try:
+        hid = (hid_reader or hid_idle_seconds)()
+        away = hid is not None and hid >= model_away_seconds()
+    except Exception as error:  # the presence check must never stop 8880 from serving
+        logger.warning("presence: startup check failed (%s); loading eagerly", type(error).__name__)
+        away = False
+    if away:
+        logger.info("presence: started while away (input idle %ds); the model loads on the first request or /load", hid)
+        return False, (lambda: configured_clone_reference(Path(voices_root), model_path))
+    return True, configured_clone_reference(Path(voices_root), model_path)
+
+
 def model_idle_seconds() -> float:
     raw = os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS")
     if raw is None:
-        path = os.environ.get("VOICELAYER_MODEL_SETTINGS_PATH", "").strip() or str(
-            Path(os.environ.get("VOICELAYER_STATE_DIR", "").strip() or Path.home() / ".local/state/voicelayer") / "model-residency.json"
-        )
         try:
-            raw = json.loads(Path(path).read_text()).get("idle_unload_seconds")
+            raw = _model_settings().get("idle_unload_seconds")
             if not isinstance(raw, (int, float)):
                 raw = None
         except (OSError, ValueError, AttributeError):
@@ -664,6 +737,15 @@ def create_app(
     retirement_timer = None
     # Event-loop owned: includes each session, admitted response and submitted model job.
     active_work = 0
+    # Monotonic time the last work began or ended; None until the first request. Presence residency
+    # (src/presence-daemon.ts) reads it through /health so a client that calls 8880 directly (an
+    # external read-aloud) counts as someone listening, and /unload refuses while it is recent.
+    last_work_at = None
+    # Bumped on every admission. /unload records it with its checks and the model worker refuses
+    # the unload if it moved, so a synthesis admitted after the checks never has the model dropped
+    # in front of it. admission_lock makes the check and the drop atomic against begin_work().
+    work_generation = 0
+    admission_lock = threading.Lock()
 
     def retire_if_idle():
         nonlocal retiring
@@ -674,14 +756,18 @@ def create_app(
             retiring = request_retirement(memory)
 
     def begin_work():
-        nonlocal active_work
-        active_work += 1
+        nonlocal active_work, last_work_at, work_generation
+        with admission_lock:
+            work_generation += 1
+            active_work += 1
+        last_work_at = time.monotonic()
         if retirement_timer is not None:
             retirement_timer.cancel()
 
     def end_work():
-        nonlocal active_work, retirement_timer
+        nonlocal active_work, retirement_timer, last_work_at
         active_work -= 1
+        last_work_at = time.monotonic()
         if (active_work == 0 and request_retirement is not None
                 and not retirement_disabled and not retiring and not closing):
             retirement_timer = asyncio.get_running_loop().call_later(
@@ -750,10 +836,33 @@ def create_app(
                     check_retirement_baseline("after model load")
                 yield
             finally:
-                if model is not None:
+                if model is not None and model_idle_unload_enabled():
                     idle_timer = threading.Timer(model_idle_seconds(), queue_unload, args=(idle_generation,))
                     idle_timer.daemon = True
                     idle_timer.start()
+
+    def unload_for_presence(checked_generation):
+        """Presence park (2.4.18): drop the model, keep this process and its 8880 listener. Runs on
+        the model worker, so it waits for a job already queued; a request after it loads on demand.
+        Work admitted since /unload's checks (checked_generation) refuses the unload as busy."""
+        nonlocal idle_generation, model, clone_runtime, idle_timer
+        with model_lock:
+            with admission_lock:
+                if work_generation != checked_generation:
+                    return "busy"
+                if model is None:
+                    return "not-loaded"
+                idle_generation += 1
+                if idle_timer:
+                    idle_timer.cancel()
+                model = None
+                clone_runtime = None
+                synthesized_references.clear()
+                idle_timer = None
+            gc.collect()
+            if "mlx.core" in sys.modules:
+                sys.modules["mlx.core"].clear_cache()
+        return "unloaded"
 
     def stop_model():
         nonlocal idle_generation, closing
@@ -769,9 +878,10 @@ def create_app(
         stages = SynthesisStages()
         started = time.perf_counter()
         with resident_model(stages):
-            if prewarm_reference is not None and clone_runtime is not None:
+            reference = prewarm_reference() if callable(prewarm_reference) else prewarm_reference
+            if reference is not None and clone_runtime is not None:
                 try:
-                    clip, transcript = prewarm_reference
+                    clip, transcript = reference
                     path = validate_reference_wav_path(clip, voices_root_path)
                     clone_runtime.prewarm(path, transcript, stages)
                 except Exception as exc:
@@ -1000,7 +1110,44 @@ def create_app(
             "model_loaded": model is not None,
             "model_load_time_s": model_load_time,
             "pid": os.getpid(),
+            "active_work": active_work,
+            "idle_s": None if last_work_at is None else round(time.monotonic() - last_work_at, 3),
         }
+
+    @app.post("/unload")
+    async def unload(request: Request):
+        """Presence park: unload the model only when nothing is in flight and the last work is at
+        least min_idle_s old. The process keeps serving; the next synthesis loads on demand."""
+        guard_request(request)
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        raw = body.get("min_idle_s", 0) if isinstance(body, dict) else 0
+        min_idle_s = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0 else 0.0
+        if not startup_finished and startup is not None:
+            await asyncio.shield(startup)
+        if active_work:
+            return {"status": "busy", "active_work": active_work}
+        idle_s = None if last_work_at is None else time.monotonic() - last_work_at
+        if idle_s is not None and idle_s < min_idle_s:
+            return {"status": "recent", "idle_s": round(idle_s, 3)}
+        status = await asyncio.wrap_future(model_executor.submit(unload_for_presence, work_generation))
+        logger.info("presence unload: %s", status)
+        return {"status": status}
+
+    @app.post("/load")
+    async def load(request: Request):
+        """Return from away: load the model and prewarm the configured reference in this process."""
+        guard_request(request)
+        if not startup_finished and startup is not None:
+            await asyncio.shield(startup)
+        begin_work()
+        try:
+            await asyncio.wrap_future(model_executor.submit(preload))
+        finally:
+            end_work()
+        return {"status": "loaded" if model is not None else "not-loaded", "model_load_time_s": model_load_time}
 
     @app.post("/warmup")
     async def warmup(request: Request):
@@ -1075,6 +1222,7 @@ def main():
         def server_stopping():
             return bool(server_holder and server_holder[0].should_exit)
 
+        preload_model, prewarm_reference = startup_model_plan(args.lazy_model, args.model)
         app = create_app(
             args.model,
             host=args.host,
@@ -1082,8 +1230,8 @@ def main():
             auth_token_file=args.auth_token_file,
             request_retirement=request_retirement if restart_owner_confirmed() else None,
             server_stopping=server_stopping,
-            preload_model=not args.lazy_model,
-            prewarm_reference=None if args.lazy_model else configured_clone_reference(DEFAULT_VOICES_DIR, args.model),
+            preload_model=preload_model,
+            prewarm_reference=prewarm_reference,
         )
         logger.info(f"Starting TTS daemon on {args.host}:{args.port}")
         server = uvicorn.Server(uvicorn.Config(app, fd=listener.fileno(), log_level="warning"))

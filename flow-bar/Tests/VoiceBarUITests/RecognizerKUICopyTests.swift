@@ -238,7 +238,39 @@ final class RecognizerKUICopyTests: XCTestCase {
                        "Loads automatically when selected; unloads after 10 min idle.", "older daemons keep the old line")
         XCTAssertEqual(try Self.state(Self.payload(desired: "whisper", effective: "whisper", parakeet: "sleeping", whisper: "ready",
                                                    unloadWhenIdle: false)).autoLoadLine(for: .whisper),
-                       "Loads automatically when selected; unloads after 10 min idle.", "the switch governs Parakeet only")
+                       "Loads automatically when selected.", "2.4.18: the switch governs Whisper too; off, only being away unloads it")
+        XCTAssertEqual(try Self.state(Self.payload(desired: "whisper", effective: "whisper", parakeet: "sleeping", whisper: "ready",
+                                                   unloadWhenIdle: true)).autoLoadLine(for: .whisper),
+                       "Loads automatically when selected; unloads after 10 min idle.", "switch on keeps the idle unload")
+    }
+
+    func testAwayRuleRidesInTheSelectedRowsDetailNotItsPaintedLine() throws {
+        var event = Self.payload(unloadWhenIdle: false)
+        var status = try XCTUnwrap(event["recognizer_status"] as? [String: Any])
+        status["away_unload_seconds"] = 1800
+        event["recognizer_status"] = status
+        let s = try Self.state(event)
+        XCTAssertEqual(s.awayLine(for: .parakeet), "Voice models unload after 30 min away from your Mac and reload when you return.")
+        XCTAssertNil(s.awayLine(for: .whisper), "only the selected row explains it")
+        XCTAssertTrue(RecognizerPickerView.rowDetail(s, .parakeet).hasSuffix("away from your Mac and reload when you return."))
+        XCTAssertFalse(RecognizerPickerView.rowLine(s, .parakeet).contains("away"), "the row keeps its one painted line")
+        XCTAssertNil(try Self.state(Self.payload()).awayLine(for: .parakeet), "older daemons report no away rule")
+    }
+
+    func testAnEqualRevisionReadRefreshesTheAwayThreshold() throws {
+        // The daemon reports a changed away_unload_seconds without bumping the engine revision (CodeRabbit on #1070).
+        func snapshot(away: Int, switchAllowed: Bool) throws -> RecognizerStatusSnapshot {
+            var status = try XCTUnwrap(Self.payload(unloadWhenIdle: false)["recognizer_status"] as? [String: Any])
+            status["away_unload_seconds"] = away; status["switch_allowed"] = switchAllowed
+            return try XCTUnwrap(RecognizerStatusSnapshot(payload: status))
+        }
+        let accepted = try snapshot(away: 1800, switchAllowed: true)
+        let refreshed = accepted.updatingSwitchPermission(from: try snapshot(away: 600, switchAllowed: false))
+        XCTAssertEqual(refreshed.awayUnloadSeconds, 600)
+        XCTAssertEqual(RecognizerPickerState(snapshot: refreshed).awayLine(for: .parakeet),
+                       "Voice models unload after 10 min away from your Mac and reload when you return.")
+        XCTAssertEqual(refreshed.revision, accepted.revision)
+        XCTAssertEqual(refreshed.phase, accepted.phase, "engine fields stay revision-owned")
     }
 
     func testVoiceStateSendsK2CommandAndSettlesOnTheHigherRevisionAck() throws {
