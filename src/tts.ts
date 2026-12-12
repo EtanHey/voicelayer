@@ -80,6 +80,7 @@ import {
   NATIVE_READ_CLIP_FAILED, NATIVE_READ_ROUTE_CHANGED, NativeReadPlayer, nativeReadPlayerPath,
   type NativeReadClip, type NativeReadStart,
 } from "./tts/native-read-player";
+import { decodeTempoInputSync } from "./tts/tempo-input";
 export type { PlaybackScope, QueuedPlaybackHandle } from "./tts/playback-lifecycle";
 import { longReadDocument, runLongRead, type LongReadSeek, type SeekResult } from "./tts/long-read";
 import { PreparedReadStart, type PreparedChunk } from "./tts/selection-read-preparation";
@@ -298,7 +299,8 @@ let ttsCounter = 0;
 /**
  * T9 (reported 2026-11-09: speech sounded hollow at changed playback speeds). afplay's -r/-q 1 is
  * Apple's spectral time-pitch, whose phasiness is what sounds hollow on speech. A scaled speed on the resident stack
- * plays through SoX's WSOLA `tempo -s` (speech, pitch-preserving, streamed, so there is no pre-render delay).
+ * plays through SoX's WSOLA `tempo -s` (speech, pitch-preserving, streamed). w11: SoX reads Core Audio's decode of the
+ * chunk, never the MP3 itself (src/tts/tempo-input.ts), so the stream starts after a ~30 ms decode.
  *
  * Codex round 1: with SoX's default speech profile a 20 ms burst ending at EOF vanished at 2× for some file lengths
  * (4.013 s), and no pad recovered it. Root cause (offline sweeps, file to file): not end truncation (a tone running to
@@ -328,6 +330,11 @@ export function buildPlaybackArgv(
   rate = 1,
   /** T9: the SoX `play` binary for a scaled resident speed; resolved lazily when omitted, null forces afplay. */
   tempoPlayer?: string | null,
+  /**
+   * w11: the file SoX reads on the scaled branch. SoX ignores the MP3 gapless tag (late start, cut tail), so the
+   * player passes `decodeTempoInputSync` (src/tts/tempo-input.ts); called only when that branch is taken.
+   */
+  tempoInput: (audioFile: string) => string = (file) => file,
 ): string[] {
   // Lane B: 1× is a real speed step. The Linux players get their own pitch-preserving tempo so the scaled player
   // clock matches the audio.
@@ -335,7 +342,7 @@ export function buildPlaybackArgv(
   // T9: only the resident stack is audible; a muted harness keeps afplay -v 0 (the silence guarantee below).
   if (scaled && player === "afplay" && isResidentStack) {
     const sox = tempoPlayer === undefined ? pitchPreservingTempoPlayer() : tempoPlayer;
-    if (sox) return [sox, "-q", audioFile, "tempo", "-s", String(rate), ...TEMPO_WSOLA_PARAMS];
+    if (sox) return [sox, "-q", tempoInput(audioFile), "tempo", "-s", String(rate), ...TEMPO_WSOLA_PARAMS];
   }
   const speed = !scaled ? [] : player === "afplay" ? ["-r", String(rate), "-q", "1"]
     : player === "mpv" ? [`--speed=${rate}`] : player === "ffplay" ? ["-af", `atempo=${rate}`] : [];
@@ -2367,6 +2374,7 @@ class PlaybackQueueManager {
     const rate = currentPlaybackSpeed();
     let proc: ActivePlayback["proc"];
     let clip: NativeReadClip | undefined;
+    let tempoInput: string | undefined;
     try {
       const file = next.sliceFile ?? next.audioFile;
       const readPlayer = next.metadata?.readPlayer;
@@ -2375,11 +2383,21 @@ class PlaybackQueueManager {
         if (successor) readPlayer.prepare(successor, rate);
         clip = readPlayer.start(file, rate);
       }
-      proc = clip ?? Bun.spawn(buildPlaybackArgv(getAudioPlayer(), file, undefined, rate), {
+      proc = clip ?? Bun.spawn(buildPlaybackArgv(getAudioPlayer(), file, undefined, rate, undefined, source => {
+        const input = decodeTempoInputSync(source);
+        if (input !== source) tempoInput = input;
+        return input;
+      }), {
         stdout: "ignore",
         stderr: "ignore",
       });
+      if (tempoInput) {
+        const decoded = tempoInput;
+        const dispose = () => { try { unlinkSync(decoded); } catch {} };
+        void proc.exited.then(dispose, dispose);
+      }
     } catch {
+      if (tempoInput) { try { unlinkSync(tempoInput); } catch {} }
       if (this.depth() === 0) {
         broadcastPlaybackIdleIfSpeakerClear();
       }

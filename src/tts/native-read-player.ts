@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runSpeechGeneration } from "./generation-process";
+import { needsTempoInputDecode, noteTempoInputFallback, tempoInputDecodeArgv, tempoInputDecoder } from "./tempo-input";
 
 /** The helper's output was reconfigured, so its previous sample timeline is invalid. */
 export const NATIVE_READ_ROUTE_CHANGED = 75;
@@ -80,6 +81,8 @@ export class NativeReadPlayer {
     private readonly muted: boolean,
     private readonly sox: string | null,
     private readonly tempoParams: readonly string[],
+    /** Core Audio decoder for SoX's input; null keeps the original file as SoX input. */
+    private readonly decoder: string | null = tempoInputDecoder(),
   ) {}
 
   supportsRate(rate: number): boolean { return !this.routeChanged && (rate === 1 || this.sox !== null); }
@@ -198,14 +201,37 @@ export class NativeReadPlayer {
     const ready = Promise.resolve().then(async () => {
       this.scratch ??= mkdtempSync(join(tmpdir(), "voicelayer-tempo-"));
       const output = join(this.scratch, `${++this.sequence}.wav`);
-      const exit = await runSpeechGeneration([this.sox!, path, "-e", "floating-point", "-b", "32", output,
-        "tempo", "-s", String(rate), ...this.tempoParams], this.preparation.signal);
-      if (exit !== 0) throw new Error("Could not render SoX playback tempo");
+      const input = await this.decodeTempoInput(path, this.scratch);
+      try {
+        const exit = await runSpeechGeneration([this.sox!, input, "-e", "floating-point", "-b", "32", output,
+          "tempo", "-s", String(rate), ...this.tempoParams], this.preparation.signal);
+        if (exit !== 0) throw new Error("Could not render SoX playback tempo");
+      } finally {
+        if (input !== path) { try { rmSync(input, { force: true }); } catch {} }
+      }
       return output;
     });
     const preparation = { ready, consumers: 0 };
     this.tempo.set(key, preparation);
     return preparation;
+  }
+
+  /** w11: SoX ignores the MP3 gapless tag, so it tempo-scales Core Audio's decode (see tempo-input.ts). */
+  private async decodeTempoInput(path: string, scratch: string): Promise<string> {
+    if (!needsTempoInputDecode(path)) return path;
+    if (!this.decoder) { noteTempoInputFallback("afconvert unavailable"); return path; }
+    const decoded = join(scratch, `${++this.sequence}.decoded.wav`);
+    let exit: number;
+    try {
+      exit = await runSpeechGeneration(tempoInputDecodeArgv(this.decoder, path, decoded), this.preparation.signal);
+    } catch (error) {
+      try { rmSync(decoded, { force: true }); } catch {}
+      throw error;
+    }
+    if (exit === 0) return decoded;
+    try { rmSync(decoded, { force: true }); } catch {}
+    noteTempoInputFallback(`afconvert exited ${exit}`);
+    return path;
   }
 
   async close(): Promise<void> {
