@@ -619,21 +619,19 @@ def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_D
 
 
 def model_idle_seconds() -> float:
+    """Request-idle window, matching modelIdleSeconds() in src/model-residency.ts. Never raises:
+    as in model_away_seconds(), a saved JSON integer is bounds-checked before float() (10**400
+    would overflow), so an absurd saved value falls back to 600 instead of failing startup."""
     raw = os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS")
-    if raw is None:
-        try:
-            raw = _model_settings().get("idle_unload_seconds")
-            if not isinstance(raw, (int, float)):
-                raw = None
-        except (OSError, ValueError, AttributeError):
-            pass
-    if isinstance(raw, str) and not re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw):
+    if raw is not None:
+        value = float(raw) if re.fullmatch(r"\s*[0-9]+(\.[0-9]+)?\s*", raw) else math.nan
+    else:
+        value = _model_settings().get("idle_unload_seconds")
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return 600
+    if not 0 < value <= 2_147_483:  # exact int/float comparison, no float(int) overflow; NaN fails too
         return 600
-    try:
-        value = float(raw) if not isinstance(raw, bool) else 0
-        return value if 0 < value <= 2_147_483 else 600
-    except (TypeError, ValueError):
-        return 600
+    return float(value)
 
 
 def create_app(
@@ -737,7 +735,10 @@ def create_app(
     retirement_timer = None
     # Event-loop owned: includes each session, admitted response and submitted model job.
     active_work = 0
-    # Monotonic time the last work began or ended; None until the first request. Presence residency
+    # The presence daemon's own /load (2.4.19): it blocks /unload and retirement like client work,
+    # but /health reports it apart, so the daemon's warm-up never reads as someone listening.
+    maintenance_work = 0
+    # Monotonic time the last client work began or ended; None until the first request. Presence residency
     # (src/presence-daemon.ts) reads it through /health so a client that calls 8880 directly (an
     # external read-aloud) counts as someone listening, and /unload refuses while it is recent.
     last_work_at = None
@@ -749,26 +750,33 @@ def create_app(
 
     def retire_if_idle():
         nonlocal retiring
-        if active_work or retirement_disabled or retiring:
+        if active_work or maintenance_work or retirement_disabled or retiring:
             return
         memory = read_memory()
         if memory.over_high_water():
             retiring = request_retirement(memory)
 
-    def begin_work():
-        nonlocal active_work, last_work_at, work_generation
+    def begin_work(maintenance=False):
+        nonlocal active_work, maintenance_work, last_work_at, work_generation
         with admission_lock:
             work_generation += 1
-            active_work += 1
-        last_work_at = time.monotonic()
+            if maintenance:
+                maintenance_work += 1
+            else:
+                active_work += 1
+        if not maintenance:
+            last_work_at = time.monotonic()
         if retirement_timer is not None:
             retirement_timer.cancel()
 
-    def end_work():
-        nonlocal active_work, retirement_timer, last_work_at
-        active_work -= 1
-        last_work_at = time.monotonic()
-        if (active_work == 0 and request_retirement is not None
+    def end_work(maintenance=False):
+        nonlocal active_work, maintenance_work, retirement_timer, last_work_at
+        if maintenance:
+            maintenance_work -= 1
+        else:
+            active_work -= 1
+            last_work_at = time.monotonic()
+        if (active_work == 0 and maintenance_work == 0 and request_retirement is not None
                 and not retirement_disabled and not retiring and not closing):
             retirement_timer = asyncio.get_running_loop().call_later(
                 retirement_idle_seconds, retire_if_idle)
@@ -796,10 +804,14 @@ def create_app(
             logger.warning("Clone daemon above its memory limit %s; keeping it running: %s",
                            stage, baseline.figures())
 
-    def unload_model(generation):
+    def unload_model(generation, idle=False):
         nonlocal model, clone_runtime, idle_timer
         with model_lock:
             if generation != idle_generation:
+                return
+            if idle and not model_idle_unload_enabled():
+                # Unload when idle was switched off after this timer was armed: the model stays.
+                idle_timer = None
                 return
             model = None
             clone_runtime = None
@@ -812,7 +824,7 @@ def create_app(
     def queue_unload(generation):
         with model_lock:
             if not closing:
-                model_executor.submit(unload_model, generation)
+                model_executor.submit(unload_model, generation, True)
 
     @contextmanager
     def resident_model(stages):
@@ -1111,6 +1123,7 @@ def create_app(
             "model_load_time_s": model_load_time,
             "pid": os.getpid(),
             "active_work": active_work,
+            "maintenance_work": maintenance_work,
             "idle_s": None if last_work_at is None else round(time.monotonic() - last_work_at, 3),
         }
 
@@ -1127,8 +1140,8 @@ def create_app(
         min_idle_s = float(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw >= 0 else 0.0
         if not startup_finished and startup is not None:
             await asyncio.shield(startup)
-        if active_work:
-            return {"status": "busy", "active_work": active_work}
+        if active_work or maintenance_work:
+            return {"status": "busy", "active_work": active_work, "maintenance_work": maintenance_work}
         idle_s = None if last_work_at is None else time.monotonic() - last_work_at
         if idle_s is not None and idle_s < min_idle_s:
             return {"status": "recent", "idle_s": round(idle_s, 3)}
@@ -1142,11 +1155,11 @@ def create_app(
         guard_request(request)
         if not startup_finished and startup is not None:
             await asyncio.shield(startup)
-        begin_work()
+        begin_work(maintenance=True)  # blocks /unload and retirement; never reported as a listener
         try:
             await asyncio.wrap_future(model_executor.submit(preload))
         finally:
-            end_work()
+            end_work(maintenance=True)
         return {"status": "loaded" if model is not None else "not-loaded", "model_load_time_s": model_load_time}
 
     @app.post("/warmup")

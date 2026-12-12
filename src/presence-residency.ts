@@ -38,12 +38,16 @@ export interface PresenceDeps {
   /** Unload everything it can; each step rechecks busy. True when nothing unloadable is left. */
   park(): Promise<boolean>;
   /** Background warm-up of recognizer and clone. False when a step was refused or could not reach its
-   * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried. */
-  warm(): Promise<boolean>;
+   * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried.
+   * `retry` reruns only the steps still owed; a return (no `retry`) warms every step again. */
+  warm(retry?: boolean): Promise<boolean>;
+  /** A live clone engine of ours could not report its activity on the last read: a client may be
+   * synthesizing on 8880 right now, so the park waits for a fresh sample. */
+  cloneActivityUnknown?(): boolean;
   log(event: string, fields?: Record<string, unknown>): void;
 }
 
-export type PresenceTick = "unknown" | "present" | "voice-active" | "busy" | "parked" | "park-incomplete" | "warming" | "pending" | "backoff";
+export type PresenceTick = "unknown" | "present" | "voice-active" | "busy" | "parked" | "park-incomplete" | "warming" | "pending" | "backoff" | "deferred";
 
 /** After an incomplete park (a guard refused), wait this long before trying again. */
 export const PARK_RETRY_MS = 60_000;
@@ -55,6 +59,8 @@ export class PresenceResidency {
   private warmOwed = false;
   /** When the current park finished; voice use after it is a return even with no keyboard. */
   private parkedAt = -Infinity;
+  /** A park is being held back for unknown clone activity (logged once per streak). */
+  private parkDeferred = false;
 
   constructor(private readonly deps: PresenceDeps) {}
 
@@ -80,20 +86,26 @@ export class PresenceResidency {
 
   async tick(): Promise<PresenceTick> {
     if (this.inflight) return "pending";
+    const deferring = this.parkDeferred;
+    this.parkDeferred = false; // any other outcome ends the streak
     const hid = this.deps.hidIdleSeconds();
-    if (hid === null) {
-      // Unreadable keyboard/mouse never unloads anything, but voice use after a park still proves he is here.
-      return this.voiceReturned() ? this.voiceReturn(null) : "unknown";
-    }
     const threshold = this.deps.awaySeconds();
     const now = this.deps.now();
     const voiceIdle = (now - this.deps.lastVoiceActivityMs()) / 1000;
+    if (hid === null) {
+      // Unreadable keyboard/mouse never unloads anything, but voice use after a park still proves he is here,
+      // and recent voice still proves it for a warm-up that a busy reply refused.
+      if (this.voiceReturned()) return this.voiceReturn(null);
+      if (this.parked || !this.warmOwed || voiceIdle >= threshold || this.deps.busy()) return "unknown";
+      this.deps.log("presence_warm_retry", { hid_idle_s: null, by: "voice" });
+      return this.warm(true);
+    }
 
     if (hid < threshold) {
       if (!this.parked) {
         if (!this.warmOwed || this.deps.busy()) return "present";
         this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
-        return this.warm();
+        return this.warm(true);
       }
       // The first keyboard/mouse input after parking: warm before he reaches for it.
       this.parked = false;
@@ -107,7 +119,7 @@ export class PresenceResidency {
       // reply refused is retried here too once the busy guard clears, not only after keyboard input.
       if (this.parked || !this.warmOwed || this.deps.busy()) return "voice-active";
       this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
-      return this.warm();
+      return this.warm(true);
     }
     if (this.deps.busy()) return "busy";
     if (!this.deps.anyResident()) {
@@ -116,6 +128,12 @@ export class PresenceResidency {
       return "parked";
     }
     if (now < this.nextParkAt) return "backoff";
+    if (this.deps.cloneActivityUnknown?.()) {
+      // A read-aloud may have started on 8880 since the last good /health read: unknown is not idle.
+      if (!deferring) this.deps.log("presence_park_deferred", { hid_idle_s: Math.round(hid), reason: "clone-activity-unknown" });
+      this.parkDeferred = true;
+      return "deferred";
+    }
     this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: true });
     let complete = false;
     await this.run(this.deps.park().then(done => { complete = done; }, error => {
@@ -142,9 +160,9 @@ export class PresenceResidency {
   }
 
   /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
-  private warm(): Promise<"warming"> {
+  private warm(retry = false): Promise<"warming"> {
     this.warmOwed = true;
-    return this.run(this.deps.warm().then(done => { this.warmOwed = !done; }, error => {
+    return this.run(this.deps.warm(retry).then(done => { this.warmOwed = !done; }, error => {
       this.warmOwed = false; // a failing load is not retried in a loop; the next request loads on demand
       this.deps.log("presence_warm_failed", { reason: error instanceof Error ? error.message : "unknown" });
     }), "warming");

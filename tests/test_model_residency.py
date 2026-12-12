@@ -863,3 +863,113 @@ def test_clone_launch_and_mcp_daemon_agree_on_the_request_idle_opt_in(monkeypatc
                         "env-opt-out-beats-saved": ((False, 90.0), (False, 90.0)),
                         "env-seconds": ((True, 45.0), (True, 45.0)),
                         "saved-only": ((True, 90.0), (True, 90.0))}
+
+
+def test_out_of_range_saved_idle_value_falls_back_and_never_raises(monkeypatch, tmp_path):
+    """2.4.19 review finding 1: an opted-in idle_unload_seconds of 10**400 (valid JSON, unbounded int)
+    made float() raise OverflowError when the idle timer was armed, after the eager preload, which ended
+    startup and with it the 8880 listener. Mirror the away value: bounds first, then convert."""
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    for saved in ["1" + "0" * 400, "-" + "1" + "0" * 400, "1e400", "-1e400", "NaN", "true", "0", '"31"']:
+        settings.write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":%s}' % saved)
+        assert model_idle_seconds() == 600, saved
+    settings.write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":31}')
+    assert model_idle_seconds() == 31
+
+
+def test_out_of_range_saved_idle_value_keeps_the_preloaded_engine_serving(monkeypatch, tmp_path):
+    """Finding 1 through the app: the eager preload arms the idle timer on leaving resident_model."""
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    settings.write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":1%s}' % ("0" * 400))
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices), preload_model=True)
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+    assert len(loads) == 1
+
+
+def test_switching_idle_unload_off_keeps_an_armed_clone_timer_from_dropping_the_model(monkeypatch, tmp_path):
+    """2.4.19 review finding 2: the clone checked the opt-in only when arming its timer. Turning
+    Unload when idle off before it fired still dropped the model, and the next read paid a cold load.
+    The model worker rechecks the current policy before dropping, as the TypeScript timers do."""
+    loads = []
+    install_fake_mlx_audio(monkeypatch, FakeModel())
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
+    monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
+    monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
+    settings.write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":0.1}')
+    voices = tmp_path / "voices"
+    voices.mkdir()
+    sample = voices / "clip.wav"
+    sample.write_bytes(b"RIFF")
+    secret = tmp_path / "secret"
+    app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
+    headers = synthesize_headers(secret.read_text().strip())
+    with TestClient(app) as client:
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        settings.write_text('{"version":1,"unload_when_idle":false,"idle_unload_seconds":0.1}')  # the switch, turned off
+        time.sleep(0.4)
+        assert client.get("/health", headers=headers).json()["model_loaded"] is True
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        # Turned on again: the next request arms the timer and the model leaves after the window.
+        settings.write_text('{"version":1,"unload_when_idle":true,"idle_unload_seconds":0.1}')
+        assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        deadline = time.monotonic() + 2
+        while client.get("/health", headers=headers).json()["model_loaded"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    assert len(loads) == 1
+
+
+def test_presence_load_is_maintenance_not_client_voice_activity(monkeypatch, tmp_path):
+    """2.4.19 review r1 (F4, clone side): /load is the presence daemon's own warm-up. It still blocks
+    /unload (busy) like before, but /health must not report it as client work: a /load that outlives
+    its 90 s client timeout read as someone listening on every health sample, so the daemon never saw
+    him leave. A client synthesis queued behind that load still reads as activity."""
+    load_started, release_load = threading.Event(), threading.Event()
+    loads = []
+    app, headers, sample, _ = _presence_app(monkeypatch, tmp_path)
+
+    def slow_load(path):
+        loads.append(path)
+        load_started.set()
+        assert release_load.wait(5)
+        return FakeModel()
+
+    monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", slow_load)
+    with TestClient(app) as client, ThreadPoolExecutor(2) as pool:
+        warming = pool.submit(lambda: client.post("/load", headers=headers))
+        assert load_started.wait(2)
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0, health  # the daemon's maintenance, not a listener
+        assert health["idle_s"] is None, health
+        assert health["maintenance_work"] == 1, health
+        assert client.post("/unload", headers=headers, json={"min_idle_s": 0}).json()["status"] == "busy"
+        reading = pool.submit(lambda: client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))))
+        deadline = time.monotonic() + 2
+        while client.get("/health", headers=headers).json()["active_work"] == 0:  # a real client, queued behind the load
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        release_load.set()
+        assert warming.result().json()["status"] == "loaded"
+        assert reading.result().status_code == 200
+        health = client.get("/health", headers=headers).json()
+        assert health["active_work"] == 0 and health["maintenance_work"] == 0 and health["idle_s"] is not None
+    assert len(loads) == 1
