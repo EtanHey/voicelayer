@@ -1,14 +1,18 @@
 import { constants } from "node:fs";
-import { mkdir, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, rmdir, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { getLanguageModeFromEnv, type LanguageMode } from "./language-config";
+import { asPresenceMaintenance, beginModelUse } from "./model-residency";
+import { getStateDir } from "./paths";
 import { FILE_TRANSCRIPTION_LANGUAGES, FileTranscriptionError, isFileLanguage, TRANSCRIPT_FORMAT,
   type FileLanguage, type FileTranscript } from "./file-transcription-protocol";
 import type { STTBackend, STTResult } from "./stt";
 
 const MAX_PCM_BYTES = 600 * 16_000 * 2;
 const MAX_WAV_BYTES = MAX_PCM_BYTES + 65_536;
+const SNAPSHOT_PREFIX = "file-stt-";
+const SNAPSHOT_NAME = "audio.wav";
 const MAC_LOCAL_ONLY_HOME_FOLDERS = new Set([
   "desktop", "documents", "downloads", "library", "pictures", "music", "movies", ".trash",
 ]);
@@ -156,6 +160,33 @@ async function decodeFile(path: string, language: FileLanguage | undefined, back
 
 let fileRequestActive = false;
 
+/** Called after acquiring daemon ownership, before accepting file requests. */
+export async function sweepFileTranscriptionSnapshots(): Promise<void> {
+  const root = getStateDir();
+  try {
+    for (const entry of await readdir(root, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !/^file-stt-[A-Za-z0-9]{6}$/.test(entry.name)) continue;
+      const directory = join(root, entry.name);
+      const snapshot = join(directory, SNAPSHOT_NAME);
+      try {
+        if (!(await lstat(directory)).isDirectory()) continue;
+        if ((await lstat(snapshot)).isFile()) await unlink(snapshot);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+      try { await rmdir(directory); }
+      catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (code !== "ENOENT" && code !== "ENOTEMPTY") throw error;
+      }
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
+      console.error("[voicelayer] Could not sweep stale file transcription snapshots");
+    }
+  }
+}
+
 export async function transcribeFileInDaemon(params: Record<string, unknown>, signal?: AbortSignal): Promise<FileTranscript> {
   const { path, language } = params;
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new Error("Expected an absolute WAV path");
@@ -163,7 +194,6 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
   if (!(await isDaemonFilePath(path))) throw new FileTranscriptionError("protected-path");
   const { withAsyncVoiceAdmission } = await import("./update-gate-admission");
   const { getEffectiveRecordingState } = await import("./recording-state");
-  const { getStateDir } = await import("./paths");
   const { getBackend } = await import("./stt");
   return withAsyncVoiceAdmission(async () => {
     signal?.throwIfAborted();
@@ -179,12 +209,16 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
       await validateWav(canonical, bytes, true);
       const root = getStateDir();
       await mkdir(root, { recursive: true, mode: 0o700 });
-      snapshotDir = await mkdtemp(join(root, "file-stt-"));
-      const snapshot = join(snapshotDir, "audio.wav");
+      snapshotDir = await mkdtemp(join(root, SNAPSHOT_PREFIX));
+      const snapshot = join(snapshotDir, SNAPSHOT_NAME);
       await writeFile(snapshot, bytes, { mode: 0o600, flag: "wx" });
       const backend = await getBackend();
       if (getEffectiveRecordingState() !== "idle") throw new FileTranscriptionError("busy");
-      return await decodeFile(snapshot, language, backend, signal, true);
+      return await asPresenceMaintenance(async () => {
+        const endUse = beginModelUse();
+        try { return await decodeFile(snapshot, language, backend, signal, true); }
+        finally { endUse(); }
+      });
     } finally {
       try { if (snapshotDir) await rm(snapshotDir, { recursive: true, force: true }); }
       finally { fileRequestActive = false; }

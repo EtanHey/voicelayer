@@ -217,12 +217,13 @@ export class ParakeetServer {
     } finally { child.pending.delete(id); clearTimeout(timer); }
   }
 
-  private async ensure(): Promise<Child> {
+  private async ensure(loadOnly = false): Promise<Child> {
     assertRecognizerNotDownloading("parakeet");
     if (this.closed) throw new Error("Parakeet owner is shut down");
     if (!this.options.command && !this.options.canLaunch?.()) throw new Error("Parakeet must be owned by the VoiceBar MCP daemon");
     if (this.child) {
       if (this.child.proc.exitCode === null && !this.child.fault && !this.child.stopping) return this.child;
+      if (loadOnly) throw new Error("Existing Parakeet worker is unavailable for file transcription");
       await this.stopChild();
     }
     migrateLegacyParakeetRuntime();
@@ -254,6 +255,14 @@ export class ParakeetServer {
 
   async start(): Promise<void> {
     await this.residency.use(() => this.serial(async () => { await this.ensure(); }));
+  }
+
+  async prepareFile(signal?: AbortSignal): Promise<void> {
+    await this.residency.use(() => this.serial(async () => {
+      signal?.throwIfAborted();
+      await this.ensure(true);
+      signal?.throwIfAborted();
+    }));
   }
 
   async health(): Promise<boolean> {

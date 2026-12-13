@@ -48,6 +48,7 @@ import { handleSocketCommand } from "./socket-handlers";
 import { createMcpDaemon, isSocketLive, logUnhandledNdjsonMessage } from "./mcp-daemon";
 import { registerParakeetDaemonOwner } from "./parakeet-server";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
+import { sweepFileTranscriptionSnapshots } from "./file-transcription";
 import { startPresenceResidency, stopPresenceResidency } from "./presence-daemon";
 import { getConnectionCount, getUptimeSeconds } from "./daemon-health";
 import {
@@ -201,6 +202,7 @@ async function main() {
   // it independently and force-restarts an owned child that wedges in JS.
   registerParakeetDaemonOwner();
   daemonHeartbeat = startDaemonHeartbeat();
+  await sweepFileTranscriptionSnapshots();
   void recoverSpeechArchives();
 
   // Start log rotation (10MB threshold, 60s interval)

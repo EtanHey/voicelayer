@@ -1,18 +1,21 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTranscribeCli, TRANSCRIPT_FORMAT } from "../cli/transcribe";
 import { finalizeTranscriptionTextForSurface } from "../input";
 import { processingEnv } from "../processing-settings";
 import { getBackend, resetBackendCache, type STTBackend } from "../stt";
-import { parakeetServer } from "../parakeet-server";
+import { ParakeetServer, parakeetServer } from "../parakeet-server";
 import { parakeetWavInfo } from "../parakeet-backend";
 import { createMcpDaemon } from "../mcp-daemon";
 import { createSpeechControl } from "../speech-control";
 import { finishBarCapture, runBarCapture } from "../recording-jobs";
 import { reserveStandardVoiceOperation } from "../voice-operation-reservation";
 import { FileTranscriptionError } from "../file-transcription-protocol";
-import { isDaemonFilePath, transcribeFileInDaemon } from "../file-transcription";
+import { isDaemonFilePath, sweepFileTranscriptionSnapshots, transcribeFileInDaemon } from "../file-transcription";
+import { getStateDir } from "../paths";
+import { presenceDeps } from "../presence-daemon";
+import { PresenceResidency } from "../presence-residency";
 import { hasWavAudio, prepareSpeechAiff, speechFixtureAvailable } from "./setup/speech-fixture";
 import { withChildFixtureEnv } from "./setup/child-env";
 import { testSocket, testTmp } from "./setup/test-tmp";
@@ -98,6 +101,29 @@ describe("voicelayer transcribe", () => {
     truncateSync(path, 600 * 32_000 + 65_537);
     await expect(transcribeFileInDaemon({ path })).rejects.toMatchObject({ fileRefusal: "file-too-long" });
   });
+  test("startup sweeps only stale daemon WAV snapshots", async () => {
+    const root = getStateDir();
+    mkdirSync(root, { recursive: true });
+    const orphan = mkdtempSync(join(root, "file-stt-"));
+    const mixed = mkdtempSync(join(root, "file-stt-"));
+    const linkedFile = mkdtempSync(join(root, "file-stt-"));
+    const outside = join(dir, "outside-sweep");
+    const similar = join(root, "file-stt-keep-this");
+    for (const directory of [outside, similar]) mkdirSync(directory);
+    for (const directory of [orphan, mixed, outside, similar]) writeFileSync(join(directory, "audio.wav"), "fixture");
+    writeFileSync(join(mixed, "keep.txt"), "unrelated");
+    symlinkSync(outside, join(root, "file-stt-LINKED"));
+    symlinkSync(join(outside, "audio.wav"), join(linkedFile, "audio.wav"));
+
+    await sweepFileTranscriptionSnapshots();
+    expect(existsSync(orphan)).toBe(false);
+    expect(existsSync(join(mixed, "audio.wav"))).toBe(false);
+    expect(existsSync(join(mixed, "keep.txt"))).toBe(true);
+    expect(existsSync(join(root, "file-stt-LINKED", "audio.wav"))).toBe(true);
+    expect(existsSync(join(linkedFile, "audio.wav"))).toBe(true);
+    expect(existsSync(join(similar, "audio.wav"))).toBe(true);
+  });
+
   test("the installed wrapper routes the command and documents the format", async () => {
     const help = await runWrapper(["--help"]);
     expect(help.code).toBe(0);
@@ -161,7 +187,7 @@ describe("voicelayer transcribe", () => {
     expect(io.shutdowns).toBe(1);
   }, 30_000);
 
-  speechTest("the real CLI uses the daemon's Parakeet and dictionary with a request-local language", async () => {
+  speechTest("the real CLI loads parked Parakeet, preserves presence, and uses the daemon's dictionary", async () => {
     const socketPath = testSocket("ft.sock");
     const secretPath = join(dir, "daemon.secret");
     const vocabularyPath = join(dir, "daemon-vocabulary.json");
@@ -176,12 +202,48 @@ describe("voicelayer transcribe", () => {
     const saved = new Map(Object.keys(settings).map(key => [key, process.env[key]]));
     Object.assign(process.env, settings);
     resetBackendCache();
+    const workerScript = join(dir, "file-parakeet.mjs");
+    const { frames } = parakeetWavInfo(readFileSync(wav));
+    writeFileSync(workerScript, `
+import { createInterface } from "node:readline";
+for await (const line of createInterface({ input: process.stdin })) {
+  const request = JSON.parse(line);
+  const reply = request.op === "health"
+    ? { ready: true, protocol: 1, pid: process.pid }
+    : { text: ${JSON.stringify(RAW_DECODE)}, complete: true, covered_frames: ${frames}, input_frames: ${frames},
+        sample_rate: 16000, last_token_end_s: ${frames / 16000}, inference_s: 0, language: null };
+  console.log(JSON.stringify({ id: request.id, ok: true, ...reply }));
+}
+`);
+    const worker = new ParakeetServer({ command: [process.execPath, workerScript], startupMs: 3000 });
+    const park = new PresenceResidency({
+      ...presenceDeps, hidIdleSeconds: () => 3600, awaySeconds: () => 1800, now: () => Date.now() + 3_600_000,
+      anyResident: () => worker.pid !== null, cloneActivityUnknown: () => false,
+      park: async () => { await worker.unload(); return true; }, warm: async () => { throw new Error("Unexpected presence return"); },
+      log: () => {},
+    });
+    const awayClock = presenceDeps.lastVoiceActivityMs();
+    const prepare = spyOn(parakeetServer, "prepareFile").mockImplementation(async () => {});
+    let readyAt: number;
+    prepare.mockImplementationOnce(async signal => {
+      expect(worker.pid).toBeNull();
+      expect(await park.tick()).toBe("busy");
+      expect(presenceDeps.lastVoiceActivityMs()).toBe(awayClock);
+      await worker.prepareFile(signal);
+      readyAt = performance.now();
+    });
     const native = spyOn(parakeetServer, "transcribe").mockImplementation(async path => {
       const bytes = readFileSync(path);
       expect(bytes).toEqual(readFileSync(wav));
       const { frames } = parakeetWavInfo(bytes);
       return { text: RAW_DECODE, complete: true, covered_frames: frames, input_frames: frames,
         sample_rate: 16000, last_token_end_s: frames / 16000, inference_s: 0, language: null };
+    });
+    native.mockImplementationOnce(async (path, budget) => {
+      expect(budget?.deadline).toBeGreaterThanOrEqual(readyAt + 7500);
+      expect(worker.pid).not.toBeNull();
+      expect(readFileSync(path)).toEqual(readFileSync(wav));
+      return worker.transcribe(path, budget);
     });
     const control = createSpeechControl("test-token", () => { throw new Error("unexpected voice command"); });
     const busy = Promise.withResolvers<void>();
@@ -193,6 +255,7 @@ describe("voicelayer transcribe", () => {
       }
     } });
     try {
+      expect(park.bootAway()).toBe(true);
       const expected = await finalizeTranscriptionTextForSurface(RAW_DECODE, "dictation", processingEnv());
       expect(expected).toContain("Beacon Lamps");
       // A local decode in this CLI process would fail instead of using the daemon's selection.
@@ -202,6 +265,10 @@ describe("voicelayer transcribe", () => {
       expect(result.code).toBe(0);
       expect(JSON.parse(result.stdout)).toMatchObject({ text: expected, backend: "parakeet-resident", language: "auto" });
       expect(native).toHaveBeenCalledTimes(1);
+      expect(prepare).toHaveBeenCalledTimes(1);
+      expect(presenceDeps.lastVoiceActivityMs()).toBe(awayClock);
+      expect(await park.tick()).toBe("parked");
+      expect(worker.pid).toBeNull();
       expect(process.env.QA_VOICE_WHISPER_LANG).toBe("en");
 
       const defaultLanguage = await runWrapper([wav, "--json"], cli);
@@ -274,6 +341,8 @@ describe("voicelayer transcribe", () => {
     } finally {
       daemon.stop();
       native.mockRestore();
+      prepare.mockRestore();
+      await worker.shutdown();
       resetBackendCache();
       for (const [key, value] of saved) {
         if (value === undefined) delete process.env[key];
