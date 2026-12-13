@@ -99,17 +99,23 @@ def generate_planned(model, mx, audio, frames, chunk_callback, alignment=None):
     return result
 
 
-def decode(model, mx, np, path, alignment=None):
+def decode(model, mx, np, path, alignment=None, deadline=None):
     pcm, frames = read_pcm(path)
     audio = mx.array(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0)
     progress = []
 
+    def check_budget():
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("File transcription exceeded its budget")
+
     def chunk(end, total):
+        check_budget()
         if total != frames or not 0 < end <= frames:
             raise ValueError("Invalid source coverage")
         progress.append(end)
 
     mx.synchronize()
+    check_budget()
     start = time.monotonic()
     if frames <= int(CHUNK_SECONDS * SAMPLE_RATE):
         result = model.generate(audio, chunk_duration=CHUNK_SECONDS, overlap_duration=OVERLAP_SECONDS,
@@ -117,6 +123,7 @@ def decode(model, mx, np, path, alignment=None):
     else:
         result = generate_planned(model, mx, audio, frames, chunk, alignment)
     mx.synchronize()
+    check_budget()
     # Callback is before decode; only a returned final result makes it complete.
     covered = progress[-1] if progress else (frames if frames <= 30 * 16000 else 0)
     ends = []
@@ -173,8 +180,12 @@ def serve(model, mx, np, source, output):
             if op == "health":
                 value = {"ready": True, "protocol": 1, "pid": os.getpid()}
             elif op == "transcribe":
+                budget_ms = request.get("budget_ms")
+                if budget_ms is not None and (type(budget_ms) is not int or not 0 < budget_ms <= 8000):
+                    raise ValueError("Invalid file transcription budget")
+                deadline = None if budget_ms is None else time.monotonic() + budget_ms / 1000
                 with contextlib.redirect_stdout(sys.stderr):
-                    value = decode(model, mx, np, Path(request["audio_path"]).resolve(strict=True))
+                    value = decode(model, mx, np, Path(request["audio_path"]).resolve(strict=True), deadline=deadline)
             elif op == "shutdown":
                 output.write(json.dumps({"id": request_id, "ok": True}) + "\n")
                 output.flush()

@@ -41,11 +41,17 @@ health reply. If sleeping, the next eligible request starts the private child. T
 adoption or separate service installation. `voicelayer transcribe` sends its
 file to this daemon over the authenticated local socket. The daemon uses its
 current recognizer and the dictation finalizer. File requests are admitted one
-at a time while voice is idle. A later live take or Ask can begin during a file
-decode and may wait for that single file at the shared recognizer. Files arriving
-during voice activity are refused for retry. If the daemon is absent or does not
-support file transcription, the CLI decodes locally. A local Parakeet selection
-uses its qualified Whisper fallback.
+at a time when capture is idle. The CLI retries a busy response until its
+request deadline or a signal. Playback and speech queues allow file decode.
+A later live take or Ask can begin during a file decode and may wait for that
+single file at the shared recognizer. For input up to ten minutes, a warm
+resident Parakeet worker checks its 7.5-second file budget between its existing
+decode windows. Provider errors return to the CLI for a local decode without
+asking the daemon to unload Parakeet or run Whisper fallback. The CLI also
+decodes locally when the daemon is absent or older, the path is outside
+VoiceBar's permitted locations, or the file exceeds the daemon's size or
+duration limit. The fallback reason is printed on stderr and included in
+the JSON backend field.
 
 The manager serializes requests and restart/unload operations. It drains stderr,
 rejects malformed, partial, mismatched or timed-out responses, confirms owned

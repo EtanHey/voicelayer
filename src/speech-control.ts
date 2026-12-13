@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { parseCommand, type SocketCommand, type SocketResponse } from "./socket-protocol";
 import { getMcpSocketOverridePath } from "./paths";
 import type { LongReadHandle } from "./tts";
-import { FILE_TRANSCRIPTION_COMMAND, transcribeFileInDaemon } from "./file-transcription";
+import { FILE_TRANSCRIPTION_COMMAND } from "./file-transcription-protocol";
+import { transcribeFileInDaemon } from "./file-transcription";
 
 export function speechSecretPath(): string {
   if (process.env.VOICELAYER_DAEMON_SECRET_PATH) return process.env.VOICELAYER_DAEMON_SECRET_PATH;

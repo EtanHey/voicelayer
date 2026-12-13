@@ -1,36 +1,69 @@
 import { constants } from "node:fs";
-import { open, type FileHandle } from "node:fs/promises";
-import { basename, isAbsolute } from "node:path";
+import { mkdir, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
+import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { getLanguageModeFromEnv, type LanguageMode } from "./language-config";
-import type { STTBackend } from "./stt";
+import { FILE_TRANSCRIPTION_LANGUAGES, FileTranscriptionError, isFileLanguage, TRANSCRIPT_FORMAT,
+  type FileLanguage, type FileTranscript } from "./file-transcription-protocol";
+import type { STTBackend, STTResult } from "./stt";
 
-export const TRANSCRIPT_FORMAT = "voicelayer-transcript/1";
-export const FILE_TRANSCRIPTION_COMMAND = "transcribe_file";
-export const FILE_TRANSCRIPTION_LANGUAGES = { auto: "auto", en: "english", he: "hebrew" } as const;
-export type FileLanguage = keyof typeof FILE_TRANSCRIPTION_LANGUAGES;
+const MAX_PCM_BYTES = 600 * 16_000 * 2;
+const MAX_WAV_BYTES = MAX_PCM_BYTES + 65_536;
+const MAC_LOCAL_ONLY_HOME_FOLDERS = new Set([
+  "desktop", "documents", "downloads", "library", "pictures", "music", "movies", ".trash",
+]);
 
-export interface FileTranscript {
-  format: typeof TRANSCRIPT_FORMAT;
-  text: string;
-  backend: string;
-  model: string;
-  language: FileLanguage;
+function isInside(root: string, path: string): boolean {
+  const child = relative(root, path);
+  return child !== "" && child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
 }
 
-export function isFileLanguage(value: unknown): value is FileLanguage {
-  return value === "auto" || value === "en" || value === "he";
+/** Outside the user's ordinary home folders and system temporary files, keep
+ * permission-sensitive reads with the CLI. The daemon repeats this policy. */
+export function isDaemonFilePath(path: string, platform = process.platform, home = homedir()): boolean {
+  if (platform !== "darwin") return true;
+  if (isInside(home, path)) return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(home, path).split(sep)[0]!.toLowerCase());
+  const canonicalTmp = tmpdir().replace(/^\/var\/folders\//, "/private/var/folders/");
+  return isInside("/tmp", path) || isInside("/private/tmp", path) ||
+    (/^\/private\/var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(canonicalTmp) &&
+      isInside(canonicalTmp, path.replace(/^\/var\/folders\//, "/private/var/folders/")));
 }
 
-async function readWav(path: string): Promise<Buffer> {
+export async function resolveFilePath(path: string): Promise<string> {
+  try { return await realpath(path); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`file not found: ${path}`);
+    throw error;
+  }
+}
+
+async function readWav(path: string, daemon = false): Promise<Buffer> {
   let file: FileHandle;
-  try { file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK); }
+  let flags = constants.O_RDONLY | constants.O_NONBLOCK;
+  if (daemon) flags |= constants.O_NOFOLLOW;
+  try { file = await open(path, flags); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`file not found: ${path}`);
     throw error;
   }
   try {
-    if (!(await file.stat()).isFile()) throw new Error(`not a regular file: ${path}`);
-    return await file.readFile();
+    const info = await file.stat();
+    if (!info.isFile()) throw new Error(`not a regular file: ${path}`);
+    if (!daemon) return await file.readFile();
+    if (info.size > MAX_WAV_BYTES) throw new FileTranscriptionError("file-too-long");
+    // Read at most the bytes witnessed at open, even if the file grows.
+    const bytes = Buffer.alloc(info.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    const after = await file.stat();
+    if (offset !== info.size || after.size !== info.size || after.mtimeMs !== info.mtimeMs) {
+      throw new Error("WAV changed while reading");
+    }
+    return bytes;
   } finally { await file.close(); }
 }
 
@@ -47,6 +80,16 @@ async function modelForBackend(backend: string): Promise<string> {
   return "unknown";
 }
 
+async function validateWav(path: string, bytes: Buffer, daemon = false): Promise<void> {
+  const { parseWavAudioInfo } = await import("./stt-pause-map");
+  const info = parseWavAudioInfo(bytes);
+  if (!info) throw new Error(`${path}: not a readable WAV file`);
+  if (info.audioFormat !== 1 || info.sampleRate !== 16000 || info.channels !== 1 || info.bitsPerSample !== 16) {
+    throw new Error(`${path}: unsupported WAV (${info.sampleRate} Hz, ${info.channels} channel(s), ${info.bitsPerSample}-bit, format ${info.audioFormat}); need 16 kHz mono 16-bit PCM`);
+  }
+  if (daemon && info.dataSize > MAX_PCM_BYTES) throw new FileTranscriptionError("file-too-long");
+}
+
 /** Decode a file as dictation, without capture, paste, or a History entry. */
 export async function transcribeFile(
   path: string,
@@ -55,21 +98,24 @@ export async function transcribeFile(
   selectBackend?: () => Promise<STTBackend>,
 ): Promise<FileTranscript> {
   signal?.throwIfAborted();
-  const { parseWavAudioInfo } = await import("./stt-pause-map");
-  const info = parseWavAudioInfo(await readWav(path));
-  if (!info) throw new Error(`${path}: not a readable WAV file`);
-  if (info.audioFormat !== 1 || info.sampleRate !== 16000 || info.channels !== 1 || info.bitsPerSample !== 16) {
-    throw new Error(`${path}: unsupported WAV (${info.sampleRate} Hz, ${info.channels} channel(s), ${info.bitsPerSample}-bit, format ${info.audioFormat}); need 16 kHz mono 16-bit PCM`);
-  }
-  if (info.dataSize === 0) throw new Error(`${path}: the WAV holds no audio`);
-
+  await validateWav(path, await readWav(path));
   const { getBackend } = await import("./stt");
+  return decodeFile(path, language, await (selectBackend ?? getBackend)(), signal);
+}
+
+async function decodeFile(path: string, language: FileLanguage | undefined, backend: STTBackend,
+  signal?: AbortSignal, backgroundFile = false): Promise<FileTranscript> {
   const { buildBoundaryContext, finalizeTranscriptionResultForSurface, shouldBuildBoundaryContext } = await import("./input");
   const { processingEnv } = await import("./processing-settings");
   const languageMode: LanguageMode = language ? FILE_TRANSCRIPTION_LANGUAGES[language] : getLanguageModeFromEnv();
-  const backend = await (selectBackend ?? getBackend)();
   signal?.throwIfAborted();
-  const result = await backend.transcribe(path, { signal, languageMode });
+  let result: STTResult;
+  try { result = await backend.transcribe(path, { signal, languageMode, backgroundFile }); }
+  catch (error) {
+    signal?.throwIfAborted();
+    if (!backgroundFile || error instanceof FileTranscriptionError) throw error;
+    throw new FileTranscriptionError(backend.name.startsWith("parakeet") ? "parakeet-failed" : "recognizer-failed");
+  }
   signal?.throwIfAborted();
   const env = processingEnv();
   const boundary = shouldBuildBoundaryContext(result.text, env)
@@ -92,22 +138,34 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
   const { path, language } = params;
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new Error("Expected an absolute WAV path");
   if (language !== undefined && !isFileLanguage(language)) throw new Error("Expected language auto, en or he");
+  if (!isDaemonFilePath(path)) throw new FileTranscriptionError("protected-path");
   const { withAsyncVoiceAdmission } = await import("./update-gate-admission");
-  const { residencyBusy } = await import("./model-residency-busy");
+  const { getEffectiveRecordingState } = await import("./recording-state");
+  const { getStateDir } = await import("./paths");
   const { getBackend } = await import("./stt");
   return withAsyncVoiceAdmission(async () => {
     signal?.throwIfAborted();
-    const busy = () => new Error("VoiceLayer is busy; retry file transcription when idle");
-    if (fileRequestActive || residencyBusy()) throw busy();
+    if (fileRequestActive || getEffectiveRecordingState() !== "idle") throw new FileTranscriptionError("busy");
     // This reservation only excludes other files. A live take or Ask can start
     // during a file decode without waiting to acquire the microphone.
     fileRequestActive = true;
+    let snapshotDir: string | undefined;
     try {
-      return await transcribeFile(path, language, signal, async () => {
-        const backend = await getBackend();
-        if (residencyBusy()) throw busy();
-        return backend;
-      });
-    } finally { fileRequestActive = false; }
+      const canonical = await resolveFilePath(path);
+      if (!isDaemonFilePath(canonical)) throw new FileTranscriptionError("protected-path");
+      const bytes = await readWav(canonical, true);
+      await validateWav(canonical, bytes, true);
+      const root = getStateDir();
+      await mkdir(root, { recursive: true, mode: 0o700 });
+      snapshotDir = await mkdtemp(join(root, "file-stt-"));
+      const snapshot = join(snapshotDir, "audio.wav");
+      await writeFile(snapshot, bytes, { mode: 0o600, flag: "wx" });
+      const backend = await getBackend();
+      if (getEffectiveRecordingState() !== "idle") throw new FileTranscriptionError("busy");
+      return await decodeFile(snapshot, language, backend, signal, true);
+    } finally {
+      try { if (snapshotDir) await rm(snapshotDir, { recursive: true, force: true }); }
+      finally { fileRequestActive = false; }
+    }
   }, { kind: "capture" });
 }

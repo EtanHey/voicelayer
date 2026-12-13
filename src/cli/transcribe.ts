@@ -6,8 +6,9 @@
  * supports file transcription. A standalone decode cleans up its own sidecars.
  */
 import { resolve } from "path";
-import { isFileLanguage, TRANSCRIPT_FORMAT, type FileLanguage } from "../file-transcription";
-import { requestFileTranscription } from "./transcribe-daemon";
+import { isFileLanguage, FILE_REFUSALS, TRANSCRIPT_FORMAT, type FileLanguage, type FileTranscript } from "../file-transcription-protocol";
+import { isDaemonFilePath, resolveFilePath, transcribeFile } from "../file-transcription";
+import { requestFileTranscription, type LocalFileReason } from "./transcribe-daemon";
 import type { STTBackend } from "../stt";
 
 export { TRANSCRIPT_FORMAT };
@@ -32,7 +33,18 @@ export interface TranscribeCliDeps {
   getBackend?: () => Promise<STTBackend>;
   /** Test seam; defaults to stopping this process's polish and STT sidecars. */
   shutdown?: () => Promise<void>;
+  /** Test seam for the single daemon deadline, including all busy retries. */
+  daemonTimeoutMs?: number;
 }
+
+const LOCAL_REASONS: Record<LocalFileReason, string> = {
+  "file-too-long": FILE_REFUSALS["file-too-long"],
+  "protected-path": FILE_REFUSALS["protected-path"],
+  "parakeet-failed": FILE_REFUSALS["parakeet-failed"],
+  "recognizer-failed": FILE_REFUSALS["recognizer-failed"],
+  "no-daemon": "VoiceBar daemon is unavailable",
+  "old-daemon": "VoiceBar daemon does not support file transcription",
+};
 
 interface ParsedArgs { file: string; language?: FileLanguage; json: boolean }
 
@@ -101,19 +113,26 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
   // cannot own the lifetime of this one-shot command.
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   try {
-    let result = deps.getBackend ? undefined : await requestFileTranscription(file, parsed.language, controller.signal);
-    if ((!result || result === "old-daemon") && !interrupted) {
-      if (result === "old-daemon") stderr("VoiceBar daemon does not support file transcription; decoding locally. Update VoiceBar to use its selected recognizer.\n");
-      const { transcribeFile } = await import("../file-transcription");
+    let result: FileTranscript | LocalFileReason | undefined;
+    if (!deps.getBackend) {
+      const canonical = await resolveFilePath(file);
+      result = isDaemonFilePath(canonical)
+        ? await requestFileTranscription(canonical, parsed.language, controller.signal, deps.daemonTimeoutMs)
+        : "protected-path";
+    }
+    if (result === undefined || typeof result === "string") {
       if (interrupted) return 1;
+      const reason = result;
+      if (reason) stderr(`voicelayer transcribe: ${LOCAL_REASONS[reason]}; decoding locally.\n`);
       // Invalid files must not close a local backend that was never selected.
       result = await transcribeFile(file, parsed.language, controller.signal, async () => {
         controller.signal.throwIfAborted();
         local = true;
         return (deps.getBackend ?? (await import("../stt")).getBackend)();
       });
+      if (reason) result.backend = `local+fallback-${reason}->${result.backend}`;
     }
-    if (interrupted || !result || result === "old-daemon") return 1;
+    if (interrupted) return 1;
     if (!result.text) {
       stderr(`voicelayer transcribe: empty result: no words recognised in ${parsed.file} (backend ${result.backend})\n`);
       code = EXIT_EMPTY;

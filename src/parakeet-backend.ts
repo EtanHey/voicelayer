@@ -2,6 +2,7 @@ import type { STTBackend, STTResult, STTTranscribeOptions } from "./stt";
 import { parakeetServer, ParakeetServiceError, type ParakeetResponse } from "./parakeet-server";
 import type { STTOutcome } from "./soundlayer/contracts";
 import { requestedLanguageCode } from "./language-config";
+import { FileTranscriptionError } from "./file-transcription-protocol";
 import { retainParakeetFallback, type ParakeetFallbackAttempt } from "./parakeet-attempts";
 import { mkdirSync, writeFileSync, unlinkSync, openSync, closeSync } from "fs";
 import { dirname, join } from "path";
@@ -175,7 +176,10 @@ export class ParakeetBackend implements STTBackend {
   }
 
   async transcribe(audioPath: string, options?: STTTranscribeOptions): Promise<STTResult> {
-    const result = this.queue.then(() => this.transcribeReserved(audioPath, options));
+    const result = this.queue.then(() => {
+      if (options?.backgroundFile) options.signal?.throwIfAborted();
+      return this.transcribeReserved(audioPath, options);
+    });
     this.queue = result.catch(() => {});
     return result;
   }
@@ -228,6 +232,13 @@ export class ParakeetBackend implements STTBackend {
     let uncoveredSpans: SpeechGap[] = [];
     let nativeBoundaryPath: string | undefined;
     const env = this.deps.env?.() ?? process.env;
+    const fileBudgetMs = 7500;
+    const background = options?.backgroundFile ? {
+      deadline: performance.now() + fileBudgetMs,
+      signal: AbortSignal.any([AbortSignal.timeout(fileBudgetMs), ...(options.signal ? [options.signal] : [])]),
+    } : undefined;
+    const decode = this.deps.transcribe ?? ((path: string) => parakeetServer.transcribe(path, background));
+    const probe = (path: string) => this.deps.speechProbe?.(path) ?? probeParakeetSpeech(path, background?.signal);
     const language = parakeetLanguage(options, env);
     let languageWarning: STTResult["languageWarning"] = language === "auto" ? "auto-language-unverified" :
       !PARAKEET_LANGUAGES.has(language) ? "unsupported-language-advisory" : undefined;
@@ -252,6 +263,7 @@ export class ParakeetBackend implements STTBackend {
     };
     const fallback = async (reason: string, parakeet: unknown = null, parakeetErrorStatus?: string, parakeetCleanupFailure?: { name: string; message: string }): Promise<STTResult> => {
       if (info?.allZero) return zeroPCM(parakeet);
+      if (background) throw new FileTranscriptionError("parakeet-failed");
       if (!WHISPER_FAILURE_REASONS.has(reason) && !reason.startsWith("provider-")) throw new Error("Whisper requires a Parakeet failure");
       console.error(`[voicelayer] ${JSON.stringify({ event: "parakeet_fallback", reason, uncovered_spans_s: uncoveredSpans })}`);
       await finishLanguage(); // No fallback model while a language child is still owned.
@@ -304,13 +316,14 @@ export class ParakeetBackend implements STTBackend {
     if (languageWarning) console.error(`[voicelayer] Parakeet language advisory: ${languageWarning}; keeping the selected recognizer`);
     if (options?.promptOverride?.trim()) console.error("[voicelayer] Parakeet selected: context prompt not applied; dictionary aliases remain post-decode");
     if (!info) return fallback("input-format");
-    if (env.VOICELAYER_PARAKEET_LID_WARNING === "1") {
+    if (!background && env.VOICELAYER_PARAKEET_LID_WARNING === "1") {
       languageTask = Promise.resolve().then(() => (this.deps.languageProbe ?? (input => probeParakeetLanguage(input, env)))({ bytes: inputBytes, dataOffset: info.dataOffset, frames: info.frames, inputSha256: inputSha256! }))
         .catch(error => ({ status: "UNKNOWN" as const, inputSha256: inputSha256!, errorType: error instanceof Error ? error.name : "unknown" }));
     }
     let returned: ParakeetResponse | null = null;
     try {
-      const result = returned = await (this.deps.transcribe ?? (path => parakeetServer.transcribe(path)))(inputPath);
+      const result = returned = await decode(inputPath);
+      background?.signal.throwIfAborted();
       await finishLanguage();
       if (info.allZero) return zeroPCM(result);
       if ((result.attemptEvidence?.inputSha256 && result.attemptEvidence.inputSha256 !== inputSha256) ||
@@ -330,8 +343,9 @@ export class ParakeetBackend implements STTBackend {
       if ((!reason || (accountingGap && reason === "invalid-timing")) && (accountingGap || (duration >= 8 && gaps.length > 0) ||
           (result.last_token_end_s !== null && duration - result.last_token_end_s >
             INTERNAL_SPEECH_MIN_S + 2 * INTERNAL_TOKEN_MARGIN_S))) {
-        try { speechEvidence = await (this.deps.speechProbe ?? probeParakeetSpeech)(inputPath); }
+        try { speechEvidence = await probe(inputPath); }
         catch (error) { speechEvidence = { status: "UNKNOWN", threshold: PARAKEET_EMPTY_SPEECH_THRESHOLD, errorType: error instanceof Error ? error.name : "unknown" }; }
+        background?.signal.throwIfAborted();
         const lastSpeechSeconds = lastSileroSpeech(speechEvidence, info, inputSha256);
         if (lastSpeechSeconds === undefined) console.error(accountingGap
           ? "[voicelayer] Parakeet speech evidence unavailable; accounting gap cannot be verified"
@@ -364,8 +378,9 @@ export class ParakeetBackend implements STTBackend {
       }
       if (reason === "empty-response") {
         nativeBoundaryPath = retain({ audioPath, submittedPath: inputPath, inputSha256, reason, parakeet: result, whisper: null, errorType: null, stage: "native-or-input-boundary" });
-        try { speechEvidence = await (this.deps.speechProbe ?? probeParakeetSpeech)(inputPath); }
+        try { speechEvidence = await probe(inputPath); }
         catch (error) { speechEvidence = { status: "UNKNOWN", threshold: PARAKEET_EMPTY_SPEECH_THRESHOLD, errorType: error instanceof Error ? error.name : "unknown" }; }
+        background?.signal.throwIfAborted();
         if (speechEvidence.status === "COMPLETE" && speechEvidence.threshold === PARAKEET_EMPTY_SPEECH_THRESHOLD &&
             speechEvidence.inputSha256 === inputSha256 && speechEvidence.frames === info.frames && speechEvidence.analyzedFrames === info.frames &&
             speechEvidence.speechFrames === 0 && typeof speechEvidence.maxProbability === "number" && Number.isFinite(speechEvidence.maxProbability) &&
@@ -391,13 +406,13 @@ export class ParakeetBackend implements STTBackend {
           reason: "unaligned-native-tokens", parakeet_chars: result.text.length, repair_chars: null })}`);
         try {
           for (const plan of plans) {
-            if (options?.signal?.aborted) break;
+            if (options?.signal?.aborted || background?.signal.aborted) break;
             const clipPath = join(dirname(inputPath), `${randomUUID()}.wav`);
             let repairParakeet: ParakeetResponse | null = null, rejection: string | undefined, accepted = false;
             try {
               const clip = spanWav(inputBytes, info.dataOffset, plan, info.sampleRate);
               writeFileSync(clipPath, clip, { flag: "wx", mode: 0o400 });
-              repairParakeet = await (this.deps.transcribe ?? (path => parakeetServer.transcribe(path)))(clipPath);
+              repairParakeet = await decode(clipPath);
               const clipInfo = parakeetWavInfo(clip);
               const risk = parakeetOutputRisk(repairParakeet, clipInfo);
               const evidence = repairParakeet.attemptEvidence;
@@ -434,6 +449,7 @@ export class ParakeetBackend implements STTBackend {
               repair: { gap: plan.gap, clip: { start: plan.start, end: plan.end }, accepted }, previousAttemptPath: fallbackEvidencePath }) ?? fallbackEvidencePath;
           }
         } catch (error) { console.error(`[voicelayer] Parakeet span repair unavailable: ${error instanceof Error ? error.name : "unknown"}; keeping native text`); }
+        background?.signal.throwIfAborted();
         const repaired = text !== result.text;
         return { text, backend: `${this.name}+${reason}+${repaired ? "span-repair" : "kept-native"}`,
           durationMs: Date.now() - started, outcome: "NATIVE_NONEMPTY_COMPLETENESS_UNKNOWN",
@@ -449,6 +465,11 @@ export class ParakeetBackend implements STTBackend {
       if (reason) return fallback(reason, result);
       return { text: result.text, backend: this.name, durationMs: Date.now() - started, outcome: "NATIVE_NONEMPTY_COMPLETENESS_UNKNOWN", languageWarning, languageEvidence, attemptEvidence: result.attemptEvidence };
     } catch (error) {
+      if (background) {
+        options?.signal?.throwIfAborted();
+        if (info.allZero) return zeroPCM(returned);
+        throw new FileTranscriptionError("parakeet-failed");
+      }
       if (error instanceof STTQualificationError || returned !== null) throw error;
       noteRecognizerEngine("parakeet", { phase: "error", error: error instanceof ParakeetServiceError && error.cleanupFailure ? "cleanup-unconfirmed" : "parakeet-provider-error" });
       // No retry of Parakeet after a provider/protocol error; owned child cleanup

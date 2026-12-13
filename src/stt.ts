@@ -119,6 +119,8 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   promptOverride?: string;
   /** Explicit file-transcription mode, independent of an inferred language hint. */
   languageMode?: LanguageMode;
+  /** A file RPC can only use the selected daemon recognizer. */
+  backgroundFile?: boolean;
 }
 
 export interface STTBackend extends SpeechToTextBackend {
@@ -2514,6 +2516,7 @@ export class WhisperServerBackend implements STTBackend {
           : {}),
       });
       if (!text.trim()) {
+        if (options?.backgroundFile) throw new Error("Selected Whisper server returned empty text");
         console.error(
           "[voicelayer] whisper-server returned empty text, falling back to whisper-cli",
         );
@@ -2622,6 +2625,7 @@ export class WhisperServerBackend implements STTBackend {
           : {}),
       };
     } catch (err) {
+      if (options?.backgroundFile) throw err;
       console.error(
         `[voicelayer] whisper-server failed, falling back to whisper-cli: ${
           err instanceof Error ? err.message : String(err)
@@ -2666,6 +2670,7 @@ export class WhisperServerBackend implements STTBackend {
         return { text: trimmedRetry, changed: true };
       }
     } catch (err) {
+      if (options?.backgroundFile) return { text: fullText, changed: false };
       console.error(
         `[voicelayer] whisper-server head verification failed; trying whisper-cli fallback: ${
           err instanceof Error ? err.message : String(err)
@@ -2673,6 +2678,7 @@ export class WhisperServerBackend implements STTBackend {
       );
     }
 
+    if (options?.backgroundFile) return { text: fullText, changed: false };
     try {
       const fallback = await this.fallbackBackend.transcribe(
         audioPath,
@@ -2745,6 +2751,7 @@ export class WhisperServerBackend implements STTBackend {
       const tailText = await this.transcribeResident(
         tailWav,
         buildWhisperServerOptions({
+          ...options,
           promptOverride: combinePromptOverride(
             options?.promptOverride,
             fullText,
@@ -2980,7 +2987,7 @@ export class WhisperServerBackend implements STTBackend {
       // which starves the anchor merge. The 5 s overlap carries continuity.
       const decoded = await transcribeTimed(
         segment,
-        buildWhisperServerOptions({ promptOverride: options?.promptOverride }),
+        buildWhisperServerOptions(options),
       );
       let { text, segments: textSegments } = decoded;
       if (!text.trim()) return null;
@@ -3593,7 +3600,7 @@ function observeRecognizerBackend<T extends STTBackend>(backend: T): T {
       return result;
     } catch (error) {
       // A cloud failure says nothing about either local engine's lifecycle.
-      if (!backend.name.startsWith("wispr")) {
+      if (!options?.backgroundFile && !backend.name.startsWith("wispr")) {
         const engine = readRecognizerStatus().effective ?? (backend.name.startsWith("parakeet") ? "parakeet" : "whisper");
         if (readRecognizerStatus().engines[engine].error !== "cleanup-unconfirmed") noteRecognizerEngine(engine, { phase: "error", error: "transcription-failed" });
       }

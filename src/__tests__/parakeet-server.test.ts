@@ -79,6 +79,17 @@ for await (const line of rl) {
     const s = make(); await s.start(); expect(await s.health()).toBe(true);
     expect((await s.transcribe("empty")).text).toBe(""); expect((await s.transcribe("normal")).text).toBe("A complete response."); expect(await s.health()).toBe(true);
   });
+  test("a file provider error keeps the warm child for the queued dictation", async () => {
+    const s = make();
+    await s.start();
+    const pid = s.pid;
+    const file = s.transcribe("provider-error", { deadline: performance.now() + 7500 });
+    const live = s.transcribe("normal");
+    await expect(file).rejects.toBeInstanceOf(ParakeetServiceError);
+    expect((await live).text).toBe("A complete response.");
+    expect(s.pid).toBe(pid);
+    expect(await s.health()).toBe(true);
+  });
   test.each(["bad-time", "bad-time-type"])("%s keeps returned words and the owned model; coverage unavailable", async path => {
     const s = make(); await s.start(); const pid = s.pid;
     const result = await s.transcribe(path);

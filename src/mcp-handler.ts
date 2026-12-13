@@ -10,6 +10,7 @@ import type { AskDeliveryHooks, AskDeliverySession } from "./ask-delivery";
 
 import { getToolDefinitions } from "./mcp-tools";
 import { formatError } from "./format-response";
+import { FileTranscriptionError } from "./file-transcription-protocol";
 import { PACKAGE_VERSION } from "./version";
 import {
   createVoiceToolContext,
@@ -83,7 +84,11 @@ export async function handleMcpRequest(
     try {
       return { jsonrpc: "2.0", id: request.id, result: await speechControl(request.params ?? {}, requestContext?.disconnectSignal) };
     } catch (error) {
-      return { jsonrpc: "2.0", id: request.id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } };
+      return { jsonrpc: "2.0", id: request.id, error: {
+        code: -32000,
+        message: error instanceof Error ? error.message : String(error),
+        ...(error instanceof FileTranscriptionError ? { data: { fileRefusal: error.fileRefusal } } : {}),
+      } };
     }
   }
 
