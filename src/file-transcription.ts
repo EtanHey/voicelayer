@@ -18,27 +18,30 @@ function isInside(root: string, path: string): boolean {
   return child !== "" && child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
 }
 
-let directoryServiceHome: string | null | undefined;
+let directoryServiceHome: Promise<string | null> | undefined;
 
-function macAccountHome(): string | null {
-  if (directoryServiceHome !== undefined) return directoryServiceHome;
-  directoryServiceHome = null;
+async function readMacAccountHome(): Promise<string | null> {
   const uid = process.getuid?.();
   if (uid === undefined) return null;
-  const result = Bun.spawnSync(["/usr/bin/dscacheutil", "-q", "user", "-a", "uid", String(uid)], {
-    timeout: 1000, stdout: "pipe", stderr: "ignore",
-  });
-  const home = result.exitCode === 0 ? /^dir: (\/[^\r\n]+)$/m.exec(result.stdout.toString())?.[1] : undefined;
-  return directoryServiceHome = home ?? null;
+  try {
+    const child = Bun.spawn(["/usr/bin/dscacheutil", "-q", "user", "-a", "uid", String(uid)], {
+      env: process.env, signal: AbortSignal.timeout(1000), stdout: "pipe", stderr: "ignore",
+    });
+    const [code, output] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    return code === 0 ? /^dir: (\/[^\r\n]+)$/m.exec(output)?.[1] ?? null : null;
+  } catch { return null; }
 }
 
 /** Outside the user's ordinary home folders and system temporary files, keep
  * permission-sensitive reads with the CLI. The daemon repeats this policy. */
-export function isDaemonFilePath(path: string, platform = process.platform, home?: string): boolean {
+export async function isDaemonFilePath(path: string, platform = process.platform, home?: string): Promise<boolean> {
   if (platform !== "darwin") return true;
   // The CLI can run with an inherited HOME override. VoiceBar's file
   // permissions are associated with the logged-in account's home.
-  const accountHome = home ?? macAccountHome();
+  const accountHome = home ?? await (directoryServiceHome ??= readMacAccountHome().then(value => {
+    if (value === null) directoryServiceHome = undefined;
+    return value;
+  }));
   if (accountHome && isInside(accountHome, path)) {
     return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(accountHome, path).split(sep)[0]!.toLowerCase());
   }
@@ -157,7 +160,7 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
   const { path, language } = params;
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new Error("Expected an absolute WAV path");
   if (language !== undefined && !isFileLanguage(language)) throw new Error("Expected language auto, en or he");
-  if (!isDaemonFilePath(path)) throw new FileTranscriptionError("protected-path");
+  if (!(await isDaemonFilePath(path))) throw new FileTranscriptionError("protected-path");
   const { withAsyncVoiceAdmission } = await import("./update-gate-admission");
   const { getEffectiveRecordingState } = await import("./recording-state");
   const { getStateDir } = await import("./paths");
@@ -171,7 +174,7 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
     let snapshotDir: string | undefined;
     try {
       const canonical = await resolveFilePath(path);
-      if (!isDaemonFilePath(canonical)) throw new FileTranscriptionError("protected-path");
+      if (!(await isDaemonFilePath(canonical))) throw new FileTranscriptionError("protected-path");
       const bytes = await readWav(canonical, true);
       await validateWav(canonical, bytes, true);
       const root = getStateDir();

@@ -83,13 +83,13 @@ function runWrapper(args: string[], extraEnv: Record<string, string> = {}) {
 }
 
 describe("voicelayer transcribe", () => {
-  test("macOS file policy keeps protected or nonlocal locations in the CLI", () => {
+  test("macOS file policy keeps protected or nonlocal locations in the CLI", async () => {
     const home = join(dir, "fixture-home");
     for (const directory of ["Desktop", "documents", "Downloads", "Library/Mobile Documents", "Pictures", ".Trash"]) {
-      expect(isDaemonFilePath(join(home, directory, "take.wav"), "darwin", home)).toBe(false);
+      expect(await isDaemonFilePath(join(home, directory, "take.wav"), "darwin", home)).toBe(false);
     }
-    expect(isDaemonFilePath("/Volumes/archive/take.wav", "darwin", home)).toBe(false);
-    expect(isDaemonFilePath(join(home, ".config/audio-dashboard/work/take.wav"), "darwin", home)).toBe(true);
+    expect(await isDaemonFilePath("/Volumes/archive/take.wav", "darwin", home)).toBe(false);
+    expect(await isDaemonFilePath(join(home, ".config/audio-dashboard/work/take.wav"), "darwin", home)).toBe(true);
   });
 
   test("the daemon rejects an oversized regular file with a typed refusal", async () => {

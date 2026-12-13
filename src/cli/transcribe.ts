@@ -116,7 +116,7 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
     let result: FileTranscript | LocalFileReason | undefined;
     if (!deps.getBackend) {
       const canonical = await resolveFilePath(file);
-      result = isDaemonFilePath(canonical)
+      result = await isDaemonFilePath(canonical)
         ? await requestFileTranscription(canonical, parsed.language, controller.signal, deps.daemonTimeoutMs)
         : "protected-path";
     }
