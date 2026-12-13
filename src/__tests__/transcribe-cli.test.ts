@@ -9,6 +9,8 @@ import { parakeetServer } from "../parakeet-server";
 import { parakeetWavInfo } from "../parakeet-backend";
 import { createMcpDaemon } from "../mcp-daemon";
 import { createSpeechControl } from "../speech-control";
+import { finishBarCapture, runBarCapture } from "../recording-jobs";
+import { reserveStandardVoiceOperation } from "../voice-operation-reservation";
 import { hasWavAudio, prepareSpeechAiff, speechFixtureAvailable } from "./setup/speech-fixture";
 import { withChildFixtureEnv } from "./setup/child-env";
 import { testSocket, testTmp } from "./setup/test-tmp";
@@ -93,6 +95,27 @@ describe("voicelayer transcribe", () => {
     expect(failed.code).toBe(1);
     expect(failed.stdout).toBe("");
     expect(failed.stderr).toContain("Whisper model is missing");
+    expect(failed.stderr).not.toContain("VoiceBar daemon does not support");
+  }, 30_000);
+
+  speechTest("a definitive old-daemon rejection uses the same local backend path", async () => {
+    const socketPath = testSocket("ft-old.sock");
+    const secretPath = join(dir, "old-daemon.secret");
+    writeFileSync(secretPath, "test-token", { mode: 0o600 });
+    const daemon = await createMcpDaemon({
+      socketPath,
+      speechControl: async () => { throw new Error("Invalid speech command"); },
+    });
+    try {
+      const result = await runWrapper([wav, "--json"], {
+        VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath,
+        QA_VOICE_STT_BACKEND: "whisper",
+      });
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("VoiceBar daemon does not support file transcription; decoding locally.");
+      expect(result.stderr).toContain("Whisper model is missing");
+    } finally { daemon.stop(); }
   }, 30_000);
 
   speechTest("--json gives the dictation text of the file in voicelayer-transcript/1", async () => {
@@ -160,6 +183,41 @@ describe("voicelayer transcribe", () => {
       expect(rejected.stderr).toContain("Unauthorized speech control");
       expect(rejected.stdout).toBe("");
       expect(native).toHaveBeenCalledTimes(2);
+
+      // Hold the actual daemon file request at the provider boundary so the
+      // F5 and Ask admission checks cannot accidentally run after it finishes.
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      native.mockImplementationOnce(async path => {
+        const { frames } = parakeetWavInfo(readFileSync(path));
+        entered.resolve();
+        await release.promise;
+        return { text: RAW_DECODE, complete: true, covered_frames: frames, input_frames: frames,
+          sample_rate: 16000, last_token_end_s: frames / 16000, inference_s: 0, language: null };
+      });
+      const first = runWrapper([wav, "--json"], cli);
+      try {
+        await Promise.race([entered.promise, first.then(result => { throw new Error(`CLI exited before decoding: ${result.stderr}`); })]);
+        const concurrent = await runWrapper([wav, "--json"], cli);
+        expect(concurrent.code).toBe(1);
+        expect(concurrent.stderr).toContain("retry file transcription when idle");
+        await runBarCapture("test-f5-during-file", async () => {
+          const duringCapture = await runWrapper([wav, "--json"], cli);
+          expect(duringCapture.code).toBe(1);
+          expect(duringCapture.stderr).toContain("retry file transcription when idle");
+          return finishBarCapture(Promise.resolve(), wav, async () => "dictation completed");
+        }, { expectsAck: false });
+        const ask = reserveStandardVoiceOperation();
+        try {
+          expect(ask).not.toBeNull();
+          release.resolve();
+          expect((await first).code).toBe(0);
+          const duringAsk = await runWrapper([wav, "--json"], cli);
+          expect(duringAsk.code).toBe(1);
+          expect(duringAsk.stderr).toContain("retry file transcription when idle");
+        } finally { ask?.release(); }
+        expect(native).toHaveBeenCalledTimes(3);
+      } finally { release.resolve(); await first; }
     } finally {
       daemon.stop();
       native.mockRestore();

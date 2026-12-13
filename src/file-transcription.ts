@@ -86,18 +86,28 @@ export async function transcribeFile(
   };
 }
 
+let fileRequestActive = false;
+
 export async function transcribeFileInDaemon(params: Record<string, unknown>, signal?: AbortSignal): Promise<FileTranscript> {
   const { path, language } = params;
   if (typeof path !== "string" || !isAbsolute(path) || path.includes("\0")) throw new Error("Expected an absolute WAV path");
   if (language !== undefined && !isFileLanguage(language)) throw new Error("Expected language auto, en or he");
   const { withAsyncVoiceAdmission } = await import("./update-gate-admission");
-  const { reserveArchiveRetranscription } = await import("./voice-operation-reservation");
   const { residencyBusy } = await import("./model-residency-busy");
+  const { getBackend } = await import("./stt");
   return withAsyncVoiceAdmission(async () => {
     signal?.throwIfAborted();
-    const reservation = residencyBusy() ? null : reserveArchiveRetranscription();
-    if (!reservation) throw new Error("VoiceLayer is busy; retry file transcription when idle");
-    try { return await transcribeFile(path, language, signal); }
-    finally { reservation.release(); }
+    const busy = () => new Error("VoiceLayer is busy; retry file transcription when idle");
+    if (fileRequestActive || residencyBusy()) throw busy();
+    // This reservation only excludes other files. A live take or Ask can start
+    // during a file decode without waiting to acquire the microphone.
+    fileRequestActive = true;
+    try {
+      return await transcribeFile(path, language, signal, async () => {
+        const backend = await getBackend();
+        if (residencyBusy()) throw busy();
+        return backend;
+      });
+    } finally { fileRequestActive = false; }
   }, { kind: "capture" });
 }

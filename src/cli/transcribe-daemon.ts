@@ -4,8 +4,8 @@ import { NDJSONByteFramer } from "../ndjson-byte-framer";
 import { getMcpSocketPath } from "../paths";
 import { readSpeechSecret } from "../speech-control";
 
-/** undefined means nothing was sent because no daemon was listening. */
-export function requestFileTranscription(path: string, language: FileLanguage | undefined, signal: AbortSignal): Promise<FileTranscript | undefined> {
+/** A missing listener or a definitive old-daemon rejection can use local decoding. */
+export function requestFileTranscription(path: string, language: FileLanguage | undefined, signal: AbortSignal): Promise<FileTranscript | "old-daemon" | undefined> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const socket = createConnection(getMcpSocketPath());
@@ -37,8 +37,13 @@ export function requestFileTranscription(path: string, language: FileLanguage | 
           const reply = JSON.parse(line);
           if (reply.id !== 1) continue;
           if (reply.error) {
-            const message = reply.error.message;
-            throw new Error(message === "Invalid speech command" ? "The running VoiceLayer daemon needs file transcription support; update VoiceBar" : String(message));
+            if (reply.error.code === -32601 ||
+                (reply.error.code === -32000 && reply.error.message === "Invalid speech command")) {
+              cleanup();
+              resolve("old-daemon");
+              return;
+            }
+            throw new Error(String(reply.error.message));
           }
           const result = reply.result;
           if (result?.format !== TRANSCRIPT_FORMAT || typeof result.text !== "string" ||

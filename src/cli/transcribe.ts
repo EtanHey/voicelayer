@@ -3,7 +3,7 @@
  * `voicelayer transcribe <file.wav> [--language auto|en|he] [--json]`
  *
  * Use the VoiceBar daemon's selected backend and dictation finalizer when it
- * is running. A standalone decode still cleans up all locally owned sidecars.
+ * supports file transcription. A standalone decode cleans up its own sidecars.
  */
 import { resolve } from "path";
 import { isFileLanguage, TRANSCRIPT_FORMAT, type FileLanguage } from "../file-transcription";
@@ -102,7 +102,8 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   try {
     let result = deps.getBackend ? undefined : await requestFileTranscription(file, parsed.language, controller.signal);
-    if (!result && !interrupted) {
+    if ((!result || result === "old-daemon") && !interrupted) {
+      if (result === "old-daemon") stderr("VoiceBar daemon does not support file transcription; decoding locally. Update VoiceBar to use its selected recognizer.\n");
       const { transcribeFile } = await import("../file-transcription");
       if (interrupted) return 1;
       // Invalid files must not close a local backend that was never selected.
@@ -112,7 +113,7 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
         return (deps.getBackend ?? (await import("../stt")).getBackend)();
       });
     }
-    if (interrupted || !result) return 1;
+    if (interrupted || !result || result === "old-daemon") return 1;
     if (!result.text) {
       stderr(`voicelayer transcribe: empty result: no words recognised in ${parsed.file} (backend ${result.backend})\n`);
       code = EXIT_EMPTY;

@@ -40,9 +40,12 @@ available during warm-up; inference waits for that same load and PID-bound
 health reply. If sleeping, the next eligible request starts the private child. There is no shared TCP port, foreign-process
 adoption or separate service installation. `voicelayer transcribe` sends its
 file to this daemon over the authenticated local socket. The daemon uses its
-current recognizer and the dictation finalizer. It can refuse a request while
-voice work is active. If no daemon is listening, the CLI decodes locally; a
-local Parakeet selection can only take its qualified Whisper fallback.
+current recognizer and the dictation finalizer. File requests are admitted one
+at a time while voice is idle. A later live take or Ask can begin during a file
+decode and may wait for that single file at the shared recognizer. Files arriving
+during voice activity are refused for retry. If the daemon is absent or does not
+support file transcription, the CLI decodes locally. A local Parakeet selection
+uses its qualified Whisper fallback.
 
 The manager serializes requests and restart/unload operations. It drains stderr,
 rejects malformed, partial, mismatched or timed-out responses, confirms owned
