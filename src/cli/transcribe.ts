@@ -2,22 +2,17 @@
 /**
  * `voicelayer transcribe <file.wav> [--language auto|en|he] [--json]`
  *
- * A thin wrapper over the dictation path: the backend `getBackend()` picks,
- * then the same dictation finalize stage (dictionary rules, punctuation,
- * polish, paragraphs) a VoiceBar History re-transcribe of a VAD recording runs.
- * No new engine and no new settings. Every sidecar this process launched is
- * stopped before it exits; an adopted resident server is detached, never killed.
+ * Use the VoiceBar daemon's selected backend and dictation finalizer when it
+ * is running. A standalone decode still cleans up all locally owned sidecars.
  */
-import { existsSync, readFileSync, statSync } from "fs";
-import { basename, resolve } from "path";
+import { resolve } from "path";
+import { isFileLanguage, TRANSCRIPT_FORMAT, type FileLanguage } from "../file-transcription";
+import { requestFileTranscription } from "./transcribe-daemon";
 import type { STTBackend } from "../stt";
 
-export const TRANSCRIPT_FORMAT = "voicelayer-transcript/1";
+export { TRANSCRIPT_FORMAT };
 /** No words came out: silence, or a decode the gates emptied. Not a failure. */
 export const EXIT_EMPTY = 3;
-
-const LANGUAGE_MODES = { auto: "auto", en: "english", he: "hebrew" } as const;
-type LanguageFlag = keyof typeof LANGUAGE_MODES;
 
 const USAGE = `Usage: voicelayer transcribe <file.wav> [--language auto|en|he] [--json]
 
@@ -39,11 +34,11 @@ export interface TranscribeCliDeps {
   shutdown?: () => Promise<void>;
 }
 
-interface ParsedArgs { file: string; language: LanguageFlag | null; json: boolean }
+interface ParsedArgs { file: string; language?: FileLanguage; json: boolean }
 
 function parseArgs(argv: string[]): ParsedArgs | "help" | string {
   let file: string | null = null;
-  let language: LanguageFlag | null = null;
+  let language: FileLanguage | undefined;
   let json = false;
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
@@ -51,7 +46,7 @@ function parseArgs(argv: string[]): ParsedArgs | "help" | string {
     if (arg === "--json") { json = true; continue; }
     if (arg === "--language" || arg.startsWith("--language=")) {
       const value = arg === "--language" ? argv[++i] : arg.slice("--language=".length);
-      if (value !== "auto" && value !== "en" && value !== "he") return `--language must be auto, en or he (got ${value ?? "nothing"})`;
+      if (!isFileLanguage(value)) return `--language must be auto, en or he (got ${value ?? "nothing"})`;
       language = value;
       continue;
     }
@@ -60,30 +55,6 @@ function parseArgs(argv: string[]): ParsedArgs | "help" | string {
     file = arg;
   }
   return file === null ? "an audio file is required" : { file, language, json };
-}
-
-/** The recogniser and its gates expect what VoiceBar records: 16 kHz mono 16-bit PCM. */
-async function wavFormatError(path: string): Promise<string | null> {
-  const { parseWavAudioInfo } = await import("../stt-pause-map");
-  const info = parseWavAudioInfo(new Uint8Array(readFileSync(path)));
-  if (!info) return "not a readable WAV file";
-  if (info.audioFormat !== 1 || info.sampleRate !== 16000 || info.channels !== 1 || info.bitsPerSample !== 16) {
-    return `unsupported WAV (${info.sampleRate} Hz, ${info.channels} channel(s), ${info.bitsPerSample}-bit, format ${info.audioFormat}); need 16 kHz mono 16-bit PCM`;
-  }
-  return info.dataSize > 0 ? null : "the WAV holds no audio";
-}
-
-async function modelForBackend(backend: string): Promise<string> {
-  const { normalizeWhisperBackend } = await import("../recording-provenance");
-  const { whisperServerLaunchRecord } = await import("../whisper-server");
-  const { whisperAssetPath, defaultParakeetModelPath } = await import("../recognizer-assets");
-  const kind = normalizeWhisperBackend(backend);
-  if (kind === "server") return basename(whisperServerLaunchRecord()?.modelPath ?? whisperAssetPath());
-  if (kind === "cli") return basename(whisperAssetPath());
-  const produced = backend.split("->").pop()?.trim() ?? "";
-  if (produced.startsWith("parakeet")) return basename(defaultParakeetModelPath());
-  if (produced.startsWith("wispr")) return "wispr-flow";
-  return "unknown";
 }
 
 async function stopOwnedSidecars(): Promise<void> {
@@ -102,25 +73,16 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
   if (typeof parsed === "string") { stderr(`voicelayer transcribe: ${parsed}\n${USAGE}`); return 2; }
 
   const file = resolve(parsed.file);
-  if (!existsSync(file) || !statSync(file).isFile()) {
-    stderr(`voicelayer transcribe: file not found: ${parsed.file}\n`);
-    return 1;
-  }
-  const formatError = await wavFormatError(file);
-  if (formatError) {
-    stderr(`voicelayer transcribe: ${parsed.file}: ${formatError}\n`);
-    return 1;
-  }
-  // Same switch a dictation reads; set before any decode reads it.
-  if (parsed.language) process.env.QA_VOICE_WHISPER_LANG = LANGUAGE_MODES[parsed.language];
-
+  const controller = new AbortController();
   let code = 1;
   let interrupted = false;
+  let local = false;
   let cleanup: Promise<void> | undefined;
-  const shutdown = () => cleanup ??= Promise.resolve().then(deps.shutdown ?? stopOwnedSidecars);
+  const shutdown = () => cleanup ??= local ? Promise.resolve().then(deps.shutdown ?? stopOwnedSidecars) : Promise.resolve();
   const stop = (signal: "SIGINT" | "SIGTERM") => {
     if (interrupted) return;
     interrupted = true;
+    controller.abort();
     // This command owns its process. Cleanup may need to join a stuck decoder;
     // cap that join, then process exit ends every abandoned local request.
     const deadline = setTimeout(() => {
@@ -139,34 +101,23 @@ export async function runTranscribeCli(argv: string[], deps: TranscribeCliDeps =
   // cannot own the lifetime of this one-shot command.
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   try {
-    const { getBackend } = await import("../stt");
-    const { buildBoundaryContext, finalizeTranscriptionResultForSurface, shouldBuildBoundaryContext } = await import("../input");
-    const { processingEnv } = await import("../processing-settings");
-    const { getLanguageModeFromEnv } = await import("../language-config");
-    if (interrupted) return 1;
-    const backend = await (deps.getBackend ?? getBackend)();
-    if (interrupted) return 1;
-    const result = await backend.transcribe(file);
-    if (interrupted) return 1;
-    const env = processingEnv();
-    const boundary = shouldBuildBoundaryContext(result.text, env)
-      ? await buildBoundaryContext(file, result.segments, result.segmentsAudioSha256, env)
-      : undefined;
-    if (interrupted) return 1;
-    const finalized = await finalizeTranscriptionResultForSurface(result.text, "dictation", env, boundary);
-    if (interrupted) return 1;
-    const text = finalized.text.trim() ? finalized.text : "";
-    if (!text) {
+    let result = deps.getBackend ? undefined : await requestFileTranscription(file, parsed.language, controller.signal);
+    if (!result && !interrupted) {
+      const { transcribeFile } = await import("../file-transcription");
+      if (interrupted) return 1;
+      // Invalid files must not close a local backend that was never selected.
+      result = await transcribeFile(file, parsed.language, controller.signal, async () => {
+        controller.signal.throwIfAborted();
+        local = true;
+        return (deps.getBackend ?? (await import("../stt")).getBackend)();
+      });
+    }
+    if (interrupted || !result) return 1;
+    if (!result.text) {
       stderr(`voicelayer transcribe: empty result: no words recognised in ${parsed.file} (backend ${result.backend})\n`);
       code = EXIT_EMPTY;
     } else {
-      const mode = getLanguageModeFromEnv();
-      const language = mode === "english" ? "en" : mode === "hebrew" ? "he" : "auto";
-      const output = parsed.json
-        ? `${JSON.stringify({ format: TRANSCRIPT_FORMAT, text, backend: result.backend, model: await modelForBackend(result.backend), language })}\n`
-        : `${text}\n`;
-      if (interrupted) return 1;
-      stdout(output);
+      stdout(`${parsed.json ? JSON.stringify(result) : result.text}\n`);
       code = 0;
     }
   } catch (error) {

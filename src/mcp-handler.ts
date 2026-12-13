@@ -81,7 +81,7 @@ export async function handleMcpRequest(
 
   if (request.method === "voicelayer/speech" && speechControl) {
     try {
-      return { jsonrpc: "2.0", id: request.id, result: await speechControl(request.params ?? {}) };
+      return { jsonrpc: "2.0", id: request.id, result: await speechControl(request.params ?? {}, requestContext?.disconnectSignal) };
     } catch (error) {
       return { jsonrpc: "2.0", id: request.id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } };
     }

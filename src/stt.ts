@@ -36,6 +36,7 @@ import {
   getLanguageConfig,
   getLanguageModeFromEnv,
   requestedLanguageCode,
+  type LanguageMode,
 } from "./language-config";
 import { getSTTVocabularyPrompt } from "./stt-cleanup";
 import { ParakeetBackend } from "./parakeet-backend";
@@ -89,8 +90,7 @@ export interface STTResult extends TranscriptionResult {
 }
 
 /** Deliberately accepts no decode/LID options: auto cannot acquire a mismatch language. */
-function explicitOutroLanguageSetting(): ExplicitOutroLanguage | undefined {
-  const mode = getLanguageModeFromEnv();
+function explicitOutroLanguageSetting(mode = getLanguageModeFromEnv()): ExplicitOutroLanguage | undefined {
   return mode === "english" ? "en" : mode === "hebrew" ? "he" : undefined;
 }
 
@@ -117,6 +117,8 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   /** Cancel admission while an already admitted capture awaits maintenance. */
   signal?: AbortSignal;
   promptOverride?: string;
+  /** Explicit file-transcription mode, independent of an inferred language hint. */
+  languageMode?: LanguageMode;
 }
 
 export interface STTBackend extends SpeechToTextBackend {
@@ -2228,7 +2230,7 @@ export class WhisperCppBackend implements STTBackend {
     // AIDEV-NOTE: Language config drives whisper args — supports auto (mixed
     // Hebrew-English), hebrew, or english modes. Auto passes -l auto explicitly.
     // Initial prompt primes vocabulary for dev terms in the configured language.
-    const langMode = getLanguageModeFromEnv();
+    const langMode = options?.languageMode ?? getLanguageModeFromEnv();
     const langConfig = getLanguageConfig(langMode);
     const basePrompt = this.lifecycle.noVocabularyPrompt || langConfig.mode === "auto" ? "" : [getInitialPrompt(langMode), getSTTVocabularyPrompt()]
       .filter(Boolean)
@@ -2312,7 +2314,7 @@ export class WhisperCppBackend implements STTBackend {
         }
         text = segments.map(segment => segment.text.trim()).filter(Boolean).join(" ");
       }
-      const explicitLanguage = explicitOutroLanguageSetting();
+      const explicitLanguage = explicitOutroLanguageSetting(langMode);
       const wavData = gateEnabled ? new Uint8Array(await Bun.file(audioPath).arrayBuffer()) : new Uint8Array();
       let gated = gateEnabled
         ? stripHallucinatedOutro(text, wavData, { explicitLanguage, segments, segmentsText: text })
@@ -2444,7 +2446,7 @@ export class WhisperServerBackend implements STTBackend {
         const outroGate = outroGateEnabled(processingEnv());
         const gated = outroGate
           ? stripHallucinatedOutro(chunkedResult.text, wavData, {
-              explicitLanguage: explicitOutroLanguageSetting(),
+              explicitLanguage: explicitOutroLanguageSetting(options?.languageMode),
               segments: chunkedResult.segments,
               segmentsText: chunkedResult.segmentsText,
             })
@@ -2568,7 +2570,7 @@ export class WhisperServerBackend implements STTBackend {
         : tail.wouldRewrite
           ? { text: cleanedText, removed: [], reason: "segments-stale" as const }
           : stripHallucinatedOutro(cleanedText, wavData, {
-              explicitLanguage: explicitOutroLanguageSetting(),
+              explicitLanguage: explicitOutroLanguageSetting(options?.languageMode),
               segments: echo.segments,
               segmentsText: echo.segmentsText,
             });
@@ -3394,7 +3396,7 @@ export class WhisperServerBackend implements STTBackend {
 export function buildWhisperServerOptions(
   options?: STTTranscribeOptions,
 ): WhisperServerTranscribeOptions | undefined {
-  const langMode = getLanguageModeFromEnv();
+  const langMode = options?.languageMode ?? getLanguageModeFromEnv();
   const languageConfig = getLanguageConfig(langMode);
 
   // In auto mode, preserve language-config's safety behavior for one-shot

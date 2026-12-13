@@ -38,7 +38,7 @@ export class STTQualificationError extends Error {
 export const PARAKEET_LANGUAGES = new Set("en es fr de bg hr cs da nl et fi el hu it lv lt mt pl pt ro sk sl sv ru uk".split(" "));
 
 export function parakeetLanguage(options: STTTranscribeOptions = {}, env: NodeJS.ProcessEnv = process.env): string {
-  const selected = requestedLanguageCode(options.language ?? env.QA_VOICE_WHISPER_LANG ?? "auto");
+  const selected = requestedLanguageCode(options.language ?? options.languageMode ?? env.QA_VOICE_WHISPER_LANG ?? "auto");
   const detected = options.detectedLanguage === undefined ? null : requestedLanguageCode(options.detectedLanguage);
   // A language hint never overrides the user's recognizer choice. The worker
   // runs multilingual v3; these values support an advisory only, not routing.

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { parseCommand, type SocketCommand, type SocketResponse } from "./socket-protocol";
 import { getMcpSocketOverridePath } from "./paths";
 import type { LongReadHandle } from "./tts";
+import { FILE_TRANSCRIPTION_COMMAND, transcribeFileInDaemon } from "./file-transcription";
 
 export function speechSecretPath(): string {
   if (process.env.VOICELAYER_DAEMON_SECRET_PATH) return process.env.VOICELAYER_DAEMON_SECRET_PATH;
@@ -32,15 +33,16 @@ export function readSpeechSecret(path = speechSecretPath()): string {
   return token;
 }
 
-export type SpeechControl = (params: Record<string, unknown>) => Promise<Record<string, unknown>>;
+export type SpeechControl = (params: Record<string, unknown>, signal?: AbortSignal) => Promise<Record<string, unknown>>;
 export function createSpeechControl(token: string, handle: (
   command: SocketCommand, lifecycle?: (read: LongReadHandle) => void,
 ) => SocketResponse | void | Promise<SocketResponse | void>,
   drain?: (lease: unknown, action: "drain" | "quit") => Promise<Record<string, unknown>>): SpeechControl {
-  return async (params) => {
+  return async (params, signal) => {
     const supplied = typeof params.token === "string" ? Buffer.from(params.token) : Buffer.alloc(0);
     const expected = Buffer.from(token);
     if (!expected.length || supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) throw new Error("Unauthorized speech control");
+    if (params.cmd === FILE_TRANSCRIPTION_COMMAND) return { ...await transcribeFileInDaemon(params, signal) };
     if (drain && (params.cmd === "update_gate_drain" || params.cmd === "update_gate_quit"))
       return drain(params.lease, params.cmd === "update_gate_quit" ? "quit" : "drain");
     if (params.wait !== undefined && typeof params.wait !== "boolean") throw new Error("Invalid wait option");

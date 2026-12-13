@@ -1,12 +1,17 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runTranscribeCli, TRANSCRIPT_FORMAT } from "../cli/transcribe";
 import { finalizeTranscriptionTextForSurface } from "../input";
 import { processingEnv } from "../processing-settings";
-import type { STTBackend } from "../stt";
+import { resetBackendCache, type STTBackend } from "../stt";
+import { parakeetServer } from "../parakeet-server";
+import { parakeetWavInfo } from "../parakeet-backend";
+import { createMcpDaemon } from "../mcp-daemon";
+import { createSpeechControl } from "../speech-control";
 import { hasWavAudio, prepareSpeechAiff, speechFixtureAvailable } from "./setup/speech-fixture";
-import { testTmp } from "./setup/test-tmp";
+import { withChildFixtureEnv } from "./setup/child-env";
+import { testSocket, testTmp } from "./setup/test-tmp";
 
 // Invented speech only; never a real recording or archive file.
 const SPOKEN = "The harbor lights came on just after the ferry left.";
@@ -50,18 +55,18 @@ function fakeBackend(text: string, seen: { path?: string; lang?: string }): STTB
   return {
     name: "whisper.cpp",
     isAvailable: async () => true,
-    transcribe: async (path: string) => {
+    transcribe: async (path, options) => {
       seen.path = path;
-      seen.lang = process.env.QA_VOICE_WHISPER_LANG;
+      seen.lang = options?.languageMode;
       return { text, backend: "whisper.cpp", durationMs: 1 };
     },
   };
 }
 
 async function runWrapper(args: string[], extraEnv: Record<string, string> = {}) {
-  const child = Bun.spawn(["bash", "src/cli/voicelayer.sh", "transcribe", ...args], {
+  const child = withChildFixtureEnv(extraEnv, () => Bun.spawn(["bash", "src/cli/voicelayer.sh", "transcribe", ...args], {
     env: { ...process.env, ...extraEnv }, stdout: "pipe", stderr: "pipe",
-  });
+  }));
   const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { code, stdout, stderr };
 }
@@ -97,18 +102,73 @@ describe("voicelayer transcribe", () => {
     const saved = process.env.QA_VOICE_WHISPER_LANG;
     const seen: { path?: string; lang?: string } = {};
     const io = capture();
-    try {
-      expect(await runTranscribeCli([wav, "--language", "he", "--json"], io.deps(fakeBackend(RAW_DECODE, seen)))).toBe(0);
-    } finally {
-      if (saved === undefined) delete process.env.QA_VOICE_WHISPER_LANG;
-      else process.env.QA_VOICE_WHISPER_LANG = saved;
-    }
+    expect(await runTranscribeCli([wav, "--language", "he", "--json"], io.deps(fakeBackend(RAW_DECODE, seen)))).toBe(0);
+    expect(process.env.QA_VOICE_WHISPER_LANG).toBe(saved);
     expect(seen).toEqual({ path: wav, lang: "hebrew" });
     expect(io.out.length).toBe(1);
     const parsed = JSON.parse(io.out[0]!);
     expect(parsed).toEqual({ format: TRANSCRIPT_FORMAT, text: expected, backend: "whisper.cpp", model: expect.any(String), language: "he" });
     expect(parsed.model.length > 0).toBe(true);
     expect(io.shutdowns).toBe(1);
+  }, 30_000);
+
+  speechTest("the real CLI uses the daemon's Parakeet and dictionary with a request-local language", async () => {
+    const socketPath = testSocket("ft.sock");
+    const secretPath = join(dir, "daemon.secret");
+    const vocabularyPath = join(dir, "daemon-vocabulary.json");
+    writeFileSync(secretPath, "test-token", { mode: 0o600 });
+    writeFileSync(vocabularyPath, JSON.stringify({ entries: [{ canonical: "Beacon Lamps", variants: ["harbor lights"] }] }));
+    const settings = {
+      QA_VOICE_STT_BACKEND: "parakeet",
+      QA_VOICE_WHISPER_LANG: "en",
+      QA_VOICE_STT_POLISH: "off",
+      QA_VOICE_STT_VOCABULARY_PATH: vocabularyPath,
+    };
+    const saved = new Map(Object.keys(settings).map(key => [key, process.env[key]]));
+    Object.assign(process.env, settings);
+    resetBackendCache();
+    const native = spyOn(parakeetServer, "transcribe").mockImplementation(async path => {
+      const bytes = readFileSync(path);
+      expect(bytes).toEqual(readFileSync(wav));
+      const { frames } = parakeetWavInfo(bytes);
+      return { text: RAW_DECODE, complete: true, covered_frames: frames, input_frames: frames,
+        sample_rate: 16000, last_token_end_s: frames / 16000, inference_s: 0, language: null };
+    });
+    const control = createSpeechControl("test-token", () => { throw new Error("unexpected voice command"); });
+    const daemon = await createMcpDaemon({ socketPath, speechControl: control });
+    try {
+      const expected = await finalizeTranscriptionTextForSurface(RAW_DECODE, "dictation", processingEnv());
+      expect(expected).toContain("Beacon Lamps");
+      // A local decode in this CLI process would fail instead of using the daemon's selection.
+      const cli = { VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath, QA_VOICE_STT_BACKEND: "whisper" };
+      const result = await runWrapper([wav, "--language", "auto", "--json"], cli);
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ text: expected, backend: "parakeet-resident", language: "auto" });
+      expect(native).toHaveBeenCalledTimes(1);
+      expect(process.env.QA_VOICE_WHISPER_LANG).toBe("en");
+
+      const defaultLanguage = await runWrapper([wav, "--json"], cli);
+      expect(defaultLanguage.code).toBe(0);
+      expect(JSON.parse(defaultLanguage.stdout).language).toBe("en");
+      expect(native).toHaveBeenCalledTimes(2);
+
+      const wrongSecretPath = join(dir, "wrong.secret");
+      writeFileSync(wrongSecretPath, "wrong-token", { mode: 0o600 });
+      const rejected = await runWrapper([wav, "--json"], { ...cli, VOICELAYER_DAEMON_SECRET_PATH: wrongSecretPath });
+      expect(rejected.code).toBe(1);
+      expect(rejected.stderr).toContain("Unauthorized speech control");
+      expect(rejected.stdout).toBe("");
+      expect(native).toHaveBeenCalledTimes(2);
+    } finally {
+      daemon.stop();
+      native.mockRestore();
+      resetBackendCache();
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   }, 30_000);
 
   speechTest("without --json only the text is printed", async () => {
