@@ -134,6 +134,7 @@ describe("voicelayer transcribe", () => {
     try {
       const result = await runWrapper([wav, "--json"], {
         VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath,
+        HOME: join(dir, "overridden-home"),
         QA_VOICE_STT_BACKEND: "whisper",
       });
       expect(result.code).toBe(1);

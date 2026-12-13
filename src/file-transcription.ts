@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { mkdir, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { getLanguageModeFromEnv, type LanguageMode } from "./language-config";
 import { FILE_TRANSCRIPTION_LANGUAGES, FileTranscriptionError, isFileLanguage, TRANSCRIPT_FORMAT,
@@ -20,9 +20,12 @@ function isInside(root: string, path: string): boolean {
 
 /** Outside the user's ordinary home folders and system temporary files, keep
  * permission-sensitive reads with the CLI. The daemon repeats this policy. */
-export function isDaemonFilePath(path: string, platform = process.platform, home = homedir()): boolean {
+export function isDaemonFilePath(path: string, platform = process.platform, home?: string): boolean {
   if (platform !== "darwin") return true;
-  if (isInside(home, path)) return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(home, path).split(sep)[0]!.toLowerCase());
+  // The CLI can run with an inherited HOME override. VoiceBar's file
+  // permissions are associated with the logged-in account's home.
+  const accountHome = home ?? userInfo().homedir;
+  if (isInside(accountHome, path)) return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(accountHome, path).split(sep)[0]!.toLowerCase());
   const canonicalTmp = tmpdir().replace(/^\/var\/folders\//, "/private/var/folders/");
   return isInside("/tmp", path) || isInside("/private/tmp", path) ||
     (/^\/private\/var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(canonicalTmp) &&
