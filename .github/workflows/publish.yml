@@ -85,6 +85,9 @@ jobs:
       - name: Install daemon test dependencies
         run: python3 -m pip install -r ../workflow-tools/tests/requirements-tts-daemon.txt
 
+      - name: Install narration detector test dependencies
+        run: python3 -m pip install numpy==2.2.6 scipy==1.16.2
+
       - name: Run tests
         env:
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
