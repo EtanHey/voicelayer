@@ -6,6 +6,8 @@ no tokens. Merges are the real mlx-audio 0.6.3 functions with the V34b bridge.
 """
 
 import importlib.util
+import io
+import json
 from pathlib import Path
 import sys
 import types
@@ -185,3 +187,36 @@ for frames in list(range(size - 3, size + 4)) + list(range(size + 1, 600 * SR, 7
         assert plan == uniform[:-2] + [(uniform[-2][0], frames)], frames
 
 print("T1: short final windows never decoded alone; every word kept once")
+
+# A slow background file yields at a native window boundary. Its timeout is
+# a request error, and the same worker can then answer a live request.
+now = 0.0
+original_time = worker.time
+worker.time = types.SimpleNamespace(monotonic=lambda: now)
+
+
+class TimedModel(Model):
+    def decode(self, mel):
+        global now
+        result = super().decode(mel)
+        now += 0.020
+        return result
+
+
+try:
+    audio, _ = take(90)
+    model = TimedModel(words_until(90))
+    commands = [
+        {"id": 1, "op": "transcribe", "audio_path": str(audio), "budget_ms": 10},
+        {"id": 2, "op": "health"},
+        {"id": 3, "op": "transcribe", "audio_path": str(audio)},
+    ]
+    output = io.StringIO()
+    assert worker.serve(model, MX(), NP(), (json.dumps(cmd) for cmd in commands), output) == 0
+    expired, health, live = map(json.loads, output.getvalue().splitlines())
+    assert expired["id"] == 1 and not expired["ok"] and expired["code"] == "TimeoutError" and not expired["fatal"]
+    assert health["id"] == 2 and health["ready"]
+    assert live["id"] == 3 and live["complete"] and live["covered_frames"] == 90 * SR
+    assert model.windows == [(0, 30 * SR), *worker.chunk_plan(90 * SR)]
+finally:
+    worker.time = original_time

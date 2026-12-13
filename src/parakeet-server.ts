@@ -58,6 +58,8 @@ interface Child {
   stderr: Promise<void>;
   partial: string;
   raw: Buffer;
+  /** The caller's file budget elapsed. Its late reply still belongs to this child. */
+  lateFileReply?: number;
   fault: ParakeetServiceError | null;
   stopping: boolean;
   unexpectedNotified: boolean;
@@ -155,11 +157,14 @@ export class ParakeetServer {
           const value: unknown = JSON.parse(line);
           if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "number") throw new Error("Parakeet protocol error");
           const pending = child.pending.get(value.id);
-          if (!pending) throw new Error("Parakeet response identity mismatch");
-          child.pending.delete(value.id);
           const reply = value as Reply;
-          if (reply.ok !== true) pending.reject(new ParakeetServiceError(reply.status === "PARTIAL" ? "PARTIAL" : reply.status === "INVALID" ? "INVALID" : "ERROR", reply));
-          else pending.resolve(reply);
+          if (pending) {
+            child.pending.delete(value.id);
+            if (reply.ok !== true) pending.reject(new ParakeetServiceError(reply.status === "PARTIAL" ? "PARTIAL" : reply.status === "INVALID" ? "INVALID" : "ERROR", reply));
+            else pending.resolve(reply);
+          } else if (value.id === child.lateFileReply) {
+            child.lateFileReply = undefined;
+          } else throw new Error("Parakeet response identity mismatch");
           const rawNewline = child.raw.indexOf(10);
           child.raw = rawNewline < 0 ? Buffer.alloc(0) : child.raw.subarray(rawNewline + 1);
           child.partial = buffer;
@@ -190,7 +195,7 @@ export class ParakeetServer {
     }
   }
 
-  private async command(child: Child, value: Reply, timeoutMs: number): Promise<Reply> {
+  private async command(child: Child, value: Reply, timeoutMs: number, allowLateFileReply = false): Promise<Reply> {
     if (child.fault) throw child.fault;
     if (child.proc.exitCode !== null) throw new ParakeetServiceError("ERROR", { process_exit: child.proc.exitCode }, "Parakeet child already exited");
     const id = ++this.sequence;
@@ -198,6 +203,7 @@ export class ParakeetServer {
     const reply = new Promise<Reply>((resolve, reject) => {
       child.pending.set(id, { resolve, reject });
       timer = setTimeout(() => {
+        if (allowLateFileReply) child.lateFileReply = id;
         child.pending.delete(id); reject(new ParakeetServiceError("TIMEOUT", { partial_stdout: child.partial, raw_stdout_base64: child.raw.toString("base64") }, "Parakeet request timeout"));
       }, timeoutMs);
     });
@@ -211,12 +217,13 @@ export class ParakeetServer {
     } finally { child.pending.delete(id); clearTimeout(timer); }
   }
 
-  private async ensure(): Promise<Child> {
+  private async ensure(loadOnly = false): Promise<Child> {
     assertRecognizerNotDownloading("parakeet");
     if (this.closed) throw new Error("Parakeet owner is shut down");
     if (!this.options.command && !this.options.canLaunch?.()) throw new Error("Parakeet must be owned by the VoiceBar MCP daemon");
     if (this.child) {
       if (this.child.proc.exitCode === null && !this.child.fault && !this.child.stopping) return this.child;
+      if (loadOnly) throw new Error("Existing Parakeet worker is unavailable for file transcription");
       await this.stopChild();
     }
     migrateLegacyParakeetRuntime();
@@ -250,6 +257,14 @@ export class ParakeetServer {
     await this.residency.use(() => this.serial(async () => { await this.ensure(); }));
   }
 
+  async prepareFile(signal?: AbortSignal): Promise<void> {
+    await this.residency.use(() => this.serial(async () => {
+      signal?.throwIfAborted();
+      await this.ensure(true);
+      signal?.throwIfAborted();
+    }));
+  }
+
   async health(): Promise<boolean> {
     // Monitoring must not keep an unused model loaded indefinitely. The serial
     // queue still orders this non-inference message against unload/inference.
@@ -265,11 +280,20 @@ export class ParakeetServer {
     });
   }
 
-  async transcribe(audioPath: string): Promise<ParakeetResponse> {
+  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
     return this.residency.use(() => this.serial(async () => {
-      const child = await this.ensure();
+      background?.signal?.throwIfAborted();
+      const child = background ? this.child : await this.ensure();
+      if (!child || (background && (child.stopping || child.fault || child.lateFileReply !== undefined ||
+          child.proc.exitCode !== null || (!this.options.command && !this.options.canLaunch?.())))) {
+        throw new Error("Resident Parakeet is unavailable for file transcription");
+      }
+      const budgetMs = background && Math.floor(background.deadline - performance.now());
+      if (budgetMs !== undefined && budgetMs <= 0) throw new Error("Parakeet file decode budget exhausted");
       try {
-        const result = await this.command(child, { op: "transcribe", audio_path: audioPath }, this.options.requestMs ?? 120_000);
+        const result = await this.command(child, {
+          op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
+        }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);
         if (child.fault) throw child.fault;
         if (typeof result.text !== "string" || result.complete !== true || result.sample_rate !== 16000 ||
             !Number.isSafeInteger(result.input_frames) || (result.input_frames as number) <= 0 ||
@@ -289,7 +313,10 @@ export class ParakeetServer {
         }
         if (child.proc.exitCode !== null && child.proc.exitCode !== 0) throw new ParakeetServiceError("ERROR", result, "Parakeet child failed after response");
         return result as unknown as ParakeetResponse;
-      } catch (error) { await this.stopPreserving(error); throw error; }
+      } catch (error) {
+        if (!background) await this.stopPreserving(error);
+        throw error;
+      }
     }));
   }
 

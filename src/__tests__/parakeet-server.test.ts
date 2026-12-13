@@ -79,6 +79,17 @@ for await (const line of rl) {
     const s = make(); await s.start(); expect(await s.health()).toBe(true);
     expect((await s.transcribe("empty")).text).toBe(""); expect((await s.transcribe("normal")).text).toBe("A complete response."); expect(await s.health()).toBe(true);
   });
+  test("a file provider error keeps the warm child for the queued dictation", async () => {
+    const s = make();
+    await s.start();
+    const pid = s.pid;
+    const file = s.transcribe("provider-error", { deadline: performance.now() + 7500 });
+    const live = s.transcribe("normal");
+    await expect(file).rejects.toBeInstanceOf(ParakeetServiceError);
+    expect((await live).text).toBe("A complete response.");
+    expect(s.pid).toBe(pid);
+    expect(await s.health()).toBe(true);
+  });
   test.each(["bad-time", "bad-time-type"])("%s keeps returned words and the owned model; coverage unavailable", async path => {
     const s = make(); await s.start(); const pid = s.pid;
     const result = await s.transcribe(path);
@@ -90,13 +101,17 @@ for await (const line of rl) {
   test("concurrent requests preserve command identities", async () => {
     const s = make(); const rs = await Promise.all([s.transcribe("delay"), s.transcribe("normal"), s.transcribe("normal")]); expect(rs.length).toBe(3);
   });
-  test("dictation during boot warm-up shares the child and pressure cannot evict it", async () => {
+  test("dictation and file decoding share boot warm-up and pressure cannot evict the child", async () => {
     let loads = 0;
     const s = make({ command: [process.execPath, fixture, "slow-start"], onState: phase => { if (phase === "loading") loads++; } });
     const boot = s.start();
+    const file = s.prepareFile().then(() => s.transcribe("normal", { deadline: performance.now() + 7500 }));
     const dictation = s.transcribe("normal");
     expect(await s.unloadForMemoryPressure()).toBe(false);
-    await boot; expect((await dictation).complete).toBe(true); expect(loads).toBe(1);
+    await boot;
+    expect((await dictation).complete).toBe(true);
+    expect((await file).complete).toBe(true);
+    expect(loads).toBe(1);
   });
   test.each(["crash", "partial", "wrong-id", "bad-frames", "excess-frames", "fractional-frames", "provider-error"])("%s destroys owned service; a later request can start cleanly", async bad => {
     const s = make(); await expect(s.transcribe(bad)).rejects.toThrow(); expect(await s.health()).toBe(false);
@@ -159,6 +174,8 @@ for await (const line of rl) {
     const kill = spyOn(child.proc, "kill").mockImplementation(() => {});
     try {
       await expect(s.unload()).rejects.toThrow("did not stop");
+      await expect(s.prepareFile()).rejects.toThrow("Existing Parakeet worker is unavailable");
+      expect(kill).toHaveBeenCalledTimes(2);
       if (operation === "health") expect(await s.health()).toBe(false);
       else await expect(operation === "start" ? s.start() : s.transcribe("normal")).rejects.toThrow("did not stop");
       expect(s.pid).toBe(child.proc.pid); // custody remains until exit is confirmed

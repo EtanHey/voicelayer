@@ -14,9 +14,11 @@ const log = (event: string, fields: Record<string, unknown> = {}) =>
   console.error("[voicelayer] " + JSON.stringify({ event, ...fields, at: new Date().toISOString() }));
 
 function busy(): boolean {
-  const value = residencyBusy() || anyModelInUse();
-  if (value) lastBusyAt = Date.now();
-  return value;
+  const voiceBusy = residencyBusy();
+  // Model use tracks its own activity. Presence maintenance can hold the
+  // model busy without recording user activity.
+  if (voiceBusy) lastBusyAt = Date.now();
+  return voiceBusy || anyModelInUse();
 }
 
 async function park(): Promise<boolean> {

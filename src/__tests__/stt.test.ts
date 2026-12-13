@@ -635,22 +635,30 @@ describe("STT backends", () => {
       await Bun.write(wavPath, makePcm16Wav(31));
       const requestSizes: number[] = [];
       const prompts: Array<string | undefined> = [];
+      const languages: Array<string | undefined> = [];
       const backend = new WhisperServerBackend({
         isServerAvailable: () => true,
         transcribeViaServer: async (wavData, options) => {
           requestSizes.push(wavData.byteLength);
           prompts.push(options?.prompt);
+          languages.push(options?.language);
           return requestSizes.length === 1
             ? "Let's plan the backfill migration"
             : "backfill migration. And lastly, how long do you think it'll take to do the backfill? Okay.";
         },
       });
 
-      const result = await backend.transcribe(wavPath);
+      const previousLanguage = process.env.QA_VOICE_WHISPER_LANG;
+      process.env.QA_VOICE_WHISPER_LANG = "en";
+      const result = await backend.transcribe(wavPath, { languageMode: "hebrew" }).finally(() => {
+        if (previousLanguage === undefined) delete process.env.QA_VOICE_WHISPER_LANG;
+        else process.env.QA_VOICE_WHISPER_LANG = previousLanguage;
+      });
 
       expect(requestSizes).toHaveLength(2);
       expect(requestSizes[1]).toBeLessThan(requestSizes[0]);
       expect(prompts[1]).toContain("Let's plan the backfill migration");
+      expect(languages).toEqual(["he", "he"]);
       // Etan's ruling B (2026-10-19): tail verify is log-only, so the full-decode text stands.
       expect(result.text).toBe("Let's plan the backfill migration");
       expect(result.backend).toBe("whisper-server");
@@ -1240,11 +1248,13 @@ describe("STT backends", () => {
       await Bun.write(wavPath, makePcm16Wav(95));
       const requestSizes: number[] = [];
       const prompts: Array<string | undefined> = [];
+      const languages: Array<string | undefined> = [];
       const backend = new WhisperServerBackend({
         isServerAvailable: () => true,
         transcribeViaServer: async (wavData, options) => {
           requestSizes.push(wavData.byteLength);
           prompts.push(options?.prompt);
+          languages.push(options?.language);
           if (requestSizes.length === 1) return "first chunk has setup";
           if (requestSizes.length === 2)
             return "setup and middle chunk continues";
@@ -1252,13 +1262,19 @@ describe("STT backends", () => {
         },
       });
 
-      const result = await backend.transcribe(wavPath);
+      const previousLanguage = process.env.QA_VOICE_WHISPER_LANG;
+      process.env.QA_VOICE_WHISPER_LANG = "en";
+      const result = await backend.transcribe(wavPath, { languageMode: "auto" }).finally(() => {
+        if (previousLanguage === undefined) delete process.env.QA_VOICE_WHISPER_LANG;
+        else process.env.QA_VOICE_WHISPER_LANG = previousLanguage;
+      });
 
       expect(requestSizes).toHaveLength(4);
       expect(requestSizes.every((size) => size < 95 * 16000 * 2)).toBe(true);
       // Chunk decodes carry no transcript prompt: a prompted beam decode runs
       // away at a chunk that ends mid-phrase (S1, 2.2.24).
       expect(prompts).toEqual([undefined, undefined, undefined, undefined]);
+      expect(languages).toEqual(["auto", "auto", "auto", "auto"]);
       expect(result.text).toBe(
         "first chunk has setup and middle chunk continues with final decision",
       );

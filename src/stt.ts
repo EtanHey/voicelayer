@@ -36,6 +36,7 @@ import {
   getLanguageConfig,
   getLanguageModeFromEnv,
   requestedLanguageCode,
+  type LanguageMode,
 } from "./language-config";
 import { getSTTVocabularyPrompt } from "./stt-cleanup";
 import { ParakeetBackend } from "./parakeet-backend";
@@ -89,8 +90,7 @@ export interface STTResult extends TranscriptionResult {
 }
 
 /** Deliberately accepts no decode/LID options: auto cannot acquire a mismatch language. */
-function explicitOutroLanguageSetting(): ExplicitOutroLanguage | undefined {
-  const mode = getLanguageModeFromEnv();
+function explicitOutroLanguageSetting(mode = getLanguageModeFromEnv()): ExplicitOutroLanguage | undefined {
   return mode === "english" ? "en" : mode === "hebrew" ? "he" : undefined;
 }
 
@@ -117,6 +117,10 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   /** Cancel admission while an already admitted capture awaits maintenance. */
   signal?: AbortSignal;
   promptOverride?: string;
+  /** Explicit file-transcription mode, independent of an inferred language hint. */
+  languageMode?: LanguageMode;
+  /** A file RPC can only use the selected daemon recognizer. */
+  backgroundFile?: boolean;
 }
 
 export interface STTBackend extends SpeechToTextBackend {
@@ -2228,7 +2232,7 @@ export class WhisperCppBackend implements STTBackend {
     // AIDEV-NOTE: Language config drives whisper args — supports auto (mixed
     // Hebrew-English), hebrew, or english modes. Auto passes -l auto explicitly.
     // Initial prompt primes vocabulary for dev terms in the configured language.
-    const langMode = getLanguageModeFromEnv();
+    const langMode = options?.languageMode ?? getLanguageModeFromEnv();
     const langConfig = getLanguageConfig(langMode);
     const basePrompt = this.lifecycle.noVocabularyPrompt || langConfig.mode === "auto" ? "" : [getInitialPrompt(langMode), getSTTVocabularyPrompt()]
       .filter(Boolean)
@@ -2312,7 +2316,7 @@ export class WhisperCppBackend implements STTBackend {
         }
         text = segments.map(segment => segment.text.trim()).filter(Boolean).join(" ");
       }
-      const explicitLanguage = explicitOutroLanguageSetting();
+      const explicitLanguage = explicitOutroLanguageSetting(langMode);
       const wavData = gateEnabled ? new Uint8Array(await Bun.file(audioPath).arrayBuffer()) : new Uint8Array();
       let gated = gateEnabled
         ? stripHallucinatedOutro(text, wavData, { explicitLanguage, segments, segmentsText: text })
@@ -2444,7 +2448,7 @@ export class WhisperServerBackend implements STTBackend {
         const outroGate = outroGateEnabled(processingEnv());
         const gated = outroGate
           ? stripHallucinatedOutro(chunkedResult.text, wavData, {
-              explicitLanguage: explicitOutroLanguageSetting(),
+              explicitLanguage: explicitOutroLanguageSetting(options?.languageMode),
               segments: chunkedResult.segments,
               segmentsText: chunkedResult.segmentsText,
             })
@@ -2512,6 +2516,7 @@ export class WhisperServerBackend implements STTBackend {
           : {}),
       });
       if (!text.trim()) {
+        if (options?.backgroundFile) throw new Error("Selected Whisper server returned empty text");
         console.error(
           "[voicelayer] whisper-server returned empty text, falling back to whisper-cli",
         );
@@ -2568,7 +2573,7 @@ export class WhisperServerBackend implements STTBackend {
         : tail.wouldRewrite
           ? { text: cleanedText, removed: [], reason: "segments-stale" as const }
           : stripHallucinatedOutro(cleanedText, wavData, {
-              explicitLanguage: explicitOutroLanguageSetting(),
+              explicitLanguage: explicitOutroLanguageSetting(options?.languageMode),
               segments: echo.segments,
               segmentsText: echo.segmentsText,
             });
@@ -2620,6 +2625,7 @@ export class WhisperServerBackend implements STTBackend {
           : {}),
       };
     } catch (err) {
+      if (options?.backgroundFile) throw err;
       console.error(
         `[voicelayer] whisper-server failed, falling back to whisper-cli: ${
           err instanceof Error ? err.message : String(err)
@@ -2664,6 +2670,7 @@ export class WhisperServerBackend implements STTBackend {
         return { text: trimmedRetry, changed: true };
       }
     } catch (err) {
+      if (options?.backgroundFile) return { text: fullText, changed: false };
       console.error(
         `[voicelayer] whisper-server head verification failed; trying whisper-cli fallback: ${
           err instanceof Error ? err.message : String(err)
@@ -2671,6 +2678,7 @@ export class WhisperServerBackend implements STTBackend {
       );
     }
 
+    if (options?.backgroundFile) return { text: fullText, changed: false };
     try {
       const fallback = await this.fallbackBackend.transcribe(
         audioPath,
@@ -2743,6 +2751,7 @@ export class WhisperServerBackend implements STTBackend {
       const tailText = await this.transcribeResident(
         tailWav,
         buildWhisperServerOptions({
+          ...options,
           promptOverride: combinePromptOverride(
             options?.promptOverride,
             fullText,
@@ -2978,7 +2987,7 @@ export class WhisperServerBackend implements STTBackend {
       // which starves the anchor merge. The 5 s overlap carries continuity.
       const decoded = await transcribeTimed(
         segment,
-        buildWhisperServerOptions({ promptOverride: options?.promptOverride }),
+        buildWhisperServerOptions(options),
       );
       let { text, segments: textSegments } = decoded;
       if (!text.trim()) return null;
@@ -3394,7 +3403,7 @@ export class WhisperServerBackend implements STTBackend {
 export function buildWhisperServerOptions(
   options?: STTTranscribeOptions,
 ): WhisperServerTranscribeOptions | undefined {
-  const langMode = getLanguageModeFromEnv();
+  const langMode = options?.languageMode ?? getLanguageModeFromEnv();
   const languageConfig = getLanguageConfig(langMode);
 
   // In auto mode, preserve language-config's safety behavior for one-shot
@@ -3591,7 +3600,7 @@ function observeRecognizerBackend<T extends STTBackend>(backend: T): T {
       return result;
     } catch (error) {
       // A cloud failure says nothing about either local engine's lifecycle.
-      if (!backend.name.startsWith("wispr")) {
+      if (!options?.backgroundFile && !backend.name.startsWith("wispr")) {
         const engine = readRecognizerStatus().effective ?? (backend.name.startsWith("parakeet") ? "parakeet" : "whisper");
         if (readRecognizerStatus().engines[engine].error !== "cleanup-unconfirmed") noteRecognizerEngine(engine, { phase: "error", error: "transcription-failed" });
       }

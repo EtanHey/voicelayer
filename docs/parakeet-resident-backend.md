@@ -38,8 +38,20 @@ ownership of the daemon PID file. After its command sockets are ready, the daemo
 warms the selected installed recognizer in the background. Capture remains
 available during warm-up; inference waits for that same load and PID-bound
 health reply. If sleeping, the next eligible request starts the private child. There is no shared TCP port, foreign-process
-adoption or separate service installation. A CLI invocation cannot quietly
-create a second resident; it takes the Whisper fallback instead.
+adoption or separate service installation. `voicelayer transcribe` sends its
+file to this daemon over the authenticated local socket. The daemon uses its
+current recognizer and the dictation finalizer. File requests are admitted one
+at a time when capture is idle. The CLI retries a busy response until its
+request deadline or a signal. Playback and speech queues allow file decode.
+A later live take or Ask can begin during a file decode and may wait for that
+single file at the shared recognizer. For input up to ten minutes, a warm
+resident Parakeet worker checks its 7.5-second file budget between its existing
+decode windows. Provider errors return to the CLI for a local decode without
+asking the daemon to unload Parakeet or run Whisper fallback. The CLI also
+decodes locally when the daemon is absent or older, the path is outside
+VoiceBar's permitted locations, or the file exceeds the daemon's size or
+duration limit. The fallback reason is printed on stderr and included in
+the JSON backend field.
 
 The manager serializes requests and restart/unload operations. It drains stderr,
 rejects malformed, partial, mismatched or timed-out responses, confirms owned

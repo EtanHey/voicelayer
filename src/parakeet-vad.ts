@@ -18,12 +18,13 @@ export interface ParakeetSpeechEvidence {
   errorType?: string;
 }
 
-export async function probeParakeetSpeech(path: string): Promise<ParakeetSpeechEvidence> {
+export async function probeParakeetSpeech(path: string, signal?: AbortSignal): Promise<ParakeetSpeechEvidence> {
   const threshold = PARAKEET_EMPTY_SPEECH_THRESHOLD;
   const probabilities: number[] = [];
   let inputSha256: string | undefined, frames: number | undefined;
   let analyzedFrames = 0, speechFrames = 0, maxProbability = 0;
   try {
+    signal?.throwIfAborted();
     if (process.env.VOICELAYER_TEST_ISOLATED === "1") throw new Error("Inject VAD under the test preload");
     const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
     inputSha256 = createHash("sha256").update(bytes).digest("hex");
@@ -43,6 +44,7 @@ export async function probeParakeetSpeech(path: string): Promise<ParakeetSpeechE
     const { createVADSession, VAD_CHUNK_SAMPLES } = await import("./vad");
     const session = await createVADSession();
     for (let frame = 0; frame < info.frames; frame += VAD_CHUNK_SAMPLES) {
+      signal?.throwIfAborted();
       const count = Math.min(VAD_CHUNK_SAMPLES, info.frames - frame);
       const chunk = new Uint8Array(VAD_CHUNK_SAMPLES * 2);
       chunk.set(bytes.subarray(begin + frame * 2, begin + (frame + count) * 2));
