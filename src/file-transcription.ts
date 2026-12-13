@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { mkdir, mkdtemp, open, realpath, rm, writeFile, type FileHandle } from "node:fs/promises";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { getLanguageModeFromEnv, type LanguageMode } from "./language-config";
 import { FILE_TRANSCRIPTION_LANGUAGES, FileTranscriptionError, isFileLanguage, TRANSCRIPT_FORMAT,
@@ -18,14 +18,30 @@ function isInside(root: string, path: string): boolean {
   return child !== "" && child !== ".." && !child.startsWith(".." + sep) && !isAbsolute(child);
 }
 
+let directoryServiceHome: string | null | undefined;
+
+function macAccountHome(): string | null {
+  if (directoryServiceHome !== undefined) return directoryServiceHome;
+  directoryServiceHome = null;
+  const uid = process.getuid?.();
+  if (uid === undefined) return null;
+  const result = Bun.spawnSync(["/usr/bin/dscacheutil", "-q", "user", "-a", "uid", String(uid)], {
+    timeout: 1000, stdout: "pipe", stderr: "ignore",
+  });
+  const home = result.exitCode === 0 ? /^dir: (\/[^\r\n]+)$/m.exec(result.stdout.toString())?.[1] : undefined;
+  return directoryServiceHome = home ?? null;
+}
+
 /** Outside the user's ordinary home folders and system temporary files, keep
  * permission-sensitive reads with the CLI. The daemon repeats this policy. */
 export function isDaemonFilePath(path: string, platform = process.platform, home?: string): boolean {
   if (platform !== "darwin") return true;
   // The CLI can run with an inherited HOME override. VoiceBar's file
   // permissions are associated with the logged-in account's home.
-  const accountHome = home ?? userInfo().homedir;
-  if (isInside(accountHome, path)) return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(accountHome, path).split(sep)[0]!.toLowerCase());
+  const accountHome = home ?? macAccountHome();
+  if (accountHome && isInside(accountHome, path)) {
+    return !MAC_LOCAL_ONLY_HOME_FOLDERS.has(relative(accountHome, path).split(sep)[0]!.toLowerCase());
+  }
   const canonicalTmp = tmpdir().replace(/^\/var\/folders\//, "/private/var/folders/");
   return isInside("/tmp", path) || isInside("/private/tmp", path) ||
     (/^\/private\/var\/folders\/[^/]+\/[^/]+\/T\/?$/.test(canonicalTmp) &&
