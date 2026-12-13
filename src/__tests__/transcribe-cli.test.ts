@@ -84,7 +84,7 @@ function runWrapper(args: string[], extraEnv: Record<string, string> = {}) {
 
 describe("voicelayer transcribe", () => {
   test("macOS file policy keeps protected or nonlocal locations in the CLI", () => {
-    const home = "/Users/fixture";
+    const home = join(dir, "fixture-home");
     for (const directory of ["Desktop", "documents", "Downloads", "Library/Mobile Documents", "Pictures", ".Trash"]) {
       expect(isDaemonFilePath(join(home, directory, "take.wav"), "darwin", home)).toBe(false);
     }

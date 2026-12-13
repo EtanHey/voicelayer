@@ -58,6 +58,7 @@ interface Child {
   stderr: Promise<void>;
   partial: string;
   raw: Buffer;
+  /** The caller's file budget elapsed. Its late reply still belongs to this child. */
   lateFileReply?: number;
   fault: ParakeetServiceError | null;
   stopping: boolean;
