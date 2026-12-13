@@ -101,6 +101,7 @@ def gate_controls():
                "injection": "none", "expectedSamples": expected, "ffmpeg": "witness", "ideal": "reference"}
     result = {}
     for name, witness in [("off_frame_hole", hole), ("boundary_drift", tone)]:
+        # Replace the standalone detector script's WAV reader for these in-memory controls.
         with patch(__name__ + ".load", side_effect=[(rate, witness), (rate, tone[:expected])]):
             result[name] = judge_request({"rate": rate}, request, chirp_ms=20)["failures"]
     return result

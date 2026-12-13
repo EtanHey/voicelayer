@@ -108,7 +108,7 @@ jobs:
 
       - name: Run tests
         env:
-          CI: 'true'
+          VOICELAYER_TEST_REQUIRE_GLITCH_DEPS: '1'
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
         run: bun test
         if: needs.changes.outputs.release_only != 'true'
