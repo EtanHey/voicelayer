@@ -104,7 +104,14 @@ class WorkflowSourceTests(unittest.TestCase):
         for name in ("publish.yml", "ci.yml"):
             with self.subTest(workflow=name):
                 workflow = (root / ".github/workflows" / name).read_text()
-                self.assertRegex(workflow, r"- name: Run tests\n        env:\n          VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: ['\"]1['\"]\n        run: bun test")
+                self.assertRegex(
+                    workflow,
+                    r"- name: Run tests\n        env:\n"
+                    r"(?: {10}[^\n]+\n)*"
+                    r" {10}VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: ['\"]1['\"]\n"
+                    r"(?: {10}[^\n]+\n)*"
+                    r" {8}run: bun test",
+                )
 
     def test_missing_daemon_dependencies_skip_locally_but_fail_when_required(self):
         root = Path(__file__).resolve().parents[1]
