@@ -89,7 +89,7 @@ function StatusBar({ children }: StatusBarProps) {
   const { brandColor } = useTerminalContext();
   return (
     <div
-      className="flex items-center gap-4 px-[18px] py-2 bg-white/[0.02] border-t border-white/[0.05] font-mono text-[10px] text-text-dim"
+      className="flex flex-wrap items-center gap-x-4 gap-y-1 px-[18px] py-2 bg-white/[0.02] border-t border-white/[0.05] font-mono text-[10px] text-text-dim"
       style={{
         borderTopColor: `color-mix(in srgb, ${brandColor} 10%, transparent)`,
       }}
@@ -100,7 +100,7 @@ function StatusBar({ children }: StatusBarProps) {
 }
 
 function StatusSep() {
-  return <span className="text-white/[0.08]">|</span>;
+  return <span aria-hidden="true" className="text-text-dim">|</span>;
 }
 
 function StatusItem({

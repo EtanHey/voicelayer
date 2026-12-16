@@ -8,7 +8,7 @@
   --color-border-hover: #38383f;
   --color-text: #fafaf9;
   --color-text-secondary: #a8a29e;
-  --color-text-dim: #6b6660;
+  --color-text-dim: #98938e;
   --color-accent: #38BDF8;
   --color-accent-bright: #7DD3FC;
   --color-accent-subtle: rgba(56, 189, 248, 0.08);
@@ -93,11 +93,11 @@ body::before {
 .dt-tool { color: var(--color-accent); font-weight: 500; }
 .dt-str { color: var(--color-accent-bright); }
 .dt-num { color: var(--color-teal); }
-.dt-dim { color: #4a4a52; }
+.dt-dim { color: #9999a2; }
 .dt-body { color: var(--color-text-secondary); }
 .dt-prompt { color: #6ec1e4; }
 .dt-recording { color: var(--color-accent); }
-.dt-sys { color: #78787f; font-style: italic; }
+.dt-sys { color: #9999a2; font-style: italic; }
 
 /* Accessibility */
 @media (prefers-reduced-motion: reduce) {
