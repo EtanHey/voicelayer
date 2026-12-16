@@ -344,6 +344,7 @@ export function HybridNotchPrototype() {
     "--blend-width": `${HYBRID_MATERIAL.blackToGlassBlendPx}px`,
     "--left-wing-width": `${geometry.leftWingWidth}px`,
     "--right-wing-width": `${geometry.rightWingWidth}px`,
+    "--panel-width": `${geometry.width}px`,
     "--lower-height": `${geometry.lowerSurfaceHeight}px`,
   } as CSSProperties;
 
@@ -392,7 +393,7 @@ export function HybridNotchPrototype() {
       </div>
 
       <div className={`relative h-[calc(100vh-126px)] min-h-[560px] overflow-hidden rounded-[22px] border border-white/[0.09] bg-[radial-gradient(circle_at_74%_28%,rgba(146,86,183,.50),transparent_29%),radial-gradient(circle_at_16%_76%,rgba(38,91,134,.58),transparent_34%),linear-gradient(145deg,#192332,#492e50_58%,#171c27)] shadow-[0_34px_100px_rgba(0,0,0,.36),inset_0_1px_0_rgba(255,255,255,.08)] ${styles.auditStage}`}>
-        <div className="absolute inset-x-0 top-0 flex h-8 items-center justify-between px-4 text-[10px] font-medium text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,.5)]">
+        <div aria-hidden="true" className="absolute inset-x-0 top-0 hidden md:flex h-8 items-center justify-between px-4 text-[10px] font-medium text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,.5)]">
           <div className="flex items-center gap-3">
             <span>●</span><span>VoiceLayer</span><span>File</span><span>Edit</span>
           </div>
@@ -585,7 +586,7 @@ export function HybridNotchPrototype() {
                   {contentVisible ? (
                     <motion.div
                       animate={{ opacity: 1, y: 0 }}
-                      className="relative z-10 flex h-full flex-col px-9 pb-5 pt-7"
+                      className={`relative z-10 flex h-full flex-col px-9 pb-5 pt-7 ${styles.script}`}
                       exit={{ opacity: 0, y: -7, transition: { duration: HYBRID_MOTION.contentExitSeconds } }}
                       initial={{ opacity: 0, y: 8 }}
                       transition={{ delay: reducedMotion ? 0 : 0.08, duration: reducedMotion ? 0.08 : 0.24 }}
