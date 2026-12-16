@@ -111,7 +111,8 @@ export function VoiceDemo() {
     const media = window.matchMedia("(prefers-reduced-motion: reduce)");
     const onChange = () => {
       setReduced(media.matches);
-      setPlayback(null);
+      // Keep the current run mounted until the visitor resumes it.
+      setPlayback((current) => (current === "paused" ? current : null));
     };
     media.addEventListener("change", onChange);
     return () => media.removeEventListener("change", onChange);
