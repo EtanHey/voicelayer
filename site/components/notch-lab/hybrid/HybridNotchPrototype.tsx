@@ -211,6 +211,9 @@ export function HybridNotchPrototype() {
   const [focused, setFocused] = useState(false);
   const [phase, setPhase] = useState<MotionPhase>("settled");
   const [contentVisible, setContentVisible] = useState(true);
+  const [position, setPosition] = useState(8);
+  const elapsed = `0:${String(position).padStart(2, "0")}`;
+  const progress = `${(position / 21) * 100}%`;
   const [paused, setPaused] = useState(false);
   const [launcherAction, setLauncherAction] = useState<LauncherAction>(null);
   const idleButton = useRef<HTMLButtonElement>(null);
@@ -244,6 +247,7 @@ export function HybridNotchPrototype() {
   };
 
   const applyState = (nextState: HybridNotchState) => {
+    if (nextState === "teleprompter") setPosition(8);
     stateRef.current = nextState;
     setState(nextState);
   };
@@ -481,7 +485,7 @@ export function HybridNotchPrototype() {
                     >
                       {effectiveState === "recording" ? <span className="h-1.5 w-1.5 rounded-full bg-[#ff6663] shadow-[0_0_8px_rgba(255,89,85,.7)]" /> : null}
                       <Glyph name={effectiveState === "recording" ? "mic" : "dictionary"} />
-                      <span className="font-mono tabular-nums text-white/90">0:08</span>
+                      <span className="font-mono tabular-nums text-white/90">{effectiveState === "recording" ? "0:08" : elapsed}</span>
                     </motion.div>
                   ) : null}
                 </AnimatePresence>
@@ -598,16 +602,16 @@ export function HybridNotchPrototype() {
                       </div>
 
                       <div className="mb-4 flex items-center gap-3 font-mono text-[8px] text-white/90">
-                        <span>0:08</span>
+                        <span role="status">{elapsed}</span>
                         <div className="relative h-px flex-1 bg-white/18">
-                          <motion.span animate={{ width: paused ? "38%" : "56%" }} className="absolute inset-y-0 left-0 bg-[#b7cbff] shadow-[0_0_9px_rgba(167,194,255,.45)]" />
-                          <span className="absolute left-[56%] top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#dce7ff] shadow-[0_0_8px_rgba(190,211,255,.5)]" />
+                          <motion.span style={{ width: progress }} className="absolute inset-y-0 left-0 bg-[#b7cbff] shadow-[0_0_9px_rgba(167,194,255,.45)]" />
+                          <span style={{ left: progress }} className="absolute top-1/2 h-1.5 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#dce7ff] shadow-[0_0_8px_rgba(190,211,255,.5)]" />
                         </div>
                         <span>0:21</span>
                       </div>
 
                       <div className="flex items-center justify-center gap-2.5">
-                        <IconButton label="Go back five seconds" name="back" />
+                        <IconButton label="Go back five seconds" name="back" onClick={() => setPosition((seconds) => Math.max(0, seconds - 5))} />
                         <IconButton active className="!h-8 !w-8 !rounded-full !bg-white/[0.16] !text-white" label={paused ? "Resume teleprompter" : "Pause teleprompter"} name={paused ? "play" : "pause"} onClick={() => setPaused((value) => !value)} />
                         <IconButton label="Close teleprompter" name="close" onClick={() => { idleButton.current?.focus(); closeToIdle(); }} />
                       </div>
