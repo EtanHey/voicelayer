@@ -25,7 +25,7 @@ func refuse(_ reason: String) -> Never {
     exit(1)
 }
 
-struct T3Runtime: Codable, Equatable {
+struct T3Runtime: Codable {
     let pid: pid_t
     let launchedAt: Double
     let bundlePath: String
@@ -36,13 +36,12 @@ struct T3Runtime: Codable, Equatable {
     func matchesAdmission(_ other: T3Runtime) -> Bool {
         pid == other.pid && launchedAt == other.launchedAt && bundlePath == other.bundlePath
             && executableInode == other.executableInode
-            && (self == other || (plistChangedAt > other.plistChangedAt && plistChangedAt >= launchedAt))
     }
 }
 
 func canonical(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
 
-func matchingT3(_ path: String) -> (app: NSRunningApplication, runtime: T3Runtime, executable: URL) {
+func configuredT3(_ path: String) -> (app: NSRunningApplication, disk: T3Runtime, executable: URL) {
     let running = NSRunningApplication.runningApplications(withBundleIdentifier: t3BundleID)
     guard running.count == 1, let app = running.first, !app.isTerminated else {
         refuse("expected exactly one running T3 Code process")
@@ -72,32 +71,61 @@ func matchingT3(_ path: String) -> (app: NSRunningApplication, runtime: T3Runtim
     guard !version.isEmpty || !build.isEmpty else { refuse("configured T3 bundle has no version") }
     return (app, T3Runtime(pid: app.processIdentifier, launchedAt: launchedAt,
                            bundlePath: configured.path, executableInode: binary.st_ino,
-                           plistChangedAt: changedAt, build: launchedAt <= changedAt
-                               ? "unknown (self-updated since launch)" : "\(name) \(version) (\(build))"), executable)
+                           plistChangedAt: changedAt, build: "\(name) \(version) (\(build))"), executable)
 }
 
-// Read-only collector probe. A bundle moved under the old process can retain
-// old timestamps, so verify the mapped executable's inode as well as its path.
-func reportRuntime(_ path: String) {
-    let (_, identity, executable) = matchingT3(path)
+// Bind every admission check to the process mapping. A Nightly update can
+// replace the executable on disk without changing the running process.
+func matchingT3(_ path: String) -> (app: NSRunningApplication, runtime: T3Runtime) {
+    let (_, before, executable) = configuredT3(path)
     let probe = Process(), output = Pipe()
     probe.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
-    probe.arguments = ["-a", "-p", String(identity.pid), "-d", "txt", "-F", "in"]
+    probe.arguments = ["-a", "-p", String(before.pid), "-d", "txt", "-F", "in"]
     probe.standardOutput = output
     probe.standardError = FileHandle.nullDevice
     do { try probe.run() } catch { refuse("cannot inspect the running T3 executable") }
     let data = output.fileHandleForReading.readDataToEndOfFile()
     probe.waitUntilExit()
-    var inode: UInt64?
-    let mapped = String(decoding: data, as: UTF8.self).split(separator: "\n").contains { field in
-        if field.first == "f" { inode = nil }
-        if field.first == "i" { inode = UInt64(field.dropFirst()) }
-        return field.first == "n" && inode == identity.executableInode && field.dropFirst() == executable.path
+    let (app, disk, currentExecutable) = configuredT3(path)
+    guard probe.terminationStatus == 0, before.pid == disk.pid, before.launchedAt == disk.launchedAt,
+          before.bundlePath == disk.bundlePath, executable.path == currentExecutable.path else {
+        refuse("T3 process changed or executable inspection failed")
     }
-    guard probe.terminationStatus == 0, mapped, matchingT3(path).runtime == identity,
-          let data = try? JSONEncoder().encode(identity) else {
-        refuse("configured T3 executable is not mapped by the unique running process")
+    return (app, matchLsof(data, disk, executable))
+}
+
+func matchLsof(_ data: Data, _ disk: T3Runtime, _ executable: URL) -> T3Runtime {
+    var expectedProcess = false, textFile = false
+    var inode: UInt64?, mapped: UInt64?
+    for field in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+        switch field.first {
+        case "p":
+            expectedProcess = field == "p\(disk.pid)"
+            textFile = false
+            inode = nil
+        case "f":
+            textFile = expectedProcess && field == "ftxt"
+            inode = nil
+        case "i": inode = UInt64(field.dropFirst())
+        case "n" where textFile:
+            let path = field.dropFirst()
+            guard path == executable.path || path == executable.path + " (deleted)" else { continue }
+            guard let inode, inode > 0, mapped == nil || mapped == inode else {
+                refuse("ambiguous or missing T3 executable inode")
+            }
+            mapped = inode
+        default: break
+        }
     }
+    guard let mapped else { refuse("configured T3 executable is not mapped by the unique running process") }
+    let updated = mapped != disk.executableInode || disk.plistChangedAt >= disk.launchedAt
+    return T3Runtime(pid: disk.pid, launchedAt: disk.launchedAt, bundlePath: disk.bundlePath,
+                     executableInode: mapped, plistChangedAt: disk.plistChangedAt,
+                     build: updated ? "unknown (self-updated since launch)" : disk.build)
+}
+
+func printRuntime(_ identity: T3Runtime) {
+    guard let data = try? JSONEncoder().encode(identity) else { refuse("cannot encode runtime") }
     print(String(decoding: data, as: UTF8.self))
 }
 
@@ -145,8 +173,14 @@ if args.first == "--check-selection", args.count == 3 {
     print("selection matches; check only, no input posted")
     exit(0)
 }
+// Offline parser check only. No app lookup, admission or input.
+if args.first == "--match-lsof", args.count == 3 {
+    let disk = try JSONDecoder().decode(T3Runtime.self, from: Data(args[1].utf8))
+    printRuntime(matchLsof(FileHandle.standardInput.readDataToEndOfFile(), disk, URL(fileURLWithPath: args[2])))
+    exit(0)
+}
 if args.first == "--runtime-identity", args.count == 2 {
-    reportRuntime(args[1])
+    printRuntime(matchingT3(args[1]).runtime)
     exit(0)
 }
 guard args.count == 8, args[0] == "--expected-text-file", args[2] == "--t3-app",
@@ -164,7 +198,7 @@ func requireAdmission() {
 }
 requireAdmission()
 let configuredApp = args[3]
-let (app, runtime, _) = matchingT3(configuredApp)
+let (app, runtime) = matchingT3(configuredApp)
 guard runtime.matchesAdmission(admission.runtime) else { refuse("T3 runtime changed since collector admission") }
 guard let contents = try? String(contentsOfFile: args[1], encoding: .utf8) else { refuse("cannot read expected file") }
 let expected = contents.hasSuffix("\n") || contents.hasSuffix("\r\n") ? String(contents.dropLast()) : contents

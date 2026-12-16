@@ -837,14 +837,14 @@ function simulateKeypress(
   writeFileSync(f.history, JSON.stringify(history));
 }
 
-// These four tests exercise macOS-only process facts (/bin/zsh, macOS `ps lstart` and ctime
+// These tests exercise macOS-only process facts (/bin/zsh, macOS `ps lstart` and ctime
 // semantics). The producer itself runs only on the Mac with the resident, so the Ubuntu CI job
 // cannot evaluate them; the macOS pre-push hook runs them (lead ruling, 2026-10-18). Nothing
 // else in this file is platform-gated.
 const MACOS_PROCESS_SEMANTICS = "macOS process semantics; covered by the macOS hook";
 const SKIP_MACOS_PROCESS_TESTS = process.platform !== "darwin";
 const macosProcessTest = test.skipIf(SKIP_MACOS_PROCESS_TESTS);
-if (SKIP_MACOS_PROCESS_TESTS) console.warn(`[t3-optf5-release-gate] skipping 4 producer tests: ${MACOS_PROCESS_SEMANTICS}`);
+if (SKIP_MACOS_PROCESS_TESTS) console.warn(`[t3-optf5-release-gate] skipping macOS producer tests: ${MACOS_PROCESS_SEMANTICS}`);
 
 describe("t3-optf5-proof producer reads the installed app's real artifacts", () => {
   test("on macOS the macOS-process producer tests are not skipped, so the hook must run them", () => {
@@ -1233,6 +1233,37 @@ exec /bin/ps "$@"
     expect(existsSync(f.state)).toBe(false);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
+  macosProcessTest("T3 lsof probe keeps the mapped inode across disk replacement", () => {
+    const f = producerFixture();
+    const executable = join(f.t3, "Contents/MacOS/T3");
+    const driver = join(repoRoot, "scripts/release-proof/t3-optf5-drive.swift");
+    const probe = (fields: string, disk = f.t3Identity) => {
+      const result = Bun.spawnSync(["/usr/bin/swift", driver, "--match-lsof", JSON.stringify(disk), executable], {
+        env: process.env, stdin: Buffer.from(`p${disk.pid}\n${fields}\n`), stdout: "pipe", stderr: "pipe",
+      });
+      return { code: result.exitCode, err: result.stderr.toString(), out: result.stdout.toString() };
+    };
+    const mapped = `ftxt\ni12\nn${executable}`;
+    const replacement = { ...f.t3Identity, executableInode: 99, build: "replacement on disk" };
+    const result = probe(mapped, replacement);
+    expect(result).toMatchObject({ code: 0 });
+    const runtime = JSON.parse(result.out);
+    expect(runtime).toEqual({ ...f.t3Identity, build: "unknown (self-updated since launch)" });
+    expect(JSON.parse(probe(mapped).out)).toEqual(f.t3Identity);
+    expect(JSON.parse(probe(mapped + " (deleted)", replacement).out)).toEqual(runtime);
+    expect(JSON.parse(probe(mapped, { ...f.t3Identity, plistChangedAt: f.t3Identity.launchedAt }).out).build).toBe(runtime.build);
+    expect(probe(`p9999\n${mapped}`).err).toContain("not mapped");
+    expect(probe(`${mapped}\nftxt\ni99\nn${executable}`).err).toContain("ambiguous");
+    expect(probe(mapped + ".other", replacement).err).toContain("not mapped");
+    expect(probe(`ftxt\ni12\nn/other\nf3\ni99\nn${executable}`).err).toContain("not mapped");
+
+    expect(start(f).code).toBe(0);
+    simulateKeypress(f);
+    writeFileSync(f.t3RuntimeFile, result.out);
+    expect(finish(f).code).toBe(0);
+    expect(JSON.parse(readFileSync(f.out, "utf8")).t3Build).toBe(runtime.build);
+  }, 90_000);
+
   test("a T3 plist changed after launch records an unknown build", () => {
     const f = producerFixture();
     writeFileSync(f.t3RuntimeFile, JSON.stringify({
@@ -1254,6 +1285,19 @@ exec /bin/ps "$@"
     }));
     expect(finish(f).code).toBe(0);
     expect(JSON.parse(readFileSync(f.out, "utf8")).t3Build).toBe("unknown (self-updated since launch)");
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  test("a changed mapped T3 inode still refuses after a plist update", () => {
+    const f = producerFixture();
+    expect(start(f).code).toBe(0);
+    simulateKeypress(f);
+    writeFileSync(f.t3RuntimeFile, JSON.stringify({
+      ...f.t3Identity, executableInode: 99, plistChangedAt: f.t3Identity.launchedAt + 100,
+    }));
+    const result = finish(f);
+    expect(result.code).not.toBe(0);
+    expect(result.err).toContain("T3 runtime changed");
+    expect(existsSync(f.out)).toBe(false);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   test("collector refuses when the T3 process identity changes between arm and finish", () => {

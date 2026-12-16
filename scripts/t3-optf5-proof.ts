@@ -383,10 +383,10 @@ function t3RuntimeOf(t3App: string): T3Runtime {
 }
 
 function sameT3(now: T3Runtime, start: T3Runtime): boolean {
-  const unchanged = now.plistChangedAt === start.plistChangedAt && now.build === start.build;
-  const updated = now.plistChangedAt > start.plistChangedAt && now.plistChangedAt >= now.launchedAt;
+  // executableInode identifies the mapped text file. The disk build and
+  // plist timestamp can both change without replacing that process.
   return now.pid === start.pid && now.launchedAt === start.launchedAt && now.bundlePath === start.bundlePath
-    && now.executableInode === start.executableInode && (unchanged || updated);
+    && now.executableInode === start.executableInode;
 }
 
 function installedIdentity(app: string) {

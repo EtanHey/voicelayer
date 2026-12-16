@@ -262,8 +262,9 @@ A driver-made proof cannot test this because the driver enables the tree itself
    - the installed `/Applications/VoiceBar.app` `GitCommit`, `BuildTimeUTC` and full-content
      digest;
    - the build label of the unique running T3 process matching `--t3-app`, its process
-     identity, and its mapped executable. If the plist changed at or after launch, the
-     proof records `unknown (self-updated since launch)` for the T3 build;
+     identity, and the inode mapped at its executable path. If that inode differs from
+     the file on disk or the plist changed at or after launch, the proof records
+     `unknown (self-updated since launch)` for the T3 build;
    - the current end of `~/Library/Logs/voicelayer/voicebar-err.log`;
    - the time.
 
