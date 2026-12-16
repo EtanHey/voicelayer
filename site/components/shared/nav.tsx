@@ -76,7 +76,7 @@ export function Nav({ product, links, githubUrl }: NavProps) {
                   target: "_blank",
                   rel: "noopener",
                 })}
-                className="text-text-secondary no-underline text-sm hover:text-text transition-colors hidden md:inline"
+                className={`text-text-secondary no-underline text-sm hover:text-text transition-colors ${link.href === "/docs" ? "" : "hidden md:inline"}`}
               >
                 {link.label}
               </a>
