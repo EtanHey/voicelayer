@@ -1,7 +1,6 @@
 "use client";
 
 import { motion } from "framer-motion";
-import { CopyBlock } from "./shared/copy-block";
 
 export function Cta() {
   return (
@@ -22,7 +21,7 @@ export function Cta() {
           transition={{ delay: 0.1 }}
           className="text-text-secondary text-[15px] mb-9 font-light"
         >
-          One install. On-device STT. Works with any MCP client.
+          VoiceBar handles F5 dictation on macOS. The npm package provides the CLI and MCP server.
         </motion.p>
         <motion.div
           initial={{ opacity: 0, y: 12 }}
@@ -30,7 +29,7 @@ export function Cta() {
           viewport={{ once: true }}
           transition={{ delay: 0.2 }}
         >
-          <CopyBlock text="bun add -g voicelayer-mcp" showDollar />
+          <a href="/docs" className="text-accent underline">Read the setup guide</a>
         </motion.div>
       </div>
     </section>

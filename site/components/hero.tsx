@@ -1,7 +1,5 @@
 "use client";
 
-import { CopyBlock } from "./shared/copy-block";
-
 const EQ_BARS = 25;
 const BAR_HEIGHTS = [
   25, 45, 70, 55, 90, 60, 40, 75, 50, 85, 35, 65, 95, 55, 80, 45, 70, 30, 50,
@@ -48,7 +46,7 @@ export function Hero() {
 
         <p className="text-[17px] text-text-secondary max-w-[520px] mx-auto mb-4 leading-[1.65] font-light hero-fade hero-fade-d1">
           You type 40 words per minute. You speak 150. VoiceLayer adds voice to
-          Claude Code, Cursor, and every MCP client. Press F6. Speak. Ship.
+          Claude Code, Cursor, and every MCP client. Hold F5 to dictate with VoiceBar.
         </p>
 
         <p className="text-[13px] text-text-dim tracking-[0.06em] uppercase mb-10 hero-fade hero-fade-d1">
@@ -62,7 +60,7 @@ export function Hero() {
           >
             Get started
           </a>
-          <CopyBlock text="bun add -g voicelayer-mcp" />
+          <a href="/docs" className="text-sm text-accent hover:underline">macOS setup guide</a>
           <a
             href="https://github.com/EtanHey/voicelayer"
             target="_blank"

@@ -4,8 +4,8 @@ import { motion } from "framer-motion";
 
 const FEATURES = [
   {
-    title: "F6 push-to-talk",
-    desc: "Hold F6 to record, release to transcribe. Global hotkey via Karabiner.",
+    title: "F5 push-to-talk",
+    desc: "Hold F5 to record, release to transcribe. VoiceBar handles the hotkey.",
   },
   {
     title: "Live teleprompter",
@@ -55,10 +55,8 @@ export function VoiceBar() {
           </div>
 
           <p className="text-xs text-text-dim font-light">
-            Requires VoiceLayer MCP server. Install with{" "}
-            <code className="font-mono text-accent text-[11px]">
-              voicelayer bar
-            </code>
+            Install the VoiceBar cask alongside the CLI.{" "}
+            <a className="text-accent underline" href="/docs">See macOS setup</a>
           </p>
         </motion.div>
       </div>
