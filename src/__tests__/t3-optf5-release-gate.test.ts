@@ -1233,6 +1233,29 @@ exec /bin/ps "$@"
     expect(existsSync(f.state)).toBe(false);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
+  test("a T3 plist changed after launch records an unknown build", () => {
+    const f = producerFixture();
+    writeFileSync(f.t3RuntimeFile, JSON.stringify({
+      ...f.t3Identity, plistChangedAt: f.t3Identity.launchedAt + 100,
+      build: "unknown (self-updated since launch)",
+    }));
+    expect(start(f)).toMatchObject({ code: 0 });
+    simulateKeypress(f);
+    expect(finish(f).code).toBe(0);
+    expect(JSON.parse(readFileSync(f.out, "utf8")).t3Build).toBe("unknown (self-updated since launch)");
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  test("a plist update during capture cannot substitute the new disk version", () => {
+    const f = producerFixture();
+    expect(start(f).code).toBe(0);
+    simulateKeypress(f);
+    writeFileSync(f.t3RuntimeFile, JSON.stringify({
+      ...f.t3Identity, plistChangedAt: f.t3Identity.launchedAt + 100, build: "new disk version",
+    }));
+    expect(finish(f).code).toBe(0);
+    expect(JSON.parse(readFileSync(f.out, "utf8")).t3Build).toBe("unknown (self-updated since launch)");
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
+
   test("collector refuses when the T3 process identity changes between arm and finish", () => {
     const f = producerFixture();
     expect(start(f).code).toBe(0);
@@ -1248,6 +1271,8 @@ exec /bin/ps "$@"
     // Source guard only. No probes, screen access, or events in the test.
     const driver = readFileSync(join(repoRoot, "scripts", "release-proof", "t3-optf5-drive.swift"), "utf8");
     expect(driver).toContain("running.count == 1");
+    expect(driver).not.toContain("guard launchedAt > changedAt");
+    expect(driver).toContain("unknown (self-updated since launch)");
     expect(driver).toContain("kAXFocusedWindowAttribute");
     expect(driver).not.toContain("kAXWindowsAttribute");
     const afterWait = driver.indexOf('print("pasteboard changeCount stable');
@@ -1289,7 +1314,8 @@ exec /bin/ps "$@"
     expect(runbook).not.toContain("one real press by a person");
     expect(runbook).not.toContain("Agents do not synthesize");
     // T3AX1 stays, with its limit stated rather than hidden.
-    expect(runbook).toContain("Quit and relaunch T3 Code first");
-    expect(runbook).toContain("a driver-made proof cannot\n   catch the failure");
+    expect(runbook).not.toContain("Quit and relaunch T3 Code first");
+    expect(runbook).toContain("Optional keyboard check (T3AX1)");
+    expect(runbook).toContain("A driver-made proof cannot test this");
   });
 });

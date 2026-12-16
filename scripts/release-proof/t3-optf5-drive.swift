@@ -32,6 +32,12 @@ struct T3Runtime: Codable, Equatable {
     let executableInode: UInt64
     let plistChangedAt: Double
     let build: String
+
+    func matchesAdmission(_ other: T3Runtime) -> Bool {
+        pid == other.pid && launchedAt == other.launchedAt && bundlePath == other.bundlePath
+            && executableInode == other.executableInode
+            && (self == other || (plistChangedAt > other.plistChangedAt && plistChangedAt >= launchedAt))
+    }
 }
 
 func canonical(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
@@ -58,15 +64,16 @@ func matchingT3(_ path: String) -> (app: NSRunningApplication, runtime: T3Runtim
     }
     let launchedAt = launchDate.timeIntervalSince1970 * 1000
     let changedAt = Double(plist.st_ctimespec.tv_sec) * 1000 + Double(plist.st_ctimespec.tv_nsec) / 1_000_000
-    guard launchedAt > changedAt else { refuse("T3 process predates the configured Info.plist; relaunch T3") }
 
+    // Nightly can update the plist while the admitted process keeps running.
     let name = bundle.object(forInfoDictionaryKey: "CFBundleName") as? String ?? configured.deletingPathExtension().lastPathComponent
     let version = bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
     guard !version.isEmpty || !build.isEmpty else { refuse("configured T3 bundle has no version") }
     return (app, T3Runtime(pid: app.processIdentifier, launchedAt: launchedAt,
                            bundlePath: configured.path, executableInode: binary.st_ino,
-                           plistChangedAt: changedAt, build: "\(name) \(version) (\(build))"), executable)
+                           plistChangedAt: changedAt, build: launchedAt <= changedAt
+                               ? "unknown (self-updated since launch)" : "\(name) \(version) (\(build))"), executable)
 }
 
 // Read-only collector probe. A bundle moved under the old process can retain
@@ -158,7 +165,7 @@ func requireAdmission() {
 requireAdmission()
 let configuredApp = args[3]
 let (app, runtime, _) = matchingT3(configuredApp)
-guard runtime == admission.runtime else { refuse("T3 runtime changed since collector admission") }
+guard runtime.matchesAdmission(admission.runtime) else { refuse("T3 runtime changed since collector admission") }
 guard let contents = try? String(contentsOfFile: args[1], encoding: .utf8) else { refuse("cannot read expected file") }
 let expected = contents.hasSuffix("\n") || contents.hasSuffix("\r\n") ? String(contents.dropLast()) : contents
 let expectedHash = SHA256.hash(data: Data(expected.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -166,7 +173,7 @@ guard !expected.isEmpty, expectedHash == admission.expectedTextSha256, AXIsProce
     refuse("text differs from collector admission or Accessibility permission is unavailable")
 }
 func requireSameRuntime() {
-    guard matchingT3(configuredApp).runtime == runtime else { refuse("T3 runtime changed since collector admission") }
+    guard matchingT3(configuredApp).runtime.matchesAdmission(runtime) else { refuse("T3 runtime changed since collector admission") }
 }
 
 requireAdmission()

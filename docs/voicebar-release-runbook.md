@@ -234,12 +234,6 @@ focus, exact selection, and live admission immediately before one Option+F5 down
 emits redacted diagnostics. Every pre-key refusal reports that no Option+F5 was posted.
 Never type or send a message through the driver.
 
-**The steps that need Etan:** none for the press. What is left is the T3 relaunch in step 0
-below (T3AX1). Agents never quit T3 Code, and every agent thread on the M1, the lead's
-included, runs inside that T3, so it happens only when the lead reports every M1 turn idle.
-Threads survive the relaunch. His own press at the M1's keyboard stays a valid alternative to
-the driver.
-
 ## Producing the proof
 
 The collector reads the resident's real artifacts only and never sends input. The release
@@ -248,13 +242,12 @@ proof's one Option+F5 is posted by the documented driver,
 the proving Mac's own keyboard (orc ruling, 2026-12-02). Automated tests use the preload's
 fixture paths, whose proofs are `test` receipts that every verifier refuses.
 
-0. **Quit and relaunch T3 Code first** (RULINGS 2026-10-18T14:40:22Z). T3 is Electron, and
-   Chromium keeps its accessibility tree off until an assistive client turns it on. A T3
-   process whose tree an earlier AX inspection already enabled would hide exactly the
-   Option+F5 failure this proof exists to catch (T3AX1).
-   **Open limit:** the driver turns that tree on itself (`AXManualAccessibility`) and reads it
-   to find and select the sentence before it posts Option+F5, so a driver-made proof cannot
-   catch the failure this step exists to catch, even right after a relaunch.
+The driver needs no T3 relaunch. Agents never quit or relaunch T3 Code.
+**Optional keyboard check (T3AX1).** A person pressing Option+F5 may relaunch T3 first
+and avoid AX inspection to test capture with Chromium's accessibility tree still off.
+A driver-made proof cannot test this because the driver enables the tree itself
+(`AXManualAccessibility`) before selecting the sentence.
+
 1. Write a fresh synthetic paragraph to a file, and post the same paragraph so it renders in
    a T3 assistant message. Keep it to one short plain sentence with no markdown, so the TTS
    history text is the selection verbatim. Use only public text.
@@ -269,7 +262,8 @@ fixture paths, whose proofs are `test` receipts that every verifier refuses.
    - the installed `/Applications/VoiceBar.app` `GitCommit`, `BuildTimeUTC` and full-content
      digest;
    - the build label of the unique running T3 process matching `--t3-app`, its process
-     identity, and the mapped executable that backs that label;
+     identity, and its mapped executable. If the plist changed at or after launch, the
+     proof records `unknown (self-updated since launch)` for the T3 build;
    - the current end of `~/Library/Logs/voicelayer/voicebar-err.log`;
    - the time.
 

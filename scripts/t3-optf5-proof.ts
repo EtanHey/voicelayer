@@ -371,17 +371,22 @@ function t3RuntimeOf(t3App: string): T3Runtime {
   }
   if (!runtime || !Number.isSafeInteger(runtime.pid) || runtime.pid! <= 1
       || !Number.isFinite(runtime.launchedAt) || !Number.isFinite(runtime.plistChangedAt)
-      || runtime.launchedAt! <= runtime.plistChangedAt! || !Number.isSafeInteger(runtime.executableInode)
+      || runtime.launchedAt! <= 0 || runtime.plistChangedAt! <= 0 || !Number.isSafeInteger(runtime.executableInode)
       || runtime.executableInode! < 1 || runtime.bundlePath !== realpathSync(t3App)
       || typeof runtime.build !== "string" || !runtime.build.trim()) {
     fail("running identity does not match the configured T3 bundle");
   }
+  if (runtime.launchedAt! <= runtime.plistChangedAt!) {
+    runtime.build = "unknown (self-updated since launch)";
+  }
   return runtime as T3Runtime;
 }
 
-function sameT3(a: T3Runtime, b: T3Runtime): boolean {
-  return a.pid === b.pid && a.launchedAt === b.launchedAt && a.bundlePath === b.bundlePath
-    && a.executableInode === b.executableInode && a.plistChangedAt === b.plistChangedAt && a.build === b.build;
+function sameT3(now: T3Runtime, start: T3Runtime): boolean {
+  const unchanged = now.plistChangedAt === start.plistChangedAt && now.build === start.build;
+  const updated = now.plistChangedAt > start.plistChangedAt && now.plistChangedAt >= now.launchedAt;
+  return now.pid === start.pid && now.launchedAt === start.launchedAt && now.bundlePath === start.bundlePath
+    && now.executableInode === start.executableInode && (unchanged || updated);
 }
 
 function installedIdentity(app: string) {
@@ -653,7 +658,8 @@ function finish(args: Map<string, string>) {
     fail(`the running VoiceBar changed since start (was process ${state.voiceBarPid})`);
   }
 
-  if (!sameT3(t3RuntimeOf(state.t3App), state.t3Runtime)) {
+  const currentT3 = t3RuntimeOf(state.t3App);
+  if (!sameT3(currentT3, state.t3Runtime)) {
     fail("T3 runtime changed since start; use one running T3 build through the press");
   }
 
@@ -720,7 +726,7 @@ function finish(args: Map<string, string>) {
     },
     gitCommit: state.gitCommit,
     buildTimeUTC: state.buildTimeUTC,
-    t3Build: state.t3Runtime.build,
+    t3Build: currentT3.build,
     timestamp: new Date(entry.timestamp).toISOString(),
     expectedTextSha256: state.expectedTextSha256,
     historyTextSha256: sha256(entry.text),
