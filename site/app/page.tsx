@@ -33,17 +33,19 @@ export default function Home() {
         links={NAV_LINKS}
         githubUrl="https://github.com/EtanHey/voicelayer"
       />
-      <Hero />
-      <Stats />
-      <Comparison />
-      <Features />
-      <Pipeline />
-      <VoiceDemoLoader />
-      <Divider />
-      <Integrations />
-      <Cta />
-      <Divider />
-      <VoiceBar />
+      <main>
+        <Hero />
+        <Stats />
+        <Comparison />
+        <Features />
+        <Pipeline />
+        <VoiceDemoLoader />
+        <Divider />
+        <Integrations />
+        <Cta />
+        <Divider />
+        <VoiceBar />
+      </main>
       <Footer product="voicelayer" />
     </>
   );

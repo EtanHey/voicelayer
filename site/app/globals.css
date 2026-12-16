@@ -20,7 +20,17 @@
   --font-mono: var(--font-jetbrains-mono), 'SF Mono', Menlo, monospace;
 }
 
-html { scroll-behavior: smooth; overflow-x: hidden; }
+html { overflow-x: hidden; }
+html:has(nav) { scroll-padding-top: 76px; }
+
+@media (max-width: 767px) {
+  html:has(nav) { scroll-padding-top: 108px; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: 3px;
+}
 
 body {
   background: var(--color-bg);

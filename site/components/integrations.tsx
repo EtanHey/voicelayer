@@ -56,7 +56,7 @@ export function Integrations() {
           ))}
         </motion.div>
 
-        <div id="setup" className="scroll-mt-28">
+        <div id="setup">
           <div className="text-[11px] uppercase tracking-[0.12em] text-accent mb-3 font-medium mt-4">
             Getting started
           </div>
@@ -69,12 +69,7 @@ export function Integrations() {
             download a model before running setup.
           </p>
 
-          <motion.div
-            initial={{ opacity: 0, y: 12 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true }}
-            className="grid grid-cols-1 min-[900px]:grid-cols-3 gap-4"
-          >
+          <div className="grid grid-cols-1 min-[900px]:grid-cols-3 gap-4">
             {SETUP_STEPS.map((s) => (
               <div key={s.num} className="min-w-0 text-left flex flex-col">
                 <div className="font-mono text-[13px] font-medium text-accent mb-2.5">
@@ -88,7 +83,7 @@ export function Integrations() {
                 </div>
               </div>
             ))}
-          </motion.div>
+          </div>
           <p className="mt-6 text-sm text-text-secondary">
             Open VoiceBar and follow the permission prompts. Hold F5 to speak,
             then release to transcribe into the active field.

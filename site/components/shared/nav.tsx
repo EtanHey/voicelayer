@@ -47,7 +47,7 @@ export function Nav({ product, links, githubUrl }: NavProps) {
       }`}
       style={{ background: "rgba(9, 9, 11, 0.8)" }}
     >
-      <div className="mx-auto max-w-[960px] px-6 flex items-center justify-between">
+      <div className="mx-auto max-w-[960px] px-6 flex flex-wrap items-center justify-between gap-y-3">
         <div className="flex items-center gap-3">
           <a
             href="#"
@@ -65,7 +65,7 @@ export function Nav({ product, links, githubUrl }: NavProps) {
             Golems {"\u2197"}
           </a>
         </div>
-        <div className="flex items-center gap-6">
+        <div className="order-last flex w-full items-center justify-between gap-3 md:order-none md:ml-auto md:mr-6 md:w-auto md:gap-6">
           {links.map((link) => {
             const isExternal = link.href.startsWith("http");
             return (
@@ -76,22 +76,22 @@ export function Nav({ product, links, githubUrl }: NavProps) {
                   target: "_blank",
                   rel: "noopener",
                 })}
-                className={`text-text-secondary no-underline text-sm hover:text-text transition-colors ${link.href === "/docs" ? "" : "hidden md:inline"}`}
+                className="text-text-secondary no-underline text-sm hover:text-text transition-colors"
               >
                 {link.label}
               </a>
             );
           })}
-          <a
-            href={githubUrl}
-            className="inline-flex items-center gap-1.5 text-text-secondary no-underline text-sm hover:text-text transition-colors"
-          >
-            GitHub{" "}
-            <span className="inline-block transition-transform group-hover:translate-x-0.5">
-              {"\u2197"}
-            </span>
-          </a>
         </div>
+        <a
+          href={githubUrl}
+          className="inline-flex items-center gap-1.5 text-text-secondary no-underline text-sm hover:text-text transition-colors"
+        >
+          GitHub{" "}
+          <span className="inline-block transition-transform group-hover:translate-x-0.5">
+            {"\u2197"}
+          </span>
+        </a>
       </div>
     </nav>
   );
