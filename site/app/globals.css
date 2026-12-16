@@ -99,7 +99,10 @@ body::before {
 .dt-recording { color: var(--color-accent); }
 .dt-sys { color: #9999a2; font-style: italic; }
 
+#demo[data-paused="true"] * { animation-play-state: paused !important; }
+
 /* Accessibility */
 @media (prefers-reduced-motion: reduce) {
+  .hero-fade { opacity: 1; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
