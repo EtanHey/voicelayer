@@ -14,7 +14,7 @@ const WITH = [
   "Speak naturally to your AI at 150 WPM",
   "Hands-free code review and QA testing",
   "Voice notes while browsing the app",
-  "Local transcription in under 1.5 seconds",
+  "Local transcription with Whisper",
   "5 voice modes: announce, brief, consult, converse, think",
 ];
 

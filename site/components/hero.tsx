@@ -50,7 +50,7 @@ export function Hero() {
         </p>
 
         <p className="text-[13px] text-text-dim tracking-[0.06em] uppercase mb-10 hero-fade hero-fade-d1">
-          free &middot; open source &middot; local-first &middot; no cloud
+          open source &middot; local and cloud voice options
         </p>
 
         <div className="flex items-center justify-center gap-3 mb-14 hero-fade hero-fade-d2 flex-wrap">
@@ -130,7 +130,7 @@ function VoiceBarMockup() {
       {/* Transcript */}
       <div className="mt-7 text-center">
         <div className="font-mono text-[11px] text-text-dim uppercase tracking-[0.1em] mb-2.5">
-          Transcribed &middot; whisper.cpp &middot; 1.2s
+          Example &middot; whisper.cpp
         </div>
         <p className="font-sans text-[15px] text-text-secondary leading-[1.65] font-light max-w-[440px] mx-auto">
           Split the JWT validation into its own middleware function. Add refresh

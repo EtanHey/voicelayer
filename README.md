@@ -21,7 +21,9 @@ Secure fields are never read. If a safe clipboard backup is unavailable, the sho
          STT (local)           MCP tools         TTS (free)
 ```
 
-**Local-first. Free. Open-source.** No cloud APIs, no API keys, no data leaves your machine.
+**Local-first. Open-source.** Whisper and Parakeet can transcribe on your machine.
+When configured, Wispr Flow can send audio to the cloud. For speech synthesis,
+edge-tts sends text to an online service and can be used if a local Qwen3 voice fails.
 
 **[Website](https://voicelayer.etanheyman.com)** · **[Docs](https://voicelayer.etanheyman.com/docs)** · **[npm](https://www.npmjs.com/package/voicelayer-mcp)**
 
