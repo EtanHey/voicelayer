@@ -71,7 +71,7 @@ function Glyph({ name }: { name: "history" | "dictionary" | "mic" | "pause" | "p
   }
   if (name === "play") {
     return (
-      <svg aria-hidden="true" className={`${common} fill-current stroke-none`} viewBox="0 0 20 20">
+      <svg aria-hidden="true" className="h-[14px] w-[14px] fill-current stroke-none" viewBox="0 0 20 20">
         <path d="m7 4.8 8 5.2-8 5.2Z" />
       </svg>
     );
@@ -116,12 +116,13 @@ function IconButton({
   return (
     <button
       aria-label={label}
-      className={`grid h-7 w-7 shrink-0 place-items-center rounded-[9px] border transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#a9c8ff] ${
+      aria-pressed={bare && name !== "mic" ? active : undefined}
+      className={`grid h-7 w-7 shrink-0 place-items-center rounded-[9px] border transition-colors duration-200 ${styles.iconButton} ${
         bare
-          ? "border-transparent bg-transparent text-white/72 hover:bg-white/[0.08] hover:text-white"
+          ? "border-transparent bg-transparent text-white/90 hover:bg-white/[0.08] hover:text-white"
           : active
           ? "border-white/20 bg-white/18 text-white shadow-[inset_0_1px_0_rgba(255,255,255,.14),0_4px_14px_rgba(0,0,0,.2)]"
-          : "border-white/[0.08] bg-white/[0.07] text-white/70 hover:-translate-y-px hover:border-white/15 hover:bg-white/[0.12] hover:text-white"
+          : "border-white/[0.08] bg-white/[0.07] text-white/90 hover:-translate-y-px hover:border-white/15 hover:bg-white/[0.12] hover:text-white"
       } ${className}`}
       onClick={onClick}
       type="button"
@@ -207,14 +208,17 @@ export function HybridNotchPrototype() {
   const reducedMotion = useReducedMotion();
   const [state, setState] = useState<HybridNotchState>("teleprompter");
   const [hovering, setHovering] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [phase, setPhase] = useState<MotionPhase>("settled");
   const [contentVisible, setContentVisible] = useState(true);
   const [paused, setPaused] = useState(false);
   const [launcherAction, setLauncherAction] = useState<LauncherAction>(null);
+  const idleButton = useRef<HTMLButtonElement>(null);
+  const recordingButton = useRef<HTMLButtonElement>(null);
   const timers = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const stateRef = useRef<HybridNotchState>(state);
   const effectiveState: HybridNotchState =
-    state === "idle" && hovering ? "hover" : state;
+    state === "idle" && (hovering || focused) ? "hover" : state;
   const geometry = getHybridNotchGeometry(effectiveState);
   const glassClipPath = geometry.lowerSurfaceHeight > 0
     ? teleprompterGlassClipPath(
@@ -327,7 +331,7 @@ export function HybridNotchPrototype() {
 
   const handleBlur = (event: FocusEvent<HTMLDivElement>) => {
     if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-      setHovering(false);
+      setFocused(false);
     }
   };
 
@@ -347,13 +351,13 @@ export function HybridNotchPrototype() {
     <section className="text-[#f7f8fb]" aria-label="Unified liquid glass notch prototype">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/40">
+          <p className="mb-1 text-[10px] font-semibold uppercase tracking-[0.16em] text-white/90">
             Center candidate · editable geometry
           </p>
-          <h2 className="m-0 text-[21px] font-semibold tracking-[-0.035em] text-white">
+          <h1 className="m-0 text-[21px] font-semibold tracking-[-0.035em] text-white">
             Unified liquid glass
-          </h2>
-          <p className="mt-1.5 text-[12px] text-white/40">
+          </h1>
+          <p className="mt-1.5 text-[12px] text-white/90">
             Black hardware core · glass fades outward · one frameless surface
           </p>
         </div>
@@ -365,8 +369,10 @@ export function HybridNotchPrototype() {
                 className={`rounded-[8px] px-3 py-2 text-[11px] font-medium capitalize transition-colors ${
                   state === option
                     ? "bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,.08)]"
-                    : "text-white/45 hover:text-white/75"
+                    : "text-white/90 hover:text-white"
                 }`}
+                aria-pressed={state === option}
+                ref={option === "idle" ? idleButton : option === "recording" ? recordingButton : undefined}
                 key={option}
                 onClick={() => selectState(option)}
                 type="button"
@@ -376,7 +382,7 @@ export function HybridNotchPrototype() {
             ))}
           </div>
           <button
-            className="rounded-[11px] border border-white/10 bg-white/[0.07] px-3.5 py-2 text-[11px] font-medium text-white/70 transition-all hover:-translate-y-px hover:bg-white/[0.11] hover:text-white"
+            className="rounded-[11px] border border-white/10 bg-white/[0.07] px-3.5 py-2 text-[11px] font-medium text-white/90 transition-all hover:-translate-y-px hover:bg-white/[0.11] hover:text-white"
             onClick={replayMorph}
             type="button"
           >
@@ -386,7 +392,7 @@ export function HybridNotchPrototype() {
       </div>
 
       <div className={`relative h-[calc(100vh-126px)] min-h-[560px] overflow-hidden rounded-[22px] border border-white/[0.09] bg-[radial-gradient(circle_at_74%_28%,rgba(146,86,183,.50),transparent_29%),radial-gradient(circle_at_16%_76%,rgba(38,91,134,.58),transparent_34%),linear-gradient(145deg,#192332,#492e50_58%,#171c27)] shadow-[0_34px_100px_rgba(0,0,0,.36),inset_0_1px_0_rgba(255,255,255,.08)] ${styles.auditStage}`}>
-        <div className="absolute inset-x-0 top-0 flex h-8 items-center justify-between px-4 text-[10px] font-medium text-white/70 [text-shadow:0_1px_2px_rgba(0,0,0,.5)]">
+        <div className="absolute inset-x-0 top-0 flex h-8 items-center justify-between px-4 text-[10px] font-medium text-white/90 [text-shadow:0_1px_2px_rgba(0,0,0,.5)]">
           <div className="flex items-center gap-3">
             <span>●</span><span>VoiceLayer</span><span>File</span><span>Edit</span>
           </div>
@@ -400,12 +406,20 @@ export function HybridNotchPrototype() {
           data-state={effectiveState}
           initial={false}
           onBlurCapture={handleBlur}
-          onFocusCapture={() => state === "idle" && setHovering(true)}
+          onFocusCapture={() => state === "idle" && setFocused(true)}
           onMouseEnter={() => state === "idle" && setHovering(true)}
           onMouseLeave={() => state === "idle" && setHovering(false)}
           style={shellStyle}
           transition={shellTransition}
         >
+          <div
+            role="group"
+            aria-label="VoiceBar launcher"
+            className={`absolute left-0 top-0 z-30 h-8 w-full bg-black ${styles.hardwareCore}`}
+            tabIndex={state === "idle" ? 0 : -1}
+          >
+            <span aria-hidden="true" className="absolute left-1/2 top-[10px] h-[5px] w-[5px] -translate-x-1/2 rounded-full border border-white/[0.035] bg-[#08090b]" />
+          </div>
           <motion.div
             animate={{
               borderBottomLeftRadius: geometry.lowerSurfaceHeight > 0 ? 18 : 11,
@@ -441,7 +455,7 @@ export function HybridNotchPrototype() {
                     className="!text-[#dbe7ff]"
                     label="Start recording"
                     name="mic"
-                    onClick={() => selectState("recording")}
+                    onClick={() => { recordingButton.current?.focus(); selectState("recording"); }}
                   />
                 </motion.div>
               ) : effectiveState === "recording" || effectiveState === "teleprompter" ? (
@@ -449,7 +463,7 @@ export function HybridNotchPrototype() {
                   {contentVisible ? (
                     <motion.div
                       animate={{ opacity: 1, x: 0 }}
-                      className="relative z-10 flex h-full w-full items-center justify-center gap-1.5 text-[9px] text-white/68"
+                      className="relative z-10 flex h-full w-full items-center justify-center gap-1.5 text-[9px] text-white/90"
                       exit={{ opacity: 0, x: 5 }}
                       initial={{ opacity: 0, x: 5 }}
                       key={effectiveState}
@@ -466,7 +480,7 @@ export function HybridNotchPrototype() {
                     >
                       {effectiveState === "recording" ? <span className="h-1.5 w-1.5 rounded-full bg-[#ff6663] shadow-[0_0_8px_rgba(255,89,85,.7)]" /> : null}
                       <Glyph name={effectiveState === "recording" ? "mic" : "dictionary"} />
-                      <span className="font-mono tabular-nums text-white/55">0:08</span>
+                      <span className="font-mono tabular-nums text-white/90">0:08</span>
                     </motion.div>
                   ) : null}
                 </AnimatePresence>
@@ -525,7 +539,7 @@ export function HybridNotchPrototype() {
                             : 4,
                       }}
                     >
-                      <div className="flex h-6 w-14 shrink-0 items-center justify-center gap-[2px] overflow-hidden" aria-label="Live waveform">
+                      <div className="flex h-6 w-14 shrink-0 items-center justify-center gap-[2px] overflow-hidden" aria-hidden="true">
                         {WAVEFORM.map((height, index) => (
                           <motion.span
                             animate={{ height: paused ? 4 : height }}
@@ -538,8 +552,8 @@ export function HybridNotchPrototype() {
                       {effectiveState === "recording" ? (
                         <div className="flex items-center gap-0.5">
                           <IconButton className="!h-6 !w-6 !rounded-[8px]" label={paused ? "Resume recording" : "Pause recording"} name={paused ? "play" : "pause"} onClick={() => setPaused((value) => !value)} />
-                          <IconButton className="!h-6 !w-6 !rounded-[8px] !border-[#ff7775]/50 !bg-[#d84e50] !text-white shadow-[0_0_12px_rgba(225,75,78,.24)]" label="Stop recording" name="stop" onClick={closeToIdle} />
-                          <IconButton className="!h-6 !w-6 !rounded-[8px]" label="Cancel recording" name="close" onClick={closeToIdle} />
+                          <IconButton className="!h-6 !w-6 !rounded-[8px] !border-[#ff7775]/50 !bg-[#b23339] !text-white shadow-[0_0_12px_rgba(225,75,78,.24)]" label="Stop recording" name="stop" onClick={() => { idleButton.current?.focus(); closeToIdle(); }} />
+                          <IconButton className="!h-6 !w-6 !rounded-[8px]" label="Cancel recording" name="close" onClick={() => { idleButton.current?.focus(); closeToIdle(); }} />
                         </div>
                       ) : null}
                     </motion.div>
@@ -577,12 +591,12 @@ export function HybridNotchPrototype() {
                       transition={{ delay: reducedMotion ? 0 : 0.08, duration: reducedMotion ? 0.08 : 0.24 }}
                     >
                       <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center [text-shadow:0_1px_7px_rgba(0,0,0,.48)]">
-                        <p className="m-0 text-[12px] font-medium text-white/30">The material begins at the hardware—</p>
+                        <p className="m-0 text-[12px] font-medium text-white/90">The material begins at the hardware—</p>
                         <p className="m-0 text-[15px] font-semibold tracking-[-0.015em] text-white/95">glass opens outward, while the words stay in focus.</p>
-                        <p className="m-0 text-[12px] font-medium text-white/28">Nothing is framed inside another panel.</p>
+                        <p className="m-0 text-[12px] font-medium text-white/90">Nothing is framed inside another panel.</p>
                       </div>
 
-                      <div className="mb-4 flex items-center gap-3 font-mono text-[8px] text-white/36">
+                      <div className="mb-4 flex items-center gap-3 font-mono text-[8px] text-white/90">
                         <span>0:08</span>
                         <div className="relative h-px flex-1 bg-white/18">
                           <motion.span animate={{ width: paused ? "38%" : "56%" }} className="absolute inset-y-0 left-0 bg-[#b7cbff] shadow-[0_0_9px_rgba(167,194,255,.45)]" />
@@ -594,7 +608,7 @@ export function HybridNotchPrototype() {
                       <div className="flex items-center justify-center gap-2.5">
                         <IconButton label="Go back five seconds" name="back" />
                         <IconButton active className="!h-8 !w-8 !rounded-full !bg-white/[0.16] !text-white" label={paused ? "Resume teleprompter" : "Pause teleprompter"} name={paused ? "play" : "pause"} onClick={() => setPaused((value) => !value)} />
-                        <IconButton label="Close teleprompter" name="close" onClick={closeToIdle} />
+                        <IconButton label="Close teleprompter" name="close" onClick={() => { idleButton.current?.focus(); closeToIdle(); }} />
                       </div>
                     </motion.div>
                   ) : null}
@@ -604,23 +618,21 @@ export function HybridNotchPrototype() {
             ) : null}
           </AnimatePresence>
 
-          <div
-            aria-label="Physical camera housing"
-            className={`absolute left-0 top-0 z-30 h-8 w-[185px] bg-black ${styles.hardwareCore}`}
-            tabIndex={state === "idle" ? 0 : -1}
-          >
-            <span className="absolute left-1/2 top-[10px] h-[5px] w-[5px] -translate-x-1/2 rounded-full border border-white/[0.035] bg-[#08090b] shadow-[inset_0_0_2px_#000]" />
-          </div>
         </motion.div>
 
-        <div className="absolute bottom-4 left-4 flex items-center gap-2 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/35">
+        <div className="absolute bottom-4 left-4 flex items-center gap-2 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/90">
           <span className={`h-1.5 w-1.5 rounded-full ${phase === "closing" ? "bg-[#ed8c85]" : phase === "opening" ? "bg-[#9db8f5]" : "bg-white/35"}`} />
           <span>{phase}</span>
-          <span className="text-white/20">·</span>
+          <span className="text-white/90">·</span>
           <span>{geometry.width} × {geometry.height}</span>
         </div>
-        <div className="absolute bottom-4 right-4 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/30">
-          Hover idle core for launcher
+        {effectiveState === "hover" && launcherAction && (
+          <p role="status" className="absolute inset-x-0 top-14 text-center text-sm text-white">
+            {launcherAction === "history" ? "History · No recordings in this prototype" : "Dictionary · No entries in this prototype"}
+          </p>
+        )}
+        <div className="absolute bottom-4 max-sm:bottom-10 right-4 text-[9px] font-semibold uppercase tracking-[0.12em] text-white/90">
+          Hover or focus the idle notch
         </div>
       </div>
     </section>

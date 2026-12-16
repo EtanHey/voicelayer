@@ -85,6 +85,12 @@
     0 5px 12px rgb(0 0 0 / 20%);
 }
 
+/* Keep the full ring inside each button in the clipped glass wings. */
+.iconButton:focus-visible {
+  outline: 2px solid #a9c8ff;
+  outline-offset: -3px;
+}
+
 .hardwareCore:focus-visible {
   outline: 2px solid rgb(174 202 255 / 72%);
   outline-offset: -3px;
