@@ -939,6 +939,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         hosting.onPointerMoved = { [weak self] point in
             self?.synchronizePanelMouseEventPassthrough(localPoint: point)
+            self?.noteRetainedReadbackHover(at: point)
         }
         panelPointerMovementHandler = { [weak hosting] point in
             hosting?.handlePointerMovement(at: point)
@@ -975,6 +976,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         pill.contextMenuHitTestProvider = { [weak self] point in
             self?.currentPanelHitGate().containsVisibleSurface(point, now: Self.hitGateClock()) ?? false
+        }
+        pill.onUserInteraction = { [weak self] in
+            self?.retainedReadbackDismissalCoordinator.noteInteraction()
         }
         pill.isPillDragEnabled = anchorMode.allowsFreeDrag
         pill.alphaValue = 0
@@ -2037,6 +2041,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         voiceState.onPanelLayoutChange = { [weak self] in
             self?.refreshNotchPresentationAndPanelLayout(animated: true)
+            // A read can be retained or cleared without a mode change (a refused resume); keep its timer in step.
+            self?.synchronizeRetainedReadbackLifecycle()
         }
     }
 
@@ -2189,6 +2195,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             voiceState.setHovering(false)
             voiceState.dismissRetainedTeleprompter()
         }
+    }
+
+    /// Hover is pointer movement over the finished read; a pointer resting on it is not interaction.
+    private func noteRetainedReadbackHover(at localPoint: NSPoint) {
+        guard voiceState.isTeleprompterReadback,
+              currentPanelLayout().containsVisibleSurface(localPoint) else { return }
+        retainedReadbackDismissalCoordinator.noteInteraction()
     }
 
     private var isPointerInsideVisibleNotchSurface: Bool {

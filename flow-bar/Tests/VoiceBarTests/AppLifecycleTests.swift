@@ -1386,6 +1386,153 @@ final class AppLifecycleTests: XCTestCase {
         XCTAssertEqual(dismissCount, 1)
     }
 
+    // Player idle dismiss (Etan, 18 Dec 2026): a finished read the pointer rests on still closes after
+    // `idleDismissAfter` with no interaction. `ManualIdleClock` is the idle clock; the ticker is the poll.
+    @MainActor
+    private final class ManualIdleClock {
+        private(set) var instant = ContinuousClock.now
+        func advance(_ duration: Duration) { instant += duration }
+        var now: RetainedReadbackDismissalCoordinator.Now { { [unowned self] in instant } }
+    }
+
+    @MainActor
+    private func makeIdleCoordinator(
+        ticker: ManualTicker, clock: ManualIdleClock
+    ) -> RetainedReadbackDismissalCoordinator {
+        RetainedReadbackDismissalCoordinator(delay: .milliseconds(800), sleep: ticker.sleep, now: clock.now)
+    }
+
+    @MainActor
+    private func finishedReadState() -> VoiceState {
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in }
+        )
+        state.isConnected = true
+        state.sendCommand = { _ in }
+        state.handleEvent(["type": "state", "state": "speaking", "text": "Finished proof read"])
+        state.handleEvent(["type": "state", "state": "idle", "source": "playback"])
+        XCTAssertTrue(state.isTeleprompterReadback)
+        return state
+    }
+
+    func testFinishedReadIdleLimitIsTwoMinutes() {
+        XCTAssertEqual(VoiceBarRetainedReadbackPolicy.idleDismissAfter, .seconds(120))
+    }
+
+    @MainActor
+    func testFinishedReadUnderARestingPointerClosesAfterTheIdleLimit() async {
+        let ticker = ManualTicker()
+        let clock = ManualIdleClock()
+        let state = finishedReadState()
+        let coordinator = makeIdleCoordinator(ticker: ticker, clock: clock)
+
+        coordinator.synchronize(isReadback: state.isTeleprompterReadback, isPointerInsideVisibleSurface: { true }) {
+            state.dismissRetainedTeleprompter()
+        }
+        clock.advance(.seconds(119))
+        await ticker.tick()
+        XCTAssertTrue(state.isTeleprompterReadback, "one second short of the limit it stays")
+
+        clock.advance(.seconds(1))
+        await ticker.tick(until: { !state.isTeleprompterReadback })
+        XCTAssertFalse(state.isTeleprompterReadback, "a resting pointer is not interaction")
+        XCTAssertNil(state.teleprompterText)
+    }
+
+    @MainActor
+    func testInteractionWithAFinishedReadRestartsTheIdleLimit() async {
+        let ticker = ManualTicker()
+        let clock = ManualIdleClock()
+        var dismissCount = 0
+        let coordinator = makeIdleCoordinator(ticker: ticker, clock: clock)
+
+        coordinator.synchronize(isReadback: true, isPointerInsideVisibleSurface: { true }) { dismissCount += 1 }
+        clock.advance(.seconds(100))
+        await ticker.tick()
+        coordinator.noteInteraction() // hover movement, a seek or word click, a scroll or a key press
+        clock.advance(.seconds(100))
+        await ticker.tick()
+        XCTAssertEqual(dismissCount, 0, "200 s after it finished, but 100 s after the last interaction")
+
+        clock.advance(.seconds(20))
+        await ticker.tick(until: { dismissCount == 1 })
+        XCTAssertEqual(dismissCount, 1)
+    }
+
+    @MainActor
+    func testANewReadOrAskCancelsTheFinishedReadTimer() async {
+        let ticker = ManualTicker()
+        let clock = ManualIdleClock()
+        var dismissCount = 0
+        let coordinator = makeIdleCoordinator(ticker: ticker, clock: clock)
+
+        coordinator.synchronize(isReadback: true, isPointerInsideVisibleSurface: { true }) { dismissCount += 1 }
+        await ticker.waitForPendingSleep()
+        // A new read (speaking) or an Ask (recording) ends the readback: the app synchronizes with false.
+        coordinator.synchronize(isReadback: false, isPointerInsideVisibleSurface: { true }) { dismissCount += 1 }
+        clock.advance(.seconds(600))
+
+        // The next finished read starts its own full window, not the old one's remainder. One tick releases
+        // the cancelled timer's last poll too: it must not dismiss the new read.
+        coordinator.synchronize(isReadback: true, isPointerInsideVisibleSurface: { true }) { dismissCount += 1 }
+        clock.advance(.seconds(119))
+        await ticker.tick()
+        XCTAssertEqual(dismissCount, 0, "600 s idle on the cancelled timer does not carry over")
+        XCTAssertEqual(ticker.pendingSleepCount, 1, "only the new read's timer polls again")
+
+        clock.advance(.seconds(1))
+        await ticker.tick(until: { dismissCount == 1 })
+        XCTAssertEqual(dismissCount, 1)
+    }
+
+    @MainActor
+    func testAPausedReadIsNotFinishedAndNeverAutoCloses() async {
+        let ticker = ManualTicker()
+        let clock = ManualIdleClock()
+        var dismissCount = 0
+        let coordinator = makeIdleCoordinator(ticker: ticker, clock: clock)
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in }
+        )
+        state.isConnected = true
+        state.sendCommand = { _ in }
+        state.handleEvent([
+            "type": "state", "state": "speaking", "text": "Paused read", "playback_id": "playback-9", "generation": 1,
+        ])
+        state.handleEvent([
+            "type": "playback_state", "state": "paused", "playback_id": "playback-9", "generation": 2,
+            "offset_ms": 1500, "chunk_offset_ms": 1500,
+        ])
+        XCTAssertTrue(state.isPlaybackPaused)
+        XCTAssertFalse(state.isTeleprompterReadback, "a paused read is not finished")
+
+        coordinator.synchronize(isReadback: state.isTeleprompterReadback, isPointerInsideVisibleSurface: { false }) {
+            dismissCount += 1
+        }
+        clock.advance(.seconds(3600))
+        XCTAssertEqual(ticker.pendingSleepCount, 0, "no timer runs for a paused read")
+        XCTAssertEqual(dismissCount, 0)
+        XCTAssertTrue(state.isPlaybackPaused)
+    }
+
+    func testPanelInteractionEventsFeedTheFinishedReadIdleClock() throws {
+        for type: NSEvent.EventType in [.leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown] {
+            XCTAssertTrue(FloatingPillPanel.isUserInteraction(type), "\(type.rawValue)")
+        }
+        for type: NSEvent.EventType in [.mouseMoved, .leftMouseUp, .keyUp, .flagsChanged] {
+            XCTAssertFalse(FloatingPillPanel.isUserInteraction(type), "\(type.rawValue)")
+        }
+        let source = try voiceBarAppSource()
+        XCTAssertTrue(source.contains("pill.onUserInteraction = {"))
+        XCTAssertTrue(source.contains("self?.noteRetainedReadbackHover(at: point)"))
+        let hover = try XCTUnwrap(source.range(of: "private func noteRetainedReadbackHover(at localPoint: NSPoint)"))
+        let body = source[hover.upperBound...].prefix(400)
+        XCTAssertTrue(body.contains("currentPanelLayout().containsVisibleSurface(localPoint)"),
+                      "only movement over the player counts as hover")
+    }
+
     func testReadbackPointerCheckRejectsScreenPointOutsidePanelBeforeConversion() {
         var didConvert = false
 
