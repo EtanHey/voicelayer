@@ -234,6 +234,9 @@ public final class FloatingPillPanel: NSPanel {
     public var contextMenuProvider: (() -> NSMenu)?
     public var activeHitTestProvider: ((NSPoint) -> Bool)?
     public var contextMenuHitTestProvider: ((NSPoint) -> Bool)?
+    /// Observes a press, scroll or key press delivered to the panel, after it was handled. Observation only:
+    /// it never consumes or changes an event (the finished read's idle clock reads it).
+    public var onUserInteraction: (() -> Void)?
     // The SwiftUI drawer supplies its current painted path in window coordinates, or nil when absent.
     var drawnDrawerHitTestProvider: ((NSPoint) -> Bool?)?
     public var isPillDragEnabled = true
@@ -327,6 +330,10 @@ public final class FloatingPillPanel: NSPanel {
 
         super.sendEvent(event)
 
+        if Self.isUserInteraction(event.type) {
+            onUserInteraction?()
+        }
+
         switch event.type {
         case .mouseMoved, .leftMouseDown, .leftMouseUp:
             updateDragBarHover(at: event.locationInWindow)
@@ -334,6 +341,14 @@ public final class FloatingPillPanel: NSPanel {
             updateDragBarHover(at: mouseLocationOutsideOfEventStream)
         default:
             break
+        }
+    }
+
+    /// Pointer movement is not here: the app counts it as hover only over the painted surface.
+    public static func isUserInteraction(_ type: NSEvent.EventType) -> Bool {
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown: true
+        default: false
         }
     }
 
