@@ -5,6 +5,10 @@ import Observation
 
 public enum VoiceBarRetainedReadbackPolicy {
     public static let dismissDelay: Duration = .milliseconds(800)
+    /// A finished read closes after this long with no interaction, even while the pointer rests on it
+    /// (Etan, 18 Dec 2026). Hover movement, a click (seek, word, replay), a right-click, a scroll or a key
+    /// press in the panel starts it again.
+    public static let idleDismissAfter: Duration = .seconds(120)
 }
 
 @Observable
