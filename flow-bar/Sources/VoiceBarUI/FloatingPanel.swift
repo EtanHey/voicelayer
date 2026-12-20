@@ -242,7 +242,9 @@ public final class FloatingPillPanel: NSPanel {
     public var activeHitTestProvider: ((NSPoint) -> Bool)?
     public var contextMenuHitTestProvider: ((NSPoint) -> Bool)?
     /// Observes a press, scroll or key press delivered to the panel, after it was handled. Observation only:
-    /// it never consumes or changes an event (the finished read's idle clock reads it).
+    /// it never consumes or changes an event (the finished read's idle clock reads it). One exception to
+    /// "after": a handled right-click calls it once before the context menu starts tracking, so the menu
+    /// may still be about to open when it runs.
     public var onUserInteraction: (() -> Void)?
     /// Shows the context menu. Defaults to `NSMenu.popUpContextMenu`; tests pass a stub so no menu tracks.
     public var contextMenuPresenter: (NSMenu, NSEvent, NSView) -> Void = { menu, event, view in
