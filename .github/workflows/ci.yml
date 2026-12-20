@@ -75,7 +75,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
         if: needs.changes.outputs.release_only != 'true'
 
       - name: Install audio test tools
@@ -165,7 +165,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
         if: needs.changes.outputs.release_only != 'true'
 
       - run: bun install --frozen-lockfile
