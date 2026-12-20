@@ -47,7 +47,7 @@ jobs:
 
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: latest
+          bun-version: '1.4.5'
 
       # R2, one release, one step: from v2.4.0 on, no npm package without the app's
       # installed-candidate T3 Option+F5 proof for this exact build, committed at
