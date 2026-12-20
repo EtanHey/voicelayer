@@ -44,9 +44,13 @@ final class RetainedReadbackDismissalCoordinator {
         dismissalTask?.cancel()
     }
 
+    /// `beforeIdleDismiss` runs only when the idle limit closes the read under a resting pointer, before
+    /// `onDismiss`: the pointer is still inside, so the host's hover must be forgotten for the next movement
+    /// over the core to expand again.
     func synchronize(
         isReadback: Bool,
         isPointerInsideVisibleSurface: @escaping @MainActor @Sendable () -> Bool,
+        beforeIdleDismiss: (@MainActor @Sendable () -> Void)? = nil,
         onDismiss: @escaping @MainActor @Sendable () -> Void
     ) {
         guard isReadback else {
@@ -57,6 +61,7 @@ final class RetainedReadbackDismissalCoordinator {
         lastInteraction = now()
         schedulePointerAwareDismissal(
             isPointerInsideVisibleSurface: isPointerInsideVisibleSurface,
+            beforeIdleDismiss: beforeIdleDismiss,
             onDismiss: onDismiss
         )
     }
@@ -81,6 +86,7 @@ final class RetainedReadbackDismissalCoordinator {
 
     private func schedulePointerAwareDismissal(
         isPointerInsideVisibleSurface: @escaping @MainActor @Sendable () -> Bool,
+        beforeIdleDismiss: (@MainActor @Sendable () -> Void)?,
         onDismiss: @escaping @MainActor @Sendable () -> Void
     ) {
         let delay = delay
@@ -94,6 +100,7 @@ final class RetainedReadbackDismissalCoordinator {
                     if self?.isIdleLimitReached == true {
                         self?.dismissalTask = nil
                         self?.lastInteraction = nil
+                        beforeIdleDismiss?()
                         onDismiss()
                         return
                     }

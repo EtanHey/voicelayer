@@ -268,6 +268,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var panel: FloatingPillPanel?
     private var mouseMonitor: Any?
     private var panelPointerMovementHandler: ((NSPoint) -> Void)?
+    /// Forgets the host's hover when the finished read's idle timer closes it under a resting pointer.
+    private var panelHoverReset: (() -> Void)?
     private var windowFocusObservers: [NSObjectProtocol] = []
 
     private func synchronizeVoiceBarWindowFocus() {
@@ -944,6 +946,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         panelPointerMovementHandler = { [weak hosting] point in
             hosting?.handlePointerMovement(at: point)
         }
+        panelHoverReset = { [weak hosting] in
+            hosting?.resetHover()
+        }
         hosting.frame = NSRect(
             x: 0, y: 0,
             width: initialLayout.panelSize.width,
@@ -1080,6 +1085,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mouseMonitor = nil
         }
         panelPointerMovementHandler = nil
+        panelHoverReset = nil
         if let observer = moveObserver {
             NotificationCenter.default.removeObserver(observer)
             moveObserver = nil
@@ -2187,6 +2193,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             isReadback: voiceState.isTeleprompterReadback,
             isPointerInsideVisibleSurface: { [weak self] in
                 self?.isPointerInsideVisibleNotchSurface ?? false
+            },
+            beforeIdleDismiss: { [weak self] in
+                self?.panelHoverReset?()
             }
         ) { [weak self] in
             guard let self,
