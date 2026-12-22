@@ -55,3 +55,17 @@ export function summarize(takes: Take[]) {
   }
   return { n: warm.length, cold: takes[0], total, stages, top, words, statuses, backends };
 }
+
+export function splitByLength(clips: { id: string; seconds: number }[], takes: Take[]) {
+  const durations = new Map(clips.map(clip => [clip.id, clip.seconds]));
+  const buckets = ["<8 s", "8–20 s", ">20 s"].map(length => ({ length, samples: [] as number[] }));
+  for (const take of takes) {
+    if (take.round === 0) continue;
+    const seconds = durations.get(take.id);
+    if (!seconds || !Number.isFinite(seconds) || seconds < 0) throw new Error("Missing clip duration");
+    buckets[seconds < 8 ? 0 : seconds <= 20 ? 1 : 2].samples.push(take.stage_timings_ms.total);
+  }
+  return buckets.map(({ length, samples }) => ({
+    length, n: samples.length, p50: percentile(samples, .5), p90: percentile(samples, .9),
+  }));
+}

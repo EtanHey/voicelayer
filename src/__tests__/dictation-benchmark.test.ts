@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { percentile, scoreWords, summarize, type Take } from "../../scripts/dictation-stats";
+import { percentile, scoreWords, splitByLength, summarize, type Take } from "../../scripts/dictation-stats";
 import { validateClip } from "../../scripts/dictation-corpus";
 import { createWavBuffer } from "../input";
 
@@ -37,6 +37,13 @@ it("keeps the first take and excludes the entire warm-up pass from totals and ou
   expect(stats.words).toEqual({ reference: 6, output: 3, added: 0, missing: 3 });
   expect(stats.statuses).toEqual({ failed: 3 });
   expect(() => summarize([take(0, 500)])).toThrow();
+  const clips = [7.99, 8, 20, 20.01].map(seconds => ({ id: String(seconds), seconds }));
+  const measured = clips.map(({ id, seconds }) => ({ ...take(1, seconds * 100), id }));
+  expect(splitByLength(clips, [{ ...take(0, 9999), id: "8" }, ...measured])).toEqual([
+    { length: "<8 s", n: 1, p50: 799, p90: 799 },
+    { length: "8–20 s", n: 2, p50: 800, p90: 2000 },
+    { length: ">20 s", n: 1, p50: 20.01 * 100, p90: 20.01 * 100 },
+  ]);
 });
 
 it("requires nonempty references and a complete, non-silent 16 kHz mono PCM16 fixture", () => {

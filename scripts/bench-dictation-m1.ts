@@ -3,7 +3,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
 import { corpus, licence, source, type Clip } from "./dictation-corpus";
-import { summarize, type Take } from "./dictation-stats";
+import { splitByLength, summarize, type Take } from "./dictation-stats";
 
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
@@ -55,16 +55,18 @@ async function measure(clips: Clip[], mode: "off" | "on") {
   } finally { process.off("exit", stop); }
   const takes: Take[] = readFileSync(join(home, "takes.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
   if (takes.length !== clips.length * 4) throw new Error("Incomplete benchmark");
-  return { ...summarize(takes), takes };
+  return { ...summarize(takes), byLength: splitByLength(clips, takes), takes };
 }
 
-function markdown(mode: string, result: Awaited<ReturnType<typeof measure>>) {
+export function markdown(mode: string, result: Awaited<ReturnType<typeof measure>>) {
   const { n, cold, stages, words, top, statuses, backends } = result;
   return [
     "## Polish " + mode, "",
     `First take ${cold.id} took ${cold.stage_timings_ms.total.toFixed(1)} ms. Measured takes ${n}.`, "",
     "| Stage (ms) | p50 | p90 |", "|---|---:|---:|",
     ...stages.map(r => `| ${r.stage} | ${r.p50.toFixed(2)} | ${r.p90.toFixed(2)} |`), "",
+    "| Clip length | Takes | Total p50 (ms) | Total p90 (ms) |", "|---|---:|---:|---:|",
+    ...result.byLength.map(r => `| ${r.length} | ${r.n} | ${r.p50.toFixed(2)} | ${r.p90.toFixed(2)} |`), "",
     "Largest stage p90 / total p90 ratios (independent percentiles, non-additive)", "",
     ...top.map(r => `- ${r.stage} ${r.percent.toFixed(2)}%`), "",
     `Words across measured takes · reference ${words.reference} · output ${words.output} · added ${words.added} · missing ${words.missing}`, "",
@@ -82,12 +84,13 @@ async function main() {
     console.log(clips.length, "clips", Math.max(...clips.map(c => c.seconds)), "seconds longest");
     const off = await measure(clips, "off");
     const on = await measure(clips, "on");
-    const report = { cpu, date: new Date().toISOString(), source, licence,
+    const report = { cpu, bunVersion: Bun.version, date: new Date().toISOString(), source, licence,
       clips: clips.map(({ wav, ...info }) => info), off, on };
     mkdirSync(reports, { recursive: true });
     writeFileSync(join(reports, "dictation.json"), JSON.stringify(report, null, 2) + "\n");
     writeFileSync(join(reports, "dictation.md"), [
       "# Dictation on " + cpu, "", report.date, "",
+      `Bun ${report.bunVersion}. Overall percentiles depend on the clip-length mix.`, "",
       `${clips.length} clips, one warm-up pass then three measured passes per arm. Nearest rank.`,
       "Capture end to ready text. First take includes cold recognition after server readiness. Delivery excluded.",
       "Added and missing count normalized word occurrences regardless of order.", "",
