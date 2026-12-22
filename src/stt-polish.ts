@@ -40,6 +40,7 @@ export interface STTPolishEnv {
   QA_VOICE_STT_POLISH_LOG_PATH?: string;
   VOICELAYER_STT_POLISH_ADDED_CONTENT_GUARD?: string;
   VOICELAYER_STT_POLISH_WARMUP?: string;
+  VOICELAYER_STT_POLISH_WARM_PREFIX?: string;
   VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS?: string;
 }
 
@@ -1730,6 +1731,33 @@ async function checkPolishEndpointHealth(
   }
 }
 
+function polishRequestBody(
+  env: STTPolishEnv,
+  rawText: string,
+  cleanedText: string,
+  maxTokens: number,
+  retryReason?: STTPolishRetryReason,
+) {
+  return {
+    model: getSTTPolishModel(env),
+    messages: [
+      {
+        role: "system",
+        content: buildPolishSystemPrompt(retryReason),
+      },
+      { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
+    ],
+    temperature: 0,
+    seed: 0,
+    top_p: 1,
+    top_k: 0,
+    max_tokens: maxTokens,
+    repetition_penalty: 0,
+    stream: false,
+    stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
+  };
+}
+
 async function requestPolishOverHttp(
   endpoint: string,
   rawText: string,
@@ -1745,24 +1773,7 @@ async function requestPolishOverHttp(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          {
-            role: "system",
-            content: buildPolishSystemPrompt(options.retryReason),
-          },
-          { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: getSTTPolishMaxTokens(cleanedText),
-        repetition_penalty: 0,
-        stream: false,
-        stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
-      }),
+      body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
     });
     if (!response.ok) {
       throw new PolishTransportError(`polish endpoint failed: ${response.status} ${response.statusText}`, "endpoint-error");
@@ -1798,19 +1809,23 @@ async function requestPolishWarmupOverHttp(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
-          { role: "user", content: "Warm up." },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: 1,
-        stream: false,
-      }),
+      // The single-entry MLX cache can reuse everything through the user
+      // template header. Never send actual dictation during warm-up.
+      body: JSON.stringify(env.VOICELAYER_STT_POLISH_WARM_PREFIX === "1"
+        ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
+        : {
+            model: getSTTPolishModel(env),
+            messages: [
+              { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
+              { role: "user", content: "Warm up." },
+            ],
+            temperature: 0,
+            seed: 0,
+            top_p: 1,
+            top_k: 0,
+            max_tokens: 1,
+            stream: false,
+          }),
     });
     if (!response.ok) {
       throw new Error(`polish warmup failed: ${response.status} ${response.statusText}`);

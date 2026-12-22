@@ -51,8 +51,8 @@ export async function arm() {
   const path = join(home, "tmp", "decode.wav");
   const { DEFAULT_POLISH_MODEL, warmPolishEndpoint } = await import("../src/stt-polish");
   const { polishCacheArgs } = await import("../src/stt-polish-server");
-  const { clips, round, start, directory }: {
-    clips: Clip[]; round: number; start: number; directory: string;
+  const { clips, round, start, directory, probe, prefix }: {
+    clips: Clip[]; round: number; start: number; directory: string; prefix: boolean; probe?: import("./dictation-prefix-probe").Probe;
   } = JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
   let usage: ReturnType<typeof observe>;
   async function take(clip: Clip, condition: Condition): Promise<Observation> {
@@ -61,7 +61,8 @@ export async function arm() {
     // across all conditions, with exactly one cached sequence and no saved changes.
     process.env.QA_VOICE_STT_POLISH = condition === "off" ? "off" : "on";
     const load1 = loadavg()[0];
-    const warmup = condition === "on-product"
+    process.env.VOICELAYER_STT_POLISH_WARM_PREFIX = condition === "on-fixed" ? "1" : "0";
+    const warmup = condition === "on-product" || condition === "on-fixed"
       ? await warmPolishEndpoint(processingEnv())
       : { status: "omitted", latencyMs: 0 };
     const timing = new TakeStageTimings();
@@ -140,14 +141,20 @@ export async function arm() {
     const config = join(directory, "settings.json");
     if (!existsSync(config)) writeFileSync(config, JSON.stringify(info), { flag: "wx" });
     if (readFileSync(config, "utf8") !== JSON.stringify(info)) throw new Error("Benchmark settings changed");
-    const plan = schedule(round);
+    if (probe) {
+      await (await import("./dictation-prefix-probe")).coldProbe(probe, directory, usage);
+      return;
+    }
+    const plan = schedule(round, prefix);
     // A fresh server/recognizer after a chunk boundary must not add another
     // cold sample to the measured distribution. Retain this extra row separately.
     if (round || start) {
       const primer = await take(clips.find((_, i) => !plan.slice(start, start + 3).some(t => t.clip === i))!, "on-product");
       writeFileSync(join(directory, "primer-" + basename(home) + ".json"), JSON.stringify(primer));
     }
-    for (let i = start; i < plan.length; i++) {
+    // Limit resident recognizer growth between private worker restarts.
+    const end = prefix ? Math.min(start + 15, plan.length) : plan.length;
+    for (let i = start; i < end; i++) {
       if (server.exitCode !== null) throw new Error("Private MLX server exited");
       const { condition, clip } = plan[i];
       const row = await take(clips[clip], condition);
