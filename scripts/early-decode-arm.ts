@@ -22,14 +22,18 @@ export async function arm() {
   const { ParakeetServer, parakeetCommand } = await import("../src/parakeet-server");
   const { ParakeetBackend } = await import("../src/parakeet-backend");
   const { WhisperCppBackend } = await import("../src/stt");
-  const { EarlyDecodeSession } = await import("../src/parakeet-early-decode");
+  const { EarlyDecodeSession } = await import("./early-decode-session");
   const command = parakeetCommand();
   if (!command) throw new Error("Configured Parakeet runtime or model missing");
   const engine = new ParakeetServer({ command });
   type Raw = { text: string; times: unknown; prefetch: { reused_windows: number; planned_windows: number } | null };
   let raw = null as Raw | null;
+  // The session id the next final decode names; the daemon path never sets one.
+  let finalSession: string | undefined;
   const backend = new ParakeetBackend({
-    transcribe: async (path, session) => {
+    transcribe: async path => {
+      const session = finalSession;
+      finalSession = undefined;
       const r = await engine.transcribe(path, undefined, session);
       raw = { text: r.text, times: r.raw_token_times ?? null, prefetch: r.prefetch ?? null };
       return r;
@@ -52,7 +56,7 @@ export async function arm() {
         return reply;
       },
       discard: id => engine.discardPrefetch(id),
-      directory: () => windows,
+      directory: windows,
     }) : undefined;
     // Real-time feed: chunk i is pushed when its audio would have finished arriving.
     if (session) {
@@ -82,8 +86,8 @@ export async function arm() {
       input.linkRetainedCaptureToArchive(join(archive, "audio.wav"));
       writeFileSync(path, press.reason === "cut" ? input.createWavBuffer(press.pcmData) : retained);
       // Same branch as waitForInput's non-chunked dictation decode, through ready text.
-      const result = await measureTakeStageAsync("decode", () => backend.transcribe(path,
-        session ? { earlyDecodeSession: session.release() } : undefined));
+      finalSession = session?.release();
+      const result = await measureTakeStageAsync("decode", () => backend.transcribe(path));
       const env = processingEnv();
       const boundary = input.shouldBuildBoundaryContext(result.text, env)
         ? await measureTakeStageAsync("dictionary_rules", () =>

@@ -65,8 +65,9 @@ interface Child {
   stderr: Promise<void>;
   partial: string;
   raw: Buffer;
-  /** The caller's file budget elapsed. Its late reply still belongs to this child. */
-  lateFileReply?: number;
+  /** Requests whose caller stopped waiting (file budget, early window, discard). Their late replies still
+   * belong to this child; each is tolerated once, so a second timeout never faults a healthy child. */
+  lateReplies: Set<number>;
   fault: ParakeetServiceError | null;
   stopping: boolean;
   unexpectedNotified: boolean;
@@ -171,8 +172,8 @@ export class ParakeetServer {
             child.pending.delete(value.id);
             if (reply.ok !== true) pending.reject(new ParakeetServiceError(reply.status === "PARTIAL" ? "PARTIAL" : reply.status === "INVALID" ? "INVALID" : "ERROR", reply));
             else pending.resolve(reply);
-          } else if (value.id === child.lateFileReply) {
-            child.lateFileReply = undefined;
+          } else if (child.lateReplies.delete(value.id)) {
+            // A reply its caller stopped waiting for; nothing to resolve.
           } else throw new Error("Parakeet response identity mismatch");
           const rawNewline = child.raw.indexOf(10);
           child.raw = rawNewline < 0 ? Buffer.alloc(0) : child.raw.subarray(rawNewline + 1);
@@ -212,7 +213,7 @@ export class ParakeetServer {
     const reply = new Promise<Reply>((resolve, reject) => {
       child.pending.set(id, { resolve, reject });
       timer = setTimeout(() => {
-        if (allowLateFileReply) child.lateFileReply = id;
+        if (allowLateFileReply) child.lateReplies.add(id);
         child.pending.delete(id); reject(new ParakeetServiceError("TIMEOUT", { partial_stdout: child.partial, raw_stdout_base64: child.raw.toString("base64") }, "Parakeet request timeout"));
       }, timeoutMs);
     });
@@ -244,7 +245,7 @@ export class ParakeetServer {
     }
     const proc = Bun.spawn(command, { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: parakeetChildEnvironment() });
     this.notify("loading");
-    const child: Child = { proc, pending: new Map(), stdout: Promise.resolve(), stderr: Promise.resolve(), partial: "", raw: Buffer.alloc(0), fault: null, stopping: false, unexpectedNotified: false };
+    const child: Child = { proc, pending: new Map(), stdout: Promise.resolve(), stderr: Promise.resolve(), partial: "", raw: Buffer.alloc(0), lateReplies: new Set(), fault: null, stopping: false, unexpectedNotified: false };
     this.child = child;
     child.stdout = this.read(child);
     // Always drain diagnostics, but do not echo potentially private provider text.
@@ -306,7 +307,7 @@ export class ParakeetServer {
     return this.serial(async () => {
       const child = this.child;
       if (this.demand > 0 || !active() || !child || child.stopping || child.fault ||
-          child.lateFileReply !== undefined || child.proc.exitCode !== null) return null;
+          child.lateReplies.size > 0 || child.proc.exitCode !== null) return null;
       const reply = await this.command(child, { op: "prefetch", session, audio_path: audioPath, start_frame: startFrame },
         this.options.prefetchMs ?? 30_000, true);
       const window = reply.window;
@@ -323,7 +324,7 @@ export class ParakeetServer {
     await this.serial(async () => {
       const child = this.child;
       if (!child || child.stopping || child.fault || child.proc.exitCode !== null) return;
-      await this.command(child, { op: "discard", session }, this.options.requestMs ?? 5000, true);
+      await this.command(child, { op: "discard", session }, this.options.prefetchMs ?? 5000, true);
     }).catch(() => {});
   }
 
@@ -331,7 +332,7 @@ export class ParakeetServer {
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
       const child = background ? this.child : await this.ensure();
-      if (!child || (background && (child.stopping || child.fault || child.lateFileReply !== undefined ||
+      if (!child || (background && (child.stopping || child.fault || child.lateReplies.size > 0 ||
           child.proc.exitCode !== null || (!this.options.command && !this.options.canLaunch?.())))) {
         throw new Error("Resident Parakeet is unavailable for file transcription");
       }

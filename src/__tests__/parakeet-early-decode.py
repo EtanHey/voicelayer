@@ -1,113 +1,28 @@
-"""Model-free: early window decodes (p1 capture decode) never change the final text.
+"""Model-free: early window decodes (p1 capture decode study) never change the final text.
 
-The PCM carries its own clock: sample i holds (i // 160) & 0x7fff, so the fake
-decoder learns a window's absolute position from its bytes alone, exactly as a
-prefetched window file carries no offset. Merges are the real mlx-audio 0.6.3
-functions with the V34b bridge. Every check compares a prefetched final decode
-with today's whole-file decode of the same bytes.
+Uses the shared tick fakes (parakeet-fake-tick.py): the real worker, the real
+mlx-audio 0.6.3 merges with the V34b bridge, and a decoder that reads each
+window's absolute position from its own PCM. Every check compares a prefetched
+final decode with today's whole-file decode of the same bytes.
 """
 
 import importlib.util
 import io
 import json
 from pathlib import Path
-import struct
 import sys
-import types
 import wave
-import zlib
 
-root = Path(__file__).parent
+spec = importlib.util.spec_from_file_location("fake_tick", Path(__file__).parent / "parakeet-fake-tick.py")
+tick = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(tick)
+worker, alignment = tick.load_worker()
+SR, MX, NP, pcm_for, words_until = tick.SR, tick.MX, tick.NP, tick.pcm_for, tick.words_until
 work = Path(sys.argv[1])
 
 
-def load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-alignment = load("ed_alignment", root / "fixtures/mlx-audio-0.6.3/alignment.py")
-load("ed_bridge", root.parent / "parakeet_merge_bridge.py").apply_alignment_bridge(alignment)
-for name in ("mlx_audio", "mlx_audio.stt", "mlx_audio.stt.models", "mlx_audio.stt.models.nemo"):
-    sys.modules[name] = types.ModuleType(name)
-sys.modules["mlx_audio.stt.models.nemo"].alignment = alignment
-worker = load("ed_worker", root.parent / "parakeet-worker.py")
-
-SR = 16000
-TICK = 160
-
-
-class Audio:
-    dtype = "bfloat16"
-
-    def __init__(self, samples):
-        self.samples = samples
-
-    def __getitem__(self, s):
-        return Audio(self.samples[s])
-
-    def __truediv__(self, x):
-        return self
-
-    def astype(self, x):
-        return self
-
-
-class NP:
-    float32 = "float32"
-
-    def frombuffer(self, pcm, dtype):
-        return Audio(list(struct.unpack("<%dh" % (len(pcm) // 2), pcm)))
-
-
-class MX:
-    bfloat16 = "bfloat16"
-
-    def array(self, x):
-        return x
-
-    def synchronize(self):
-        pass
-
-    def clear_cache(self):
-        pass
-
-
-def words_until(seconds):
-    out, t, i = [], 0.5, 0
-    while t + 0.3 <= seconds:
-        out.append((f" w{i}", t, 0.3))
-        t, i = t + 0.4, i + 1
-    return out
-
-
-class Model:
-    """Hears whole words inside the window its bytes say it is."""
-
-    def __init__(self, words):
-        self.words, self.decodes = words, []
-
-    def _log_mel_spectrogram(self, audio):
-        return audio
-
-    def decode(self, mel):
-        first = mel.samples[0] & 0x7FFF
-        a = first * TICK / SR
-        b = a + len(mel.samples) / SR
-        self.decodes.append((round(a * SR), round(b * SR)))
-        tokens = [alignment.AlignedToken(id=zlib.crc32(text.encode()), text=text, start=start - a, duration=duration)
-                  for text, start, duration in self.words if start >= a and start + duration <= b]
-        return [types.SimpleNamespace(sentences=[types.SimpleNamespace(tokens=tokens)] if tokens else [])]
-
-    def generate(self, audio, **_):
-        raise AssertionError("takes here are all over 30 s")
-
-
-def pcm_for(frames):
-    return struct.pack("<%dh" % frames, *[(i // TICK) & 0x7FFF for i in range(frames)])
+def Model(words):
+    return tick.TickModel(alignment, words)
 
 
 def wav(name, pcm):
