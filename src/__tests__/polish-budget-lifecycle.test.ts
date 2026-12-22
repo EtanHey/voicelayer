@@ -251,6 +251,48 @@ describe("polish baseline while the generation thread is still loading", () => {
     expect(calls).toBe(1); // Expired work must not send the take even after the launch succeeds.
   });
 
+  it.each([false, true])("admits a queued take without an extra small probe, retaining prefix preparation (prefix %p)", async prefix => {
+    const { options, currentPid } = fakeServers();
+    const ready = Promise.withResolvers<boolean>();
+    let stderr!: ReadableStreamDefaultController<Uint8Array>;
+    const spawn = () => ({ ...options.spawn(), stderr: new ReadableStream<Uint8Array>({ start(c) { stderr = c; } }) });
+    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined,
+      QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH };
+    const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "GET") return Response.json({ data: [] });
+      return Response.json({ choices: [{ message: { content: "Keep both." } }] });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    let footprint = 71;
+    const reads: number[] = [];
+    polish.setPolishRssProbeForTests(async () => { reads.push(footprint); return footprint; });
+    const launch = polish.ensureSTTPolishServer({ ...options, env: settings, spawn,
+      isEndpointReady: async () => currentPid() !== 0 && ready.promise });
+    try {
+      setRecordingState("transcribing");
+      expect(await until(() => currentPid() !== 0, 500)).toBe(true);
+      const take = polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both", env: settings });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(probe).not.toHaveBeenCalled();
+      if (prefix) footprint = 2680;
+      ready.resolve(true);
+      expect(await take).toMatchObject({ text: "Keep both.", status: "applied" });
+      expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
+      if (!prefix) {
+        expect(reads).toEqual([]);
+        footprint = 2680;
+        stderr.enqueue(new TextEncoder().encode("Prompt Cache: 0 sequences, 0.00 GB\n"));
+        expect(await until(() => polish.lastPolishPromptCache() !== null, 500)).toBe(true);
+      }
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", baseline_rss_mb: 2680 });
+      footprint += 769;
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed" });
+    } finally {
+      ready.resolve(true);
+      await launch;
+      probe.mockRestore();
+    }
+  });
+
   it("serves a take released during the probe if the probe finishes within the take's deadline", async () => {
     const held = Promise.withResolvers<Response>();
     const probe = spyOn(globalThis, "fetch")

@@ -6,7 +6,9 @@ Prefix warming defaults off. With polish and its recording-start warm-up enabled
 
 ## Managed launch
 
-Each new managed polish process gets a synthetic one-token request before the manager samples its loaded footprint. This includes idle budget restarts. With prefix warming enabled, the probe prepares the same prefix as the recording-start request. Otherwise it sends the small warm-up. The baseline includes that one cache entry. The growth allowance remains 768 MiB, and logged cache bytes are checked independently.
+By default a new managed polish process gets a synthetic one-token request before the manager samples its loaded footprint. This includes idle budget restarts. With prefix warming enabled, the probe prepares the same prefix as the recording-start request. Otherwise it sends the small warm-up. The baseline includes that one cache entry. The growth allowance remains 768 MiB, and logged cache bytes are checked independently.
+
+If a take is already waiting on a launch when the server becomes reachable and prefix warming is off, the manager skips the small probe. In this case there is no baseline token row. The manager uses the minimum post-use footprint only after this child reports its prompt cache. That minimum can include the first take's cache. With prefix warming enabled the launch probe still runs.
 
 The launch probe has a 10 s limit. On success the manager samples the footprint once and admits waiting requests immediately. If that reading is unavailable, the manager uses the smallest post-use footprint. The recording-start warm-up timeout applies only to the separate recording-start request. A take released during launch waits within its own existing deadline and returns the unpolished text at expiry. Stopping the server aborts the probe. Model polish off prevents launch. Disabling recording-start warming alone leaves the launch probe enabled.
 

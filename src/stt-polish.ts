@@ -243,7 +243,7 @@ function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
-function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
+export function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
@@ -2098,7 +2098,7 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      withSTTPolishServer(() => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt), { env }),
+      withSTTPolishServer(() => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt), { env, polishDeadline: deadline }),
       new Promise<STTPolishResult>(resolve => {
         timer = setTimeout(() => {
           const mode = getSTTPolishMode(env);

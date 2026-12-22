@@ -12,6 +12,7 @@ import {
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
   getSTTPolishMode,
+  isPolishWarmPrefixEnabled,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
   type STTPolishFailureKind,
@@ -179,7 +180,7 @@ export async function checkPolishMemoryAfterRequest(): Promise<PolishMemoryCheck
   const proc = polishProcess;
   if (!proc) return { action: "none", reason: "not-running" };
   // A failed request (including a startup timeout) also runs this check. After a failed
-  // load probe, MLX's first cache report is independent evidence that generation reached
+  // or skipped probe, MLX's first cache report is independent evidence that generation reached
   // the loaded model. Until then even the post-use minimum could be Python alone.
   if (awaitingModelLoad && !lastPolishCache) return { action: "none", reason: "unmeasured" };
   const rss = await polishRssProbe(proc.pid);
@@ -264,6 +265,10 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
  */
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
   if (awaitingModelLoad) {
+    // A take joined a launch already in progress. The small probe would only delay
+    // it. Keep the load guard set until this child reports its cache, then use the
+    // post-use minimum. The opt-in prefix probe still prepares the actual prompt.
+    if (queuedPolishDeadline > performance.now() && !isPolishWarmPrefixEnabled(env)) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
     // child first, without re-entering the manager or sending any dictation.
@@ -368,6 +373,7 @@ export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishP
 let polishProcess: ManagedPolishProcess | null = null;
 let stoppingPolishProcess: ManagedPolishProcess | null = null;
 let polishLaunch: Promise<STTPolishServerStatus> | null = null;
+let queuedPolishDeadline = 0;
 let idleEnv: STTPolishEnv | undefined;
 const polishResidency = new ModelResidency(async () => {
   if (!polishProcess) return;
@@ -380,7 +386,11 @@ const polishResidency = new ModelResidency(async () => {
   } finally { release(); }
 }, () => modelIdleSeconds(idleEnv), residencyBusy, () => modelIdlePolicy(idleEnv).unload_when_idle);
 
-export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureSTTPolishServerOptions & { loadOnDemand?: boolean } = {}): Promise<T> {
+export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureSTTPolishServerOptions & {
+  loadOnDemand?: boolean;
+  /** Monotonic deadline for a take, absent for warm-up and maintenance. */
+  polishDeadline?: number;
+} = {}): Promise<T> {
   idleEnv = options.env;
   lastEnsureOptions = options;
   return (async () => {
@@ -389,6 +399,9 @@ export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureST
     if (budget.state === "restarting") await budget.done.catch(() => {});
   })().then(() => polishResidency.use(async () => {
     if (options.loadOnDemand !== false && (!polishProcess || polishLaunch || stoppingPolishProcess)) {
+      if (polishLaunch && options.polishDeadline !== undefined) {
+        queuedPolishDeadline = Math.max(queuedPolishDeadline, options.polishDeadline);
+      }
       try { await ensureSTTPolishServer(options); }
       catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); }
     }
@@ -545,6 +558,7 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
   ).finally(() => {
     if (polishLaunch === tracked) polishLaunch = null;
   });
+  queuedPolishDeadline = 0;
   polishLaunch = tracked;
   return tracked.then(publishIfCurrent);
 }
