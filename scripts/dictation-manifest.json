@@ -1,0 +1,282 @@
+[
+  {
+    "id": "synthetic-0",
+    "reference": "Please move the design review to Thursday after lunch.",
+    "voice": "say:Samantha",
+    "seconds": 3.063125,
+    "sha256": "b5434116d6cd298d1a6dbd1c6852dbf3d80e975a120b8e90369c534adf7af046"
+  },
+  {
+    "id": "synthetic-1",
+    "reference": "Can you send me the notes from our last call? Save the first draft before you edit the second paragraph.",
+    "voice": "say:Samantha",
+    "seconds": 5.7815,
+    "sha256": "cb4be3f9ac4e519a3d03c0c7d6695e74f73be506d9e6e022ea2fc37adcccd63e"
+  },
+  {
+    "id": "synthetic-2",
+    "reference": "Save the first draft before you edit the second paragraph. Keep the window open while the test is running. I meant the blue line just above the chart. Read the error message again and check the file name.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 13.704,
+    "sha256": "abd7dcc910ec005a3b66f0da0eb2d51f007fa049d49fae6122cdf056858cc42b"
+  },
+  {
+    "id": "synthetic-3",
+    "reference": "Keep the window open while the test is running. I meant the blue line just above the chart. Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 23.952,
+    "sha256": "cfb01f9a71e7eb2b583081ee10a1a7f7db5d22b001358c46f90a739f00e27583"
+  },
+  {
+    "id": "synthetic-4",
+    "reference": "I meant the blue line just above the chart. Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary. When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example.",
+    "voice": "say:Samantha",
+    "seconds": 27.9428125,
+    "sha256": "1af1fb679c3b9ea3ef701147671e9da296dadf78eda15d5bfd77bec364da5aa9"
+  },
+  {
+    "id": "synthetic-5",
+    "reference": "Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary. When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example. Try the longer version first and tell me what happens. The first request failed, but the next one went through. Let's keep both options in the document for now. Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in. Please put the original photo back in the left column. Do you remember which version we used for the demo?",
+    "voice": "say:Samantha",
+    "seconds": 51.8895625,
+    "sha256": "6bda791ad18c49c70f50667413bfebf09cd0deaaf6d2521a08a58789a1b4bce7"
+  },
+  {
+    "id": "synthetic-6",
+    "reference": "The morning train leaves shortly before the library opens.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 3.96,
+    "sha256": "4c6405b0efa4d95393c0028cc06e56ed85fdc7494e3cf3594f204b368d16ee97"
+  },
+  {
+    "id": "synthetic-7",
+    "reference": "We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 6.768,
+    "sha256": "9d7fef715c0edc684c5a2f58fedc0ebba9c9762836d867ca56410f3fd29b835a"
+  },
+  {
+    "id": "synthetic-8",
+    "reference": "Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary. When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen.",
+    "voice": "say:Samantha",
+    "seconds": 11.4919375,
+    "sha256": "19a6b760dff470b662ee155316fb49ca237c485bd2fcaf978914dd471b9f83eb"
+  },
+  {
+    "id": "synthetic-9",
+    "reference": "Leave a blank line between the title and the summary. When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example. Try the longer version first and tell me what happens. The first request failed, but the next one went through.",
+    "voice": "say:Samantha",
+    "seconds": 20.506,
+    "sha256": "9f559270fe3847a47b9f74b90a3a30f19baa3bcb3ac4f3e30846305fe0da799a"
+  },
+  {
+    "id": "synthetic-10",
+    "reference": "When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example. Try the longer version first and tell me what happens. The first request failed, but the next one went through. Let's keep both options in the document for now. Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 34.824,
+    "sha256": "9fe15f82c652d1aa4d60dd12d20e92bae2b00c77ccca2f2beeaa955a54e41d9d"
+  },
+  {
+    "id": "synthetic-11",
+    "reference": "I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example. Try the longer version first and tell me what happens. The first request failed, but the next one went through. Let's keep both options in the document for now. Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in. Please put the original photo back in the left column. Do you remember which version we used for the demo? We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week? Open the report and read the final page out loud. We need a quiet room with a large whiteboard.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 61.104,
+    "sha256": "e4b3627277e160ad806604b42e79fcae5e5e36082d2ae08a6b6546f35f7146a3"
+  },
+  {
+    "id": "synthetic-12",
+    "reference": "Do we still need a separate copy for the printer?",
+    "voice": "say:Samantha",
+    "seconds": 2.6273125,
+    "sha256": "49170e2873197418f0d6bbc8b5c25a3abc5a5caaa0a2a6a8a1bf218db256ac95"
+  },
+  {
+    "id": "synthetic-13",
+    "reference": "That change can wait until we have a better example. Try the longer version first and tell me what happens.",
+    "voice": "say:Samantha",
+    "seconds": 5.8614375,
+    "sha256": "6754781b253f94e93e01fa46bb4f41375783d6b5c72c74e3ff3e68ebf869e9c6"
+  },
+  {
+    "id": "synthetic-14",
+    "reference": "Try the longer version first and tell me what happens. The first request failed, but the next one went through. Let's keep both options in the document for now. Actually, change that to Friday at the same time.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 14.568,
+    "sha256": "0f22e16612a26a8410771e8371b1a4d2108d8dd60ab09cbdf9e78ee57e43315f"
+  },
+  {
+    "id": "synthetic-15",
+    "reference": "The first request failed, but the next one went through. Let's keep both options in the document for now. Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in. Please put the original photo back in the left column.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 24.384,
+    "sha256": "6a560b63bcacc038249936c8a4c093f32c9c9445465a3d90e5f4a397b4910c1f"
+  },
+  {
+    "id": "synthetic-16",
+    "reference": "Let's keep both options in the document for now. Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in. Please put the original photo back in the left column. Do you remember which version we used for the demo? We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet.",
+    "voice": "say:Samantha",
+    "seconds": 27.3460625,
+    "sha256": "74055a6cd404d1d89f7667989c4f58d136bfe84478cd4f2d87bd2f443a7f40b5"
+  },
+  {
+    "id": "synthetic-17",
+    "reference": "Actually, change that to Friday at the same time. I would like a short explanation of what changed. Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in. Please put the original photo back in the left column. Do you remember which version we used for the demo? We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week? Open the report and read the final page out loud. We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call? Save the first draft before you edit the second paragraph. Keep the window open while the test is running. I meant the blue line just above the chart.",
+    "voice": "say:Samantha",
+    "seconds": 49.27975,
+    "sha256": "38c7e427044ba8ffb8153496531283ea0c4f9591b71be6aa00015098f5af5d71"
+  },
+  {
+    "id": "synthetic-18",
+    "reference": "I would like a short explanation of what changed.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 3.504,
+    "sha256": "33fd79ad435ac37b1714657037ea159a76f9b6694a7147057804e1021bfe28e4"
+  },
+  {
+    "id": "synthetic-19",
+    "reference": "Check the spelling of the last word in each sentence. The difference is easier to see when you zoom in.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 6.768,
+    "sha256": "77dc21e598a8d614a95d46ca035442abfc6a77703c2a71547a0b2c152ec50d08"
+  },
+  {
+    "id": "synthetic-20",
+    "reference": "The difference is easier to see when you zoom in. Please put the original photo back in the left column. Do you remember which version we used for the demo? We can finish this section on the way home.",
+    "voice": "say:Samantha",
+    "seconds": 10.809375,
+    "sha256": "f416c3cc2c1794d4ae63d53bf6f996cefcfd617ee07737d349afdef35a28e8bf"
+  },
+  {
+    "id": "synthetic-21",
+    "reference": "Please put the original photo back in the left column. Do you remember which version we used for the demo? We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week? Open the report and read the final page out loud.",
+    "voice": "say:Samantha",
+    "seconds": 18.980125,
+    "sha256": "8dbea3a5db5eb6ddfce8b8260613c2ca47c58dda07f24a44caf57c0a37f75408"
+  },
+  {
+    "id": "synthetic-22",
+    "reference": "Do you remember which version we used for the demo? We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week? Open the report and read the final page out loud. We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call?",
+    "voice": "en-US-JennyNeural",
+    "seconds": 31.992,
+    "sha256": "639b586703f3ce3dc6c2f21ab8e61dbf5ed356a67e0210458279b4b0b0339a63"
+  },
+  {
+    "id": "synthetic-23",
+    "reference": "We can finish this section on the way home. I think we missed a step near the beginning. Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week? Open the report and read the final page out loud. We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call? Save the first draft before you edit the second paragraph. Keep the window open while the test is running. I meant the blue line just above the chart. Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary. When the build finishes, write down how long it took.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 61.056,
+    "sha256": "ccf5b3b3007e20d74678ba1245e7aa5cc24c855a752ee7a0032f0aadbde4ae4f"
+  },
+  {
+    "id": "synthetic-24",
+    "reference": "I think we missed a step near the beginning.",
+    "voice": "say:Samantha",
+    "seconds": 2.2136875,
+    "sha256": "82c529cb1b7a4ec3555f8c74866f810b6336d7c1bf00fe12007aad9a346ae777"
+  },
+  {
+    "id": "synthetic-25",
+    "reference": "Count the rows again before you close the spreadsheet. Can we leave the old settings alone for another week?",
+    "voice": "say:Samantha",
+    "seconds": 5.7466875,
+    "sha256": "feb426cb19a07ed39d19d9d7717be32948ef174ab1415a0c324a04c31bc8635d"
+  },
+  {
+    "id": "synthetic-26",
+    "reference": "Can we leave the old settings alone for another week? Open the report and read the final page out loud. We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready.",
+    "voice": "en-US-JennyNeural",
+    "seconds": 13.248,
+    "sha256": "41b24de831c9fa117110d29df91ea434352a7b1abae23db6a96c9cc282474fda"
+  },
+  {
+    "id": "synthetic-27",
+    "reference": "Open the report and read the final page out loud. We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call? Save the first draft before you edit the second paragraph. Keep the window open while the test is running.",
+    "voice": "en-US-GuyNeural",
+    "seconds": 24.096,
+    "sha256": "c751965e2f60d763029ca3e295209ef87348a25b2c59d9fd41e33a232d0bf780"
+  },
+  {
+    "id": "synthetic-28",
+    "reference": "We need a quiet room with a large whiteboard. Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call? Save the first draft before you edit the second paragraph. Keep the window open while the test is running. I meant the blue line just above the chart. Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries.",
+    "voice": "say:Samantha",
+    "seconds": 27.67225,
+    "sha256": "40db9aec43b5c0afb5c3b7fc4024bbd27f3525b43cd55010c91371730aa5e629"
+  },
+  {
+    "id": "synthetic-29",
+    "reference": "Send the whole team a link when the recording is ready. Please move the design review to Thursday after lunch. Can you send me the notes from our last call? Save the first draft before you edit the second paragraph. Keep the window open while the test is running. I meant the blue line just above the chart. Read the error message again and check the file name. The morning train leaves shortly before the library opens. We should bring a spare cable and two batteries. Please add a reminder to check the address tomorrow. Leave a blank line between the title and the summary. When the build finishes, write down how long it took. I saw the same thing twice on the smaller screen. Do we still need a separate copy for the printer? That change can wait until we have a better example. Try the longer version first and tell me what happens. The first request failed, but the next one went through. Let's keep both options in the document for now.",
+    "voice": "say:Samantha",
+    "seconds": 51.1883125,
+    "sha256": "3ffd25a7fc1eae1214cd45d5fc80c14228e15f6fd2617f2f2fbe02a4978dae5c"
+  },
+  {
+    "id": "6930-75918-0004",
+    "reference": "SHE TAUGHT HER DAUGHTER THEN BY HER OWN AFFECTION FOR IT THAT LOVE FOR A COUNTRY WHERE THEY HAD BOTH BEEN HOSPITABLY RECEIVED AND WHERE A BRILLIANT FUTURE OPENED BEFORE THEM",
+    "voice": "LibriSpeech",
+    "seconds": 11.065,
+    "sha256": "af568c26be7892254398fc5ecc6a346dc28c3e5ef1123aa6cdf8a8dda3ce1c57"
+  },
+  {
+    "id": "1320-122617-0000",
+    "reference": "NOTWITHSTANDING THE HIGH RESOLUTION OF HAWKEYE HE FULLY COMPREHENDED ALL THE DIFFICULTIES AND DANGER HE WAS ABOUT TO INCUR",
+    "voice": "LibriSpeech",
+    "seconds": 7.835,
+    "sha256": "27e4cf2998ad8b13279721d2d5e21c6a2f9c232b4882a75f7857f760a6899453"
+  },
+  {
+    "id": "5639-40744-0002",
+    "reference": "RODOLFO AND HIS COMPANIONS WITH THEIR FACES MUFFLED IN THEIR CLOAKS STARED RUDELY AND INSOLENTLY AT THE MOTHER THE DAUGHTER AND THE SERVANT MAID",
+    "voice": "LibriSpeech",
+    "seconds": 8.91,
+    "sha256": "a133a16d00848159e9c1d483a2577b4ea5523520e11e0f7db26fd488433ca838"
+  },
+  {
+    "id": "260-123440-0010",
+    "reference": "HOW CHEERFULLY HE SEEMS TO GRIN HOW NEATLY SPREAD HIS CLAWS AND WELCOME LITTLE FISHES IN WITH GENTLY SMILING JAWS",
+    "voice": "LibriSpeech",
+    "seconds": 8.315,
+    "sha256": "80772fecdcf54049568d7fa3a44d4a6a609b51ad13b2ef41f52e42e19b119a1d"
+  },
+  {
+    "id": "7729-102255-0002",
+    "reference": "THAT SUMMER'S EMIGRATION HOWEVER BEING MAINLY FROM THE FREE STATES GREATLY CHANGED THE RELATIVE STRENGTH OF THE TWO PARTIES",
+    "voice": "LibriSpeech",
+    "seconds": 8.3,
+    "sha256": "f8e9574a4743df5adca62c99b13aeee6cd48082aed075708545a898435aabde3"
+  },
+  {
+    "id": "2094-142345-0001",
+    "reference": "BUT THE WINDOWS ARE PATCHED WITH WOODEN PANES AND THE DOOR I THINK IS LIKE THE GATE IT IS NEVER OPENED",
+    "voice": "LibriSpeech",
+    "seconds": 8.03,
+    "sha256": "0edd6d93cf8512a143566f1c4e7a6859f90454db1e293770b6ed48d45495f6ee"
+  },
+  {
+    "id": "3575-170457-0000",
+    "reference": "AND OFTEN HAS MY MOTHER SAID WHILE ON HER LAP I LAID MY HEAD SHE FEARED FOR TIME I WAS NOT MADE BUT FOR ETERNITY",
+    "voice": "LibriSpeech",
+    "seconds": 8.23,
+    "sha256": "6aaf21d7747b079cb4f860823e2a9f4b09809474dd7f32754c9bf91a2313d72b"
+  },
+  {
+    "id": "7127-75947-0003",
+    "reference": "YES THE CHARACTER WHICH YOUR ROYAL HIGHNESS ASSUMED IS IN PERFECT HARMONY WITH YOUR OWN",
+    "voice": "LibriSpeech",
+    "seconds": 5.98,
+    "sha256": "b1d83e1dddcf3ac0add60190271e6cd61a56dd8321cb226e17ec4066070dad85"
+  },
+  {
+    "id": "2961-960-0001",
+    "reference": "THE INFLUENCE WITH THE TIMAEUS HAS EXERCISED UPON POSTERITY IS DUE PARTLY TO A MISUNDERSTANDING",
+    "voice": "LibriSpeech",
+    "seconds": 8.2500625,
+    "sha256": "c60eaeac1a2cb9de64a0bf342971f6499334d2f9486254e75519c7122f5c2520"
+  },
+  {
+    "id": "8463-287645-0000",
+    "reference": "THIS WAS WHAT DID THE MISCHIEF SO FAR AS THE RUNNING AWAY WAS CONCERNED",
+    "voice": "LibriSpeech",
+    "seconds": 4.73,
+    "sha256": "20d3a722fecc2090ba5bc90fdfe7e4f3863b3695247b5ffc25f047a7e25d077d"
+  }
+]
