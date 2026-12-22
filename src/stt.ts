@@ -121,6 +121,8 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   languageMode?: LanguageMode;
   /** A file RPC can only use the selected daemon recognizer. */
   backgroundFile?: boolean;
+  /** p1 capture decode: the take whose early Parakeet windows this decode may reuse. Others ignore it. */
+  earlyDecodeSession?: string;
 }
 
 export interface STTBackend extends SpeechToTextBackend {

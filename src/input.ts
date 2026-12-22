@@ -33,6 +33,7 @@ import { applyPauseParagraphs, MIN_PARAGRAPH_CHARS, pauseParagraphsEnabled } fro
 import { applyCoherentParagraphFallback, coherentParagraphsEnabled, hasParagraphCodeBlock, preservesInlineCode } from "./stt-coherent-paragraphs";
 import { processingEnv } from "./processing-settings";
 import { physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
+import { liveEarlyDecodeSession, type EarlyDecodeSession } from "./parakeet-early-decode";
 import { createHash, randomBytes } from "crypto";
 import {
   closeSync,
@@ -728,6 +729,8 @@ export interface RecordingCaptureState {
    * the frontmost app instead of returning it to the blocked caller.
    */
   archiveSource?: "voicebar" | "voice_ask";
+  /** p1 capture decode: each admitted take chunk, in order (after the pause gate). Must not throw. */
+  onTakeChunk?: (chunk: Uint8Array) => void;
 }
 
 // MICDROP2: each capture's generation, sent on its `recording` state event as `capture_id`.
@@ -3074,6 +3077,7 @@ export async function recordToBuffer(
           processedPcmBytes += chunk.byteLength;
           totalChunksProcessed++;
           recoveryWriter.appendCapturedChunk(chunk, pcmChunks);
+          captureState?.onTakeChunk?.(chunk);
 
           // Broadcast audio level every ~100ms (3 chunks × 32ms)
           if (totalChunksProcessed % 3 === 0) {
@@ -3232,6 +3236,7 @@ export async function waitForInput(
   const archives = new Set<string>();
   const onArchiveCreated = options.onArchiveCreated;
   let pausedSpans: RecordingPauseSpan[] | undefined;
+  let earlyDecode: EarlyDecodeSession | undefined;
   options = { ...options, onArchiveCreated: path => {
     archives.add(path);
     stampPausedSpans(path, pausedSpans);
@@ -3269,6 +3274,13 @@ export async function waitForInput(
   const chunkedSession = isChunkedSTTEnabled()
     ? new ChunkedRecordingSession(SAMPLE_RATE, silenceMode)
     : undefined;
+  // p1 capture decode (off by default): only a VoiceBar push-to-talk dictation.
+  earlyDecode = pushToEnd && options.archiveSource === "voicebar" && !chunkedSession
+    ? liveEarlyDecodeSession() : undefined;
+  if (earlyDecode) {
+    const session = earlyDecode;
+    captureState.onTakeChunk = chunk => session.push(chunk);
+  }
   try {
     try {
       pcmData = await recordToBuffer(
@@ -3822,7 +3834,8 @@ export async function waitForInput(
         sttBackendLabel = `mixed(${[...chunkBackendLabels].join("|")})`;
       }
     } else {
-      const result = await measureTakeStageAsync("decode", () => backend.transcribe(wavPath));
+      const result = await measureTakeStageAsync("decode", () => backend.transcribe(wavPath,
+        earlyDecode ? { earlyDecodeSession: earlyDecode.release() } : undefined));
       sttBackendLabel = result.backend;
       noteGateRemoval(result.attemptEvidence);
       throwIfWaitForInputAborted(options.signal);
@@ -4034,6 +4047,8 @@ export async function waitForInput(
   });
   });
   } finally {
+    // Every end of the take drops its early windows; after the final decode this is a no-op.
+    earlyDecode?.discard();
     const stageTimings = timings.snapshot();
     for (const path of archives) {
       updateArchivedRecordingMetadata(join(path, "audio.wav"), metadata => {

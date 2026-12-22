@@ -26,7 +26,12 @@ export interface ParakeetResponse {
   attemptEvidence?: STTAttemptEvidence;
   raw_token_times?: unknown[];
   raw_last_token_end_s?: unknown;
+  /** Present only when the request named an early-decode session. */
+  prefetch?: { reused_windows: number; planned_windows: number };
 }
+
+/** One window decoded during capture (p1 capture decode, off by default). */
+export interface ParakeetPrefetchReply { window: [number, number]; tokens: number; inferenceS: number }
 
 /** Preserve returned/partial provider bytes separately from the control error. */
 export class ParakeetServiceError extends Error {
@@ -41,6 +46,8 @@ export interface ParakeetServerOptions {
   command?: string[] | (() => string[] | null);
   startupMs?: number;
   requestMs?: number;
+  /** Early-decode window deadline; its late reply is tolerated like a file's. */
+  prefetchMs?: number;
   stopMs?: number;
   idleSeconds?: () => number;
   unloadWhenIdle?: () => boolean;
@@ -81,6 +88,8 @@ export class ParakeetServer {
   private queue: Promise<unknown> = Promise.resolve();
   private sequence = 0;
   private closed = false;
+  /** Transcriptions queued or running. An early-decode window never starts while one waits. */
+  private demand = 0;
   private readonly residency: ModelResidency;
 
   constructor(private readonly options: ParakeetServerOptions = {}) {
@@ -280,7 +289,45 @@ export class ParakeetServer {
     });
   }
 
-  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
+  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }, prefetchSession?: string): Promise<ParakeetResponse> {
+    this.demand++;
+    try { return await this.transcribeDemanded(audioPath, background, prefetchSession); }
+    finally { this.demand--; }
+  }
+
+  /**
+   * p1 capture decode: one full plan window of a live dictation take. Never
+   * loads the model, never starts while a transcription waits or after the take
+   * stopped capturing, and never stops the child on its own failure. The only
+   * delay it can add to Ask or a file is the one window already decoding.
+   */
+  async prefetchWindow(audioPath: string, startFrame: number, session: string, active: () => boolean): Promise<ParakeetPrefetchReply | null> {
+    if (this.demand > 0 || !active()) return null;
+    return this.serial(async () => {
+      const child = this.child;
+      if (this.demand > 0 || !active() || !child || child.stopping || child.fault ||
+          child.lateFileReply !== undefined || child.proc.exitCode !== null) return null;
+      const reply = await this.command(child, { op: "prefetch", session, audio_path: audioPath, start_frame: startFrame },
+        this.options.prefetchMs ?? 30_000, true);
+      const window = reply.window;
+      if (!Array.isArray(window) || window[0] !== startFrame || window[1] !== startFrame + 30 * 16000 ||
+          typeof reply.inference_s !== "number" || !Number.isFinite(reply.inference_s) || typeof reply.tokens !== "number") {
+        throw new ParakeetServiceError("INVALID", reply, "Parakeet prefetch reply mismatch");
+      }
+      return { window: [window[0], window[1]], tokens: reply.tokens, inferenceS: reply.inference_s };
+    });
+  }
+
+  /** Drops a take's early windows. Never loads the model; a missing child has none. */
+  async discardPrefetch(session: string): Promise<void> {
+    await this.serial(async () => {
+      const child = this.child;
+      if (!child || child.stopping || child.fault || child.proc.exitCode !== null) return;
+      await this.command(child, { op: "discard", session }, this.options.requestMs ?? 5000, true);
+    }).catch(() => {});
+  }
+
+  private async transcribeDemanded(audioPath: string, background?: { deadline: number; signal?: AbortSignal }, prefetchSession?: string): Promise<ParakeetResponse> {
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
       const child = background ? this.child : await this.ensure();
@@ -293,6 +340,7 @@ export class ParakeetServer {
       try {
         const result = await this.command(child, {
           op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
+          ...(prefetchSession === undefined || background ? {} : { prefetch_session: prefetchSession }),
         }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);
         if (child.fault) throw child.fault;
         if (typeof result.text !== "string" || result.complete !== true || result.sample_rate !== 16000 ||

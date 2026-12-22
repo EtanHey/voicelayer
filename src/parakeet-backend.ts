@@ -153,7 +153,8 @@ function uncoveredInternalSpeech(gaps: SpeechGap[], probabilities: number[], inf
 
 export interface ParakeetBackendDeps {
   fallbackBackend: STTBackend;
-  transcribe?: (path: string) => Promise<ParakeetResponse>;
+  /** `prefetchSession` is set only for a dictation take's main decode (p1 capture decode). */
+  transcribe?: (path: string, prefetchSession?: string) => Promise<ParakeetResponse>;
   isAvailable?: () => boolean;
   unload?: () => Promise<void>;
   env?: () => NodeJS.ProcessEnv;
@@ -328,7 +329,11 @@ export class ParakeetBackend implements STTBackend {
           signal: AbortSignal.any([AbortSignal.timeout(fileBudgetMs), ...(options.signal ? [options.signal] : [])]),
         };
       }
-      const result = returned = await decode(inputPath);
+      const prefetchSession = backgroundFile ? undefined : options?.earlyDecodeSession;
+      const result = returned = await (prefetchSession === undefined ? decode(inputPath)
+        : this.deps.transcribe ? this.deps.transcribe(inputPath, prefetchSession)
+        : parakeetServer.transcribe(inputPath, background, prefetchSession));
+      if (result.prefetch) console.error(`[voicelayer] ${JSON.stringify({ event: "parakeet_early_decode", ...result.prefetch })}`);
       background?.signal.throwIfAborted();
       await finishLanguage();
       if (info.allZero) return zeroPCM(result);
