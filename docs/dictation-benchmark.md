@@ -25,3 +25,22 @@ See `docs.local/p1-bench/results/sample/dictation.md` and `dictation.json`. Insp
 - `on-product` awaits the production recording-start warm-up before timing. Real recording overlaps this request. Short recordings could finish before it completes. `on-no-warmup` skips that request. `off` disables polish in the isolated worker but leaves the private server resident. The machine, recognizer, model and corpus stay shared. Compare decode separately before attributing the complete time difference to polish.
 - `total` spans complete PCM to ready text for a **physical press stop**. A release stop trims trailing silence differently. The nearest production interval is `buildDictationReceipt` from `processingStartedAt` to `finalTranscriptReadyAt`. The production stage log also includes recorder and queue drain, later archive work and delivery. Here `capture_end_to_decode` omits drain and excludes gates. Delivery is zero. The benchmark calls the non-chunked archive, speech gates, recovery, decode, boundary and finalizer functions directly, bypassing key handling, daemon scheduling, backend selection, maintenance waits and status writes.
 - Percentiles use nearest rank. Stage p90 shares need not sum to 100%. Word additions and omissions ignore order and preserve multiplicity. A substitution counts on both sides. WER uses ordered edits and counts a substitution once. Both include notation changes such as “two” to “2”. In “the next one went through”, “1” is a pronoun error. This clean corpus contains no retractions or cut-off fragments and gives no evidence about preserving them.
+
+## M1 Pro results at `50aeef931`
+
+The recording-start warm-up added a median **5,156 ms** to ready time across 80 matched pairs. Its own duration was outside the timer. All 80 pairs were slower after warm-up, with a median paired polish difference of 5,153 ms. The one-entry MLX cache reused just 5 tokens per first polish request after warm-up (400 of 121,690 overall, 0.33%). Without warm-up it reused 1,373–1,384 (110,604 of 121,690, 90.89%). This supports prefix eviction as the cause. The two polish-on conditions produced identical final text on every pair.
+
+Total p50 / p90 in milliseconds, nearest rank. The ten slowest observations in each column came from the five 49–61 s clips.
+
+| Duration | Takes per condition | on-product | on-no-warmup | off |
+|---|---:|---:|---:|---:|
+| Under 8 s | 26 | 6,126 / 6,248 | 977 / 1,101 | 110 / 129 |
+| 8 through 20 s | 26 | 6,885 / 7,626 | 1,635 / 2,438 | 163 / 212 |
+| Over 20 s | 28 | 8,984 / 11,940 | 3,833 / 6,827 | 397 / 822 |
+| All | 80 | 6,920 / 11,758 | 1,764 / 6,659 | 164 / 750 |
+
+Product polish p90 was 11,039 ms (94% of total p90). Decode p90 was 694 / 719 / 736 ms in column order. All 240 measured takes used resident Parakeet. Qwen3-4B-Instruct-2507-4bit ran under MLX LM 0.31.3 and the harness used Bun 1.4.5. The one-minute load ranged from 3.16 to 9.50 during measurement and reached 10.19 during the excluded warm-up pass. The first cold take took 12,344 ms after a recording-start timeout at 1,500 ms. All 80 measured warm-ups succeeded.
+
+The 12 GB watchdog stopped each measured pass once, after 27 and 88 observations. Each resumed once from its checkpoint with a fresh excluded primer. System-wide free memory readings before and after the warm-up, pass 1, its resume, pass 2 and its resume were 71→55%, 67→31%, 66→65%, 68→37% and 69→64%. The health check returned 401 at all ten boundaries. These are isolated replay results. The effect on live dictation remains unmeasured.
+
+Each condition had 4,438 reference and output words. All three had “two” → “2” 16 times and four other substitutions twice each (build → bill, before → for, strength → strengths, with → which). With polish off, the raw recognizer's “the next one went through” became “the next 1 went through” on all 14 occurrences. Both polish-on outputs preserved the pronoun. Including notation changes, that gives 24 added and 24 missing words in each polish-on condition (WER 0.54%) and 38 each with polish off (WER 0.86%).
