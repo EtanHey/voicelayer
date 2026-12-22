@@ -335,8 +335,8 @@ extension HotkeyTapThreadTests {
             }
         }, cleanup: { _ in })
         defer { runner.stop() }
-        Thread.sleep(forTimeInterval: 0.2)
-        XCTAssertEqual(recovered.wait(timeout: .now()), .success)
+        // Block main without pumping its run loop while the tap thread fires the timer.
+        XCTAssertEqual(recovered.wait(timeout: .now() + 2), .success)
     }
 
     func testReturnPairsRunBeforeMainUnblocksAndStaleRequestsAreDropped() {
