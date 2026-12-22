@@ -1,4 +1,5 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
+import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   __resetWhisperServerStateForTests,
@@ -89,7 +90,7 @@ test("polish retains idle child after both waits, retries and publishes stopped 
   const unsubscribe = onSTTPolishServerStatus(status => statuses.push(status.status));
   let healthy = false, spawns = 0;
   const options = {
-    env: { QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.02" },
+    env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.02" },
     findBinary: () => "/fixture/mlx_lm.server", findPortOwnerPids: () => healthy ? [55114] : [],
     isEndpointReady: async () => healthy, isProcessAlive: () => true,
     spawn: () => {
@@ -122,7 +123,7 @@ test.each(["SIGTERM", "SIGKILL"] as const)("polish propagates %s failures and ke
   const exited = Promise.withResolvers<number>();
   let healthy = false, spawns = 0, fail = true;
   const options = {
-    env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
+    env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
     findPortOwnerPids: () => healthy ? [55115] : [], isEndpointReady: async () => healthy,
     isProcessAlive: () => true,
     spawn: () => {

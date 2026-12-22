@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { cleanupTranscriptionText } from "../stt-cleanup";
-const env = { QA_VOICE_STT_VOCABULARY_DISABLED: "1", QA_VOICE_CORRECTOR: "off" };
+const env = { QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR, QA_VOICE_STT_VOCABULARY_DISABLED: "1", QA_VOICE_CORRECTOR: "off" };
 for (const quote of ['"', "'"]) {
   test("keeps the word boundary after a closing quote " + quote.charCodeAt(0), () => {
     const text = `${quote}Lantern${quote} stays`;

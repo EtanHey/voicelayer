@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 /**
  * c8-M2 round 3 (RM-memory-r2 R2-1): the polish byte budget through a real take lifecycle.
  *
@@ -20,7 +21,7 @@ function fakeServers(opts: { stopDelayMs?: number } = {}) {
   let current = 0;
   let readyChecks = 0;
   const options = {
-    env: { QA_VOICE_STT_POLISH: "on" },
+    env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/tmp/mlx_lm.server",
     // Answers only while a server process is up (a stopped server does not answer), after one cold check.
     isEndpointReady: async () => current !== 0 && ++readyChecks >= 1,
@@ -59,9 +60,9 @@ afterEach(() => {
 });
 
 describe("polish baseline while the generation thread is still loading", () => {
-  const env = { QA_VOICE_STT_POLISH: "on" };
+  const env = { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" };
   const take = (settings = {}) => polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both",
-    env: { ...env, QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH, ...settings } });
+    env: { ...env, ...settings } });
   const generated = () => Response.json({ choices: [{ message: { content: "Keep both." } }] });
 
   it.each([false, true])("a take starting its own launch runs only a prefix probe (prefix %p) and leaves no deadline", async prefix => {
@@ -300,7 +301,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     }, { preconnect: globalThis.fetch.preconnect }));
     try {
       const options = fakeServers().options;
-      await polish.ensureSTTPolishServer({ ...options, env: { QA_VOICE_STT_POLISH: "off" } });
+      await polish.ensureSTTPolishServer({ ...options, env: { ...env, QA_VOICE_STT_POLISH: "off" } });
       expect(probe).not.toHaveBeenCalled();
       const launch = polish.ensureSTTPolishServer(options);
       expect(await until(() => !!signal, 500)).toBe(true);
@@ -321,7 +322,7 @@ describe("polish baseline while the generation thread is still loading", () => {
       expect(await until(() => probe.mock.calls.length === 1, 500)).toBe(true);
       const input = "Move it to Tuesday, no, Wednesday, after lu…";
       const result = await polishTranscriptionText({ rawText: input, cleanedText: input, env: {
-        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "50", QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH,
+        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "50",
       } });
       expect(result).toMatchObject({ text: input, polished: false, failureKind: "timeout" });
       expect(result.latencyMs).toBeGreaterThanOrEqual(40);
@@ -339,8 +340,7 @@ describe("polish baseline while the generation thread is still loading", () => {
   it.each([false, true])("admits a queued take without an extra small probe, retaining prefix preparation (prefix %p)", async prefix => {
     const { options, currentPid } = fakeServers();
     const ready = Promise.withResolvers<boolean>();
-    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined,
-      QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH };
+    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined };
     const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
       if (init?.method === "GET") return Response.json({ data: [] });
       footprint = 2680;
@@ -383,7 +383,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     try {
       expect(await until(() => probe.mock.calls.length === 1, 500)).toBe(true);
       const take = polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both", env: {
-        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "1000", QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH,
+        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "1000",
       } });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(probe).toHaveBeenCalledTimes(1);

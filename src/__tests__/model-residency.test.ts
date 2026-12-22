@@ -1,4 +1,5 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
+import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
@@ -147,7 +148,7 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
       expect(booking.isVoiceBooked().ownedByUs).toBe(true);
       await ensureServer(18890);
       await withSTTPolishServer(async () => {}, {
-        env: { QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
         findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => polishAlive,
         isProcessAlive: () => polishAlive,
         spawn: () => { polishAlive = true; return { pid: 456, exited: polishExit.promise,
@@ -189,7 +190,7 @@ test("cold polish never-ready startup returns unpolished within the transcript b
   try {
     const start = performance.now();
     const result = await polishTranscriptionText({ rawText: "Hello.", cleanedText: "Hello.",
-      env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "50" } });
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "50" } });
     expect(result.text).toBe("Hello.");
     expect(result.polished).toBe(false);
     expect(performance.now() - start).toBeLessThan(250);
@@ -215,7 +216,7 @@ test("recording-start polish warmup launches a cold server", async () => {
     { preconnect: globalThis.fetch.preconnect },
   ));
   try {
-    await warmPolishEndpoint({ QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "1" });
+    await warmPolishEndpoint({ ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "1" });
     expect(spawns).toBe(1);
   } finally { resetSTTPolishServerManagerForTests(); launcher.mockRestore(); network.mockRestore(); }
 });
@@ -231,7 +232,7 @@ test("daemon polish startup subscribes without launching; first use launches onc
     expect(spawn).not.toHaveBeenCalled();
     expect(events).toEqual([]);
     await withSTTPolishServer(async () => {}, {
-      env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
       isEndpointReady: async () => launches > 0,
       spawn: () => { launches++; return { pid: 459 }; }, appendEvent: () => {}, log: () => {},
     });
@@ -247,7 +248,7 @@ test.each([["1_000", 600], ["0x10", 600], ["1e3", 600], ["+12", 600], [" 12.5 ",
 test("polish child startup failure is reported immediately after exit", async () => {
   const { ensureSTTPolishServer } = await import("../stt-polish-server");
   const start = performance.now();
-  const result = await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" },
+  const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => false,
     spawn: () => ({ pid: 460, exited: Promise.resolve(1) }),
     startupTimeoutMs: 400, appendEvent: () => {}, log: () => {},

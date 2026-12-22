@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { expect, it, spyOn } from "bun:test";
 import { polishTranscriptionText, warmPolishEndpoint } from "../stt-polish";
 
@@ -24,6 +25,7 @@ async function exercise(replies: [string, unknown][], prefix = false, logThrows 
   try {
     for (const enabled of [undefined, "1"]) {
       const env = {
+        ...sttTestPaths(),
         QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
         QA_VOICE_STT_POLISH: "on",
         VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : "0",

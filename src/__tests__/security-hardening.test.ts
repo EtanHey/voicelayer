@@ -90,7 +90,7 @@ describe("B4: Stop signal path uses ~/.local/state/voicelayer/", () => {
   // hold: under the test preload that value points into .test-tmp/ by design.
   it("STATE_DIR is ~/.local/state/voicelayer when nothing overrides it", () => {
     const expected = join(homedir(), ".local", "state", "voicelayer");
-    expect(getStateDir({} as NodeJS.ProcessEnv)).toBe(expected);
+    expect(() => getStateDir({})).toThrow("isolated test requires VOICELAYER_STATE_DIR");
     expect(defaultStateDir()).toBe(expected);
   });
 

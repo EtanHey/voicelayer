@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 /**
  * c8-M2: bound our own memory. Fail-first on candidate f1eb3434, where the polish server launched
  * with mlx_lm's defaults (10 KV caches, no byte cap; 2.3 GB on 2026-11-11) and memory pressure
@@ -17,7 +18,7 @@ function fakePolish(stderrLines: string[] = []) {
   const exited = new Promise<number>(resolve => { exit = resolve; });
   let readinessChecks = 0;
   const options = {
-    env: { QA_VOICE_STT_POLISH: "on" },
+    env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/tmp/mlx_lm.server",
     // Not answering before the spawn (otherwise it adopts an external server), ready after it.
     isEndpointReady: async () => ++readinessChecks >= 2,
