@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, test } from 'bun:test';
 import { applyPauseParagraphs, pauseParagraphsEnabled } from '../stt-paragraphs';
 import { buildBoundaryContext, finalizeTranscriptionResultForSurface } from '../input';
@@ -82,7 +83,7 @@ describe('pause paragraphs', () => {
     expect(parseCommand('{"cmd":"set_processing_setting","key":"pause_paragraphs","value":false}')).toMatchObject({key:'pause_paragraphs',value:false});
   });
   test('acoustic setting selects boundaries while the final floor survives polish off or no surface', async () => {
-    const env = { QA_VOICE_STT_POLISH:'off', VOICELAYER_STT_CORRECTIONS:'off' };
+    const env = { ...sttTestPaths(), QA_VOICE_STT_POLISH:'off', VOICELAYER_STT_CORRECTIONS:'off' };
     for (const surface of ['dictation','voice_ask',null] as const) {
       const on = await finalizeTranscriptionResultForSurface(text, surface, env, {segments,pauses});
       const off = await finalizeTranscriptionResultForSurface(text, surface, {...env,VOICELAYER_STT_PAUSE_PARAGRAPHS:'0'}, {segments,pauses});

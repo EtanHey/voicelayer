@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 /**
  * c8-M2 round 3 (RM-memory-r2 R2-1): the polish byte budget through a real take lifecycle.
  *
@@ -18,7 +19,7 @@ function fakeServers(opts: { stopDelayMs?: number } = {}) {
   let current = 0;
   let readyChecks = 0;
   const options = {
-    env: { QA_VOICE_STT_POLISH: "on" },
+    env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/tmp/mlx_lm.server",
     // Answers only while a server process is up (a stopped server does not answer), after one cold check.
     isEndpointReady: async () => current !== 0 && ++readyChecks >= 1,

@@ -18,6 +18,7 @@ describe("VOICELAYER_SOCKET_PATH dev-socket isolation", () => {
   it("VOICELAYER_SOCKET_PATH overrides the default VoiceBar socket", () => {
     expect(
       paths.getVoiceBarSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         VOICELAYER_SOCKET_PATH: DEV,
       } as NodeJS.ProcessEnv),
     ).toBe(DEV);
@@ -26,6 +27,7 @@ describe("VOICELAYER_SOCKET_PATH dev-socket isolation", () => {
   it("VOICELAYER_SOCKET_PATH takes precedence over the legacy QA_VOICE_SOCKET_PATH", () => {
     expect(
       paths.getVoiceBarSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         VOICELAYER_SOCKET_PATH: DEV,
         QA_VOICE_SOCKET_PATH: LEGACY,
       } as NodeJS.ProcessEnv),
@@ -35,14 +37,15 @@ describe("VOICELAYER_SOCKET_PATH dev-socket isolation", () => {
   it("legacy QA_VOICE_SOCKET_PATH still works alone (back-compat)", () => {
     expect(
       paths.getVoiceBarSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         QA_VOICE_SOCKET_PATH: LEGACY,
       } as NodeJS.ProcessEnv),
     ).toBe(LEGACY);
   });
 
   it("falls back to the fixed default when no override is set", () => {
-    expect(paths.getVoiceBarSocketPath({} as NodeJS.ProcessEnv)).toBe(
-      "/tmp/voicelayer.sock",
+    expect(paths.getVoiceBarSocketPath({ VOICELAYER_TMP_ROOT: "/isolated-root" })).toBe(
+      "/isolated-root/voicelayer.sock",
     );
   });
 
@@ -65,12 +68,14 @@ describe("VOICELAYER_SOCKET_PATH dev-socket isolation", () => {
   it("VOICELAYER_MCP_SOCKET_PATH overrides the MCP socket, precedence over legacy", () => {
     expect(
       paths.getMcpSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         VOICELAYER_MCP_SOCKET_PATH: MCP_DEV,
         QA_VOICE_MCP_SOCKET_PATH: MCP_LEGACY,
       } as NodeJS.ProcessEnv),
     ).toBe(MCP_DEV);
     expect(
       paths.getMcpSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         QA_VOICE_MCP_SOCKET_PATH: MCP_LEGACY,
       } as NodeJS.ProcessEnv),
     ).toBe(MCP_LEGACY);

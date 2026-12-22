@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, it, spyOn } from "bun:test";
 import {
   ensureSTTPolishServer,
@@ -13,7 +14,7 @@ describe("stt-polish-server", () => {
     resetSTTPolishServerManagerForTests();
     let spawns = 0;
     const killed: number[] = [];
-    recoverDefaultSTTPolishServerAfterFailure({ QA_VOICE_STT_POLISH: "on" }, {
+    recoverDefaultSTTPolishServerAfterFailure({ ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, {
       isResidentStack: () => true,
       findBinary: () => "/tmp/mlx_lm.server",
       findStalePortOwnerPids: () => [70870],
@@ -33,7 +34,7 @@ describe("stt-polish-server", () => {
     resetSTTPolishServerManagerForTests();
     let spawns = 0;
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => false,
       findPortOwnerPids: () => [70870],
@@ -50,7 +51,7 @@ describe("stt-polish-server", () => {
     resetSTTPolishServerManagerForTests();
     let probes = 0;
     let spawns = 0;
-    recoverDefaultSTTPolishServerAfterFailure({ QA_VOICE_STT_POLISH: "on" }, {
+    recoverDefaultSTTPolishServerAfterFailure({ ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, {
       failureKind, isEndpointReady: async () => { probes++; return false; },
       findBinary: () => "/tmp/mlx_lm.server",
       spawn: () => { spawns++; return { pid: 456 }; },
@@ -88,8 +89,8 @@ describe("stt-polish-server", () => {
       appendEvent: () => {}, log: () => {},
     };
     try {
-      for (let i = 0; i < 3; i++) recoverDefaultSTTPolishServerAfterFailure({ QA_VOICE_STT_POLISH: "on" }, options);
-      pending = ensureSTTPolishServer({ ...options, env: { QA_VOICE_STT_POLISH: "on" } });
+      for (let i = 0; i < 3; i++) recoverDefaultSTTPolishServerAfterFailure({ ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, options);
+      pending = ensureSTTPolishServer({ ...options, env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" } });
       void pending.then(() => { completed = true; });
       // Drain the async probes without advancing time or releasing exit escalation.
       for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -98,10 +99,10 @@ describe("stt-polish-server", () => {
       expect(spawns).toBe(1);
       exitGate.resolve();
       expect(await pending).toEqual({ status: "timeout" });
-      expect(await ensureSTTPolishServer({ ...options, env: { QA_VOICE_STT_POLISH: "on" } })).toEqual({ status: "starting", pid: 456 });
+      expect(await ensureSTTPolishServer({ ...options, env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" } })).toEqual({ status: "starting", pid: 456 });
       expect(spawns).toBe(1);
       alive = false;
-      await ensureSTTPolishServer({ ...options, env: { QA_VOICE_STT_POLISH: "on" } });
+      await ensureSTTPolishServer({ ...options, env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" } });
       expect(spawns).toBe(2);
     } finally {
       exitGate.resolve();
@@ -118,7 +119,7 @@ describe("stt-polish-server", () => {
     let spawns = 0;
     const killed: number[] = [];
     const options = {
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isProcessAlive: () => true,
       isEndpointReady: async () => ++probes >= 2,
@@ -143,7 +144,7 @@ describe("stt-polish-server", () => {
     const statuses: string[] = [];
     const off = onSTTPolishServerStatus((s) => statuses.push(s.status));
     try {
-      await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => false,
+      await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => false,
         isProcessAlive: () => true, findPortOwnerPids: () => [70870], startupTimeoutMs: 5 });
       await Bun.sleep(25);
       expect(statuses).toEqual(["starting", "timeout"]);
@@ -154,7 +155,7 @@ describe("stt-polish-server", () => {
     resetSTTPolishServerManagerForTests();
     const statuses: string[] = [];
     const off = onSTTPolishServerStatus((s) => statuses.push(s.status));
-    const options = { env: { QA_VOICE_STT_POLISH: "on" }, isProcessAlive: () => true, findPortOwnerPids: () => [70870], startupTimeoutMs: 5 };
+    const options = { env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isProcessAlive: () => true, findPortOwnerPids: () => [70870], startupTimeoutMs: 5 };
     try {
       await ensureSTTPolishServer({ ...options, isEndpointReady: async () => false });
       await ensureSTTPolishServer({ ...options, isEndpointReady: async () => true });
@@ -171,7 +172,7 @@ describe("stt-polish-server", () => {
     const off = onSTTPolishServerStatus(status => statuses.push(status.status));
     try {
       expect(await ensureSTTPolishServer({
-        env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/polish",
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/polish",
         findPortOwnerPids: () => spawned ? [456] : [], isEndpointReady: async () => spawned,
         spawn: () => { spawned = true; return { pid: 456, exited: exit.promise, kill: () => {} }; },
         appendEvent: () => {}, log: () => {},
@@ -190,7 +191,7 @@ describe("stt-polish-server", () => {
         let spawned = false;
         if (pid === 457) resetSTTPolishServerManagerForTests();
         expect(await ensureSTTPolishServer({
-          env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/polish",
+          env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/polish",
           findPortOwnerPids: () => spawned ? [pid] : [], isEndpointReady: async () => spawned,
           spawn: () => { spawned = true; return { pid, kill: () => {},
             exited: pid === 456 ? oldExit.promise : new Promise<number>(() => {}) }; },
@@ -210,7 +211,7 @@ describe("stt-polish-server", () => {
     let spawns = 0;
     const off = onSTTPolishServerStatus((status) => statuses.push(status.status));
     const options = {
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => spawns > 0,
       findPortOwnerPids: () => spawns > 0 ? [456] : [],
@@ -250,7 +251,7 @@ describe("stt-polish-server", () => {
     const signals: string[] = [];
     let exit!: (code: number) => void;
     const exited = new Promise<number>((resolve) => { exit = resolve; });
-    const result = await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" },
+    const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server", isEndpointReady: async () => false, findPortOwnerPids: () => [],
       spawn: () => ({ pid: 456, exited, kill: (signal) => { signals.push(signal!); if (signal === "SIGKILL") exit(137); } }),
       startupTimeoutMs: 1, stopExitTimeoutMs: 5, sleep: async () => {}, appendEvent: () => {}, log: () => {},
@@ -258,7 +259,7 @@ describe("stt-polish-server", () => {
     expect(result).toEqual({ status: "timeout" });
     expect(signals).toEqual(["SIGTERM", "SIGKILL"]);
     let probes = 0, spawns = 0;
-    await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
+    await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
       isProcessAlive: () => true, isEndpointReady: async () => ++probes > 1,
       findPortOwnerPids: () => spawns ? [457] : [], spawn: () => { spawns++; return { pid: 457 }; },
       appendEvent: () => {}, log: () => {}, sleep: async () => {},
@@ -279,7 +280,7 @@ describe("stt-polish-server", () => {
       expect(statuses).toContain(status);
     };
     try {
-      await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => ready,
+      await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => ready,
         isProcessAlive: () => true, findPortOwnerPids: () => [70870], startupTimeoutMs: 5, ownerWatchIntervalMs: 5 });
       await waitFor("timeout");
       expect(events.at(-1)?.type).toBe("polish_degraded");
@@ -295,9 +296,9 @@ describe("stt-polish-server", () => {
     const statuses: string[] = [];
     const off = onSTTPolishServerStatus((status) => statuses.push(status.status));
     try {
-      await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => false,
+      await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => false,
         isProcessAlive: () => true, findPortOwnerPids: () => [70870], startupTimeoutMs: 5, ownerWatchIntervalMs: 5 });
-      await ensureSTTPolishServer({ env: mode === "off" ? { QA_VOICE_STT_POLISH: "off" } : { QA_VOICE_STT_POLISH_ENDPOINT: "http://127.0.0.1:9999/v1/chat/completions" } });
+      await ensureSTTPolishServer({ env: mode === "off" ? { ...sttTestPaths(), QA_VOICE_STT_POLISH: "off" } : { ...sttTestPaths(), QA_VOICE_STT_POLISH_ENDPOINT: "http://127.0.0.1:9999/v1/chat/completions" } });
       await Bun.sleep(25);
       expect(statuses).toEqual(["starting", mode === "off" ? "disabled" : "external"]);
     } finally { off(); resetSTTPolishServerManagerForTests(); }
@@ -309,7 +310,7 @@ describe("stt-polish-server", () => {
     const statuses: string[] = [];
     const off = onSTTPolishServerStatus((status) => statuses.push(status.status));
     try {
-      await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => { probes++; return false; },
+      await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isEndpointReady: async () => { probes++; return false; },
         isProcessAlive: () => alive, findPortOwnerPids: () => [70870], startupTimeoutMs: 5, ownerWatchIntervalMs: 5 });
       for (let i = 0; i < 100 && !statuses.includes("timeout"); i++) await Bun.sleep(5);
       expect(statuses).toContain("timeout");
@@ -327,7 +328,7 @@ describe("stt-polish-server", () => {
     let exitTimer: ReturnType<typeof setTimeout> | undefined;
     const signals: string[] = [];
     try {
-      const result = await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, forceRestart: true,
+      const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, forceRestart: true,
         isResidentStack: () => true, findBinary: () => "/tmp/mlx_lm.server", isEndpointReady: async () => spawns > 0,
         isProcessAlive: (pid) => pid === 70870 && alive,
         findStalePortOwnerPids: () => [70870], findPortOwnerPids: () => alive ? [70870] : spawns ? [456] : [],
@@ -346,7 +347,7 @@ describe("stt-polish-server", () => {
     let alive = true, spawns = 0;
     const order: string[] = [];
     try {
-      const result = await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" }, forceRestart: true,
+      const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, forceRestart: true,
         isResidentStack: () => true, findBinary: () => "/tmp/mlx_lm.server", isEndpointReady: async () => spawns > 0,
         isProcessAlive: (pid) => pid === 70870 && alive,
         findStalePortOwnerPids: () => [70870], findPortOwnerPids: () => alive && order.length === 0 ? [70870] : spawns ? [456] : [],
@@ -359,7 +360,7 @@ describe("stt-polish-server", () => {
       expect(spawns).toBe(exitsOnKill ? 1 : 0);
       if (!exitsOnKill) {
         await stopSTTPolishServerAndWait();
-        const retry = { env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
+        const retry = { env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
           isEndpointReady: async () => spawns > 0, isProcessAlive: (pid: number) => pid === 70870 && alive,
           findPortOwnerPids: () => spawns ? [456] : [],
           spawn: () => { expect(alive).toBe(false); spawns++; return { pid: 456 }; },
@@ -383,13 +384,13 @@ describe("stt-polish-server", () => {
 
     try {
       await ensureSTTPolishServer({
-        env: { QA_VOICE_STT_POLISH: "on" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         findBinary: () => null,
         isEndpointReady: async () => false,
         appendEvent: () => {},
       });
       await ensureSTTPolishServer({
-        env: { QA_VOICE_STT_POLISH: "on" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         isEndpointReady: async () => true,
       });
     } finally {
@@ -408,7 +409,7 @@ describe("stt-polish-server", () => {
 
     try {
       recoverDefaultSTTPolishServerAfterFailure(
-        { QA_VOICE_STT_POLISH: "on" },
+        { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         {
           failureKind: "connection-refused",
           findBinary: () => {
@@ -431,7 +432,7 @@ describe("stt-polish-server", () => {
     const spawnCalls: string[][] = [];
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "off" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "off" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => false,
       spawn: (args) => {
@@ -448,6 +449,7 @@ describe("stt-polish-server", () => {
   it("does not manage a custom polish endpoint", async () => {
     const result = await ensureSTTPolishServer({
       env: {
+        ...sttTestPaths(),
         QA_VOICE_STT_POLISH: "on",
         QA_VOICE_STT_POLISH_ENDPOINT: "http://127.0.0.1:9999/v1/chat/completions",
       },
@@ -469,7 +471,7 @@ describe("stt-polish-server", () => {
     let readinessChecks = 0;
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => ++readinessChecks >= 2,
       spawn: (args) => {
@@ -510,7 +512,7 @@ describe("stt-polish-server", () => {
     let readinessChecks = 0;
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isResidentStack: () => true,
       forceRestart: true,
@@ -555,7 +557,7 @@ describe("stt-polish-server", () => {
     let readinessChecks = 0;
     try {
       const result = await ensureSTTPolishServer({
-        env: { QA_VOICE_STT_POLISH: "on" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         findBinary: () => "/tmp/mlx_lm.server",
         isResidentStack: () => false,
         forceRestart: true,
@@ -583,7 +585,7 @@ describe("stt-polish-server", () => {
     const spawnCalls: string[][] = [];
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       forceRestart: true,
       findBinary: () => "/tmp/mlx_lm.server",
       isResidentStack: () => true,
@@ -612,7 +614,7 @@ describe("stt-polish-server", () => {
     const killed: Array<{ pid: number; signal?: NodeJS.Signals }> = [];
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       forceRestart: true,
       findBinary: () => "/tmp/mlx_lm.server",
       isResidentStack: () => true,
@@ -642,7 +644,7 @@ describe("stt-polish-server", () => {
     const killed: Array<{ pid: number; signal?: NodeJS.Signals }> = [];
     try {
       const result = await ensureSTTPolishServer({
-        env: { QA_VOICE_STT_POLISH: "on" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         forceRestart: true,
         findBinary: () => "/tmp/mlx_lm.server",
         isResidentStack: () => true,
@@ -665,10 +667,10 @@ describe("stt-polish-server", () => {
     resetSTTPolishServerManagerForTests();
     const spawnCalls: string[][] = [];
     let ready = false;
-    let releaseSleep: (() => void) | null = null;
+    let releaseSleep: (() => void) | undefined;
 
     const firstLaunch = ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => ready,
       spawn: (args) => {
@@ -692,7 +694,7 @@ describe("stt-polish-server", () => {
     if (!releaseSleep) throw new Error("first launch did not reach startup wait");
 
     const forcedRecovery = ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       forceRestart: true,
       findBinary: () => {
         throw new Error("force restart should reuse in-flight launch");
@@ -717,7 +719,7 @@ describe("stt-polish-server", () => {
     const signals: string[] = [];
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => false,
       spawn: () => ({
@@ -741,7 +743,7 @@ describe("stt-polish-server", () => {
     const events: Array<{ type: string; payload: Record<string, unknown> }> = [];
 
     const result = await ensureSTTPolishServer({
-      env: { QA_VOICE_STT_POLISH: "on" },
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
       findBinary: () => "/tmp/mlx_lm.server",
       isEndpointReady: async () => false,
       spawn: () => ({
@@ -804,7 +806,7 @@ describe("stt-polish-server", () => {
       const startedAt = Date.now();
       try {
         const launch = ensureSTTPolishServer({
-          env: { QA_VOICE_STT_POLISH: "on" },
+          env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
           findBinary: () => "/tmp/mlx_lm.server",
           isEndpointReady: async () => false,
           spawn: () => { spawned = true; return proc; },
@@ -833,7 +835,7 @@ describe("stt-polish-server", () => {
       const reaping = new Promise<void>((resolve) => { entered = resolve; });
       try {
         const launch = ensureSTTPolishServer({
-          env: { QA_VOICE_STT_POLISH: "on" }, isResidentStack: () => true,
+          env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, isResidentStack: () => true,
           findBinary: () => "/tmp/mlx_lm.server", forceRestart: true,
           findStalePortOwnerPids: () => [424_242],
           killProcess: () => { entered(); }, isProcessAlive: (pid) => pid === 424_242 && alive,
@@ -853,7 +855,7 @@ describe("stt-polish-server", () => {
       resetSTTPolishServerManagerForTests();
       let spawns = 0;
       const options = {
-        env: { QA_VOICE_STT_POLISH: "on" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
         findBinary: () => "/tmp/mlx_lm.server",
         isEndpointReady: async () => false,
         spawn: () => { spawns++; return fakeProc(() => true).proc; },
@@ -877,7 +879,7 @@ describe("stt-polish-server", () => {
       let probes = 0;
       try {
         await ensureSTTPolishServer({
-          env: { QA_VOICE_STT_POLISH: "on" },
+          env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
           findBinary: () => "/tmp/mlx_lm.server",
           isEndpointReady: async () => ++probes > 1,
           forceRestart: true,

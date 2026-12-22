@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { testSocket } from "./setup/test-tmp";
 import { afterEach, beforeEach, it, expect, spyOn } from "bun:test";
 // AIDEV-NOTE: R-014 — this file can reach the microphone, the recorder
@@ -582,6 +583,7 @@ describe("input module", () => {
         archiveWaitForInputRecording({
           options: {
             archiveSource: "voice_ask",
+            // @ts-expect-error Exercise runtime validation of a missing TTS receipt.
             voiceAskArtifacts: {
               agentAudioBytes: new Uint8Array([0x49, 0x44, 0x33]),
               agentAudioFormat: "mp3",
@@ -663,7 +665,7 @@ describe("input module", () => {
 
       retainLastCaptureForRecovery(wavData, null);
 
-      expect(retainedRecordingFilePath()).toBe(retainedRecordingPath);
+      expect(retainedRecordingFilePath()).toBe(retainedRecordingPath!);
       expect(readFileSync(retainedRecordingPath!)).toEqual(Buffer.from(wavData));
     });
   });
@@ -1426,7 +1428,7 @@ describe("input module", () => {
         exitCode: 0,
         stdout: Buffer.from(""),
         stderr: Buffer.from("Sample Rate : 16000\nChannels : 1\n"),
-      })) as typeof Bun.spawnSync;
+      })) as unknown as typeof Bun.spawnSync;
       Bun.spawn = (() => {
         spawned = true;
         return {
@@ -1450,7 +1452,7 @@ describe("input module", () => {
           },
           exited: Promise.resolve(0),
         };
-      }) as typeof Bun.spawn;
+      }) as unknown as typeof Bun.spawn;
 
       try {
         clearStopSignal();
@@ -1477,8 +1479,8 @@ describe("input module", () => {
 
       await terminateRecorderProcess(
         {
-          kill: (signal?: string) => {
-            signals.push(signal ?? "SIGTERM");
+          kill: (signal) => {
+            signals.push(String(signal ?? "SIGTERM"));
           },
           exited: new Promise(() => {}),
         },
@@ -1514,21 +1516,21 @@ describe("input module", () => {
 
   describe("STT corrector feature flag", () => {
     it("preserves existing cleanup when QA_VOICE_CORRECTOR is unset or off", () => {
-      expect(finalizeTranscriptionText("voice layer", {})).toBe("VoiceLayer.");
-      expect(finalizeTranscriptionText("voice layer", { QA_VOICE_CORRECTOR: "off" })).toBe(
+      expect(finalizeTranscriptionText("voice layer", sttTestPaths())).toBe("VoiceLayer.");
+      expect(finalizeTranscriptionText("voice layer", { ...sttTestPaths(), QA_VOICE_CORRECTOR: "off" })).toBe(
         "VoiceLayer.",
       );
     });
 
     it("can bypass cleanup with identity mode for baseline evals", () => {
       expect(
-        finalizeTranscriptionText("voice layer", { QA_VOICE_CORRECTOR: "identity" }),
+        finalizeTranscriptionText("voice layer", { ...sttTestPaths(), QA_VOICE_CORRECTOR: "identity" }),
       ).toBe("voice layer");
     });
 
     it("runs the explicit rules backend when enabled", () => {
       expect(
-        finalizeTranscriptionText("voice layer", { QA_VOICE_CORRECTOR: "rules" }),
+        finalizeTranscriptionText("voice layer", { ...sttTestPaths(), QA_VOICE_CORRECTOR: "rules" }),
       ).toBe("VoiceLayer.");
     });
 
@@ -1574,6 +1576,7 @@ describe("input module", () => {
         delete process.env.VOICELAYER_DISABLE_CONTROL_LAYER_JOURNAL;
         process.env.VOICELAYER_CONTROL_LAYER_BASE = controlLayerRoot;
         const env = {
+          ...sttTestPaths(),
           QA_VOICE_STT_POLISH: "on",
           QA_VOICE_STT_POLISH_SOCKET: socketPath,
           QA_VOICE_STT_POLISH_LOG_PATH: logPath,
@@ -1676,6 +1679,7 @@ describe("input module", () => {
     for (const surface of ["dictation", "voice_ask"] as const) {
       it(`preserves bare speech phrases on ${surface}`, async () => {
         await expect(finalizeTranscriptionTextForSurface("music playing", surface, {
+          ...sttTestPaths(),
           QA_VOICE_STT_POLISH: "off",
           QA_VOICE_CORRECTOR: "off",
         })).resolves.toBe("Music playing.");

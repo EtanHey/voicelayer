@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, test } from 'bun:test';
 import { applyCoherentParagraphs, coherentParagraphsEnabled } from '../stt-coherent-paragraphs';
 import { finalizeTranscriptionResultForSurface, shouldBuildBoundaryContext } from '../input';
@@ -148,7 +149,7 @@ describe('coherent paragraphs', () => {
 
   test('finalizer floor applies without polish or audio regardless of explicit text toggle', async () => {
     const input = [...deploy, ...dinner].join(' ');
-    const base = { QA_VOICE_STT_POLISH: 'off', QA_VOICE_CORRECTOR: 'identity', VOICELAYER_PROCESSING_SETTINGS_PATH: '/nonexistent/p.json' };
+    const base = { ...sttTestPaths(), QA_VOICE_STT_POLISH: 'off', QA_VOICE_CORRECTOR: 'identity', VOICELAYER_PROCESSING_SETTINGS_PATH: '/nonexistent/p.json' };
     const off = await finalizeTranscriptionResultForSurface(input, null, base);
     const on = await finalizeTranscriptionResultForSurface(input, null, { ...base, VOICELAYER_STT_COHERENT_PARAGRAPHS: '1' });
     expect(off.text).toContain('\n\n');
