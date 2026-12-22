@@ -61,6 +61,16 @@ it("keeps the first take and excludes the entire warm-up pass from totals and ou
   ]);
 });
 
+it("pairs the prefix experiment on the same staggered clips and leaves the ordinary plan intact", () => {
+  for (const round of [0, 1, 2]) {
+    const ordinary = schedule(round);
+    const fixed = schedule(round, true);
+    expect(ordinary.filter(t => t.condition === "on-no-warmup")).toHaveLength(40);
+    expect(fixed).toEqual(ordinary.map(t => t.condition === "on-no-warmup" ? { ...t, condition: "on-fixed" } : t));
+    expect(new Set(fixed.filter(t => t.condition === "on-fixed").map(t => t.clip)).size).toBe(40);
+  }
+});
+
 it("requires nonempty references and a complete, non-silent 16 kHz mono PCM16 fixture", () => {
   const wav = Buffer.from(createWavBuffer(new Uint8Array(96000).fill(1)));
   expect(validateClip(wav, "three seconds")).toBe(3);
@@ -79,15 +89,5 @@ it("requires nonempty references and a complete, non-silent 16 kHz mono PCM16 fi
     const bad = Buffer.from(wav);
     bad[field] ^= 1;
     expect(() => validateClip(bad, "hello")).toThrow();
-  }
-});
-
-it("pairs the prefix experiment on the same staggered clips and leaves the ordinary plan intact", () => {
-  for (const round of [0, 1, 2]) {
-    const ordinary = schedule(round);
-    const fixed = schedule(round, true);
-    expect(ordinary.filter(t => t.condition === "on-no-warmup")).toHaveLength(40);
-    expect(fixed).toEqual(ordinary.map(t => t.condition === "on-no-warmup" ? { ...t, condition: "on-fixed" } : t));
-    expect(new Set(fixed.filter(t => t.condition === "on-fixed").map(t => t.clip)).size).toBe(40);
   }
 });

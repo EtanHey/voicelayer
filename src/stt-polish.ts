@@ -92,6 +92,9 @@ interface STTPolishSocketResponse {
 const DEFAULT_POLISH_HEALTH_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_TIMEOUT_MS = 18_000;
 const DEFAULT_POLISH_WARMUP_TIMEOUT_MS = 1_500;
+// A cold prefix takes ~5 s on M1. Aborting mid-prefill samples transient
+// memory growth and can force a server restart at the next idle opportunity.
+const PREFIX_WARMUP_TIMEOUT_MS = 8_000;
 const DEFAULT_POLISH_SOCKET_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_MAX_TOKENS = 512;
 const MAX_HTTP_NOOP_POLISH_ATTEMPTS = 3;
@@ -243,7 +246,9 @@ function getSTTPolishWarmupTimeoutMs(
   env: STTPolishEnv = process.env,
 ): number {
   const raw = Number(env.VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS);
-  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return env.VOICELAYER_STT_POLISH_WARM_PREFIX === "1" ? PREFIX_WARMUP_TIMEOUT_MS : DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
+  }
   return Math.min(Math.max(raw, 50), 5_000);
 }
 

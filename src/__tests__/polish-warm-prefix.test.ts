@@ -51,3 +51,26 @@ it("a timed-out prefix warm-up leaves the next polish free to finish", async () 
     expect(result).toMatchObject({ status: "applied", text: "Keep both." });
   } finally { release(); server.stop(true); }
 });
+
+it("keeps a cold prefix in flight beyond the ordinary 1.5 s warm-up deadline", async () => {
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      if (request.method === "GET") return Response.json({ data: [] });
+      await Bun.sleep(1800);
+      return Response.json({ choices: [{ message: { content: "." } }] });
+    },
+  });
+  try {
+    const env = {
+      QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
+      QA_VOICE_STT_POLISH: "on",
+    };
+    const [ordinary, prefix] = await Promise.all([
+      warmPolishEndpoint(env),
+      warmPolishEndpoint({ ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1" }),
+    ]);
+    expect(ordinary).toMatchObject({ status: "failed", error: "polish warmup timed out after 1500ms" });
+    expect(prefix.status).toBe("warmed");
+  } finally { server.stop(true); }
+});
