@@ -1,6 +1,8 @@
 import { expect, it } from "bun:test";
-import { percentile, scoreWords, splitByLength, summarize, type Take } from "../../scripts/dictation-stats";
-import { validateClip } from "../../scripts/dictation-corpus";
+import { conditions, schedule, wordEdits, percentile, scoreWords, splitByLength, summarize, type Take } from "../../scripts/dictation-stats";
+import { frozenPCM, validateClip } from "../../scripts/dictation-corpus";
+import { writeFileSync } from "node:fs";
+import { testTmp } from "./setup/test-tmp";
 import { createWavBuffer } from "../input";
 
 it("uses nearest rank without mutating samples or interpolating a tail", () => {
@@ -18,9 +20,22 @@ it("scores repeated, substituted and missing words without penalizing case or or
   expect(scoreWords("Go go, don't stop.", "STOP go now")).toEqual({ reference: 4, output: 3, added: 1, missing: 2 });
   expect(scoreWords("One", "one one")).toEqual({ reference: 1, output: 2, added: 1, missing: 0 });
   expect(scoreWords("Still here", "").missing).toBe(2);
+  expect(wordEdits("the next one went through", "the next 1 went through")).toEqual(["one → 1"]);
+  expect(wordEdits("go home", "home go")).toHaveLength(2);
+  expect(wordEdits("go go", "go")).toEqual(["go → ∅"]);
 });
 
 it("keeps the first take and excludes the entire warm-up pass from totals and outcomes", () => {
+  for (const round of [0, 1, 2]) {
+    const plan = schedule(round);
+    for (const mode of conditions) {
+      const indices = plan.filter(t => t.condition === mode).map(t => t.clip);
+      expect(new Set(indices).size).toBe(40);
+    }
+    const polished = plan.filter(t => t.condition !== "off");
+    expect(polished.every((t, i) => t.clip !== polished[i - 1]?.clip)).toBe(true);
+    expect(plan).toHaveLength(120);
+  }
   function take(round: number, total: number): Take {
     return {
       id: "a", round, backend: "example", polishStatus: round ? "failed" : "applied",
@@ -49,6 +64,12 @@ it("keeps the first take and excludes the entire warm-up pass from totals and ou
 it("requires nonempty references and a complete, non-silent 16 kHz mono PCM16 fixture", () => {
   const wav = Buffer.from(createWavBuffer(new Uint8Array(96000).fill(1)));
   expect(validateClip(wav, "three seconds")).toBe(3);
+  const clip = { id: "fixture", wav: testTmp("p1.wav"), reference: "hello", voice: "fixture", seconds: 3,
+    sha256: new Bun.CryptoHasher("sha256").update(wav).digest("hex") };
+  writeFileSync(clip.wav, wav);
+  expect(frozenPCM(clip).length).toBe(96000);
+  writeFileSync(clip.wav, Buffer.from(wav).fill(2, 44));
+  expect(() => frozenPCM(clip)).toThrow("Frozen WAV mismatch");
   expect(() => validateClip(wav, " ")).toThrow();
   for (const bytes of [wav.subarray(0, 44), wav.subarray(0, -2), Buffer.from(wav).fill(0, 44),
     Buffer.from(createWavBuffer(new Uint8Array(100).fill(1)))]) {

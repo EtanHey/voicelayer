@@ -34,8 +34,7 @@ export function scoreWords(reference: string, output: string) {
   return { reference: expected.length, output: actual.length, added, missing: expected.length - actual.length + added };
 }
 
-export function summarize(takes: Take[]) {
-  const warm = takes.filter(t => t.round > 0);
+export function summarize(takes: Take[], warm = takes.filter(t => t.round > 0)) {
   if (!warm.length || takes[0].round !== 0) throw new Error("Need cold and measured takes");
   const keys = Object.keys(takes[0].stage_timings_ms) as (keyof Timings)[];
   const stages = keys.map(stage => {
@@ -68,4 +67,51 @@ export function splitByLength(clips: { id: string; seconds: number }[], takes: T
   return buckets.map(({ length, samples }) => ({
     length, n: samples.length, p50: percentile(samples, .5), p90: percentile(samples, .9),
   }));
+}
+
+export const conditions = ["on-product", "on-no-warmup", "off"] as const;
+export type Condition = typeof conditions[number];
+export interface RequestUsage {
+  kind: "warmup" | "polish";
+  cached: number | null;
+  prompt: number | null;
+}
+export interface Observation extends Take {
+  condition: Condition;
+  load1: number;
+  warmup: { status: string; latencyMs: number };
+  requests: RequestUsage[];
+  transcript: string;
+  raw: string;
+  session: string;
+}
+
+// Stagger inputs as well as rotating order. Even across off takes, never put the
+// same complete prompt into the single-entry MLX cache twice in succession.
+export function schedule(round: number) {
+  return Array.from({ length: 40 }, (_, i) => conditions.map((_, j) => {
+    const index = (j + i + round) % 3;
+    return { condition: conditions[index], clip: (i + index * 13 + round * 7) % 40 };
+  })).flat();
+}
+
+export function wordEdits(reference: string, output: string) {
+  const a = normalizeWords(reference), b = normalizeWords(output);
+  const cost = Array.from({ length: a.length + 1 }, (_, i) =>
+    Array.from({ length: b.length + 1 }, (_, j) => i + j));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      cost[i][j] = Math.min(cost[i - 1][j] + 1, cost[i][j - 1] + 1,
+        cost[i - 1][j - 1] + Number(a[i - 1] !== b[j - 1]));
+    }
+  }
+  const edits: string[] = [];
+  let i = a.length, j = b.length;
+  while (i || j) {
+    if (i && j && a[i - 1] === b[j - 1]) { i--; j--; }
+    else if (i && j && cost[i][j] === cost[i - 1][j - 1] + 1) edits.push(a[--i] + " → " + b[--j]);
+    else if (i && cost[i][j] === cost[i - 1][j] + 1) edits.push(a[--i] + " → ∅");
+    else edits.push("∅ → " + b[--j]);
+  }
+  return edits.reverse();
 }

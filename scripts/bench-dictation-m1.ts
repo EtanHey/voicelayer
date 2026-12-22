@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, copyFi
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { execFileSync } from "node:child_process";
-import { corpus, licence, source, type Clip } from "./dictation-corpus";
-import { splitByLength, summarize, type Take } from "./dictation-stats";
+import { corpus, type Clip } from "./dictation-corpus";
+import { readRound, report } from "./dictation-report";
 
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
@@ -15,23 +15,19 @@ function health() {
   if (status !== "401" && status !== "200") throw new Error("Voice health check failed");
 }
 
-async function measure(clips: Clip[], mode: "off" | "on") {
+async function measure(clips: Clip[], directory: string, round: number, start: number) {
   const state = join(homedir(), ".local/state/voicelayer");
   const cache = join(homedir(), ".cache");
   const settings = JSON.parse(readFileSync(join(state, "stt-settings.json"), "utf8"));
   if (settings.version !== 1 || settings.recognizer !== "parakeet") throw new Error("This M1 benchmark requires the saved Parakeet selection");
   const runtime = JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8"));
-  const home = mkdtempSync(join(root, "dictation-" + mode + "-"));
+  const home = mkdtempSync(join(root, "dictation-pass-"));
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
   mkdirSync(join(home, "state"));
   const processing = join(state, "processing-settings.json");
   if (existsSync(processing)) copyFileSync(processing, join(home, "state/processing-settings.json"));
-  writeFileSync(join(home, "clips.json"), JSON.stringify(clips));
-  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
-  const port = listener.port;
-  listener.stop(true);
-  if (port === 8080) throw new Error("Refusing the production polish port");
+  writeFileSync(join(home, "task.json"), JSON.stringify({ clips, directory, round, start }));
   // Allowlist only. No user tokens, live paths, dotenv, personal vocabulary or commands.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {arm} from "./scripts/dictation-arm"; await arm()'], {
     cwd: project, stdout: "inherit", stderr: "inherit",
@@ -44,58 +40,72 @@ async function measure(clips: Clip[], mode: "off" | "on") {
       VOICELAYER_CONTROL_LAYER_BASE: join(home, "control"), QA_VOICE_RECORDINGS_DIR: join(home, "archive"),
       VOICELAYER_SOCKET_PATH: join(home, "v.sock"), VOICELAYER_MCP_SOCKET_PATH: join(home, "m.sock"),
       QA_VOICE_STT_POLISH_SOCKET: join(home, "p.sock"), QA_VOICE_STT_POLISH_LOG_PATH: join(home, "polish.jsonl"),
-      QA_VOICE_STT_POLISH: mode, QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${port}/v1/chat/completions`,
+      BENCH_PARENT: String(process.pid),
       VOICELAYER_TEST_FAKE_REC: "1", VOICELAYER_TEST_FAKE_REC_BIN: "/usr/bin/false",
     },
   });
-  const stop = () => child.kill();
-  process.on("exit", stop);
-  try {
-    if (await child.exited !== 0) throw new Error("Benchmark child failed: " + mode);
-  } finally { process.off("exit", stop); }
-  const takes: Take[] = readFileSync(join(home, "takes.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
-  if (takes.length !== clips.length * 4) throw new Error("Incomplete benchmark");
-  return { ...summarize(takes), byLength: splitByLength(clips, takes), takes };
+  await supervise(child);
 }
 
-export function markdown(mode: string, result: Awaited<ReturnType<typeof measure>>) {
-  const { n, cold, stages, words, top, statuses, backends } = result;
-  return [
-    "## Polish " + mode, "",
-    `First take ${cold.id} took ${cold.stage_timings_ms.total.toFixed(1)} ms. Measured takes ${n}.`, "",
-    "| Stage (ms) | p50 | p90 |", "|---|---:|---:|",
-    ...stages.map(r => `| ${r.stage} | ${r.p50.toFixed(2)} | ${r.p90.toFixed(2)} |`), "",
-    "| Clip length | Takes | Total p50 (ms) | Total p90 (ms) |", "|---|---:|---:|---:|",
-    ...result.byLength.map(r => `| ${r.length} | ${r.n} | ${r.p50.toFixed(2)} | ${r.p90.toFixed(2)} |`), "",
-    "Largest stage p90 / total p90 ratios (independent percentiles, non-additive)", "",
-    ...top.map(r => `- ${r.stage} ${r.percent.toFixed(2)}%`), "",
-    `Words across measured takes · reference ${words.reference} · output ${words.output} · added ${words.added} · missing ${words.missing}`, "",
-    `Polish outcomes \`${JSON.stringify(statuses)}\` · recognizers \`${JSON.stringify(backends)}\``, "",
-  ].join("\n");
+export async function supervise(child: ReturnType<typeof Bun.spawn>) {
+  let interrupted = false;
+  const stop = () => {
+    interrupted = true;
+    if (child.exitCode === null) child.kill("SIGTERM");
+  };
+  process.on("exit", stop);
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  try {
+    const status = await child.exited;
+    if (interrupted || status !== 0) throw new Error("Benchmark worker stopped: " + status);
+  } finally {
+    process.off("exit", stop);
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
+}
+
+function pressure() {
+  return execFileSync("/usr/bin/memory_pressure", ["-Q"]).toString().trim().split("\n").at(-1);
 }
 
 async function main() {
+  const [name, pass] = process.argv.slice(2);
+  if (!/^[a-z0-9-]{1,48}$/.test(name ?? "") || !/^[012]$/.test(pass ?? "")) {
+    throw new Error("Expected a run name and one pass number (0, 1 or 2)");
+  }
+  const round = Number(pass);
   const cpu = execFileSync("sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim();
   if (!cpu.startsWith("Apple M1")) throw new Error("M1 only");
   health();
+  const directory = join(reports, name);
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const session = join(directory, "session-" + Date.now() + ".json");
+  const before = pressure();
   try {
-    mkdirSync(root, { recursive: true });
     const clips = await corpus(root);
-    console.log(clips.length, "clips", Math.max(...clips.map(c => c.seconds)), "seconds longest");
-    const off = await measure(clips, "off");
-    const on = await measure(clips, "on");
-    const report = { cpu, bunVersion: Bun.version, date: new Date().toISOString(), source, licence,
-      clips: clips.map(({ wav, ...info }) => info), off, on };
-    mkdirSync(reports, { recursive: true });
-    writeFileSync(join(reports, "dictation.json"), JSON.stringify(report, null, 2) + "\n");
-    writeFileSync(join(reports, "dictation.md"), [
-      "# Dictation on " + cpu, "", report.date, "",
-      `Bun ${report.bunVersion}. Overall percentiles depend on the clip-length mix.`, "",
-      `${clips.length} clips, one warm-up pass then three measured passes per arm. Nearest rank.`,
-      "Capture end to ready text. First take includes cold recognition after server readiness. Delivery excluded.",
-      "Added and missing count normalized word occurrences regardless of order.", "",
-      markdown("off", off), markdown("on", on), source, licence, "",
-    ].join("\n"));
+    const cache = join(homedir(), ".cache");
+    const weights = join(cache, "voicelayer/models/parakeet-tdt-0.6b-v3/model.safetensors");
+    const hash = new Bun.CryptoHasher("sha256");
+    for await (const bytes of Bun.file(weights).stream()) hash.update(bytes);
+    const provenance = JSON.stringify({
+      sha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: project }).toString().trim(), cpu,
+      bunVersion: Bun.version, parakeetSha256: hash.digest("hex"),
+      qwenRevision: readFileSync(join(cache, "huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit/refs/main"), "utf8").trim(),
+      manifestSha256: new Bun.CryptoHasher("sha256").update(readFileSync(join(import.meta.dir, "dictation-manifest.json"))).digest("hex"),
+    });
+    const config = join(directory, "provenance.json");
+    if (!existsSync(config)) writeFileSync(config, provenance, { flag: "wx" });
+    if (readFileSync(config, "utf8") !== provenance) throw new Error("Provenance changed. Use a fresh run name.");
+    if (round && readRound(directory, clips, round - 1).length !== 120) throw new Error("Previous pass incomplete");
+    const start = readRound(directory, clips, round).length;
+    if (start < 120) {
+      writeFileSync(session, JSON.stringify({ round, start, before, after: null }));
+      try { await measure(clips, directory, round, start); }
+      finally { writeFileSync(session, JSON.stringify({ round, start, before, after: pressure() })); }
+    }
+    report(directory, clips, round);
   } finally { health(); }
 }
 
