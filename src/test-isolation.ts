@@ -16,7 +16,8 @@ export function requireIsolatedOverride(
   name: string,
 ): void {
   assertTestIsolation();
-  if (env.VOICELAYER_TEST_ISOLATED === "1" && !env[name]?.trim()) {
+  // A fixture can supply a small env without the preload marker.
+  if ((testProcess || env.VOICELAYER_TEST_ISOLATED === "1") && !env[name]?.trim()) {
     throw new Error(`[voicelayer] isolated test requires ${name}`);
   }
 }

@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, test } from "bun:test";
 import { restoreSentencePunctuation } from "../stt-punctuation";
 import { finalizeTranscriptionText } from "../input";
@@ -139,7 +140,7 @@ describe("restoreSentencePunctuation", () => {
 
 describe("finalizeTranscriptionText restores punctuation in the default path", () => {
   test("judges a missing terminal from the clause that ends the transcript", () => {
-    const env = { QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
+    const env = { ...sttTestPaths(), QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
     const cases: Array<[string, string]> = [
       [
         "have you not put a velehora for 6am veleiora it veldlora't velejora velbaora is for me to velekora for velegora's velelora i velemora we can just make sure that velbmora velenora i don't want to be your veleoora",
@@ -179,7 +180,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   });
 
   test("bare whisper output gets terminal punctuation (corrector off = default)", () => {
-    const env = { QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
+    const env = { ...sttTestPaths(), QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
     const out = finalizeTranscriptionText(
       "hello world how are you doing today i'm fine thanks",
       env,
@@ -188,14 +189,14 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   });
 
   test("bare wh-question gets a question mark in the default path", () => {
-    const env = { QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
+    const env = { ...sttTestPaths(), QA_VOICE_CORRECTOR: "off" } as Record<string, string>;
     const out = finalizeTranscriptionText("why did it do that", env);
     expect(out.endsWith("?")).toBe(true);
   });
 
   test("preserves every audited content-word filler candidate by default", () => {
     const env = {
-      QA_VOICE_CORRECTOR: "off",
+      ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
       VOICELAYER_STT_AGGRESSIVE_FILLERS: "0",
     } as Record<string, string>;
     const cases: Array<[string, string]> = [
@@ -219,7 +220,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   test("still removes genuine acoustic disfluencies by default", () => {
     expect(
       finalizeTranscriptionText("um this uh is er still working", {
-        QA_VOICE_CORRECTOR: "off",
+        ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
         VOICELAYER_STT_AGGRESSIVE_FILLERS: "0",
       }),
     ).toBe("This is still working.");
@@ -228,7 +229,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   test("allows aggressive filler removal through the canonical env opt-in", () => {
     expect(
       finalizeTranscriptionText("this is basically working", {
-        QA_VOICE_CORRECTOR: "off",
+        ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
         VOICELAYER_STT_AGGRESSIVE_FILLERS: "1",
       }),
     ).toBe("This is working.");
@@ -237,7 +238,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   test("allows aggressive filler removal through the QA env alias", () => {
     expect(
       finalizeTranscriptionText("this is basically working", {
-        QA_VOICE_CORRECTOR: "off",
+        ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
         QA_VOICE_STT_AGGRESSIVE_FILLERS: "1",
       }),
     ).toBe("This is working.");
@@ -246,7 +247,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   test("canonical aggressive-filler config takes precedence over the QA alias", () => {
     expect(
       finalizeTranscriptionText("this is basically working", {
-        QA_VOICE_CORRECTOR: "off",
+        ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
         VOICELAYER_STT_AGGRESSIVE_FILLERS: "0",
         QA_VOICE_STT_AGGRESSIVE_FILLERS: "1",
       }),
@@ -256,7 +257,7 @@ describe("finalizeTranscriptionText restores punctuation in the default path", (
   test("an empty canonical aggressive-filler value falls through to the QA alias", () => {
     expect(
       finalizeTranscriptionText("this is basically working", {
-        QA_VOICE_CORRECTOR: "off",
+        ...sttTestPaths(), QA_VOICE_CORRECTOR: "off",
         VOICELAYER_STT_AGGRESSIVE_FILLERS: "",
         QA_VOICE_STT_AGGRESSIVE_FILLERS: "1",
       }),

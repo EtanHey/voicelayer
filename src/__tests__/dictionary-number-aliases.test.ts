@@ -22,7 +22,7 @@ describe("Dictionary variants copied from normalized transcripts", () => {
   });
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
-  const env = () => ({ QA_VOICE_STT_VOCABULARY_PATH: vocabularyPath });
+  const env = () => ({ QA_VOICE_STT_VOCABULARY_PATH: vocabularyPath, QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR });
   const raw = "and make it a codex six point one sol on extra high please";
   const expected = "And make it a codex 6.1 Sol on extra high please";
 

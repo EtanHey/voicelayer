@@ -266,7 +266,7 @@ export function getSTTPolishSocketTimeoutMs(
   return Math.min(Math.max(raw, 50), 60_000);
 }
 
-function getSTTPolishLogPath(env: STTPolishEnv = process.env): string {
+export function getSTTPolishLogPath(env: STTPolishEnv = process.env): string {
   requireIsolatedOverride(env, "QA_VOICE_STT_POLISH_LOG_PATH");
   return env.QA_VOICE_STT_POLISH_LOG_PATH?.trim() || DEFAULT_POLISH_LOG_PATH;
 }
@@ -2042,6 +2042,11 @@ function writePolishLog(
 
 export async function polishTranscriptionText(input: STTPolishInput): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
+  // Refuse an unsafe test path before timers, chunk fallbacks or best-effort
+  // logging can hide the error. Skipped takes never write a row.
+  if (getSTTPolishMode(env) !== "off" && input.cleanedText.trim()) {
+    requireIsolatedOverride(env, "QA_VOICE_STT_POLISH_LOG_PATH");
+  }
   // The legacy Unix transport already has its own short timeout and response contract.
   if (getSTTPolishMode(env) === "on" && getSTTPolishEndpoint(env) && input.cleanedText.length > POLISH_CHUNK_CHARS * 2) {
     // Bound wasted work, not input length. Every word in every remaining chunk survives.
