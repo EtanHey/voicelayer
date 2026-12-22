@@ -1,11 +1,11 @@
 import { readFileSync, readdirSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { source, licence, type Clip } from "./dictation-corpus";
-import { conditions, percentile, schedule, splitByLength, summarize, wordEdits, type Observation } from "./dictation-stats";
+import { conditions, prefixConditions, percentile, schedule, splitByLength, summarize, wordEdits, type Observation } from "./dictation-stats";
 
-export function readRound(directory: string, clips: Clip[], round: number) {
+export function readRound(directory: string, clips: Clip[], round: number, prefix = false) {
   const rows: Observation[] = [];
-  for (const [i, { condition, clip }] of schedule(round).entries()) {
+  for (const [i, { condition, clip }] of schedule(round, prefix).entries()) {
     const path = join(directory, `take-${round}-${i}.json`);
     if (!existsSync(path)) break;
     const row: Observation = JSON.parse(readFileSync(path, "utf8"));
@@ -42,15 +42,16 @@ function describe(clips: Clip[], takes: Observation[]) {
 
 const ms = (n: number) => n.toFixed(2);
 
-export function report(directory: string, clips: Clip[], round: number) {
-  const rows = Array.from({ length: round + 1 }, (_, i) => readRound(directory, clips, i)).flat();
+export function report(directory: string, clips: Clip[], round: number, prefix = false) {
+  const rows = Array.from({ length: round + 1 }, (_, i) => readRound(directory, clips, i, prefix)).flat();
   if (rows.length !== (round + 1) * clips.length * 3) throw new Error("Incomplete round");
-  const arms = conditions.map(condition => ({ condition, ...describe(clips, rows.filter(t => t.condition === condition)) }));
-  const [product, noWarmup, off] = arms;
+  const arms = (prefix ? prefixConditions : conditions).map(condition => ({ condition, ...describe(clips, rows.filter(t => t.condition === condition)) }));
+  const [product, comparison, off] = arms;
   const timed = (takes: Observation[]) => takes.filter(t => round ? t.round > 0 : t.round === 0);
   const pairs = timed(product.takes).map(t => {
-    const other = noWarmup.takes.find(o => o.id === t.id && o.round === t.round)!;
-    return { id: t.id, round: t.round, total: t.stage_timings_ms.total - other.stage_timings_ms.total,
+    const other = comparison.takes.find(o => o.id === t.id && o.round === t.round)!;
+    return { id: t.id, round: t.round, exact: t.transcript === other.transcript, sameRaw: t.raw === other.raw,
+      total: t.stage_timings_ms.total - other.stage_timings_ms.total,
       polish: t.stage_timings_ms.polish - other.stage_timings_ms.polish };
   });
   const median = (values: number[]) => values.sort((a, b) => a - b)[Math.ceil(values.length / 2) - 1];
@@ -66,21 +67,23 @@ export function report(directory: string, clips: Clip[], round: number) {
     clips: clips.map(({ wav, ...c }) => c), arms, pairs, paired };
   writeFileSync(join(directory, "dictation.json"), JSON.stringify(data, null, 2) + "\n");
   const interval = (t: {p50: number; p90: number}) => ms(t.p50) + " / " + ms(t.p90);
-  const ratios = (key: "p50" | "p90") => [noWarmup, off].map(a => ms(product.total[key] / a.total[key]) + "×").join(" / ");
+  const ratios = (key: "p50" | "p90") => [comparison, off].map(a => ms(product.total[key] / a.total[key]) + "×").join(" / ");
+  const label = prefix ? "fixed" : "no-warmup";
   const lines = [
     `# ${provenance.cpu} dictation · ${status} · ${load}`, "",
-    `Product / no-warmup and product / off ratios of total p50 are ${ratios("p50")}, p90 ${ratios("p90")}.`,
-    `Median paired product minus no-warmup across ${pairs.length} pairs is ${ms(paired.total)} ms total and ${ms(paired.polish)} ms polish.`,
+    `Product / ${label} and product / off ratios of total p50 are ${ratios("p50")}, p90 ${ratios("p90")}.`,
+    `Median paired product minus ${label} across ${pairs.length} pairs is ${ms(paired.total)} ms total and ${ms(paired.polish)} ms polish.`,
+    `Exact final text matches ${pairs.filter(p => p.exact).length}/${pairs.length}, raw matches ${pairs.filter(p => p.sameRaw).length}/${pairs.length}.`,
     `Bun ${provenance.bunVersion}, ${provenance.sha}. 40 distinct clips, ${round} measured passes after one warm-up pass. ` +
       (round ? "Warm-up and restart primers excluded." : "Only warm-up observations shown."), "",
     "Nearest-rank p50 / p90 in ms. Overall percentiles depend on the clip-length mix. Five roughly 50–61 s takes occupy the longest eighth.", "",
-    "| Duration | Takes per arm | on-product | on-no-warmup | off |", "|---|---:|---:|---:|---:|",
+    `| Duration | Takes per arm | on-product | on-${label} | off |`, "|---|---:|---:|---:|---:|",
     ...product.byLength.map((bucket, i) => `| ${bucket.length} | ${bucket.n} | ${arms.map(a => interval(a.byLength[i])).join(" | ")} |`), "",
-    "| Stage | on-product | on-no-warmup | off |", "|---|---:|---:|---:|",
+    `| Stage | on-product | on-${label} | off |`, "|---|---:|---:|---:|",
     ...product.stages.map((s, i) => `| ${s.stage} | ${arms.map(a => interval(a.stages[i])).join(" | ")} |`), "",
     "Total spans completed PCM to ready text for a physical press stop. capture_end_to_decode omits recorder and queue drain.",
     "No backend selection, maintenance, post-ready archive or delivery. Compare with the dictation processing receipt. Only the first overall take starts with both models cold.", "",
-    "The product condition awaits the recording-start warm-up outside timing. First polish cache sums exclude warm-ups and retries. JSON includes every POST, transcript and one-minute load.", "",
+    "Product and fixed conditions await recording-start warm-up outside timing. First polish cache sums exclude warm-ups and retries. JSON includes every POST, transcript and one-minute load.", "",
     ...arms.flatMap(a => [
       "## " + a.condition, "",
       `Load min / p50 / max ${[a.load.min,a.load.p50,a.load.max].map(ms).join(" / ")}. First take ${ms(a.cold.stage_timings_ms.total)} ms.`,

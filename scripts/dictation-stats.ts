@@ -70,7 +70,8 @@ export function splitByLength(clips: { id: string; seconds: number }[], takes: T
 }
 
 export const conditions = ["on-product", "on-no-warmup", "off"] as const;
-export type Condition = typeof conditions[number];
+export const prefixConditions = ["on-product", "on-fixed", "off"] as const;
+export type Condition = typeof conditions[number] | typeof prefixConditions[number];
 export interface RequestUsage {
   kind: "warmup" | "polish";
   cached: number | null;
@@ -88,10 +89,11 @@ export interface Observation extends Take {
 
 // Stagger inputs as well as rotating order. Even across off takes, never put the
 // same complete prompt into the single-entry MLX cache twice in succession.
-export function schedule(round: number) {
-  return Array.from({ length: 40 }, (_, i) => conditions.map((_, j) => {
+export function schedule(round: number, prefix = false) {
+  const modes = prefix ? prefixConditions : conditions;
+  return Array.from({ length: 40 }, (_, i) => modes.map((_, j) => {
     const index = (j + i + round) % 3;
-    return { condition: conditions[index], clip: (i + index * 13 + round * 7) % 40 };
+    return { condition: modes[index], clip: (i + index * 13 + round * 7) % 40 };
   })).flat();
 }
 

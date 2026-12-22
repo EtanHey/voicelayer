@@ -40,6 +40,7 @@ export interface STTPolishEnv {
   QA_VOICE_STT_POLISH_LOG_PATH?: string;
   VOICELAYER_STT_POLISH_ADDED_CONTENT_GUARD?: string;
   VOICELAYER_STT_POLISH_WARMUP?: string;
+  VOICELAYER_STT_POLISH_WARM_PREFIX?: string;
   VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS?: string;
 }
 
@@ -91,6 +92,9 @@ interface STTPolishSocketResponse {
 const DEFAULT_POLISH_HEALTH_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_TIMEOUT_MS = 18_000;
 const DEFAULT_POLISH_WARMUP_TIMEOUT_MS = 1_500;
+// A cold prefix takes ~5 s on M1. Aborting mid-prefill samples transient
+// memory growth and can force a server restart at the next idle opportunity.
+const PREFIX_WARMUP_TIMEOUT_MS = 15_000;
 const DEFAULT_POLISH_SOCKET_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_MAX_TOKENS = 512;
 const MAX_HTTP_NOOP_POLISH_ATTEMPTS = 3;
@@ -238,12 +242,20 @@ function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
+function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
+  const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
 function getSTTPolishWarmupTimeoutMs(
   env: STTPolishEnv = process.env,
 ): number {
+  const prefix = isPolishWarmPrefixEnabled(env);
   const raw = Number(env.VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS);
-  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
-  return Math.min(Math.max(raw, 50), 5_000);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return prefix ? PREFIX_WARMUP_TIMEOUT_MS : DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
+  }
+  return Math.min(Math.max(raw, 50), prefix ? 30_000 : 5_000);
 }
 
 export function getSTTPolishSocketTimeoutMs(
@@ -1730,6 +1742,33 @@ async function checkPolishEndpointHealth(
   }
 }
 
+function polishRequestBody(
+  env: STTPolishEnv,
+  rawText: string,
+  cleanedText: string,
+  maxTokens: number,
+  retryReason?: STTPolishRetryReason,
+) {
+  return {
+    model: getSTTPolishModel(env),
+    messages: [
+      {
+        role: "system",
+        content: buildPolishSystemPrompt(retryReason),
+      },
+      { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
+    ],
+    temperature: 0,
+    seed: 0,
+    top_p: 1,
+    top_k: 0,
+    max_tokens: maxTokens,
+    repetition_penalty: 0,
+    stream: false,
+    stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
+  };
+}
+
 async function requestPolishOverHttp(
   endpoint: string,
   rawText: string,
@@ -1745,24 +1784,7 @@ async function requestPolishOverHttp(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          {
-            role: "system",
-            content: buildPolishSystemPrompt(options.retryReason),
-          },
-          { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: getSTTPolishMaxTokens(cleanedText),
-        repetition_penalty: 0,
-        stream: false,
-        stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
-      }),
+      body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
     });
     if (!response.ok) {
       throw new PolishTransportError(`polish endpoint failed: ${response.status} ${response.statusText}`, "endpoint-error");
@@ -1798,19 +1820,23 @@ async function requestPolishWarmupOverHttp(
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
-          { role: "user", content: "Warm up." },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: 1,
-        stream: false,
-      }),
+      // The single-entry MLX cache can reuse everything through the user
+      // template header. Never send actual dictation during warm-up.
+      body: JSON.stringify(isPolishWarmPrefixEnabled(env)
+        ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
+        : {
+            model: getSTTPolishModel(env),
+            messages: [
+              { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
+              { role: "user", content: "Warm up." },
+            ],
+            temperature: 0,
+            seed: 0,
+            top_p: 1,
+            top_k: 0,
+            max_tokens: 1,
+            stream: false,
+          }),
     });
     if (!response.ok) {
       throw new Error(`polish warmup failed: ${response.status} ${response.statusText}`);
