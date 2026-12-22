@@ -13,6 +13,7 @@ import {
   getSTTPolishEndpoint,
   getSTTPolishMode,
   isPolishWarmPrefixEnabled,
+  polishFailureKind,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
   type STTPolishFailureKind,
@@ -179,9 +180,8 @@ export function polishBudgetState(): BudgetState["state"] { return budget.state;
 export async function checkPolishMemoryAfterRequest(): Promise<PolishMemoryCheck> {
   const proc = polishProcess;
   if (!proc) return { action: "none", reason: "not-running" };
-  // A failed request (including a startup timeout) also runs this check. After a failed
-  // or skipped probe, MLX's first cache report is independent evidence that generation reached
-  // the loaded model. Until then even the post-use minimum could be Python alone.
+  // Failed requests also run this check. Require a successful generation or
+  // this child's cache report before the post-use minimum can include a sample.
   if (awaitingModelLoad && !lastPolishCache) return { action: "none", reason: "unmeasured" };
   const rss = await polishRssProbe(proc.pid);
   if (rss === null || polishProcess !== proc) return { action: "none", reason: "unmeasured" };
@@ -265,9 +265,8 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
  */
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
   if (awaitingModelLoad) {
-    // A take joined a launch already in progress. The small probe would only delay
-    // it. Keep the load guard set until this child reports its cache, then use the
-    // post-use minimum. The opt-in prefix probe still prepares the actual prompt.
+    // A waiting take can confirm load itself. The opt-in prefix probe still
+    // prepares the actual prompt before any take, including the launch starter.
     if (queuedPolishDeadline > performance.now() && !isPolishWarmPrefixEnabled(env)) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
@@ -275,7 +274,11 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
     const probe = new AbortController();
     launchProbe = probe;
     try { await requestPolishWarmupOverHttp(DEFAULT_POLISH_ENDPOINT, env, 10_000, probe.signal); }
-    catch { return; }
+    catch (error) {
+      const reason = probe.signal.aborted ? "cancelled" : polishFailureKind(error);
+      (options.log ?? console.error)(`[voicelayer] ${JSON.stringify({ event: "polish_baseline_probe_failed", reason })}`);
+      return;
+    }
     finally { if (launchProbe === probe) launchProbe = null; }
     if (probe.signal.aborted || polishProcess !== proc || stoppingPolishProcess === proc) return;
     awaitingModelLoad = false;
@@ -386,7 +389,7 @@ const polishResidency = new ModelResidency(async () => {
   } finally { release(); }
 }, () => modelIdleSeconds(idleEnv), residencyBusy, () => modelIdlePolicy(idleEnv).unload_when_idle);
 
-export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureSTTPolishServerOptions & {
+export function withSTTPolishServer<T>(work: (confirmGeneration: () => void) => Promise<T>, options: EnsureSTTPolishServerOptions & {
   loadOnDemand?: boolean;
   /** Monotonic deadline for a take, absent for warm-up and maintenance. */
   polishDeadline?: number;
@@ -399,13 +402,18 @@ export function withSTTPolishServer<T>(work: () => Promise<T>, options: EnsureST
     if (budget.state === "restarting") await budget.done.catch(() => {});
   })().then(() => polishResidency.use(async () => {
     if (options.loadOnDemand !== false && (!polishProcess || polishLaunch || stoppingPolishProcess)) {
-      if (polishLaunch && options.polishDeadline !== undefined) {
-        queuedPolishDeadline = Math.max(queuedPolishDeadline, options.polishDeadline);
-      }
-      try { await ensureSTTPolishServer(options); }
+      try { await ensureSTTPolishServerReserved(options, options.polishDeadline); }
       catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); }
     }
-    return work();
+    // Only a validated generation from the child serving this use proves load.
+    // A late response must never confirm a replacement, even with PID reuse.
+    const proc = polishProcess;
+    return work(() => {
+      if (proc && polishProcess === proc && stoppingPolishProcess !== proc &&
+          (options.polishDeadline === undefined || performance.now() < options.polishDeadline)) {
+        awaitingModelLoad = false;
+      }
+    });
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
     void checkPolishMemoryAfterRequest().catch(() => {});
@@ -503,7 +511,7 @@ export function ensureSTTPolishServer(options: EnsureSTTPolishServerOptions = {}
   return polishResidency.use(() => ensureSTTPolishServerReserved(options));
 }
 
-async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptions): Promise<STTPolishServerStatus> {
+async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptions, takeDeadline = 0): Promise<STTPolishServerStatus> {
   const env = options.env ?? processingEnv();
   const endpoint = getSTTPolishEndpoint(env);
   if (getSTTPolishMode(env) === "off") {
@@ -522,11 +530,14 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
   }
 
   const generation = polishGeneration;
-  if (polishLaunch) return polishLaunch;
+  if (polishLaunch) {
+    queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
+    return polishLaunch;
+  }
   const ready = await isReady(endpoint, options);
   if (generation !== polishGeneration) return { status: "disabled" };
   // Explicit user recovery reaps only an unready filtered MLX owner.
-  if (ready) {
+  if (ready && !polishLaunch) {
     if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
     ownerWatch = null;
     return publishSTTPolishServerStatus({
@@ -546,7 +557,13 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
     generation === polishGeneration ? publishSTTPolishServerStatus(status) : status;
   // Another caller may have launched while the health probe awaited.
   const pending = polishLaunch as Promise<STTPolishServerStatus> | null;
-  if (pending) return pending.then(publishIfCurrent);
+  if (pending) {
+    queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
+    return pending.then(publishIfCurrent);
+  }
+  // Start each launch with its own deadline. Maintenance relaunches pass zero,
+  // even when lastEnsureOptions came from a take whose deadline is still live.
+  queuedPolishDeadline = takeDeadline;
   // Compare against the TRACKED promise: a settled launch must be cleared, or a
   // later explicit forceRestart would reuse its stale result and never
   // relaunch (#146 round 3).
@@ -558,7 +575,6 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
   ).finally(() => {
     if (polishLaunch === tracked) polishLaunch = null;
   });
-  queuedPolishDeadline = 0;
   polishLaunch = tracked;
   return tracked.then(publishIfCurrent);
 }

@@ -9,7 +9,7 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as polish from "../stt-polish-server";
-import { polishTranscriptionText } from "../stt-polish";
+import { polishTranscriptionText, warmPolishEndpoint } from "../stt-polish";
 import { setRecordingState } from "../recording-state";
 
 const P = polish as unknown as Record<string, any>;
@@ -60,6 +60,91 @@ afterEach(() => {
 
 describe("polish baseline while the generation thread is still loading", () => {
   const env = { QA_VOICE_STT_POLISH: "on" };
+  const take = (settings = {}) => polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both",
+    env: { ...env, QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH, ...settings } });
+  const generated = () => Response.json({ choices: [{ message: { content: "Keep both." } }] });
+
+  it.each([false, true])("a take starting its own launch runs only a prefix probe (prefix %p) and leaves no deadline", async prefix => {
+    const { options } = fakeServers();
+    const original = polish.withSTTPolishServer;
+    const manager = spyOn(polish, "withSTTPolishServer").mockImplementation((work, params) => original(work, { ...options, ...params }));
+    const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => generated(),
+      { preconnect: globalThis.fetch.preconnect }));
+    polish.setPolishRssProbeForTests(async () => 2680);
+    try {
+      expect(await take({ VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined })).toMatchObject({ status: "applied", text: "Keep both." });
+      const methods = () => network.mock.calls.map(([, init]) => init?.method);
+      expect(methods()).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
+      await polish.stopSTTPolishServerAndWait();
+      network.mockClear();
+      await polish.ensureSTTPolishServer(options);
+      expect(methods()).toEqual(["POST"]);
+    } finally { network.mockRestore(); manager.mockRestore(); }
+  });
+
+  it.each(["take", "warmup"])("a successful %s restores measurement without stderr after a failed probe", async kind => {
+    const network = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(generated());
+    let footprint = 71;
+    polish.setPolishRssProbeForTests(async () => footprint);
+    try {
+      setRecordingState("transcribing");
+      await polish.ensureSTTPolishServer(fakeServers().options);
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "unmeasured" });
+      footprint = 2680;
+      if (kind === "take") expect((await take()).status).toBe("applied");
+      else expect((await warmPolishEndpoint(env)).status).toBe("warmed");
+      expect(polish.lastPolishPromptCache()).toBeNull();
+      footprint += 769;
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed", baseline_rss_mb: 2680 });
+    } finally { network.mockRestore(); }
+  });
+
+  it("logs only one reason per failed launch probe and ignores failed or aborted generations", async () => {
+    const logs: string[] = [];
+    const network = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status: 503, statusText: "sensitive fixture" }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValueOnce(Response.json({ error: "failure" }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
+    polish.setPolishRssProbeForTests(async () => 71);
+    try {
+      await polish.ensureSTTPolishServer({ ...fakeServers().options, log: line => logs.push(line) });
+      expect((await take()).status).toBe("failed");
+      expect((await warmPolishEndpoint(env)).status).toBe("failed");
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "unmeasured" });
+      expect(logs.filter(line => line.includes("polish_baseline_probe_failed"))).toEqual([
+        '[voicelayer] {"event":"polish_baseline_probe_failed","reason":"endpoint-error"}',
+      ]);
+      expect(logs.join(" ")).not.toContain("sensitive fixture");
+    } finally { network.mockRestore(); }
+  });
+
+  it.each(["timeout", "replacement"])("ignores a late completion after %s even with the same PID", async reason => {
+    const held = Promise.withResolvers<Response>();
+    const network = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }))
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(Response.json({}, { status: 503 }));
+    polish.setPolishRssProbeForTests(async () => 71);
+    try {
+      const first = await polish.ensureSTTPolishServer(fakeServers().options);
+      const result = take({ QA_VOICE_STT_POLISH_TIMEOUT_MS: reason === "timeout" ? "100" : "2000" });
+      expect(await until(() => network.mock.calls.length === 3, 500)).toBe(true);
+      if (reason === "replacement") {
+        await polish.stopSTTPolishServerAndWait();
+        expect(await polish.ensureSTTPolishServer(fakeServers().options)).toEqual(first);
+      } else expect((await result).failureKind).toBe("timeout");
+      held.resolve(generated());
+      await result;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "unmeasured" });
+    } finally { held.resolve(generated()); network.mockRestore(); }
+  });
 
   it("ignores a stable pre-load plateau on launch and relaunch, retaining the exact idle budget", async () => {
     const servers = fakeServers();
@@ -254,18 +339,17 @@ describe("polish baseline while the generation thread is still loading", () => {
   it.each([false, true])("admits a queued take without an extra small probe, retaining prefix preparation (prefix %p)", async prefix => {
     const { options, currentPid } = fakeServers();
     const ready = Promise.withResolvers<boolean>();
-    let stderr!: ReadableStreamDefaultController<Uint8Array>;
-    const spawn = () => ({ ...options.spawn(), stderr: new ReadableStream<Uint8Array>({ start(c) { stderr = c; } }) });
     const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined,
       QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH };
     const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
       if (init?.method === "GET") return Response.json({ data: [] });
+      footprint = 2680;
       return Response.json({ choices: [{ message: { content: "Keep both." } }] });
     }, { preconnect: globalThis.fetch.preconnect }));
     let footprint = 71;
     const reads: number[] = [];
     polish.setPolishRssProbeForTests(async () => { reads.push(footprint); return footprint; });
-    const launch = polish.ensureSTTPolishServer({ ...options, env: settings, spawn,
+    const launch = polish.ensureSTTPolishServer({ ...options, env: settings,
       isEndpointReady: async () => currentPid() !== 0 && ready.promise });
     try {
       setRecordingState("transcribing");
@@ -273,16 +357,11 @@ describe("polish baseline while the generation thread is still loading", () => {
       const take = polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both", env: settings });
       await new Promise<void>(resolve => setImmediate(resolve));
       expect(probe).not.toHaveBeenCalled();
-      if (prefix) footprint = 2680;
+      expect(reads).toEqual([]);
       ready.resolve(true);
       expect(await take).toMatchObject({ text: "Keep both.", status: "applied" });
       expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
-      if (!prefix) {
-        expect(reads).toEqual([]);
-        footprint = 2680;
-        stderr.enqueue(new TextEncoder().encode("Prompt Cache: 0 sequences, 0.00 GB\n"));
-        expect(await until(() => polish.lastPolishPromptCache() !== null, 500)).toBe(true);
-      }
+      expect(reads).toEqual(prefix ? [2680, 2680] : [2680]);
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", baseline_rss_mb: 2680 });
       footprint += 769;
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed" });
