@@ -386,7 +386,7 @@ interface OpenAIChatCompletionResponse {
 function logPolishTokenCounts(
   env: STTPolishEnv,
   usage: OpenAIChatCompletionResponse["usage"],
-  kind: "warmup" | "polish",
+  kind: "baseline" | "warmup" | "polish",
   attempt = 1,
   retry: STTPolishRetryReason | null = null,
 ): void {
@@ -1843,10 +1843,11 @@ async function requestPolishOverHttp(
   }
 }
 
-async function requestPolishWarmupOverHttp(
+export async function requestPolishWarmupOverHttp(
   endpoint: string,
   env: STTPolishEnv,
   timeoutMs: number,
+  launchSignal?: AbortSignal,
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -1854,7 +1855,7 @@ async function requestPolishWarmupOverHttp(
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
+      signal: launchSignal ? AbortSignal.any([launchSignal, controller.signal]) : controller.signal,
       // The single-entry MLX cache can reuse everything through the user
       // template header. Never send actual dictation during warm-up.
       body: JSON.stringify(isPolishWarmPrefixEnabled(env)
@@ -1885,7 +1886,7 @@ async function requestPolishWarmupOverHttp(
       );
     }
     extractPolishResponseText(payload);
-    logPolishTokenCounts(env, payload.usage, "warmup");
+    logPolishTokenCounts(env, payload.usage, launchSignal ? "baseline" : "warmup");
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(`polish warmup timed out after ${timeoutMs}ms`);

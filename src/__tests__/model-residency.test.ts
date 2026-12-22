@@ -1,3 +1,4 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { rmSync } from "fs";
 import { join } from "path";
@@ -5,6 +6,8 @@ import { ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-
 import { resetSTTPolishServerManagerForTests, withSTTPolishServer } from "../stt-polish-server";
 
 import { __resetWhisperServerStateForTests, __setWhisperServerTestHooksForTests, ensureServer, transcribeViaServer } from "../whisper-server";
+
+useFakePolishProbe();
 
 const settings = join(process.env.VOICELAYER_STATE_DIR!, "idle-test.json");
 afterEach(() => { rmSync(settings, { force: true }); resetSTTPolishServerManagerForTests(); });
@@ -90,7 +93,7 @@ test("Whisper idle stop respects inference and queues a fresh load behind child 
   let healthy = false, spawns = 0, stoppedCount = 0, exits!: (code: number) => void;
   const stopped = Promise.withResolvers<void>();
   const inference = Promise.withResolvers<Response>();
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(() => inference.promise);
+  const fetchMock = spyOn(globalThis, "fetch").mockReturnValue(inference.promise);
   __setWhisperServerTestHooksForTests({
     findServerBinary: () => "/fixture/whisper-server", findModel: () => "/fixture/model.bin",
     isServerHealthy: async () => healthy, isPidAlive: () => healthy,
@@ -207,7 +210,10 @@ test("recording-start polish warmup launches a cold server", async () => {
     ...options, findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => spawns > 0,
     spawn: () => { spawns++; return { pid: 458 }; }, appendEvent: () => {}, log: () => {},
   }));
-  const network = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ choices: [{ message: { content: "Ready." } }] }));
+  const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+    async () => Response.json({ choices: [{ message: { content: "Ready." } }] }),
+    { preconnect: globalThis.fetch.preconnect },
+  ));
   try {
     await warmPolishEndpoint({ QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "1" });
     expect(spawns).toBe(1);

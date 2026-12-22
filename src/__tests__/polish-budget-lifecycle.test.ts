@@ -6,8 +6,10 @@
  * server. A take arriving while the restart runs waits for it (the polish deadline still bounds that wait).
  * Fake polish processes only; no model.
  */
-import { afterEach, describe, expect, it } from "bun:test";
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
+import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import * as polish from "../stt-polish-server";
+import { polishTranscriptionText } from "../stt-polish";
 import { setRecordingState } from "../recording-state";
 
 const P = polish as unknown as Record<string, any>;
@@ -56,7 +58,211 @@ afterEach(() => {
   polish.resetSTTPolishServerManagerForTests();
 });
 
+describe("polish baseline while the generation thread is still loading", () => {
+  const env = { QA_VOICE_STT_POLISH: "on" };
+
+  it("ignores a stable pre-load plateau on launch and relaunch, retaining the exact idle budget", async () => {
+    const servers = fakeServers();
+    const options = { ...servers.options, env };
+    const loaded = new Set<number>();
+    let footprint = 2434;
+    polish.setPolishBudgetPollMsForTests(20);
+    polish.setPolishRssProbeForTests(async pid => loaded.has(pid) ? footprint : 71);
+    const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => {
+      loaded.add(servers.currentPid());
+      return Response.json({ choices: [{ message: { content: "." } }] });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      setRecordingState("transcribing");
+      const take = () => polish.withSTTPolishServer(async () => {
+        // A real polish cannot finish until the generation thread has loaded the weights.
+        loaded.add(servers.currentPid());
+        footprint = 2680;
+      }, options);
+      await take();
+      expect(polish.polishBudgetState()).toBe("ok");
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2434 });
+      footprint = 2434 + 768;
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget" });
+      footprint++;
+      await polish.withSTTPolishServer(async () => {}, options);
+      expect(polish.polishBudgetState()).toBe("owed");
+      expect(servers.spawned).toHaveLength(1);
+      footprint = 2434;
+      setRecordingState("idle");
+      expect(await until(() => polish.polishBudgetState() === "ok", 2_000)).toBe(true);
+      await take();
+      expect(polish.polishBudgetState()).toBe("ok");
+      expect(servers.spawned).toHaveLength(2);
+      expect(probe).toHaveBeenCalledTimes(2);
+    } finally { probe.mockRestore(); }
+  });
+
+  it("does not seed the post-use minimum from an unconfirmed child, but still enforces logged bytes", async () => {
+    const { options } = fakeServers();
+    let stderr!: ReadableStreamDefaultController<Uint8Array>;
+    const spawn = () => ({ ...options.spawn(), stderr: new ReadableStream<Uint8Array>({ start(c) { stderr = c; } }) });
+    const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}, { status: 503 }));
+    let footprint = 71;
+    polish.setPolishRssProbeForTests(async () => footprint);
+    try {
+      setRecordingState("transcribing");
+      await polish.withSTTPolishServer(async () => "failed", { ...options, spawn, env });
+      expect(await polish.checkPolishMemoryAfterRequest()).toEqual({ action: "none", reason: "unmeasured" });
+      footprint = 2680;
+      stderr.enqueue(new TextEncoder().encode("Prompt Cache: 1 sequences, 0.81 GB\n"));
+      expect(await until(() => polish.lastPolishPromptCache()?.gb === 0.81, 500)).toBe(true);
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed", baseline_rss_mb: 2680 });
+    } finally { probe.mockRestore(); }
+  });
+
+  it("charges an oversized first polish against the loaded sample even when settling never converges", async () => {
+    const { options } = fakeServers();
+    const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "." } }] }));
+    let reads = 0, used = false;
+    polish.setPolishRssProbeForTests(async () => used ? 3209 : reads++ % 2 ? 2440 : 2400);
+    try {
+      setRecordingState("transcribing");
+      await polish.withSTTPolishServer(async () => { used = true; }, { ...options, env, sleep: async () => {} });
+      expect(reads).toBe(40);
+      expect(polish.polishBudgetState()).toBe("owed");
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2440 });
+    } finally { probe.mockRestore(); }
+  });
+
+  it.each([undefined, "", "unknown", "1", "0", " FaLsE ", " NO ", " oFf "])(
+    "uses only explicit negative values to disable the probe (%p)", async value => {
+      const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "." } }] }));
+      polish.setPolishRssProbeForTests(async () => 2434);
+      try {
+        await polish.ensureSTTPolishServer({ ...fakeServers().options,
+          env: { ...env, VOICELAYER_STT_POLISH_LOADED_BASELINE: value } });
+        expect(probe).toHaveBeenCalledTimes([undefined, "", "unknown", "1"].includes(value) ? 1 : 0);
+        expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2434 });
+      } finally { probe.mockRestore(); }
+    },
+  );
+
+  it.each([false, true])("uses the launch model, prefix=%p and a distinct baseline token row", async prefix => {
+    const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
+      choices: [{ message: { content: "." } }], usage: { prompt_tokens: 33, prompt_tokens_details: { cached_tokens: 0 } },
+    }));
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    polish.setPolishRssProbeForTests(async () => 2434);
+    try {
+      await polish.ensureSTTPolishServer({ ...fakeServers().options, env: {
+        ...env, QA_VOICE_STT_POLISH_MODEL: "fixture-model", VOICELAYER_STT_POLISH_TOKEN_COUNTS: "1",
+        VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "on" : "off",
+      } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(probe).toHaveBeenCalledTimes(1);
+      const body = JSON.parse(String(probe.mock.calls[0][1]?.body));
+      expect(body).toMatchObject({ model: "fixture-model", max_tokens: 1 });
+      expect(body.messages[1].content).toBe(prefix
+        ? "Raw Whisper text:\nWarm up.\n\nVoiceLayer cleaned text to fix:\nWarm up." : "Warm up.");
+      const rows = log.mock.calls.map(([line]) => String(line)).filter(line => line.includes("polish_token_counts"));
+      expect(rows).toHaveLength(1);
+      expect(JSON.parse(rows[0].slice("[voicelayer] ".length))).toMatchObject({
+        kind: "baseline", warm_prefix: prefix, prompt_tokens: 33, cached_tokens: 0,
+      });
+    } finally { probe.mockRestore(); log.mockRestore(); }
+  });
+
+  it("shares the 10 second settling window with the probe even when prefix warming has a longer timeout", async () => {
+    let now = 0, reads = 0;
+    const clock = spyOn(performance, "now").mockImplementation(() => now);
+    const timer = spyOn(globalThis, "setTimeout");
+    const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async () => {
+      now += 9_700;
+      return Response.json({ choices: [{ message: { content: "." } }] });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    polish.setPolishRssProbeForTests(async () => ++reads * 100 + 2400);
+    try {
+      await polish.ensureSTTPolishServer({
+        ...fakeServers().options, sleep: async ms => { now += ms; },
+        env: { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1", VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000" },
+      });
+      expect(timer.mock.calls.map(call => call[1])).toContain(10_000);
+      expect(reads).toBe(2);
+      expect(now).toBe(9_950);
+    } finally { probe.mockRestore(); timer.mockRestore(); clock.mockRestore(); }
+  });
+
+  it("aborts the in-flight probe on stop and never publishes ready", async () => {
+    const statuses: string[] = [];
+    const unsubscribe = polish.onSTTPolishServerStatus(s => statuses.push(s.status));
+    let signal: AbortSignal | undefined;
+    const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
+      signal = init?.signal ?? undefined;
+      return new Promise<Response>((_, reject) => signal?.addEventListener("abort", () => reject(signal?.reason)));
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const options = fakeServers().options;
+      await polish.ensureSTTPolishServer({ ...options, env: { QA_VOICE_STT_POLISH: "off" } });
+      expect(probe).not.toHaveBeenCalled();
+      const launch = polish.ensureSTTPolishServer(options);
+      expect(await until(() => !!signal, 500)).toBe(true);
+      await polish.stopSTTPolishServerAndWait();
+      expect(signal?.aborted).toBe(true);
+      expect(await launch).toEqual({ status: "disabled" });
+      expect(statuses).not.toContain("ready");
+    } finally { unsubscribe(); probe.mockRestore(); }
+  });
+
+  it("returns the complete text at the take deadline while the launch probe is held", async () => {
+    const held = Promise.withResolvers<Response>();
+    const probe = spyOn(globalThis, "fetch").mockReturnValue(held.promise);
+    polish.setPolishRssProbeForTests(async () => 2434);
+    const launch = polish.ensureSTTPolishServer(fakeServers().options);
+    let calls = 0;
+    try {
+      expect(await until(() => probe.mock.calls.length === 1, 500)).toBe(true);
+      const input = "Move it to Tuesday, no, Wednesday, after lu…";
+      const result = await polishTranscriptionText({ rawText: input, cleanedText: input, env: {
+        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "50", QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH,
+      } });
+      expect(result).toMatchObject({ text: input, polished: false, failureKind: "timeout" });
+      expect(result.latencyMs).toBeGreaterThanOrEqual(40);
+      expect(result.latencyMs).toBeLessThan(500);
+    } finally {
+      held.resolve(Response.json({ choices: [{ message: { content: "." } }] }));
+      await launch;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      calls = probe.mock.calls.length;
+      probe.mockRestore();
+    }
+    expect(calls).toBe(1); // Expired work must not send the take even after the launch succeeds.
+  });
+
+  it("serves a take released during the probe if the probe finishes within the take's deadline", async () => {
+    const held = Promise.withResolvers<Response>();
+    const probe = spyOn(globalThis, "fetch")
+      .mockReturnValueOnce(held.promise)
+      .mockResolvedValueOnce(Response.json({ data: [] }))
+      .mockResolvedValue(Response.json({ choices: [{ message: { content: "Keep both." } }] }));
+    polish.setPolishRssProbeForTests(async () => 2434);
+    const launch = polish.ensureSTTPolishServer(fakeServers().options);
+    try {
+      expect(await until(() => probe.mock.calls.length === 1, 500)).toBe(true);
+      const take = polishTranscriptionText({ rawText: "keep both", cleanedText: "keep both", env: {
+        ...env, QA_VOICE_STT_POLISH_TIMEOUT_MS: "1000", QA_VOICE_STT_POLISH_LOG_PATH: process.env.QA_VOICE_STT_POLISH_LOG_PATH,
+      } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(probe).toHaveBeenCalledTimes(1);
+      held.resolve(Response.json({ choices: [{ message: { content: "." } }] }));
+      expect(await take).toMatchObject({ text: "Keep both.", status: "applied" });
+      expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(["POST", "GET", "POST"]);
+    } finally {
+      held.resolve(Response.json({}));
+      await launch;
+      probe.mockRestore();
+    }
+  });
+});
+
 describe("c8-M2 r3 polish budget: over budget during a take, restart after it, next take polished", () => {
+  useFakePolishProbe();
+
   it("keeps the restart owed while busy, restarts exactly once when idle, and the next take uses the new server", async () => {
     polish.resetSTTPolishServerManagerForTests();
     P.setPolishBudgetPollMsForTests?.(20);
@@ -111,6 +317,8 @@ describe("c8-M2 r3 polish budget: over budget during a take, restart after it, n
 });
 
 describe("c8-M2 r4 polish budget edge paths (RM-memory-r3)", () => {
+  useFakePolishProbe();
+
   it("R3-1 a first use with no warm-up that is already oversized makes a restart owed (baseline = model-only footprint)", async () => {
     polish.resetSTTPolishServerManagerForTests();
     P.setPolishBudgetPollMsForTests?.(20);

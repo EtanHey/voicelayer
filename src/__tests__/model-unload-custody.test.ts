@@ -1,3 +1,4 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   __resetWhisperServerStateForTests,
@@ -13,6 +14,8 @@ import {
   stopSTTPolishServerAndWait,
   withSTTPolishServer,
 } from "../stt-polish-server";
+
+useFakePolishProbe();
 
 const previousIdle = process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS;
 afterEach(() => {
@@ -34,7 +37,7 @@ async function until(predicate: () => boolean): Promise<void> {
 test("Whisper retains idle child custody past SIGKILL timeout and retries before reload", async () => {
   process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS = "0.02";
   const exited = Promise.withResolvers<number>();
-  const signals: string[] = [];
+  const signals: (string | number)[] = [];
   const errors: string[] = [];
   const logger = spyOn(console, "error").mockImplementation((...args) => errors.push(args.join(" ")));
   let healthy = false, spawns = 0;
@@ -79,6 +82,8 @@ test("Whisper retains idle child custody past SIGKILL timeout and retries before
 
 test("polish retains idle child after both waits, retries and publishes stopped only after exit", async () => {
   const exited = Promise.withResolvers<number>();
+  // The replacement must still be alive when its launch probe completes.
+  const replacement = Promise.withResolvers<number>();
   const signals: string[] = [], statuses: string[] = [], errors: string[] = [];
   const logger = spyOn(console, "error").mockImplementation((...args) => errors.push(args.join(" ")));
   const unsubscribe = onSTTPolishServerStatus(status => statuses.push(status.status));
@@ -89,7 +94,7 @@ test("polish retains idle child after both waits, retries and publishes stopped 
     isEndpointReady: async () => healthy, isProcessAlive: () => true,
     spawn: () => {
       spawns++; healthy = true;
-      return { pid: 55114, exited: spawns === 1 ? exited.promise : Promise.resolve(0),
+      return { pid: 55114, exited: spawns === 1 ? exited.promise : replacement.promise,
         kill: (signal?: NodeJS.Signals) => { signals.push(signal ?? "SIGTERM"); healthy = false; } };
     },
     appendEvent: () => {}, log: () => {}, sleep: async () => {},
@@ -110,7 +115,7 @@ test("polish retains idle child after both waits, retries and publishes stopped 
     await until(() => statuses.includes("stopped"));
     expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
     expect(spawns).toBe(2);
-  } finally { exited.resolve(137); unsubscribe(); logger.mockRestore(); }
+  } finally { exited.resolve(137); replacement.resolve(0); unsubscribe(); logger.mockRestore(); }
 }, 15_000);
 
 test.each(["SIGTERM", "SIGKILL"] as const)("polish propagates %s failures and keeps its child tracked", async (failedSignal) => {
