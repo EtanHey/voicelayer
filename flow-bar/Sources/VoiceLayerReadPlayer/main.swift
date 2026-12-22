@@ -94,7 +94,9 @@ private func run() throws {
     engine.attach(player)
     let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
     engine.connect(player, to: engine.mainMixerNode, format: format)
-    player.volume = CommandLine.arguments.contains("--muted") ? 0 : 1
+    let muted = CommandLine.arguments.contains("--muted")
+    player.volume = muted ? 0 : 1
+    let handoffFixture = muted && CommandLine.arguments.contains("--handoff-fixture")
     // A route change invalidates the old sample timeline. The daemon reaps this
     // helper and resumes the affected clip through its ordinary seek and player path.
     let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
@@ -130,6 +132,17 @@ private func run() throws {
         // fences microphone and other players until the device drains.
         player.scheduleBuffer(audio, completionCallbackType: .dataRendered) { _ in
             report("rendered \(clip.id) \(uptimeMilliseconds())", whileRunning: engine)
+        }
+        // Give the muted handoff check 100 ms of queued silence between render
+        // and drain. A successor that waits for drain must miss its 50 ms budget.
+        if handoffFixture && clip.id == 1 {
+            let frames = AVAudioFrameCount(format.sampleRate / 10)
+            let tail = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames)!
+            tail.frameLength = frames
+            for channel in 0..<Int(format.channelCount) {
+                tail.floatChannelData![channel].initialize(repeating: 0, count: Int(frames))
+            }
+            player.scheduleBuffer(tail)
         }
         player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
             report("drained \(clip.id) \(uptimeMilliseconds())", whileRunning: engine)

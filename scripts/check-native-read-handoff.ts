@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
 if (process.argv[2] === "--relay") {
-  const helper = Bun.spawn([process.env.READ_HANDOFF_HELPER!, "--muted"], {
+  const helper = Bun.spawn([process.env.READ_HANDOFF_HELPER!, "--muted", "--handoff-fixture"], {
     stdin: "inherit", stdout: "pipe", stderr: "inherit",
   });
   const stop = () => helper.kill("SIGTERM");
