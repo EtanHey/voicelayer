@@ -1,6 +1,18 @@
 # Warming the polish prompt on M1 Pro
 
-Set `VOICELAYER_STT_POLISH_WARM_PREFIX=1` in the daemon environment to try the change. It defaults off. With polish and its recording-start warm-up enabled, the opt-in request uses the first polish request builder with synthetic “Warm up.” for both inputs and a one-token output limit. The model, chat template, generation settings and stop sequences match. The existing recording-start call stays asynchronous. The final prompt, retry policy, output checks, polish deadline and memory limits are unchanged.
+Prefix warming defaults off. With polish and its recording-start warm-up enabled, the opt-in request uses the first polish request builder with synthetic “Warm up.” for both inputs and a one-token output limit. The model, chat template, generation settings and stop sequences match. The existing recording-start call stays asynchronous. The final prompt, retry policy, output checks, polish deadline and memory limits are unchanged.
+
+`VOICELAYER_STT_POLISH_WARM_PREFIX` accepts `1`, `true`, `yes` and `on`, ignoring case and surrounding whitespace. Unset, empty and unknown values leave it off. The warm-up timeout defaults to 15 s with the prefix and 1.5 s otherwise. A positive `VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS` has a 50 ms floor and a 30 s cap with the prefix or a 5 s cap without it. The 15 s default has not been benchmarked.
+
+## Installed-app gate before enabling
+
+Keep the switch off outside an approved candidate proof until the following checks pass. There is no Settings toggle. The [VoiceBar daemon controller](../flow-bar/Sources/VoiceBar/VoiceBarDaemonController.swift) passes its inherited environment through `sanitizedDaemonEnvironment`, which retains both keys. [Processing settings](../src/processing-settings.ts) preserve inherited values.
+
+1. For the proof, in the logged-in user's GUI session run `launchctl setenv VOICELAYER_STT_POLISH_WARM_PREFIX 1` before launching the installed candidate through the VoiceBar LaunchAgent. Check the single key with `launchctl getenv VOICELAYER_STT_POLISH_WARM_PREFIX`. Existing processes keep their old environment. At an idle boundary, ensure both VoiceBar and its daemon start fresh. Run [scripts/voicelayer-verify.sh](../scripts/voicelayer-verify.sh) with the switch on.
+2. Under normal load, start with a fresh polish server for each of at least three cold F5 takes. Release at least one under 1 s. Also record three warm takes. Repeat the check once after a presence park and return.
+3. For every take, record the `transcription.polish.warmup` status and latency and the first polish response's cached and total prompt tokens. Require **zero `polish_cache_restart_owed` events**, exact or guarded text and no delay starting F5.
+4. Confirm prefix reuse from the responses. With this model and template the warm-up used 1,401 prompt tokens and the first polish reused 1,383, versus 33 and 5 with the switch off. The [recording-start event](../src/input.ts) alone cannot identify the prompt. The [benchmark observer](../scripts/dictation-arm.ts) reads `usage.prompt_tokens` and `usage.prompt_tokens_details.cached_tokens` on its private server. Installed proof needs equivalent counts-only observation. If those counts are unavailable, keep prefix warming off.
+5. After the proof, restore the previous launchd value or run `launchctl unsetenv VOICELAYER_STT_POLISH_WARM_PREFIX` if previously unset. Relaunch VoiceBar at idle to restore the daemon's previous behavior.
 
 ## Reproduce on a private server
 
@@ -25,13 +37,15 @@ Nearest-rank p50 / p90 in ms from complete PCM to ready text, excluding the reco
 | Decode, all | 80 | 165 / 701 | 167 / 718 |
 | Polish, all | 80 | 6,738 / 11,050 | 1,590 / 5,933 |
 
-The paired run at `0a666e827` preceded the cold timeout change below. The longest measured prefix warm-up was 321 ms, well within the original limit. Each product first polish request reused 5 tokens (400/121,690). Each prefix first polish reused 1,383 (110,640/121,690). Both arms applied polish on all 80 takes. Both had 24 added and 24 missing words against 4,438 reference words, including notation changes. The corpus contains no retractions or fragments.
+The paired run at `0a666e827` used the original 1.5 s warm-up timeout. The longest measured prefix warm-up was 321 ms. Each product first polish request reused 5 tokens (400/121,690). Each prefix first polish reused 1,383 (110,640/121,690). Both arms applied polish on all 80 takes. Both had 24 added and 24 missing words against 4,438 reference words, including notation changes. The corpus contains no retractions or fragments.
+
+Text matched in these samples. Cached prefill can change a near-tie during decoding, so identical output is not guaranteed. The same guards still apply.
 
 The one-second physical footprint sampler peaked at 12.313 GiB across the measured worker group including the recognizer and 3.922 GiB for MLX alone. The group transient exceeded the 12 GiB supervisor setting. All three passes completed with supervisor exit 0. The largest logged prompt cache was one sequence and 0.32 GB. The private server bypasses the daemon memory manager, which was checked separately.
 
 ## Cold releases
 
-Three pairs per delay with the 8 s opt-in default, each arm on a fresh listening MLX server with an empty prompt cache. Times in ms span simulated release to guarded polish completion, including queued work. They exclude launch, ASR and delivery. One-minute load ranged from 7.44 to 12.85. All nine pairs returned identical text. One 0.5 s pair was 2.8 ms slower with the prefix. The other two saved 108.6 and 89.1 ms. These samples cannot establish a guarantee for short takes.
+Three pairs per delay used the previous 8 s opt-in timeout from `c5b443fcf`, each arm on a fresh listening MLX server with an empty prompt cache. Times in ms span simulated release to guarded polish completion, including queued work. They exclude launch, ASR and delivery. One-minute load ranged from 7.44 to 12.85. All nine pairs returned identical text. One 0.5 s pair was 2.8 ms slower with the prefix. The other two saved 108.6 and 89.1 ms. These samples cannot establish a guarantee for short takes.
 
 | Release after | Product median | Prefix median | Median paired saving |
 |---|---:|---:|---:|
@@ -47,8 +61,8 @@ With one sequence resident, the next warm-up reused 1,383 of 1,401 tokens. A no-
 
 The client timeout matters even though MLX keeps the prefix. In a separate private-server check the production manager sampled physical footprint when the client stopped waiting at 1.5 s. All four cold prefix attempts sampled growth of 817–820 MiB during prefill. Each exceeded the 768 MiB growth budget. The restart stayed owed through transcription and ran at idle every time. The ordinary warm-up triggered no natural restart in four takes.
 
-The opt-in default therefore allows 8 s for the asynchronous warm-up. Explicit timeout settings keep their existing bounds. Neither recording nor final polish waits for this client promise. The server may still queue a short take behind prefill. A slower host or a short explicit timeout can still produce the restart above.
+The 15 s opt-in default allows more time for cold prefill. Neither recording nor final polish waits for this client promise. The server may still queue a short take behind prefill. A slower host or a short explicit timeout can still produce the restart above.
 
-The follow-up used real MLX processes on private ports, the actual server manager, synthetic recording/transcribing/idle state transitions and a 3 s release. It injected private listener discovery and readiness. With the longer default all four final requests hit 1,383/1,415 and returned the exact input. Growth after polish was 463–468 MiB, with no natural restarts. The second warm-up on the same process hit 1,383/1,401 and took 293 ms.
+The follow-up used the previous 8 s opt-in timeout, real MLX processes on private ports, the actual server manager, synthetic recording/transcribing/idle state transitions and a 3 s release. It injected private listener discovery and readiness. All four final requests hit 1,383/1,415 and returned the exact input. Growth after polish was 463–468 MiB, with no natural restarts. The second warm-up on the same process hit 1,383/1,401 and took 293 ms. Managed memory behavior at 0.5 s and 1 s releases was not measured. The manager may sample memory as the queued final polish runs.
 
 After the repeat, a simulated 769 MiB increase triggered an actual idle restart. The next warm-up started empty. The presence manager's pressure-release function also unloaded the process. Presence return warms the recognizer and clone only, so the next polish warm-up started empty again. Both cold warm-ups repopulated the prefix in about 5.5 s. This exercised the unload function and next use in isolation, without a live presence event or installed-app proof.

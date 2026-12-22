@@ -94,7 +94,7 @@ const DEFAULT_POLISH_TIMEOUT_MS = 18_000;
 const DEFAULT_POLISH_WARMUP_TIMEOUT_MS = 1_500;
 // A cold prefix takes ~5 s on M1. Aborting mid-prefill samples transient
 // memory growth and can force a server restart at the next idle opportunity.
-const PREFIX_WARMUP_TIMEOUT_MS = 8_000;
+const PREFIX_WARMUP_TIMEOUT_MS = 15_000;
 const DEFAULT_POLISH_SOCKET_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_MAX_TOKENS = 512;
 const MAX_HTTP_NOOP_POLISH_ATTEMPTS = 3;
@@ -242,14 +242,20 @@ function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
+function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
+  const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+}
+
 function getSTTPolishWarmupTimeoutMs(
   env: STTPolishEnv = process.env,
 ): number {
+  const prefix = isPolishWarmPrefixEnabled(env);
   const raw = Number(env.VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS);
   if (!Number.isFinite(raw) || raw <= 0) {
-    return env.VOICELAYER_STT_POLISH_WARM_PREFIX === "1" ? PREFIX_WARMUP_TIMEOUT_MS : DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
+    return prefix ? PREFIX_WARMUP_TIMEOUT_MS : DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
   }
-  return Math.min(Math.max(raw, 50), 5_000);
+  return Math.min(Math.max(raw, 50), prefix ? 30_000 : 5_000);
 }
 
 export function getSTTPolishSocketTimeoutMs(
@@ -1816,7 +1822,7 @@ async function requestPolishWarmupOverHttp(
       signal: controller.signal,
       // The single-entry MLX cache can reuse everything through the user
       // template header. Never send actual dictation during warm-up.
-      body: JSON.stringify(env.VOICELAYER_STT_POLISH_WARM_PREFIX === "1"
+      body: JSON.stringify(isPolishWarmPrefixEnabled(env)
         ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
         : {
             model: getSTTPolishModel(env),
