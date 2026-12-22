@@ -259,27 +259,28 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
 }
 
 /**
- * RM-memory-r3 R3-1: the baseline is the loaded footprint, measured after ready and before any user request is
- * admitted. The server answers health while its generation thread is still loading the model (measured on the
- * M1: 1048 MiB at ready, 2434 MiB one second later, 2485 MiB after a 1-token request), so we sample until two
- * readings agree within 32 MiB. The baseline includes the probe's single cache entry. Probing and settling
- * share the same ~10 s window. Without a measurement the post-use minimum stays the fallback.
+ * Measure the loaded model and the probe's single cache entry before admitting user requests.
+ * Without a measurement the post-use minimum stays the fallback.
  */
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
-  const settleMs = 10_000;
-  const deadline = awaitingModelLoad ? performance.now() + settleMs : Infinity;
   if (awaitingModelLoad) {
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
     // child first, without re-entering the manager or sending any dictation.
     const probe = new AbortController();
     launchProbe = probe;
-    try { await requestPolishWarmupOverHttp(DEFAULT_POLISH_ENDPOINT, env, settleMs, probe.signal); }
+    try { await requestPolishWarmupOverHttp(DEFAULT_POLISH_ENDPOINT, env, 10_000, probe.signal); }
     catch { return; }
     finally { if (launchProbe === probe) launchProbe = null; }
     if (probe.signal.aborted || polishProcess !== proc || stoppingPolishProcess === proc) return;
     awaitingModelLoad = false;
+    const sample = await polishRssProbe(proc.pid);
+    if (sample !== null && polishProcess === proc && stoppingPolishProcess !== proc) {
+      polishBaseline = { pid: proc.pid, rssMb: sample };
+    }
+    return;
   }
+  // Escape hatch only: estimate readiness from two similar samples, as before the probe.
   let previous: number | null = null;
   let highest = 0;
   for (let i = 0; i < 40; i++) {
@@ -288,7 +289,6 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
     highest = Math.max(highest, sample);
     if (previous !== null && Math.abs(sample - previous) <= 32) { polishBaseline = { pid: proc.pid, rssMb: sample }; return; }
     previous = sample;
-    if (performance.now() + 250 > deadline) break;
     await (options.sleep ?? Bun.sleep)(250);
   }
   // RM-memory-r4 R4-1: readings that never agree must not leave the first request to become its own baseline.

@@ -116,28 +116,45 @@ describe("polish baseline while the generation thread is still loading", () => {
     } finally { probe.mockRestore(); }
   });
 
-  it("charges an oversized first polish against the loaded sample even when settling never converges", async () => {
+  it("charges an oversized first polish against the single confirmed launch sample", async () => {
     const { options } = fakeServers();
     const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "." } }] }));
     let reads = 0, used = false;
-    polish.setPolishRssProbeForTests(async () => used ? 3209 : reads++ % 2 ? 2440 : 2400);
+    polish.setPolishRssProbeForTests(async () => used ? 3209 : ++reads === 1 ? 2440 : 2600);
     try {
       setRecordingState("transcribing");
       await polish.withSTTPolishServer(async () => { used = true; }, { ...options, env, sleep: async () => {} });
-      expect(reads).toBe(40);
+      expect(reads).toBe(1);
       expect(polish.polishBudgetState()).toBe("owed");
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2440 });
+    } finally { probe.mockRestore(); }
+  });
+
+  it("falls back to the post-use minimum if the confirmed launch sample is unavailable", async () => {
+    const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "." } }] }));
+    let reads = 0;
+    polish.setPolishRssProbeForTests(async () => [null, 2680, 2500, 3269][reads++] ?? null);
+    try {
+      setRecordingState("transcribing");
+      await polish.ensureSTTPolishServer(fakeServers().options);
+      expect(reads).toBe(1);
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2680 });
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2500 });
+      expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed", baseline_rss_mb: 2500 });
     } finally { probe.mockRestore(); }
   });
 
   it.each([undefined, "", "unknown", "1", "0", " FaLsE ", " NO ", " oFf "])(
     "uses only explicit negative values to disable the probe (%p)", async value => {
       const probe = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({ choices: [{ message: { content: "." } }] }));
-      polish.setPolishRssProbeForTests(async () => 2434);
+      let reads = 0;
+      polish.setPolishRssProbeForTests(async () => { reads++; return 2434; });
       try {
         await polish.ensureSTTPolishServer({ ...fakeServers().options,
           env: { ...env, VOICELAYER_STT_POLISH_LOADED_BASELINE: value } });
-        expect(probe).toHaveBeenCalledTimes([undefined, "", "unknown", "1"].includes(value) ? 1 : 0);
+        const enabled = [undefined, "", "unknown", "1"].includes(value);
+        expect(probe).toHaveBeenCalledTimes(enabled ? 1 : 0);
+        expect(reads).toBe(enabled ? 1 : 2);
         expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2434 });
       } finally { probe.mockRestore(); }
     },
@@ -168,7 +185,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     } finally { probe.mockRestore(); log.mockRestore(); }
   });
 
-  it("shares the 10 second settling window with the probe even when prefix warming has a longer timeout", async () => {
+  it("bounds the probe at 10 seconds and admits work without a settling sleep", async () => {
     let now = 0, reads = 0;
     const clock = spyOn(performance, "now").mockImplementation(() => now);
     const timer = spyOn(globalThis, "setTimeout");
@@ -183,8 +200,8 @@ describe("polish baseline while the generation thread is still loading", () => {
         env: { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1", VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000" },
       });
       expect(timer.mock.calls.map(call => call[1])).toContain(10_000);
-      expect(reads).toBe(2);
-      expect(now).toBe(9_950);
+      expect(reads).toBe(1);
+      expect(now).toBe(9_700);
     } finally { probe.mockRestore(); timer.mockRestore(); clock.mockRestore(); }
   });
 
@@ -331,14 +348,15 @@ describe("c8-M2 r4 polish budget edge paths (RM-memory-r3)", () => {
     expect(await until(() => servers.spawned.length === 2, 2_000)).toBe(true);
   });
 
-  it("R4-1 launch readings that never agree still give a model-only baseline, so an oversized first use owes a restart", async () => {
+  it("R4-1 with the probe disabled, readings that never agree still give a baseline for an oversized first use", async () => {
     polish.resetSTTPolishServerManagerForTests();
     P.setPolishBudgetPollMsForTests?.(20);
     const servers = fakeServers();
     let reads = 0;
     let used = false;
     P.setPolishRssProbeForTests?.(async () => (used ? 4245 : reads++ % 2 === 0 ? 2400 : 2440));
-    const options = { ...servers.options, sleep: async () => {} };
+    const options = { ...servers.options, sleep: async () => {},
+      env: { ...servers.options.env, VOICELAYER_STT_POLISH_LOADED_BASELINE: "off" } };
     await polish.ensureSTTPolishServer(options);
     expect(reads).toBeGreaterThanOrEqual(40);
     used = true;

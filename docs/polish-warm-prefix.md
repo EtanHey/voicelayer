@@ -8,9 +8,9 @@ Prefix warming defaults off. With polish and its recording-start warm-up enabled
 
 Each new managed polish process gets a synthetic one-token request before the manager samples its loaded footprint. This includes idle budget restarts. With prefix warming enabled, the probe prepares the same prefix as the recording-start request. Otherwise it sends the small warm-up. The baseline includes that one cache entry. The growth allowance remains 768 MiB, and logged cache bytes are checked independently.
 
-The probe and footprint samples share a 10 s settling window. The recording-start warm-up timeout applies only to the separate recording-start request. A take released during launch waits within its own existing deadline and returns the unpolished text at expiry. Stopping the server aborts the probe. Model polish off prevents launch. Disabling recording-start warming alone leaves the launch probe enabled.
+The launch probe has a 10 s limit. On success the manager samples the footprint once and admits waiting requests immediately. If that reading is unavailable, the manager uses the smallest post-use footprint. The recording-start warm-up timeout applies only to the separate recording-start request. A take released during launch waits within its own existing deadline and returns the unpolished text at expiry. Stopping the server aborts the probe. Model polish off prevents launch. Disabling recording-start warming alone leaves the launch probe enabled.
 
-To restore the old launch sampling behavior, set `VOICELAYER_STT_POLISH_LOADED_BASELINE` to `0`, `false`, `no` or `off` in the daemon environment. Case and surrounding whitespace are ignored. Unset, empty and unknown values keep the probe on.
+To restore the old launch behavior of checking for two similar readings 250 ms apart, set `VOICELAYER_STT_POLISH_LOADED_BASELINE` to `0`, `false`, `no` or `off` in the daemon environment. Case and surrounding whitespace are ignored. Unset, empty and unknown values keep the probe on.
 
 ## Installed-app gate before enabling
 
