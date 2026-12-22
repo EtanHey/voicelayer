@@ -1,7 +1,8 @@
 import manifest from "./dictation-manifest.json";
 import { createHash } from "node:crypto";
-import { linkSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
 
 export const source = "https://www.openslr.org/resources/12/test-clean.tar.gz";
@@ -30,8 +31,10 @@ export function frozenPCM(clip: Clip) {
   return bytes.subarray(44);
 }
 
-export async function corpus(root: string): Promise<Clip[]> {
-  const dir = join(root, "dictation-corpus");
+export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env): Promise<Clip[]> {
+  // The baseline must survive worktree removal. Only render scratch belongs in root.
+  const override = env.VOICELAYER_BENCH_CORPUS_DIR?.trim();
+  const dir = override ? resolve(override) : join(env.HOME || homedir(), ".local/share/voicelayer-bench/dictation-corpus");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const clips = manifest.map(entry => {
     if (!/^(synthetic-\d+|\d+-\d+-\d+)$/.test(entry.id)) throw new Error("Invalid fixture id");
@@ -44,6 +47,7 @@ export async function corpus(root: string): Promise<Clip[]> {
     return false;
   });
   if (!missing.length) return clips;
+  mkdirSync(root, { recursive: true });
   const scratch = mkdtempSync(join(root, "render-"));
   const run = (cmd: string, ...args: string[]) => execFileSync(cmd, args, {
     env: { PATH: process.env.PATH, HOME: scratch, TMPDIR: scratch }, timeout: 600_000, stdio: ["ignore", "pipe", "pipe"],
@@ -57,7 +61,8 @@ export async function corpus(root: string): Promise<Clip[]> {
   }
   function install(clip: Clip, wav: string) {
     frozenPCM({ ...clip, wav });
-    linkSync(wav, clip.wav);
+    // The durable directory may be on another volume. Never replace a concurrent install.
+    copyFileSync(wav, clip.wav, constants.COPYFILE_EXCL);
   }
 
   const books = missing.filter(c => c.voice === "LibriSpeech");

@@ -1,9 +1,28 @@
 import { expect, it } from "bun:test";
 import { conditions, schedule, wordEdits, percentile, scoreWords, splitByLength, summarize, type Take } from "../../scripts/dictation-stats";
-import { frozenPCM, validateClip } from "../../scripts/dictation-corpus";
-import { writeFileSync } from "node:fs";
+import { compare } from "../../scripts/compare-dictation";
+import manifest from "../../scripts/dictation-manifest.json";
+import { corpus, frozenPCM, validateClip } from "../../scripts/dictation-corpus";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { testTmp } from "./setup/test-tmp";
 import { createWavBuffer } from "../input";
+
+it("checks shared or overridden WAVs before rendering and leaves mismatches untouched", async () => {
+  const scratch = testTmp("bench-root");
+  const home = testTmp("bench-home");
+  const shared = join(home, ".local/share/voicelayer-bench/dictation-corpus");
+  const custom = testTmp("bench-custom");
+  for (const [i, dir] of [shared, custom, join(scratch, "dictation-corpus")].entries()) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `synthetic-${i}.wav`), "unchanged");
+  }
+  await expect(corpus(scratch, { HOME: home })).rejects.toThrow("Frozen WAV mismatch: synthetic-0");
+  await expect(corpus(scratch, { HOME: home, VOICELAYER_BENCH_CORPUS_DIR: custom }))
+    .rejects.toThrow("Frozen WAV mismatch: synthetic-1");
+  expect(readFileSync(join(shared, "synthetic-0.wav"), "utf8")).toBe("unchanged");
+  expect(readFileSync(join(custom, "synthetic-1.wav"), "utf8")).toBe("unchanged");
+});
 
 it("uses nearest rank without mutating samples or interpolating a tail", () => {
   const samples = [200, 3, 2, 8, 5, 6, 7, 1, 9, 4];
@@ -90,4 +109,27 @@ it("requires nonempty references and a complete, non-silent 16 kHz mono PCM16 fi
     bad[field] ^= 1;
     expect(() => validateClip(bad, "hello")).toThrow();
   }
+});
+
+it("pairs measured rows by condition, clip and pass across complete frozen reports", () => {
+  const report = {
+    status: "COMPLETE", clips: manifest,
+    arms: conditions.map(condition => ({ condition, takes: manifest.flatMap(({ id }) =>
+      [0, 1, 2].map(round => ({ condition, id, round, transcript: "same", stage_timings_ms: { total: 10 } }))) })),
+  };
+  const next = structuredClone(report);
+  const rows = next.arms[0].takes;
+  rows[0].stage_timings_ms.total = 999;
+  rows[1].stage_timings_ms.total = 7;
+  rows[1].transcript = "changed";
+  rows.reverse();
+  const result = compare(report, next);
+  expect(result[0].pairs[0]).toMatchObject({ id: "synthetic-0", round: 1, deltaMs: -3, textChanged: true });
+  expect(result[0].groups.map(g => [g.n, g.textChanges])).toEqual([[80, 1], [26, 1], [26, 0], [28, 0]]);
+  expect(result[1].groups[0].textChanges).toBe(0);
+  expect(() => compare(report, { ...next, status: "INTERIM" })).toThrow();
+  rows[0] = rows[1];
+  expect(() => compare(report, next)).toThrow("Invalid pair");
+  next.clips[0].sha256 = "mismatch";
+  expect(() => compare(report, next)).toThrow("frozen corpus");
 });

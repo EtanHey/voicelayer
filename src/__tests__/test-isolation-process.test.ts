@@ -15,13 +15,16 @@ test("plain production-like children may inherit NODE_ENV=test without becoming 
   try {
     const code = `delete process.env.VOICELAYER_TEST_ISOLATED;
       const p = await import(${JSON.stringify(paths)});
-      console.log(JSON.stringify([p.getTmpRoot(), p.getStateDir(), p.getRecordingsArchiveRoot()]));`;
+      console.log(JSON.stringify([p.getTmpRoot(), p.getStateDir(), p.getRecordingsArchiveRoot(),
+        p.getVoiceBarSocketPath({}), p.getStateDir({}), p.recordingStateFilePath({})]));`;
     const child = withChildFixtureEnv(env, () => spawnSync(process.execPath, ["-e", code], {
       env, encoding: "utf8", timeout: 15_000,
     }));
     expect(child.stderr).toBe("");
     expect(child.status).toBe(0);
-    expect(JSON.parse(child.stdout)).toEqual([env.VOICELAYER_TMP_ROOT, env.VOICELAYER_STATE_DIR, env.QA_VOICE_RECORDINGS_DIR]);
+    expect(JSON.parse(child.stdout)).toEqual([env.VOICELAYER_TMP_ROOT, env.VOICELAYER_STATE_DIR, env.QA_VOICE_RECORDINGS_DIR,
+      "/tmp/voicelayer.sock", join(env.HOME, ".local/state/voicelayer"),
+      join(env.HOME, ".local/state/voicelayer/recording-state.json")]);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

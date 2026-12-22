@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
 import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from "fs";
@@ -538,6 +539,7 @@ describe("stt-cleanup", () => {
     ).not.toContain("Domica");
     expect(
       cleanupTranscriptionText("use domekin", {
+        QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
         QA_VOICE_STT_VOCABULARY_PATH: "",
       }),
     ).toBe("Use domekin");
@@ -562,6 +564,7 @@ describe("stt-cleanup", () => {
 
     expect(
       cleanupTranscriptionText("use domekin and song strip", {
+        QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
         QA_VOICE_STT_VOCABULARY_PATH: snapshotPath,
       }),
     ).toBe("Use Domica and SongScript");
@@ -843,6 +846,7 @@ describe("stt-cleanup", () => {
 
     expect(
       cleanupTranscriptionText("audio codecs need testing", {
+        QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
         QA_VOICE_STT_VOCABULARY_PATH: snapshotPath,
       }),
     ).toBe("Audio codecs need testing");
@@ -1026,7 +1030,7 @@ describe("stt-cleanup", () => {
     expect(
       cleanupTranscriptionText(
         "let's see if we get any of those artifacts here, basically.",
-        { VOICELAYER_STT_AGGRESSIVE_FILLERS: "0" },
+        { ...sttTestPaths(), VOICELAYER_STT_AGGRESSIVE_FILLERS: "0" },
       ),
     ).toBe("Let's see if we get any of those artifacts here, basically.");
 
@@ -1066,5 +1070,5 @@ describe("conservative English hesitations", () => {
     ["הוא אמר er ואז הלך.", "הוא אמר ואז הלך."],
     ["Um, so the parser works.", "So the parser works."],
     ["I think, er, we should.", "I think, we should."],
-  ]) it(input!, () => expect(cleanupTranscriptionText(input!, { VOICELAYER_STT_AGGRESSIVE_FILLERS: "0" })).toBe(expected!));
+  ]) it(input!, () => expect(cleanupTranscriptionText(input!, { ...sttTestPaths(), VOICELAYER_STT_AGGRESSIVE_FILLERS: "0" })).toBe(expected!));
 });

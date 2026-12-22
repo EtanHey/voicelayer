@@ -34,8 +34,8 @@ describe("secure session paths", () => {
   // load, and the test preload redirects it. The invariant that matters is the
   // DEFAULT: a fixed well-known path with no session token in it.
   it("SOCKET_PATH defaults to fixed well-known path (no session token)", () => {
-    expect(paths.getVoiceBarSocketPath({} as NodeJS.ProcessEnv)).toBe(
-      "/tmp/voicelayer.sock",
+    expect(paths.getVoiceBarSocketPath({ VOICELAYER_TMP_ROOT: "/isolated-root" })).toBe(
+      "/isolated-root/voicelayer.sock",
     );
     expect(paths.SOCKET_PATH).toBe(paths.getVoiceBarSocketPath());
     // Should NOT contain session token — fixed path for VoiceBar server
@@ -45,11 +45,12 @@ describe("secure session paths", () => {
   it("getVoiceBarSocketPath allows test isolation via env override", () => {
     expect(
       paths.getVoiceBarSocketPath({
+        VOICELAYER_TMP_ROOT: process.env.VOICELAYER_TMP_ROOT,
         QA_VOICE_SOCKET_PATH: "/tmp/voicelayer-private-test.sock",
       } as NodeJS.ProcessEnv),
     ).toBe("/tmp/voicelayer-private-test.sock");
-    expect(paths.getVoiceBarSocketPath({} as NodeJS.ProcessEnv)).toBe(
-      "/tmp/voicelayer.sock",
+    expect(paths.getVoiceBarSocketPath({ VOICELAYER_TMP_ROOT: "/isolated-root" })).toBe(
+      "/isolated-root/voicelayer.sock",
     );
   });
 
