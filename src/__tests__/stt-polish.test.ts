@@ -1,5 +1,6 @@
 import { sttTestPaths } from "./setup/stt-env";
 import { testSocket } from "./setup/test-tmp";
+import { exactWords } from "./setup/exact-words";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -1280,8 +1281,7 @@ describe("stt-polish", () => {
     expect(result.text).toContain("before the veldkora veldnora from the Velcpora-L, but");
     expect(result.text).toContain("veldbora is veldcora ant and");
     expect(result.text).toContain("velceora—there's a cc-velcdora");
-    const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu)?.join(" ");
-    expect(words(result.text)).toBe(words(cleanedText));
+    expect(exactWords(result.text)).toBe(exactWords(cleanedText));
   });
 
   // T8A: invented commands, count preservation only; no spaced-slash allowance.

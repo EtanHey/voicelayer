@@ -1255,8 +1255,12 @@ function hasExplicitSelfCorrectionCue(text: string): boolean {
   );
 }
 
+// Each line-start marker with its place in the conserved word order, so a
+// supplied "3." only counts where he put it, never moved onto another item.
 function lineListMarkers(text: string): string {
-  return [...text.matchAll(/(?:^|\n)[ \t]*(\d{1,2})\.(?=\s|$)/gu)].map(match => match[1]).join(",");
+  return [...text.matchAll(/(?:^|\n)[ \t]*(\d{1,2})\.(?=\s|$)/gu)]
+    .map(match => `${conservedContentTokens(text.slice(0, match.index)).length}:${match[1]}`)
+    .join(",");
 }
 
 function hasNumberedMarkdownList(text: string): boolean {
@@ -1360,7 +1364,9 @@ function conservedContentTokens(
   // Do not use compactContentSequence: erasing word boundaries would equate
   // "the rapist" with "therapist". contentTokens also equates "a" with "an"
   // and zero with "no". Only numeric spelling and known code joins belong here.
-  const wordPattern = /[\p{L}\p{N}'’]+(?:\.{3})?|[,.!?;:]/gu;
+  // Letters keep their attached marks after NFKC (sin dot is not shin dot);
+  // a lone mark and variation selectors are not words.
+  const wordPattern = /[\p{L}\p{N}'’][\p{L}\p{M}\p{N}'’]*(?:\.{3})?|[,.!?;:]/gu;
   // These patterns only participate in the paired comparison after the ordinary
   // lexical check fails. The source spelling must correspond to a completed
   // command in the reply at the same position in the ordered token stream.
@@ -1377,7 +1383,7 @@ function conservedContentTokens(
       if (/^[,.!?;:]$/u.test(token)) return null;
       // Require the exact contraction spelling before equating it with its
       // unpunctuated variant. A curly apostrophe is the same glyph choice.
-      const lower = token.toLowerCase().replace(/’/gu, "'");
+      const lower = token.toLowerCase().replace(/’/gu, "'").replace(/[\uFE00-\uFE0F]/gu, "");
       const cutoff = lower.endsWith("...");
       const spelling = cutoff ? lower.slice(0, -3) : lower;
       const base = NEGATION_TOKENS.has(spelling) ? spelling.replace(/'/gu, "") : spelling;
@@ -1529,8 +1535,8 @@ function validatePolishCandidate(
     /(?:^|\n)\s*\d{1,2}\.\s+\S/u.test(candidate) &&
     !hasNumberedMarkdownList(cleanedText) &&
     !allowedSpokenListRewrite &&
-    // A marker the cleaned text already starts a line with is not invented
-    // (a long take's later chunk starts at "3.", without its "1." and "2.").
+    // A marker the cleaned text already starts a line with, at the same place
+    // in his words, is not invented (a long take's later chunk starts at "3.").
     lineListMarkers(candidate) !== lineListMarkers(cleanedText)
   ) {
     return POLISH_REJECTION_REASONS.INVENTED_LIST_ITEM;
@@ -1747,38 +1753,66 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
   const pattern = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
   const a = [...cleaned.matchAll(pattern)], b = [...reply.matchAll(pattern)];
   if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return reply;
-  const key = (match: RegExpMatchArray) => match[0].toLowerCase().replace(/’/gu, "'");
+  // Word keys once, as integers, never per cell.
+  const keyOf = (match: RegExpMatchArray) => match[0].toLowerCase().replace(/’/gu, "'");
+  const ids = new Map<string, number>();
+  const id = (match: RegExpMatchArray) => {
+    const key = keyOf(match);
+    let value = ids.get(key);
+    if (value === undefined) ids.set(key, value = ids.size);
+    return value;
+  };
+  const ka = Int32Array.from(a, id), kb = Int32Array.from(b, id);
   const end = (match: RegExpMatchArray) => match.index! + match[0].length;
   const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      lcs[i][j] = key(a[i]) === key(b[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
     }
   }
-  const edits: Array<{ start: number; end: number; text: string }> = [];
+  // matchedTo[j]: the cleaned word that reply word j is aligned with, or -1.
+  const matchedTo = new Int32Array(b.length).fill(-1);
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (ka[i] === kb[j]) { matchedTo[j] = i; i++; j++; }
+    else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else j++;
+  }
+  // Only a plain lower-case word takes a sentence capital: never "mW", "iOS",
+  // "foo_bar" or "v2", and never a lower-case word the cleaned text itself
+  // starts a sentence with (the rules stage capitalizes, so that case is his).
+  const takesCapital = (word: RegExpMatchArray, source: RegExpMatchArray | undefined) =>
+    /^\p{Ll}+(?:['’]\p{Ll}+)*$/u.test(word[0]) &&
+    !(source && source[0] === word[0] && SENTENCE_START.test(cleaned.slice(0, source.index!)));
+  const edits: Array<{ start: number; end: number; text: string; capitalize?: boolean }> = [];
   const hunk = (i0: number, i1: number, j0: number, j1: number) => {
     if (j0 === j1) return;
     const inserted = b.slice(j0, j1);
     if (i0 === i1 && inserted.every(m => CLEANUP_FILLER.test(m[0]) && !CLEANUP_FILLER_ACRONYM.test(m[0]))) {
       // Take the filler's own trailing comma and space; at the very end, the space before it.
-      edits.push(j1 < b.length
-        ? { start: b[j0].index!, end: b[j1].index!, text: "" }
-        : { start: j0 > 0 ? end(b[j0 - 1]) : b[j0].index!, end: end(b[j1 - 1]), text: "" });
+      if (j1 < b.length) {
+        const start = b[j0].index!;
+        // A removed filler that opened a sentence hands the capital to the next word.
+        const capitalize = SENTENCE_START.test(reply.slice(0, start)) &&
+          takesCapital(b[j1], matchedTo[j1] >= 0 ? a[matchedTo[j1]] : undefined);
+        edits.push({ start, end: b[j1].index!, text: "", capitalize });
+      } else {
+        edits.push({ start: j0 > 0 ? end(b[j0 - 1]) : b[j0].index!, end: end(b[j1 - 1]), text: "" });
+      }
       return;
     }
     if (i0 === i1) return;
-    const source = a.slice(i0, i1).map(key).join(""), target = inserted.map(key).join("");
-    if (source !== target) return;
+    if (a.slice(i0, i1).map(keyOf).join("") !== inserted.map(keyOf).join("")) return;
     let text = cleaned.slice(a[i0].index!, end(a[i1 - 1]));
     // Keep polish's sentence-start capital, never an identifier's inner capital.
-    if (SENTENCE_START.test(reply.slice(0, b[j0].index!)) && /^\p{Lu}/u.test(inserted[0][0])) {
+    if (SENTENCE_START.test(reply.slice(0, b[j0].index!)) && /^\p{Lu}/u.test(inserted[0][0]) &&
+        takesCapital(a[i0], a[i0])) {
       text = text[0].toUpperCase() + text.slice(1);
     }
     edits.push({ start: b[j0].index!, end: end(b[j1 - 1]), text });
   };
   let i = 0, j = 0, i0 = 0, j0 = 0;
   while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && key(a[i]) === key(b[j])) {
+    if (i < a.length && j < b.length && ka[i] === kb[j]) {
       hunk(i0, i, j0, j);
       i++; j++; i0 = i; j0 = j;
     } else if (j >= b.length || (i < a.length && lcs[i + 1][j] >= lcs[i][j + 1])) i++;
@@ -1788,8 +1822,7 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
   let result = reply;
   for (const edit of edits.reverse()) {
     result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-    // A removed filler that opened a sentence hands the capital to the next word.
-    if (!edit.text && SENTENCE_START.test(result.slice(0, edit.start))) {
+    if (edit.capitalize) {
       result = result.slice(0, edit.start) + result.slice(edit.start).replace(/^\p{Ll}/u, c => c.toUpperCase());
     }
   }
@@ -1903,18 +1936,27 @@ function acceptPolishSpan(cleaned: string, candidate: string, env: STTPolishEnv,
   return restored === null ? null : guardedPolishText(cleaned, restored);
 }
 
+// On the M4 replay a salvaged take's whole polish call took p90 56-63 ms and at
+// most 105-138 ms, so 100 ms of salvage finishes nearly every take. Past it the
+// cost is one span check in flight plus the whole-take check, added to a model
+// reply that already took seconds; unbounded, one synthetic take took 134 ms.
+export const SALVAGE_TIME_LIMIT_MS = 100;
+
 /**
  * A rejected reply keeps every span the guards accept; only a failing span
  * falls back to its own text. The stitched take must pass the whole-take guards
  * too, or the take stays rejected. Runs after any retry decision; no model call.
+ * Synchronous and before delivery, so it has its own wall-clock limit, checked
+ * between spans: past it, every span not yet checked keeps his cleaned text.
  */
 export function salvageRejectedPolish(
   cleanedText: string,
   result: STTPolishResult,
   env: STTPolishEnv,
+  { limitMs = SALVAGE_TIME_LIMIT_MS, now = () => performance.now() }: { limitMs?: number; now?: () => number } = {},
 ): STTPolishResult {
   if (result.status !== "rejected" || result.mode !== "on" || !result.polishedText) return result;
-  const startedAt = performance.now();
+  const startedAt = now();
   try {
     // Only commands present in the cleaned text are checked; none without a "/".
     const commands = cleanedText.includes("/") ? getSTTDictionaryCommands(env) : new Set<string>();
@@ -1923,6 +1965,7 @@ export function salvageRejectedPolish(
       result.polishedText,
       (cleaned, candidate) => acceptPolishSpan(cleaned, candidate, env, commands),
       (cleaned, candidate) => punctuationFloorFallbackText(cleaned, candidate),
+      () => now() - startedAt >= limitMs,
     );
     if (!pieces) return result;
     const text = pieces.map(piece => piece.text).join("");
@@ -1936,8 +1979,9 @@ export function salvageRejectedPolish(
       status: "partial",
       changed: text !== cleanedText,
       polished: true,
-      latencyMs: result.latencyMs + performance.now() - startedAt,
-      reason: `Polish salvage: polished=${count("polished")}, unchanged=${count("same")}, raw=${count("raw")}; ${result.reason ?? "rejected"}`,
+      latencyMs: result.latencyMs + now() - startedAt,
+      reason: `Polish salvage: polished=${count("polished")}, unchanged=${count("same")}, raw=${count("raw")}` +
+        `${count("late") ? `, late=${count("late")}` : ""}; ${result.reason ?? "rejected"}`,
     };
   } catch {
     try {

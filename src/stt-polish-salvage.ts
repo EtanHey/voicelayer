@@ -11,8 +11,11 @@ const SEAM = /^[.!?,;:] $/u;
 
 interface Word { key: string; start: number; end: number }
 export interface SalvageCut { cleaned: number; candidate: number }
-/** polished: the guards accepted a change; same: accepted unchanged; raw: fell back. */
-export interface SalvagePiece { text: string; kind: "polished" | "same" | "raw" }
+/**
+ * polished: the guards accepted a change; same: accepted unchanged; raw: fell
+ * back; late: not checked before the time limit, so his cleaned text.
+ */
+export interface SalvagePiece { text: string; kind: "polished" | "same" | "raw" | "late" }
 
 function words(text: string): Word[] {
   return [...text.matchAll(WORD)].map(match => ({
@@ -44,17 +47,25 @@ function listMarker(text: string, word: Word, mark: string): boolean {
 export function salvageCuts(cleaned: string, candidate: string): SalvageCut[] {
   const a = words(cleaned), b = words(candidate);
   if (a.length < 2 || b.length < 2 || (a.length + 1) * (b.length + 1) > MAX_SALVAGE_ALIGNMENT_CELLS) return [];
+  // Word keys once, as integers, never per cell.
+  const ids = new Map<string, number>();
+  const id = (word: Word) => {
+    let value = ids.get(word.key);
+    if (value === undefined) ids.set(word.key, value = ids.size);
+    return value;
+  };
+  const ka = Int32Array.from(a, id), kb = Int32Array.from(b, id);
   const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      lcs[i][j] = a[i].key === b[j].key ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
     }
   }
   // alignedBefore[x]: aligned words before word x. Alignments are monotone, so
   // equal counts on both sides mean the same aligned pairs lie before the cut.
   const alignedA = new Uint32Array(a.length + 1), alignedB = new Uint32Array(b.length + 1);
   for (let i = 0, j = 0; i < a.length && j < b.length;) {
-    if (a[i].key === b[j].key) { alignedA[i + 1] = 1; alignedB[j + 1] = 1; i++; j++; }
+    if (ka[i] === kb[j]) { alignedA[i + 1] = 1; alignedB[j + 1] = 1; i++; j++; }
     else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
     else j++;
   }
@@ -93,13 +104,16 @@ export function salvageCuts(cleaned: string, candidate: string): SalvageCut[] {
 /**
  * Bisect between seams: a span that `accept` passes keeps its polish, a failing
  * span is split again, and a span with no inner seam left gets `fallback`.
- * Returns null when there is no seam or no accepted span changed anything.
+ * `expired` is checked before each span: once it holds, every span not yet
+ * checked keeps his cleaned text. Returns null when there is no seam or no
+ * accepted span changed anything.
  */
 export function salvageSpans(
   cleaned: string,
   candidate: string,
   accept: (cleaned: string, candidate: string) => string | null,
   fallback: (cleaned: string, candidate: string) => string,
+  expired: () => boolean = () => false,
 ): SalvagePiece[] | null {
   const cuts = salvageCuts(cleaned, candidate);
   if (!cuts.length) return null;
@@ -112,6 +126,10 @@ export function salvageSpans(
     // Words only the reply has get no span of their own: nothing he said is there.
     if (!c.trim()) {
       pieces.push({ text: c, kind: "raw" });
+      return;
+    }
+    if (!known && expired()) {
+      pieces.push({ text: c, kind: "late" });
       return;
     }
     const accepted = known ? null : accept(c.trimEnd(), p.trimEnd());
