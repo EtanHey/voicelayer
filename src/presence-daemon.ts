@@ -6,7 +6,7 @@ import { parakeetServer } from "./parakeet-server";
 import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
 import { setRecognizerResidency, warmSelectedRecognizer } from "./recognizer-controller";
-import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident } from "./stt-polish-server";
+import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident, warmSTTPolishForPresence } from "./stt-polish-server";
 import { whisperServerLaunchRecord } from "./whisper-server";
 
 let lastBusyAt = -Infinity;
@@ -111,7 +111,7 @@ export const presenceDeps: PresenceDeps = {
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.modelResident(),
   cloneActivityUnknown: () => cloneEngineClient.activityUnknown(),
-  park, warm, log,
+  park, warm, warmPolish: () => warmSTTPolishForPresence(), log,
 };
 
 let timer: ReturnType<typeof setTimeout> | null = null;

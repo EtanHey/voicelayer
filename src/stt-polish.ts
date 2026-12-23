@@ -3,6 +3,7 @@ import { getSTTDictionaryCommands } from "./stt-cleanup";
 import { canonicalDeliveryInput, restoreSourceEllipsisMarkers } from "./stt-delivery-format";
 import { requireIsolatedOverride } from "./test-isolation";
 import { randomUUID } from "crypto";
+import { appendControlLayerEvent } from "./control-layer-journal";
 import { processingEnv } from "./processing-settings";
 import { existsSync } from "fs";
 import { appendFile, mkdir } from "fs/promises";
@@ -238,14 +239,14 @@ export function getSTTPolishHealthTimeoutMs(
   return Math.min(Math.max(raw, 50), 5_000);
 }
 
-function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
+export function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARMUP?.trim().toLowerCase();
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
 export function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
 function getSTTPolishWarmupTimeoutMs(
@@ -1802,6 +1803,14 @@ function polishRequestBody(
   };
 }
 
+// MLX retains one prompt. Only the last POST to the managed endpoint can
+// supply it. Keep the synthetic prefix and launch identity, never take text.
+let lastProbe: {
+  signal: AbortSignal;
+  body: string;
+  joined?: Promise<STTPolishWarmupResult>;
+} | undefined;
+
 async function requestPolishOverHttp(
   endpoint: string,
   rawText: string,
@@ -1810,15 +1819,27 @@ async function requestPolishOverHttp(
   timeoutMs: number,
   options: { retryReason?: STTPolishRetryReason; attempt: number } = { attempt: 1 },
 ): Promise<string> {
+  const managed = endpoint === DEFAULT_POLISH_ENDPOINT;
+  const joined = managed && !lastProbe?.signal.aborted && lastProbe?.joined;
+  // Only a locally completed probe can be joined here. Never wait for a
+  // separate warm-up POST. Its prefill may outlive the take's deadline.
+  if (joined) await joined;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(endpoint, {
+    const reused = !!joined && lastProbe?.joined === joined && !lastProbe.signal.aborted;
+    if (managed) lastProbe = undefined;
+    const pending = fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
       body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
     });
+    // Same synchronous turn as dispatch, before any completion can run.
+    if (managed && options.attempt === 1 && env.VOICELAYER_STT_POLISH_TOKEN_COUNTS === "1") {
+      appendControlLayerEvent("transcription.polish.dispatch", { joined_launch: reused }, { topic: "voice.transcription" });
+    }
+    const response = await pending;
     if (!response.ok) {
       throw new PolishTransportError(`polish endpoint failed: ${response.status} ${response.statusText}`, "endpoint-error");
     }
@@ -1853,27 +1874,31 @@ export async function requestPolishWarmupOverHttp(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // The single-entry MLX cache can reuse everything through the user
+    // template header. Never send actual dictation during warm-up.
+    const body = JSON.stringify(isPolishWarmPrefixEnabled(env)
+      ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
+      : {
+          model: getSTTPolishModel(env),
+          messages: [
+            { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
+            { role: "user", content: "Warm up." },
+          ],
+          temperature: 0,
+          seed: 0,
+          top_p: 1,
+          top_k: 0,
+          max_tokens: 1,
+          stream: false,
+        });
+    if (endpoint === DEFAULT_POLISH_ENDPOINT) {
+      lastProbe = launchSignal && isPolishWarmPrefixEnabled(env) ? { signal: launchSignal, body } : undefined;
+    }
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: launchSignal ? AbortSignal.any([launchSignal, controller.signal]) : controller.signal,
-      // The single-entry MLX cache can reuse everything through the user
-      // template header. Never send actual dictation during warm-up.
-      body: JSON.stringify(isPolishWarmPrefixEnabled(env)
-        ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
-        : {
-            model: getSTTPolishModel(env),
-            messages: [
-              { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
-              { role: "user", content: "Warm up." },
-            ],
-            temperature: 0,
-            seed: 0,
-            top_p: 1,
-            top_k: 0,
-            max_tokens: 1,
-            stream: false,
-          }),
+      body,
     });
     if (!response.ok) {
       throw new PolishTransportError(`polish warmup failed: ${response.status} ${response.statusText}`, "endpoint-error");
@@ -1900,10 +1925,19 @@ export async function requestPolishWarmupOverHttp(
   }
 }
 
-export async function warmPolishEndpoint(env: STTPolishEnv = process.env): Promise<STTPolishWarmupResult> {
+export function warmPolishEndpoint(env: STTPolishEnv = process.env): Promise<STTPolishWarmupResult> {
   if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) || getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT) return warmPolishEndpointReady(env);
-  const { withSTTPolishServer } = await import("./stt-polish-server");
-  return withSTTPolishServer(confirm => warmPolishEndpointReady(env, confirm), { env });
+  const startedAt = performance.now();
+  const result: Promise<STTPolishWarmupResult> = import("./stt-polish-server").then(({ withSTTPolishServer }) =>
+    withSTTPolishServer<STTPolishWarmupResult>(async (confirm, probe) => {
+      if (probe && !probe.aborted && lastProbe?.signal === probe && isPolishWarmPrefixEnabled(env) &&
+          lastProbe.body === JSON.stringify(polishRequestBody(env, "Warm up.", "Warm up.", 1))) {
+        lastProbe.joined = result;
+        return { status: "warmed", latencyMs: performance.now() - startedAt };
+      }
+      return warmPolishEndpointReady(env, confirm);
+    }, { env }));
+  return result;
 }
 
 async function warmPolishEndpointReady(env: STTPolishEnv, confirmGeneration?: () => void): Promise<STTPolishWarmupResult> {

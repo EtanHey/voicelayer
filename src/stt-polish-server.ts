@@ -1,7 +1,9 @@
 import { dlopen, ptr } from "bun:ffi";
 import { residencyBusy } from "./model-residency-busy";
 import { reserveVoiceMaintenance } from "./session-booking";
-import { ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
+import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
+import { readInstallerGateState } from "./update-gate-storage";
+import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
 import { accessSync, constants } from "fs";
 
 import { processingEnv } from "./processing-settings";
@@ -12,7 +14,7 @@ import {
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
   getSTTPolishMode,
-  isPolishWarmPrefixEnabled,
+  isSTTPolishWarmupEnabled,
   polishFailureKind,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
@@ -142,6 +144,9 @@ export function polishCacheResetNeeded(baselineRssMb: number, rssMb: number): bo
 let polishBaseline: { pid: number; rssMb: number } | null = null;
 let awaitingModelLoad = false;
 let launchProbe: AbortController | null = null;
+// Object identities distinguish a joined launch from a later health check,
+// including a replacement which happened to get the same PID.
+let primed: { proc: ManagedPolishProcess; probe: AbortController; ready: STTPolishServerStatus } | null = null;
 let polishRssProbe: (pid: number) => Promise<number | null> = async pid => processFootprintMb(pid);
 /** Tests only. */
 export function setPolishRssProbeForTests(probe: ((pid: number) => Promise<number | null>) | null): void {
@@ -263,11 +268,10 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
  * Measure the loaded model and the probe's single cache entry before admitting user requests.
  * Without a measurement the post-use minimum stays the fallback.
  */
-async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
+async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<AbortController | undefined> {
   if (awaitingModelLoad) {
-    // A waiting take can confirm load itself. The opt-in prefix probe still
-    // prepares the actual prompt before any take, including the launch starter.
-    if (queuedPolishDeadline > performance.now() && !isPolishWarmPrefixEnabled(env)) return;
+    // A waiting take can fill the cache and confirm load itself.
+    if (queuedPolishDeadline > performance.now()) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
     // child first, without re-entering the manager or sending any dictation.
@@ -286,7 +290,7 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
     if (sample !== null && polishProcess === proc && stoppingPolishProcess !== proc) {
       polishBaseline = { pid: proc.pid, rssMb: sample };
     }
-    return;
+    return probe;
   }
   // Escape hatch only: estimate readiness from two similar samples, as before the probe.
   let previous: number | null = null;
@@ -302,6 +306,7 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
   // RM-memory-r4 R4-1: readings that never agree must not leave the first request to become its own baseline.
   // No user request has been admitted yet, so use the highest pre-request reading.
   if (polishProcess === proc) polishBaseline = { pid: proc.pid, rssMb: highest };
+  return undefined;
 }
 
 /** Last `Prompt Cache: N sequences, X GB` line the server logged; sizes only, never prompt text. */
@@ -359,12 +364,12 @@ export type PolishPressureRelease =
  */
 export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishPressureRelease> {
   const proc = polishProcess;
-  if (!proc) return { released: false, reason: "not-running" };
+  if (!sttPolishServerResident()) return { released: false, reason: "not-running" };
   const release = reserveVoiceMaintenance(residencyBusy);
   if (!release) return { released: false, reason: "voice-busy" };
   try {
     const cache = lastPolishCache;
-    const rss = processFootprintMb(proc.pid);
+    const rss = processFootprintMb(proc?.pid);
     try { await stopSTTPolishServerAndWait(); }
     catch { return { released: false, reason: "unload-unconfirmed" }; }
     lastPolishCache = null;
@@ -389,7 +394,7 @@ const polishResidency = new ModelResidency(async () => {
   } finally { release(); }
 }, () => modelIdleSeconds(idleEnv), residencyBusy, () => modelIdlePolicy(idleEnv).unload_when_idle);
 
-export function withSTTPolishServer<T>(work: (confirmGeneration: () => void) => Promise<T>, options: EnsureSTTPolishServerOptions & {
+export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joinedProbe?: AbortSignal) => Promise<T>, options: EnsureSTTPolishServerOptions & {
   loadOnDemand?: boolean;
   /** Monotonic deadline for a take, absent for warm-up and maintenance. */
   polishDeadline?: number;
@@ -401,8 +406,9 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void) => 
     // deadline bounds this wait (the take is then delivered unpolished, never lost).
     if (budget.state === "restarting") await budget.done.catch(() => {});
   })().then(() => polishResidency.use(async () => {
+    let joined: STTPolishServerStatus | undefined;
     if (options.loadOnDemand !== false && (!polishProcess || polishLaunch || stoppingPolishProcess)) {
-      try { await ensureSTTPolishServerReserved(options, options.polishDeadline); }
+      try { joined = await ensureSTTPolishServerReserved(options, options.polishDeadline); }
       catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); }
     }
     // Only a validated generation from the child serving this use proves load.
@@ -413,7 +419,8 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void) => 
           (options.polishDeadline === undefined || performance.now() < options.polishDeadline)) {
         awaitingModelLoad = false;
       }
-    });
+    }, primed && primed.ready === joined && primed.proc === proc && stoppingPolishProcess !== proc
+      ? primed.probe.signal : undefined);
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
     void checkPolishMemoryAfterRequest().catch(() => {});
@@ -447,6 +454,9 @@ function publishSTTPolishServerStatus(
 
 function cancelSTTPolishLaunch(): void {
   polishGeneration++;
+  presenceStart = null;
+  primed?.probe.abort();
+  primed = null;
   launchProbe?.abort();
   launchProbe = null;
   if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
@@ -481,8 +491,40 @@ export function resetSTTPolishServerManagerForTests(): void {
   resetSTTPolishServerManager(false);
 }
 
-/** A polish server this process launched is alive (presence residency's unload inventory). */
-export function sttPolishServerResident(): boolean { return polishProcess !== null; }
+// Include pre-spawn work in the park inventory, even during admission and binary discovery.
+let presenceStart: object | null = null;
+export function sttPolishServerResident(): boolean { return polishProcess !== null || presenceStart !== null; }
+
+/** Background only. Do not book voice or hold a model-use guard: F5 can join
+ * the launch and park must be able to cancel it, even before a child exists. */
+export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  return asPresenceMaintenance(async () => {
+    const start = {};
+    presenceStart = start;
+    // Let the caller start recognizer admission first, even on a cold boot.
+    await Promise.resolve();
+    if (presenceStart !== start) return true;
+    try {
+      const env = options.env ?? processingEnv();
+      if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) ||
+          getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT || modelIdlePolicy(env).unload_when_idle) return true;
+      return await withFreshAsyncVoiceAdmission(async () => {
+        if (presenceStart !== start) return true;
+        if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
+        try { if (readInstallerGateState().kind !== "OPEN") return false; }
+        catch { return false; }
+        const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
+        return status.status !== "starting";
+      }, { maxWaitMs: 0 });
+    } catch (error) {
+      if (error instanceof UpdateBusyError || error instanceof VoiceAdmissionCancelledError) return false;
+      (options.log ?? console.error)('[voicelayer] {"event":"presence_polish_failed"}');
+      return true;
+    } finally {
+      if (presenceStart === start) presenceStart = null;
+    }
+  });
+}
 
 export function stopSTTPolishServer(): void {
   resetSTTPolishServerManager(true);
@@ -534,49 +576,35 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
     queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
     return polishLaunch;
   }
+  // Share the initial health check too: two independent checks can finish
+  // on opposite sides of a launch, or even outlive a failed launch.
+  queuedPolishDeadline = takeDeadline;
+  const tracked = findOrStartPolishServer(endpoint, options, generation, env).finally(() => {
+    if (polishLaunch === tracked) polishLaunch = null;
+  });
+  polishLaunch = tracked;
+  return tracked.then(status => generation === polishGeneration ? publishSTTPolishServerStatus(status) : status);
+}
+
+async function findOrStartPolishServer(
+  endpoint: string, options: EnsureSTTPolishServerOptions, generation: number, env: STTPolishEnv,
+): Promise<STTPolishServerStatus> {
   const ready = await isReady(endpoint, options);
   if (generation !== polishGeneration) return { status: "disabled" };
   // Explicit user recovery reaps only an unready filtered MLX owner.
-  if (ready && !polishLaunch) {
+  if (ready) {
     if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
     ownerWatch = null;
-    return publishSTTPolishServerStatus({
-      status: "already-ready",
-      pid: polishProcess?.pid,
-    });
+    return { status: "already-ready", pid: polishProcess?.pid };
   }
 
   // A slow health probe is not proof of death. Preserve an existing owner,
   // including a managed child still loading before it binds the port.
-  if (!options.forceRestart && !polishLaunch) {
+  if (!options.forceRestart) {
     const pid = existingPolishOwner(options);
-    if (pid) return publishSTTPolishServerStatus(watchPolishOwner(endpoint, pid, options, generation));
+    if (pid) return watchPolishOwner(endpoint, pid, options, generation);
   }
-
-  const publishIfCurrent = (status: STTPolishServerStatus) =>
-    generation === polishGeneration ? publishSTTPolishServerStatus(status) : status;
-  // Another caller may have launched while the health probe awaited.
-  const pending = polishLaunch as Promise<STTPolishServerStatus> | null;
-  if (pending) {
-    queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
-    return pending.then(publishIfCurrent);
-  }
-  // Start each launch with its own deadline. Maintenance relaunches pass zero,
-  // even when lastEnsureOptions came from a take whose deadline is still live.
-  queuedPolishDeadline = takeDeadline;
-  // Compare against the TRACKED promise: a settled launch must be cleared, or a
-  // later explicit forceRestart would reuse its stale result and never
-  // relaunch (#146 round 3).
-  const tracked: Promise<STTPolishServerStatus> = startAndWaitForPolishServer(
-    endpoint,
-    options,
-    generation,
-    env,
-  ).finally(() => {
-    if (polishLaunch === tracked) polishLaunch = null;
-  });
-  polishLaunch = tracked;
-  return tracked.then(publishIfCurrent);
+  return startAndWaitForPolishServer(endpoint, options, generation, env);
 }
 
 export function recoverDefaultSTTPolishServerAfterFailure(
@@ -666,6 +694,7 @@ async function startAndWaitForPolishServer(
   void proc.exited?.then(
     () => {
       exited = true;
+      if (primed?.proc === proc) { primed.probe.abort(); primed = null; }
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
       if (polishProcess !== proc && stoppingPolishProcess !== proc) return;
@@ -696,7 +725,7 @@ async function startAndWaitForPolishServer(
       isSpawnedPolishProcessServingPort(proc, options)
     ) {
       if (cancelled() || polishProcess !== proc || getSTTPolishMode(env) === "off") return abandon();
-      await settlePolishBaseline(proc, options, env);
+      const probe = await settlePolishBaseline(proc, options, env);
       if (cancelled() || polishProcess !== proc || getSTTPolishMode(env) === "off") return abandon();
       appendEvent(
         "transcription.polish_server_ready",
@@ -712,7 +741,9 @@ async function startAndWaitForPolishServer(
         },
         { topic: "voice.transcription" },
       );
-      return { status: "ready", pid: proc.pid };
+      const ready = { status: "ready", pid: proc.pid } as const;
+      if (probe) primed = { proc, probe, ready };
+      return ready;
     }
     await Promise.race([(options.sleep ?? Bun.sleep)(500), proc.exited ?? new Promise<never>(() => {})]);
   }
