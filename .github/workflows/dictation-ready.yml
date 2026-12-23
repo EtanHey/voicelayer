@@ -1,18 +1,23 @@
 name: Dictation ready
 # dictation-ready-le20s is measured on the M1 only (scripts/bench-dictation-m1.ts <name> realtime).
-# This job never measures: it checks the committed receipt. A pull request that leaves the
-# dictation closure untouched is INHERITED and passes without an M1 run; one that changes it
-# needs a receipt measured on its own closure. Push-to-main is judged absolutely.
+# This job never measures: it checks the committed receipt. A pull request that leaves both the
+# dictation closure and the row's policy files (ceiling, pins, checker, this workflow, receipts)
+# untouched is INHERITED and passes without an M1 run; any other one needs a receipt measured on
+# its own closure. Push-to-main is judged absolutely.
+#
+# Trust: pull_request_target runs this file and the checker from the base branch. The PR head is
+# fetched as git objects and read as data only; none of its code is executed. Until the checker
+# has reached the base branch there is nothing trusted to run, and the job says so and passes.
 # Not a required check until the lead enables it after the first ceiling lands.
 on:
   push:
     branches: [main]
   workflow_dispatch:
-  pull_request:
+  pull_request_target:
     branches: [main, integration/2.4]
 concurrency:
   group: dictation-ready-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 permissions:
   contents: read
 jobs:
@@ -22,22 +27,29 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The base branch for a pull request (never the PR head), the pushed commit otherwise.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Fetch the PR head as data
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
       - name: Check the committed M1 receipt
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          # The PR's base supplies the checker when it has one, so a PR cannot redefine its own closure.
-          checker=ratchet/dictation_ready.py
-          if [ -n "$BASE_SHA" ] && git cat-file -e "$BASE_SHA:ratchet/dictation_ready.py" 2>/dev/null; then
-            mkdir -p .trusted
-            git show "$BASE_SHA:ratchet/dictation_ready.py" > .trusted/dictation_ready.py
-            checker=.trusted/dictation_ready.py
+          if [ ! -f ratchet/dictation_ready.py ]; then
+            echo "dictation-ready-le20s: the checker is not on the base branch yet; nothing trusted to run."
+            exit 0
           fi
-          if [ -n "$BASE_SHA" ]; then
-            python3 -B "$checker" check --ref HEAD --base "$BASE_SHA" --output .verified/dictation-ready/result.json
+          if [ -n "$HEAD_SHA" ]; then
+            python3 -I -B ratchet/dictation_ready.py check --ref "$HEAD_SHA" --base "$BASE_SHA" --output .verified/dictation-ready/result.json
           else
-            python3 -B "$checker" check --ref HEAD --output .verified/dictation-ready/result.json
+            python3 -I -B ratchet/dictation_ready.py check --ref HEAD --output .verified/dictation-ready/result.json
           fi

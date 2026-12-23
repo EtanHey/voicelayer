@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { TakeClock, groupOf, passPlan, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
+import { TakeClock, groupOf, passPlan, receiptTake, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const SECONDS = 0.6;
@@ -54,9 +54,17 @@ async function playedTake(clock: TakeClock) {
   return { timing: clock.timing(read()!), bytes };
 }
 
-async function checkTake(timing: object) {
+// The measured clock and byte counts, inside an otherwise sound take, shaped exactly as the receipt carries it.
+function asReceiptTake(timing: ReturnType<TakeClock["timing"]>, captured: number) {
+  return receiptTake({ ...timing, id: "clip", pass: 0, index: 0, worker: "w", warmup: false, stop_ack: "accept",
+    captured_bytes: captured, backend: "parakeet-resident", polish_status: "applied",
+    plain: { backend: "parakeet-resident", polish_status: "applied", added: 0, lost: 0 },
+    reference: { added: 0, missing: 0 }, load1: 2.5, tree_rss_mb: 100 });
+}
+
+async function checkTake(take: object) {
   const checker = Bun.spawn(["python3", "-B", join(project, "ratchet/dictation_ready.py"), "check-take", "--seconds", String(SECONDS)], {
-    env: process.env, stdin: Buffer.from(JSON.stringify({ id: "clip", ...timing })), stdout: "pipe", stderr: "pipe",
+    env: process.env, stdin: Buffer.from(JSON.stringify(take)), stdout: "pipe", stderr: "pipe",
   });
   const out = await new Response(checker.stdout).text();
   return { code: await checker.exited, failures: JSON.parse(out).failures as string[] };
@@ -70,16 +78,33 @@ describe("dictation-ready-le20s take clock", () => {
     expect(timing.clip_end_wall_ms! - timing.first_pcm_wall_ms!).toBeGreaterThanOrEqual(0.97 * SECONDS * 1000);
     expect(timing.release_to_ready_ms).toBeGreaterThanOrEqual(35);
     expect(timing.release_to_ready_ms).toBeLessThan(SECONDS * 1000);
-    expect(await checkTake(timing)).toEqual({ code: 0, failures: [] });
+    // Every byte the recorder sent reached the reader, and the checker accepts the take.
+    expect(timing.recorder_bytes_emitted).toBe(bytes);
+    expect(await checkTake(asReceiptTake(timing, bytes))).toEqual({ code: 0, failures: [] });
   }, 15_000);
 
   it("refuses a clock started at clip start", async () => {
-    const { timing } = await playedTake(new ClipStartClock());
+    const { timing, bytes } = await playedTake(new ClipStartClock());
     expect(timing.release_to_ready_ms).toBeGreaterThan(SECONDS * 1000);
-    const result = await checkTake(timing);
+    const result = await checkTake(asReceiptTake(timing, bytes));
     expect(result.code).toBe(1);
     expect(result.failures).toContain("timing: take clip clock does not start at key release");
   }, 15_000);
+});
+
+describe("dictation-ready-le20s receipt takes", () => {
+  it("carries named numbers and labels only", () => {
+    let tick = 0;
+    const clock = new TakeClock(() => ({ mono: tick, wall: 1000 + tick++ }));
+    clock.release();
+    clock.ready();
+    const timing = clock.timing({ first_pcm_wall_ms: 0, clip_end_wall_ms: 0, clip_bytes_emitted: 0, emitted_bytes: 0, stopped_wall_ms: 0 });
+    const sound = asReceiptTake(timing, 0);
+    const leaky = receiptTake({ ...sound, pass: 0, index: 0, worker: "w", warmup: false, text: "words" } as RealtimeTake);
+    expect(leaky).toEqual(sound);
+    expect(Object.keys(leaky)).not.toContain("text");
+    expect(Object.keys(leaky)).not.toContain("worker");
+  });
 });
 
 describe("dictation-ready-le20s summary", () => {

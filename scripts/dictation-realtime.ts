@@ -21,14 +21,14 @@
  */
 import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import type { Clip } from "./dictation-corpus";
 import { percentile, scoreWords } from "./dictation-stats";
 
 export const ROW = "dictation-ready-le20s";
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 export const WARMUPS = 2;
 export const TAKES_PER_WORKER = 12;
 export const TREE_RSS_BUDGET_MB = 7_000;
@@ -64,7 +64,7 @@ export class TakeClock {
       release_to_ready_ms: this.readied.mono - this.released.mono,
       release_wall_ms: this.released.wall, ready_wall_ms: this.readied.wall,
       first_pcm_wall_ms: recorder.first_pcm_wall_ms, clip_end_wall_ms: recorder.clip_end_wall_ms,
-      clip_bytes_emitted: recorder.clip_bytes_emitted,
+      clip_bytes_emitted: recorder.clip_bytes_emitted, recorder_bytes_emitted: recorder.emitted_bytes,
     };
   }
 }
@@ -76,8 +76,13 @@ export interface RealtimeTake extends TakeTiming {
   index: number;
   worker: string;
   warmup: boolean;
+  /** The stop command's ack outcome, and the PCM bytes the product archived for the take. */
+  stop_ack: string;
+  captured_bytes: number | null;
+  /** The recognizer label and polish outcome each path really used (archive metadata / the result). */
+  backend: string | null;
   polish_status: string | null;
-  plain: { added: number; lost: number };
+  plain: { backend: string | null; polish_status: string | null; added: number; lost: number };
   reference: { added: number; missing: number };
   load1: number;
   tree_rss_mb: number | null;
@@ -182,6 +187,30 @@ function readRecorder(path: string): RecorderReceipt | null {
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
 }
 
+/** PCM bytes in an archived take: the RIFF data chunk, checked against the file size. */
+export function archivedPcmBytes(wav: string): number | null {
+  try {
+    const bytes = readFileSync(wav);
+    if (bytes.length < 44 || bytes.toString("ascii", 0, 4) !== "RIFF" || bytes.toString("ascii", 36, 40) !== "data") return null;
+    const size = bytes.readUInt32LE(40);
+    return size === bytes.length - 44 ? size : null;
+  } catch { return null; }
+}
+
+/** The archive's recognizer label for a take (metadata.json beside audio.wav). */
+function archivedBackend(wav: string): string | null {
+  try {
+    const backend = JSON.parse(readFileSync(join(dirname(wav), "metadata.json"), "utf8")).backend;
+    return typeof backend === "string" ? backend : null;
+  } catch { return null; }
+}
+
+/** The processing switches a worker really ran with. */
+export interface RealtimeSettings {
+  polish: boolean; smart_chunks: boolean; outro_gate: boolean;
+  coherent_paragraphs: boolean; pause_paragraphs: boolean; chunked_stt: boolean;
+}
+
 // Imported only by a fresh child with isolated HOME and state already installed.
 export async function realtimeArm() {
   const home = process.env.HOME!;
@@ -201,7 +230,7 @@ export async function realtimeArm() {
   const { startPrivateMLX } = await import("./dictation-arm");
   const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
   const { polishCacheArgs } = await import("../src/stt-polish-server");
-  const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }));
+  const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }), { log: false });
   const server = mlx.server;
   process.env.QA_VOICE_STT_POLISH_ENDPOINT = mlx.endpoint;
   const bar = voiceBarStandIn(process.env.VOICELAYER_SOCKET_PATH!);
@@ -218,8 +247,21 @@ export async function realtimeArm() {
   client.onCommand(handleSocketCommand);
   client.connectToBar(process.env.VOICELAYER_SOCKET_PATH, { role: "test", acceptsCommands: true });
   await bar.until(e => e.data.type === "client_hello", 0, 10_000, "client hello");
-  const info = { mlx: mlx.version, model: DEFAULT_POLISH_MODEL };
-  writeFileSync(join(home, "settings.json"), JSON.stringify(info));
+  const env = processingEnv();
+  const settings: RealtimeSettings = {
+    polish: (await import("../src/stt-polish")).getSTTPolishMode(env) === "on",
+    smart_chunks: (await import("../src/stt")).isSmartWavChunkingEnabled(env),
+    outro_gate: (await import("../src/stt-outro-gate")).outroGateEnabled(env),
+    coherent_paragraphs: (await import("../src/stt-coherent-paragraphs")).coherentParagraphsEnabled(env),
+    pause_paragraphs: (await import("../src/stt-paragraphs")).pauseParagraphsEnabled(env),
+    chunked_stt: input.isChunkedSTTEnabled(),
+  };
+  // Every worker of a run must run the same switches: the first one writes them, the rest compare.
+  const pinned = join(task.directory, "rt-settings.json");
+  const mine = JSON.stringify({ settings, mlx_lm_version: mlx.version, polish_model: DEFAULT_POLISH_MODEL });
+  try { writeFileSync(pinned, mine, { flag: "wx" }); } catch {
+    if (readFileSync(pinned, "utf8") !== mine) throw new Error("Worker settings differ from the run's first worker");
+  }
 
   const control = process.env.DICTATION_BENCH_CONTROL!;
   const recorderPath = join(home, "rec-receipt.json");
@@ -242,6 +284,7 @@ export async function realtimeArm() {
     const release = bar.events.length;
     clock.release();
     bar.send({ cmd: "stop", id: "s-" + take, take_id: take, scope: "capture", physical_press: true });
+    const stopAck = await bar.until(e => e.data.type === "ack" && e.data.id === "s-" + take, release, 10_000, "stop ack");
     const ready = await bar.until(e => e.data.type === "transcription" && e.data.take_id === take, release, 120_000, "transcription");
     clock.ready(ready.at);
     bar.send({ cmd: "dictation_delivered", take_id: take, delivery_id: take });
@@ -252,7 +295,10 @@ export async function realtimeArm() {
       if (performance.now() > stopDeadline) throw new Error("Recorder never stopped");
       await Bun.sleep(5);
     }
+    const wav = typeof ready.data.recording_path === "string" ? ready.data.recording_path : null;
     return { timing: clock.timing(readRecorder(recorderPath)!), text: String(ready.data.text ?? ""),
+      stop_ack: String(stopAck.data.outcome), captured_bytes: wav ? archivedPcmBytes(wav) : null,
+      backend: wav ? archivedBackend(wav) : null,
       polish: typeof ready.data.polish_status === "string" ? ready.data.polish_status : null };
   }
 
@@ -266,16 +312,18 @@ export async function realtimeArm() {
     const boundary = input.shouldBuildBoundaryContext(result.text, env)
       ? await input.buildBoundaryContext(plainPath, result.segments, result.segmentsAudioSha256, env) : undefined;
     const final = await input.finalizeTranscriptionResultForSurface(result.text, "dictation", env, boundary);
-    return final.text.trim() ? final.text : "";
+    return { text: final.text.trim() ? final.text : "", backend: result.backend ?? null, polish_status: final.polishStatus ?? null };
   }
 
   async function measure(clip: Clip, index: number, warmup: boolean): Promise<RealtimeTake> {
     const load1 = loadavg()[0];
     const live = await realtime(clip);
-    const words = scoreWords(await plain(clip), live.text);
+    const whole = await plain(clip);
+    const words = scoreWords(whole.text, live.text);
     const reference = scoreWords(clip.reference, live.text);
     return { id: clip.id, pass: task.pass, index, worker: task.worker, warmup, ...live.timing,
-      polish_status: live.polish, plain: { added: words.added, lost: words.missing },
+      stop_ack: live.stop_ack, captured_bytes: live.captured_bytes, backend: live.backend, polish_status: live.polish,
+      plain: { backend: whole.backend, polish_status: whole.polish_status, added: words.added, lost: words.missing },
       reference: { added: reference.added, missing: reference.missing }, load1, tree_rss_mb: treeRssMb() };
   }
 
@@ -294,7 +342,8 @@ export async function realtimeArm() {
       const file = join(task.directory, `rt-${task.pass}-${i}.json`);
       writeFileSync(file + ".pending", JSON.stringify(row));
       renameSync(file + ".pending", file);
-      console.log(task.pass, i, row.id, row.polish_status, Math.round(row.release_to_ready_ms), "ms",
+      console.log(task.pass, i, row.id, row.stop_ack, row.polish_status + "/" + row.plain.polish_status,
+        Math.round(row.release_to_ready_ms), "ms", "captured " + row.captured_bytes + "/" + row.recorder_bytes_emitted,
         "plain +" + row.plain.added + "/-" + row.plain.lost, row.tree_rss_mb + " MB");
       if ((row.tree_rss_mb ?? 0) > TREE_RSS_BUDGET_MB) { console.log("Memory budget reached; restarting worker"); break; }
     }
@@ -329,20 +378,36 @@ export function passesNeeded(loads: number[][]): number {
   return loads.some(pass => pass.some(load => load > LOADED_LOAD1)) ? LOADED_PASSES : 1;
 }
 
+/** A take as the receipt carries it: named numbers and labels only, nothing else. */
+export function receiptTake(take: RealtimeTake) {
+  return {
+    id: take.id, release_to_ready_ms: take.release_to_ready_ms, release_wall_ms: take.release_wall_ms,
+    ready_wall_ms: take.ready_wall_ms, first_pcm_wall_ms: take.first_pcm_wall_ms,
+    clip_end_wall_ms: take.clip_end_wall_ms, clip_bytes_emitted: take.clip_bytes_emitted,
+    recorder_bytes_emitted: take.recorder_bytes_emitted, captured_bytes: take.captured_bytes,
+    stop_ack: take.stop_ack, backend: take.backend, polish_status: take.polish_status,
+    plain: { backend: take.plain.backend, polish_status: take.plain.polish_status, added: take.plain.added, lost: take.plain.lost },
+    reference: { added: take.reference.added, missing: take.reference.missing },
+    load1: take.load1, tree_rss_mb: take.tree_rss_mb,
+  };
+}
+
 export function buildReceipt(input: {
   clips: Clip[]; selected: Clip[]; passes: { load1_before: number; load1_after: number; takes: RealtimeTake[] }[];
-  provenance: Record<string, unknown>; memory: Record<string, unknown>;
+  provenance: Record<string, unknown>; settings: RealtimeSettings;
+  memory: { free_percent_before: number | null; free_percent_after: number | null };
 }) {
   const { clips, selected, passes } = input;
   const summary = summarize(clips, passes);
   const all = selected.length === clips.length && selected.every((clip, i) => clip.id === clips[i].id);
   const loaded = passes.some(p => Math.max(p.load1_before, p.load1_after) > LOADED_LOAD1);
-  const full = passes.length >= (loaded ? LOADED_PASSES : 1) && passes.every((p, i) =>
+  const full = passes.length === (loaded ? LOADED_PASSES : 1) && passes.every((p, i) =>
     p.takes.length === passPlan(clips, i).length);
-  const strip = ({ worker, warmup, pass, index, ...take }: RealtimeTake) => take;
+  const rss = passes.flatMap(p => p.takes.map(t => t.tree_rss_mb)).filter((v): v is number => v !== null);
   return {
-    row: ROW, schema: SCHEMA, ...input.provenance, polish: "on", complete: all && full, loaded,
-    passes: passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(strip) })),
-    ...summary, memory: input.memory,
+    row: ROW, schema: SCHEMA, ...input.provenance, settings: input.settings, polish: "on", complete: all && full, loaded,
+    passes: passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(receiptTake) })),
+    ...summary,
+    memory: { ...input.memory, max_tree_rss_mb: rss.length ? Math.max(...rss) : null },
   };
 }

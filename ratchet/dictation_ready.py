@@ -6,20 +6,24 @@ a committed receipt that the M1 bench (`scripts/bench-dictation-m1.ts <name> rea
 
 * The receipt binds to a *closure digest*: every tracked file the measured dictation path
   imports (static relative imports from the bench entrypoints, plus the non-TS files it runs),
-  hashed by git blob id. A receipt measured on identical code stays valid on any commit; a
-  change to any closure file makes every older receipt stale.
-* A pull request that leaves the closure unchanged is judged INHERITED: its delta cannot move
-  the number, so it stays mergeable without an M1 run, whatever main's own state is. A pull
-  request that changes the closure needs a receipt measured on its closure, else FAIL.
+  hashed by git blob id, minus the speech-output files in EXCLUDED. A receipt measured on
+  identical code stays valid on any commit; a change to any closure file makes it stale.
+* A pull request that changes neither the closure nor the row's policy (config, checker,
+  receipts, workflow) is judged INHERITED: its delta cannot move the number, so it stays
+  mergeable without an M1 run. Anything else is judged absolutely at the head, and a ceiling
+  may only tighten against the current base.
 * Push-to-main (no base) is judged absolutely, so a stale main is red on main itself.
 * The ceiling is never invented. Until the lead sets it (`set-ceiling`), the row reports its
   value with status NO-CEILING, which is not a pass.
 
-Receipts hold numbers and public corpus ids only: no text.
+Trust model: the check guards against mistakes (a smoke receipt, a stale or wrong-model run,
+a broken clock, a fallback recognizer), not against someone who invents a receipt. Nothing
+here is signed or witnessed. Receipts hold named numbers and public corpus ids only: no text.
 """
 import argparse
 import hashlib
 import json
+import math
 import posixpath
 import re
 import subprocess
@@ -30,7 +34,9 @@ REPO = Path(__file__).resolve().parents[1]
 ROW = "dictation-ready-le20s"
 CONFIG = "ratchet/dictation-ready.json"
 RECEIPT_DIR = "ratchet/receipts/m1"
-SCHEMA = 1
+WORKFLOW = ".github/workflows/dictation-ready.yml"
+CHECKER = "ratchet/dictation_ready.py"
+SCHEMA = 2
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
 # Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
@@ -38,21 +44,76 @@ ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
 EXTRAS = ("scripts/dictation-paced-rec.py", "scripts/dictation-mlx.py", "scripts/dictation-manifest.json",
           "src/parakeet-worker.py", "src/parakeet_merge_bridge.py", "src/parakeet-runtime.lock",
           "models/silero_vad.onnx", "package.json", "bun.lock")
+# Speech output only. The bench plays no speech: a take runs no synthesis, no read and no
+# narration archive, so these cannot move the number. Each entry is a path or a directory
+# prefix ending in "/", with its reason. An excluded file is neither hashed nor followed.
+SPEECH = "speech output only; a bench take synthesizes and plays nothing"
+EXCLUDED = {
+    "src/narration/": "speech synthesis requests (NarrationSource adapters, Ask prompt utterances); " + SPEECH,
+    "scripts/edge-tts-words.py": "edge-tts word timings for spoken reads; " + SPEECH,
+    "src/speakable-text.ts": "text shaping before synthesis; " + SPEECH,
+    "src/pronunciation.ts": "pronunciation overrides for synthesis; " + SPEECH,
+    "src/tts-language.ts": "voice language choice for synthesis; " + SPEECH,
+    "src/speak-archive.ts": "Narration history archive; dictations use the recordings archive; " + SPEECH,
+    "src/speak-archive-store.ts": "Narration history archive store; " + SPEECH,
+    "src/speech-archive-directory.ts": "Narration history archive; " + SPEECH,
+    "src/speech-archive-legacy-migration.ts": "Narration history archive migration; " + SPEECH,
+    "src/speech-archive-live.ts": "Narration history archive writer; " + SPEECH,
+    "src/speech-archive-recovery-worker.ts": "Narration history archive recovery; " + SPEECH,
+    "src/speech-archive-worker.ts": "Narration history archive worker; " + SPEECH,
+    "src/speech-archive-writer.ts": "Narration history archive writer; " + SPEECH,
+    "src/tts/markdown-to-speech.ts": "markdown to spoken text; " + SPEECH,
+    "src/tts/structured-speech.ts": "structured spoken text; " + SPEECH,
+    "src/tts/structured-display.ts": "teleprompter display of spoken text; " + SPEECH,
+    "src/tts/display-tokens.ts": "teleprompter tokens; " + SPEECH,
+    "src/tts/sections.ts": "read sections; " + SPEECH,
+    "src/tts/inline-code-spans.ts": "spoken code spans; " + SPEECH,
+    "src/tts/speech-words.ts": "spoken word timings; " + SPEECH,
+    "src/tts/truncate.ts": "spoken text truncation; " + SPEECH,
+    "src/tts/prosody.ts": "speech prosody; " + SPEECH,
+    "src/tts/prosody-pcm.ts": "speech prosody; " + SPEECH,
+    "src/tts/prosody-read.ts": "speech prosody; " + SPEECH,
+    "src/tts/prosody-schedule.ts": "speech prosody; " + SPEECH,
+    "src/tts/qwen3.ts": "clone voice synthesis engine; " + SPEECH,
+    "src/tts/xtts.ts": "XTTS synthesis engine; " + SPEECH,
+    "src/tts/f5tts.ts": "F5-TTS synthesis engine; " + SPEECH,
+    "src/tts/clone-alignment.ts": "clone word alignment; " + SPEECH,
+    "src/tts/clone-read-buffer.ts": "clone read buffering; " + SPEECH,
+    "src/tts/clone-timing.ts": "clone timings; " + SPEECH,
+    "src/tts/generation-process.ts": "synthesis child processes; " + SPEECH,
+    "src/tts/long-read.ts": "long reads; " + SPEECH,
+    "src/tts/long-read-audio.ts": "long read audio; " + SPEECH,
+    "src/tts/retained-readback.ts": "retained readback; " + SPEECH,
+    "src/tts/selection-read-preparation.ts": "selection read preparation; " + SPEECH,
+    "src/tts/tempo-input.ts": "read speed rendering; " + SPEECH,
+    "src/tts/seek-audio.ts": "read seek slices; " + SPEECH,
+    "src/tts/history-timings.ts": "read history timings; " + SPEECH,
+}
+POLICY_PATHS = (CONFIG, CHECKER, WORKFLOW, RECEIPT_DIR + "/")
 GROUPS = (("le20", 0, 20), ("20to40", 20, 40), ("gt40", 40, float("inf")))
 LOADED_LOAD1 = 12
 LOADED_PASSES = 3
-BAD_POLISH = {"unavailable", "failed", "shadowed"}
+GOOD_POLISH = "applied"  # a reply equal to the cleaned text is also "applied" (src/stt-polish.ts)
+RECOGNIZER = "parakeet-resident"
 # Per-take timing integrity, in ms. Both clocks are read in the bench process at the same
 # moments; the wall clock also orders the recorder's emission against the key release.
 CLOCK_AGREEMENT_MS = 25
 RELEASE_SKEW_MS = 5
 REALTIME_FLOOR = 0.97
 IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\(\s*|new\s+URL\(\s*)["'](\.{1,2}/[^"'\s]+)["']""")
+LABEL = re.compile(r"[a-z0-9][a-z0-9+_.()|>-]{0,159}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+POLISH_STATUSES = {"skipped", "unavailable", "shadowed", "applied", "partial", "rejected", "failed", "warmed", "none"}
+
+
+def excluded(path):
+    return any(path == rule or (rule.endswith("/") and path.startswith(rule)) for rule in EXCLUDED)
 
 
 class Git:
     def __init__(self, repo=REPO):
         self.repo = Path(repo)
+        self.trees = {}
 
     def run(self, *args, check=True):
         result = subprocess.run(["git", "-C", str(self.repo), *args], capture_output=True)
@@ -67,15 +128,18 @@ class Git:
         return self.run("cat-file", "-e", sha + "^{commit}", check=False).returncode == 0
 
     def tree(self, ref):
-        entries = {}
-        for line in self.run("ls-tree", "-r", "-z", "--full-tree", ref).stdout.split(b"\0"):
-            if not line:
-                continue
-            meta, path = line.split(b"\t", 1)
-            mode, kind, blob = meta.decode().split()
-            if kind == "blob":
-                entries[path.decode()] = (mode, blob)
-        return entries
+        sha = self.sha(ref)
+        if sha not in self.trees:
+            entries = {}
+            for line in self.run("ls-tree", "-r", "-z", "--full-tree", sha).stdout.split(b"\0"):
+                if not line:
+                    continue
+                meta, path = line.split(b"\t", 1)
+                mode, kind, blob = meta.decode().split()
+                if kind == "blob":
+                    entries[path.decode()] = (mode, blob)
+            self.trees[sha] = entries
+        return self.trees[sha]
 
     def blob(self, blob):
         return self.run("cat-file", "blob", blob).stdout
@@ -101,7 +165,7 @@ def closure(git, ref):
     seen, todo = set(), list(ENTRYPOINTS)
     while todo:
         path = todo.pop()
-        if path in seen:
+        if path in seen or excluded(path):
             continue
         seen.add(path)
         if not path.endswith((".ts", ".tsx", ".js", ".mjs")):
@@ -110,7 +174,7 @@ def closure(git, ref):
             target = resolve(tree, path, match.group(1))
             if target and target not in seen:
                 todo.append(target)
-    seen.update(path for path in EXTRAS if path in tree)
+    seen.update(path for path in EXTRAS if path in tree and not excluded(path))
     files = sorted(seen)
     listing = "".join(f"{tree[p][0]} {tree[p][1]} {p}\n" for p in files)
     return dict(sha256=hashlib.sha256(listing.encode()).hexdigest(), files={p: tree[p][1] for p in files})
@@ -145,110 +209,175 @@ def p50(values):
     return ordered[-(-len(ordered) // 2) - 1]
 
 
+def pass_plan(clips, index):
+    """The bench's order (scripts/dictation-realtime.ts passPlan): pass 0 every clip, later passes
+    only the <=20 s clips, each rotated by 7 per pass so a repeated pass cannot match."""
+    chosen = clips if index == 0 else [c for c in clips if group_of(c["seconds"]) == "le20"]
+    offset = (index * 7) % max(1, len(chosen))
+    return [c["id"] for c in chosen[offset:] + chosen[:offset]]
+
+
+# Field schemas. "f": finite number (int or float, never bool or string); "i": int; "i?": int or
+# null; "s": a fixed label; dicts nest. Unknown keys fail: receipts carry named numbers only.
+TAKE = {"id": "s", "release_to_ready_ms": "f", "release_wall_ms": "f", "ready_wall_ms": "f",
+        "first_pcm_wall_ms": "f", "clip_end_wall_ms": "f", "clip_bytes_emitted": "i",
+        "recorder_bytes_emitted": "i", "captured_bytes": "i", "stop_ack": "s", "backend": "s",
+        "polish_status": "s", "plain": {"backend": "s", "polish_status": "s", "added": "i", "lost": "i"},
+        "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_rss_mb": "i?"}
+PASS = {"load1_before": "f", "load1_after": "f", "takes": "list"}
+TOP = {"row": "s", "schema": "i", "measured_sha": "s", "closure_sha256": "s", "closure_files": "i",
+       "dirty": "b", "host": {"cpu": "t", "memory_bytes": "i"},
+       "models": {"recognizer": "s", "parakeet_sha256": "s", "qwen_revision": "s", "qwen_sha256": "s",
+                  "polish_model": "t", "stop": "s"},
+       "runtime": {"bun_version": "s", "parakeet_python_sha256": "s", "mlx_python_sha256": "s", "mlx_lm_version": "s"},
+       "settings": "settings", "polish": "s", "complete": "b", "loaded": "b", "measured_at": "t",
+       "passes": "list", "value_ms": "f?", "groups": "groups", "plain_words": {"added": "i", "lost": "i"},
+       "memory": {"free_percent_before": "i?", "free_percent_after": "i?", "max_tree_rss_mb": "i?"}}
+SETTING_KEYS = {"polish", "smart_chunks", "outro_gate", "coherent_paragraphs", "pause_paragraphs", "chunked_stt"}
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def shape(value, schema, where):
+    """Reasons a value breaks its schema; empty when it fits exactly."""
+    if isinstance(schema, dict):
+        if not isinstance(value, dict):
+            return [(where or "value") + " is not an object"]
+        reasons = [(where + " " if where else "") + "has unnamed field " + key for key in sorted(set(value) - set(schema))]
+        for key, sub in schema.items():
+            path = (where + "." if where else "") + key
+            reasons.extend([path + " missing"] if key not in value else shape(value[key], sub, path))
+        return reasons
+    ok = {"f": finite(value), "f?": value is None or finite(value), "i": type(value) is int,
+          "i?": value is None or type(value) is int, "b": type(value) is bool,
+          "s": isinstance(value, str) and bool(LABEL.fullmatch(value)),
+          "t": isinstance(value, str) and 0 < len(value) <= 80 and value.isprintable(),
+          "list": isinstance(value, list),
+          "settings": isinstance(value, dict) and set(value) == SETTING_KEYS and all(type(v) is bool for v in value.values()),
+          "groups": isinstance(value, dict) and set(value) == {g for g, _, _ in GROUPS}}[schema]
+    return [] if ok else [where + " has the wrong type"]
+
+
 def take_failures(take, clip):
     """Integrity of one real-time take. Returns reasons, empty when sound."""
-    reasons = []
-    try:
-        value = float(take["release_to_ready_ms"])
-        release, ready = float(take["release_wall_ms"]), float(take["ready_wall_ms"])
-        first, end = float(take["first_pcm_wall_ms"]), float(take["clip_end_wall_ms"])
-        emitted = int(take["clip_bytes_emitted"])
-    except (KeyError, TypeError, ValueError):
-        return ["timing: take " + str(take.get("id")) + " lacks its clock fields"]
+    name = str(take.get("id")) if isinstance(take, dict) else "?"
+    reasons = ["malformed: take " + name + " " + r for r in shape(take, TAKE, "")]
+    if reasons:
+        return reasons
+    value, release, ready = take["release_to_ready_ms"], take["release_wall_ms"], take["ready_wall_ms"]
+    first, end = take["first_pcm_wall_ms"], take["clip_end_wall_ms"]
     clip_ms = clip["seconds"] * 1000
     if not (0 < value < 600_000):
-        reasons.append("timing: take " + take["id"] + " has no positive release-to-ready value")
+        reasons.append("timing: take " + name + " has no positive release-to-ready value")
     if abs(value - (ready - release)) > CLOCK_AGREEMENT_MS:
-        reasons.append("timing: take " + take["id"] + " clock does not start at key release")
+        reasons.append("timing: take " + name + " clock does not start at key release")
     if release + RELEASE_SKEW_MS < end:
-        reasons.append("timing: take " + take["id"] + " released before its clip finished playing")
+        reasons.append("timing: take " + name + " released before its clip finished playing")
     if end - first < REALTIME_FLOOR * clip_ms:
-        reasons.append("timing: take " + take["id"] + " clip was not played at real-time pace")
-    if emitted != round(clip["seconds"] * 32000):
-        reasons.append("timing: take " + take["id"] + " recorder did not emit the whole clip")
+        reasons.append("timing: take " + name + " clip was not played at real-time pace")
+    if take["clip_bytes_emitted"] != round(clip["seconds"] * 32000):
+        reasons.append("timing: take " + name + " recorder did not emit the whole clip")
+    if take["stop_ack"] != "accept":
+        reasons.append("capture: take " + name + " stop was not accepted")
+    if take["captured_bytes"] != take["recorder_bytes_emitted"] or take["captured_bytes"] < take["clip_bytes_emitted"]:
+        reasons.append(f"capture: take {name} captured {take['captured_bytes']} of {take['recorder_bytes_emitted']} bytes sent")
+    for path, label in (("timed", take["backend"]), ("plain", take["plain"]["backend"])):
+        if not label.startswith(RECOGNIZER) or "whisper" in label or "fallback" in label or "mixed(" in label:
+            reasons.append("wrong-runtime: take " + name + " " + path + " path used " + label)
+    for path, status in (("timed", take["polish_status"]), ("plain", take["plain"]["polish_status"])):
+        if status != GOOD_POLISH:
+            reasons.append("wrong-model: take " + name + " " + path + " path polish " + status)
+    plain = take["plain"]
+    if plain["added"] != 0 or plain["lost"] != 0:
+        reasons.append(f"words: take {name} lost {plain['lost']} and added {plain['added']} words against the plain path")
     return reasons
 
 
 def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
     """Judge one receipt against the head's corpus, pins, closure and ceiling."""
-    failures = []
     if not isinstance(receipt, dict) or receipt.get("row") != ROW or receipt.get("schema") != SCHEMA:
         return dict(status="FAIL", failures=["malformed: not a " + ROW + " schema " + str(SCHEMA) + " receipt"])
-    if receipt.get("complete") is not True:
+    failures = ["malformed: receipt " + r for r in shape(receipt, TOP, "")]
+    if failures:
+        return dict(status="FAIL", failures=failures)
+    if receipt["complete"] is not True:
         failures.append("incomplete: a smoke or partial run never counts")
-    if receipt.get("dirty") is not False:
+    if receipt["dirty"] is not False:
         failures.append("dirty: measured tree had uncommitted closure changes")
-    if not str(receipt.get("host", {}).get("cpu", "")).startswith("Apple M1"):
+    if not receipt["host"]["cpu"].startswith("Apple M1"):
         failures.append("wrong-host: not measured on an Apple M1")
-    models = receipt.get("models") or {}
-    pins = config.get("pins")
-    if models.get("polish_model") != polish_model:
+    if receipt["models"]["polish_model"] != polish_model:
         failures.append("wrong-model: polish model is not the product default")
-    if pins:
-        for key in sorted(pins):
-            if models.get(key) != pins[key]:
-                failures.append("wrong-model: " + key + " differs from the pinned model")
-    if receipt.get("polish") != "on":
+    if receipt["models"]["recognizer"] != "parakeet":
+        failures.append("wrong-runtime: recognizer is not Parakeet")
+    if not receipt["settings"]["polish"] or receipt["polish"] != "on":
         failures.append("wrong-model: polish was not on")
-    if receipt.get("closure_sha256") != closure_now["sha256"]:
+    pins = config.get("pins")
+    if pins:
+        for section in sorted(pins):
+            for key in sorted(pins[section]):
+                if receipt.get(section, {}).get(key) != pins[section][key]:
+                    failures.append("wrong-model: " + section + "." + key + " differs from the pin")
+    if receipt["closure_sha256"] != closure_now["sha256"]:
         failures.append("stale: receipt measured a different dictation closure")
     elif git is not None:
-        measured = str(receipt.get("measured_sha", ""))
+        measured = receipt["measured_sha"]
         if not re.fullmatch(r"[0-9a-f]{40}", measured) or not git.exists(measured):
             failures.append("stale: measured commit is not in this repository")
         elif closure(git, measured)["sha256"] != receipt["closure_sha256"]:
             failures.append("forged: closure digest does not match its own measured commit")
     by_id = {clip["id"]: clip for clip in clips}
-    wanted = sorted(clip["id"] for clip in clips if group_of(clip["seconds"]) == "le20")
-    passes = receipt.get("passes") if isinstance(receipt.get("passes"), list) else []
-    if not passes:
-        failures.append("incomplete: no measured pass")
+    passes = receipt["passes"]
     values, groups, words, loaded = [], {name: [] for name, _, _ in GROUPS}, dict(added=0, lost=0), False
+    previous_ready = None
     for index, measured in enumerate(passes):
-        takes = measured.get("takes") if isinstance(measured, dict) else None
-        if not isinstance(takes, list):
-            failures.append("malformed: pass " + str(index) + " has no takes")
+        problems = shape(measured, PASS, "")
+        if problems:
+            failures.extend("malformed: pass " + str(index) + " " + p for p in problems)
             continue
-        ids = sorted(take.get("id") for take in takes if take.get("id") in by_id and
-                     group_of(by_id[take["id"]]["seconds"]) == "le20")
-        if ids != wanted:
-            failures.append("incomplete: pass " + str(index) + " does not hold every <=20 s clip exactly once")
-        if any(take.get("id") not in by_id for take in takes):
-            failures.append("incomplete: pass " + str(index) + " holds a clip outside the corpus")
-            continue
-        loads = [measured.get("load1_before"), measured.get("load1_after")]
-        if not all(isinstance(x, (int, float)) for x in loads):
-            failures.append("malformed: pass " + str(index) + " lacks its load average")
-        elif max(loads) > LOADED_LOAD1:
-            loaded = True
+        loaded |= max(measured["load1_before"], measured["load1_after"]) > LOADED_LOAD1
+        takes = measured["takes"]
+        ids = [take.get("id") if isinstance(take, dict) else None for take in takes]
+        if ids != pass_plan(clips, index):
+            failures.append("incomplete: pass " + str(index) + " is not its plan (every clip in pass 0, "
+                            "the <=20 s clips later, each in its rotated order)")
+            # Still judge the takes it has, so a smoke run reports their integrity too.
         le20 = []
         for take in takes:
-            clip = by_id[take["id"]]
-            failures.extend(take_failures(take, clip))
-            if take.get("polish_status") in BAD_POLISH:
-                failures.append("wrong-model: take " + take["id"] + " was not polished (" + str(take["polish_status"]) + ")")
-            plain = take.get("plain") or {}
-            if not all(type(plain.get(k)) is int for k in ("added", "lost")):
-                failures.append("words: take " + take["id"] + " lacks its plain-path comparison")
-            else:
-                words["added"] += plain["added"]
-                words["lost"] += plain["lost"]
-            if isinstance(take.get("release_to_ready_ms"), (int, float)):
-                groups[group_of(clip["seconds"])].append(float(take["release_to_ready_ms"]))
-                if group_of(clip["seconds"]) == "le20":
-                    le20.append(float(take["release_to_ready_ms"]))
+            clip = by_id.get(take.get("id")) if isinstance(take, dict) else None
+            if clip is None:
+                failures.append("malformed: pass " + str(index) + " has a take that is not a corpus clip")
+                continue
+            problems = take_failures(take, clip)
+            failures.extend(problems)
+            if problems:
+                continue
+            if previous_ready is not None and take["first_pcm_wall_ms"] <= previous_ready:
+                failures.append("repeated: pass " + str(index) + " take " + take["id"] + " overlaps an earlier take")
+            previous_ready = take["ready_wall_ms"]
+            words["added"] += take["plain"]["added"]
+            words["lost"] += take["plain"]["lost"]
+            groups[group_of(clip["seconds"])].append(float(take["release_to_ready_ms"]))
+            if group_of(clip["seconds"]) == "le20":
+                le20.append(float(take["release_to_ready_ms"]))
         if le20:
             values.append(p50(le20))
-    if words["added"] or words["lost"]:
-        failures.append(f"words: real-time path added {words['added']} and lost {words['lost']} words against the plain path")
-    if loaded and len(passes) < LOADED_PASSES:
-        failures.append("loaded: 1-minute load above 12 needs " + str(LOADED_PASSES) + " passes")
+    needed = LOADED_PASSES if loaded else 1
+    if len(passes) != needed:
+        failures.append(f"incomplete: {len(passes)} passes, the plan needs exactly {needed}"
+                        + (" (1-minute load above 12)" if loaded else ""))
+    if receipt["loaded"] is not loaded:
+        failures.append("malformed: recorded loaded flag differs from its passes")
     value = p50(values) if values else None
-    if value is not None and receipt.get("value_ms") != value:
+    if receipt["value_ms"] != value:
         failures.append("malformed: recorded value differs from its own takes")
+    if receipt["plain_words"] != words:
+        failures.append("malformed: recorded word totals differ from its own takes")
     info = {name: dict(n=len(v), p50=p50(v) if v else None) for name, v in groups.items()}
     result = dict(value_ms=value, groups=info, plain_words=words, loaded=loaded, passes=len(passes),
-                  measured_sha=receipt.get("measured_sha"), failures=failures)
+                  measured_sha=receipt["measured_sha"], failures=failures)
     if failures:
         return dict(result, status="FAIL")
     ceiling = config_ceiling(config)
@@ -264,20 +393,40 @@ def config_ceiling(config):
     """The lead's number, else the value of the receipt the lead named. Never a guess."""
     if not config.get("pins"):
         return None
-    if isinstance(config.get("ceiling_ms"), (int, float)):
-        return float(config["ceiling_ms"])
+    values = []
+    if finite(config.get("ceiling_ms")):
+        values.append(float(config["ceiling_ms"]))
     named = config.get("_ceiling_receipt_data") or {}
-    return float(named["value_ms"]) if isinstance(named.get("value_ms"), (int, float)) else None
+    if finite(named.get("value_ms")):
+        values.append(float(named["value_ms"]))
+    return min(values) if values else None
+
+
+def validate_config(config, where):
+    if not isinstance(config, dict) or config.get("row") != ROW:
+        raise RuntimeError("row config " + CONFIG + " missing or malformed at " + where)
+    allowed = {"row", "description", "ceiling_ms", "ceiling_receipt", "pins"}
+    if set(config) - allowed:
+        raise RuntimeError("row config has unnamed fields at " + where)
+    if config.get("ceiling_ms") is not None and not (finite(config["ceiling_ms"]) and config["ceiling_ms"] > 0):
+        raise RuntimeError("row config ceiling_ms is not a positive number at " + where)
+    pins = config.get("pins")
+    if pins is not None and (not isinstance(pins, dict) or set(pins) - {"models", "runtime", "settings"}
+                             or not all(isinstance(v, dict) and v for v in pins.values())):
+        raise RuntimeError("row config pins are malformed at " + where)
+    if (config.get("ceiling_ms") is not None or config.get("ceiling_receipt")) and not pins:
+        raise RuntimeError("row config has a ceiling without pins at " + where)
+    return config
 
 
 def load_config(git, ref):
-    config = read_json(git, ref, CONFIG)
-    if not isinstance(config, dict) or config.get("row") != ROW:
-        raise RuntimeError("row config " + CONFIG + " missing or malformed at " + ref)
+    config = validate_config(read_json(git, ref, CONFIG), ref)
     named = config.get("ceiling_receipt")
     if named:
         data = read_json(git, ref, named)
-        config["_ceiling_receipt_data"] = data if isinstance(data, dict) and data.get("row") == ROW else None
+        if not (isinstance(data, dict) and data.get("row") == ROW and finite(data.get("value_ms"))):
+            raise RuntimeError("ceiling receipt " + str(named) + " missing or malformed at " + ref)
+        config["_ceiling_receipt_data"] = data
     return config
 
 
@@ -295,15 +444,21 @@ def corpus(git, ref):
 
 
 def loosened(git, base, head):
-    """Ceilings only tighten (ratchet rule 5). A lead ruling in the PR body overrides by hand."""
-    try:
-        before, after = load_config(git, base), load_config(git, head)
-    except RuntimeError:
+    """Ceilings only tighten (ratchet rule 5) against the current base, receipt-derived included.
+    A base without the row (bootstrap) has no ceiling to loosen; a broken one is an error."""
+    if CONFIG not in git.tree(base):
         return None
-    old, new = config_ceiling(before), config_ceiling(after)
+    old, new = config_ceiling(load_config(git, base)), config_ceiling(load_config(git, head))
     if old is not None and (new is None or new > old):
         return f"loosened: ceiling {old} ms at base, {new} ms at head"
     return None
+
+
+def policy_changes(git, base, head):
+    before, after = git.tree(base), git.tree(head)
+    paths = set(before) | set(after)
+    return sorted(p for p in paths if (p in POLICY_PATHS or (p.startswith(RECEIPT_DIR + "/")))
+                  and before.get(p) != after.get(p))
 
 
 def absolute(git, ref):
@@ -314,28 +469,27 @@ def absolute(git, ref):
                 closure_files=len(now["files"]))
     if not found:
         return dict(base, status="FAIL", value_ms=None, failures=["missing: no committed " + ROW + " receipt"])
-    judged = []
-    for path, receipt in found:
-        verdict = evaluate(receipt, clips, config, now, model, git)
-        judged.append((path, receipt, verdict))
+    judged = [(path, receipt, evaluate(receipt, clips, config, now, model, git)) for path, receipt in found]
     current = [item for item in judged if isinstance(item[1], dict) and item[1].get("closure_sha256") == now["sha256"]]
     pool = current or judged
     # Newest measurement on this closure decides; older ones are history.
-    path, receipt, verdict = max(pool, key=lambda item: str((item[1] or {}).get("measured_at", "")))
+    path, receipt, verdict = max(pool, key=lambda item: str((item[1] if isinstance(item[1], dict) else {}).get("measured_at", "")))
     return dict(base, receipt=path, **verdict)
 
 
 def check(git, ref, base=None):
+    load_config(git, ref)  # missing or broken config fails before anything can inherit
     if base is None:
         return absolute(git, ref)
     merge = git.merge_base(base, ref)
-    problem = loosened(git, merge, ref)
+    now = closure(git, ref)
     try:
         before = closure(git, merge)["sha256"]
     except RuntimeError:
         before = None
-    now = closure(git, ref)
-    if before == now["sha256"] and problem is None:
+    policy = policy_changes(git, merge, ref)
+    problem = loosened(git, base, ref)
+    if before == now["sha256"] and not policy and problem is None:
         try:
             main = absolute(git, merge)
         except RuntimeError as error:
@@ -343,12 +497,12 @@ def check(git, ref, base=None):
         return dict(row=ROW, kind="measured", status="INHERITED", measured_ref=git.sha(ref), base_ref=merge,
                     closure_sha256=now["sha256"], value_ms=main.get("value_ms"),
                     base_status=main.get("status"), failures=main.get("failures", []),
-                    note="this change leaves the dictation closure untouched; base status is shown, not judged")
+                    note="this change touches neither the dictation closure nor the row's policy; base status is shown, not judged")
     result = absolute(git, ref)
     if problem:
         result = dict(result, status="FAIL", failures=result.get("failures", []) + [problem])
-    result["base_ref"] = merge
-    result["closure_changed"] = sorted(set(closure_files_diff(git, merge, now)))
+    result.update(base_ref=merge, policy_changed=policy,
+                  closure_changed=sorted(closure_files_diff(git, merge, now)))
     return result
 
 
@@ -364,25 +518,29 @@ EXIT = {"PASS": 0, "INHERITED": 0, "NO-CEILING": 3, "FAIL": 1}
 
 
 def set_ceiling(git, receipt_path, ceiling_ms=None):
-    """Lead action: pin the models of a complete receipt and read the ceiling from it."""
+    """Lead action: pin the models, runtime and settings of a complete receipt and read the
+    ceiling from it (or from an explicit number). Refuses to loosen the effective ceiling."""
     path = Path(receipt_path).resolve()
     relative = path.relative_to(git.repo.resolve()).as_posix()
     if not relative.startswith(RECEIPT_DIR + "/" + ROW + "-"):
         raise RuntimeError("ceiling receipts live under " + RECEIPT_DIR)
     receipt = json.loads(path.read_text())
     config_path = git.repo / CONFIG
-    config = json.loads(config_path.read_text())
-    probe = dict(config, pins=None)
+    config = validate_config(json.loads(config_path.read_text()), "working tree")
     measured = receipt["measured_sha"]
-    verdict = evaluate(receipt, corpus(git, measured), probe, closure(git, measured),
+    verdict = evaluate(receipt, corpus(git, measured), dict(config, pins=None), closure(git, measured),
                        head_polish_model(git, measured), git)
     if verdict["status"] == "FAIL":
         raise RuntimeError("receipt cannot set a ceiling: " + "; ".join(verdict["failures"]))
-    old = config.get("ceiling_ms")
+    current = dict(config)
+    if config.get("ceiling_receipt"):
+        current["_ceiling_receipt_data"] = json.loads((git.repo / config["ceiling_receipt"]).read_text())
+    old = config_ceiling(current)
     new = ceiling_ms if ceiling_ms is not None else verdict["value_ms"]
-    if isinstance(old, (int, float)) and new > old:
+    if old is not None and new > old:
         raise RuntimeError("refusing to loosen the ceiling without a lead ruling")
-    config["pins"] = {key: receipt["models"][key] for key in ("recognizer", "parakeet_sha256", "qwen_revision", "stop")}
+    config["pins"] = {"models": {k: receipt["models"][k] for k in ("recognizer", "parakeet_sha256", "qwen_revision", "qwen_sha256", "stop")},
+                      "runtime": dict(receipt["runtime"]), "settings": dict(receipt["settings"])}
     config["ceiling_receipt"] = relative
     config["ceiling_ms"] = ceiling_ms
     config_path.write_text(json.dumps(config, indent=2) + "\n")

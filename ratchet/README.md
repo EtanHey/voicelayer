@@ -111,11 +111,17 @@ for VoiceBar on an isolated socket, the product socket client hands its `record`
 a fake `rec` (`scripts/dictation-paced-rec.py`) plays the clip against a sample clock, then
 silence. The stop is sent only after the recorder reports the clip's last byte; the clock runs
 from that send to the `transcription` event. Each take is also decoded through the plain
-whole-file path and the words compared (lost and added must both be 0). The 20-40 s and over-40 s
-groups are reported as information. Above a 1-minute load of 12 the run needs 3 passes; the value
-is then the median of the pass p50s. Two models stay resident (Parakeet and the private Qwen
-polish server): a polished take needs both. Workers restart every 12 takes or above 7 GB of
-process-tree memory and discard 2 warm-up takes. Receipts hold numbers and public corpus ids only.
+whole-file path and the words compared (lost and added must both be 0, per take). The 20-40 s and
+over-40 s groups are reported as information. Above a 1-minute load of 12 the run needs exactly 3
+passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
+private Qwen polish server): a polished take needs both. Workers restart every 12 takes or above
+7 GB of process-tree memory and discard 2 warm-up takes. Workers run the product's default
+processing switches, never the live ones, and every worker of a run must report the same switches.
+
+A receipt holds named numbers and fixed labels only: no text and no raw process output. Worker
+stderr is never saved. The bench checks its own receipt before writing it to `ratchet/receipts/`,
+and a failed check fails the command. A smoke run succeeds only when being a smoke run
+(`incomplete`) is its sole failure; its takes are still checked one by one.
 
 **Check (anywhere, no models):**
 
@@ -126,17 +132,44 @@ python3 ratchet/dictation_ready.py check --ref HEAD --base origin/main
 
 A receipt (`ratchet/receipts/m1/dictation-ready-le20s-<sha12>.json`) binds to the digest of the
 dictation *closure*: every tracked file the bench entrypoints import, followed transitively,
-plus the files they run by path (`ENTRYPOINTS`/`EXTRAS` in `dictation_ready.py`). It fails when
-missing, malformed, incomplete (a smoke run), dirty, not from an M1, on another model or with
-polish off, stale (closure changed), forged (digest not reproducible at its own commit), when a
-take's clock did not start at key release or its clip was not played at real-time pace, when
-words differ from the plain path, when a loaded run has fewer than 3 passes, or above the
-ceiling. Against a base, a change that leaves the closure untouched is `INHERITED` and passes
-without an M1 run; a change to the closure needs its own receipt. On main the check is absolute,
-so a stale main is red on main, not on unrelated PRs. The `Dictation ready` workflow runs it on
-ubuntu with the base's checker.
+plus the files they run by path (`ENTRYPOINTS`/`EXTRAS` in `dictation_ready.py`). `EXCLUDED`
+leaves out speech-output files that are reached only through shared imports (narration,
+synthesis, read-aloud text shaping), each with its stated reason. `src/tts.ts` and the playback
+files stay in, because capture waits on speech and on the device-drain fence.
+
+It fails when:
+
+- the receipt is missing, malformed (an unnamed field, a wrong type, a number written as a
+  string), incomplete (a smoke run), dirty, not from an M1, stale (the closure changed), or
+  forged (the digest does not reproduce at its own commit);
+- the passes are not exactly the plan (every clip in pass 0, then the <=20 s clips, each pass in
+  its rotated order), a pass is repeated, or a loaded run does not have exactly 3 passes;
+- a take's clock did not start at key release, its clip was not played at real-time pace, its
+  stop was not accepted, or the capture took in a different number of bytes than the recorder sent;
+- either path (timed or plain) used a recognizer other than resident Parakeet (any Whisper
+  fallback fails the take), or a polish result other than `applied` (which includes the
+  no-change reply);
+- any take lost or added a word against the plain path (each count checked separately, never netted);
+- the models, the runtime (Bun, both Python environments, mlx-lm) or the processing switches
+  differ from the pins, or the value is above the ceiling.
+
+**Policy:** against a base, a change is `INHERITED` (it passes without an M1 run) only when it
+leaves both the closure and the row's policy files untouched. Those files are
+`dictation-ready.json` (ceiling and pins), `dictation_ready.py`, the `Dictation ready` workflow
+and `receipts/m1/`. Any other change is judged absolutely. A ceiling may never loosen against the
+current base, and dropping a receipt-derived ceiling counts as loosening. A missing or broken
+config fails. On main the check is absolute, so a stale main is red on main, not on unrelated PRs.
+
+**Trust model:** this row guards against mistakes, not against someone inventing a receipt. A
+receipt is a file that anyone with push access could write by hand. Nothing signs it, and no
+outside witness confirms that it was measured. The checks above make an honest run that went
+wrong fail loudly; they do not prove that a run happened. The `Dictation ready` workflow runs on
+`pull_request_target`: the workflow and the checker come from the base branch, and the PR head is
+fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
+Until the checker reaches the base branch, the job has nothing trusted to run, and says so.
 
 **Ceiling:** none until the lead sets one from a complete receipt measured on main
-(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`), which also
-pins the recognizer weights, the Qwen revision and the stop kind. Until then the row reports its
-value as `NO-CEILING` (exit 3), never PASS. Ceilings only tighten.
+(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`). That also
+pins the recognizer weights, the Qwen revision and snapshot, the stop kind, the runtime and the
+processing switches. Until then the row reports its value as `NO-CEILING` (exit 3), never PASS.
+Ceilings only tighten.

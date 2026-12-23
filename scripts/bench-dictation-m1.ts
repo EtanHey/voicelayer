@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 import { homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { corpus, type Clip } from "./dictation-corpus";
 import type { Probe } from "./dictation-prefix-probe";
 import { readRound, report } from "./dictation-report";
-import { buildReceipt, groupOf, passPlan, passesNeeded, readPass, ROW } from "./dictation-realtime";
+import { buildReceipt, groupOf, passPlan, passesNeeded, readPass, ROW, type RealtimeSettings } from "./dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
@@ -17,8 +17,9 @@ function health() {
   if (status !== "401" && status !== "200") throw new Error("Voice health check failed");
 }
 
-/** A fresh isolated HOME and its allowlisted environment for one benchmark worker. */
-export function isolatedWorker(prefix: string, extra: Record<string, string> = {}) {
+/** A fresh isolated HOME and its allowlisted environment for one benchmark worker. `processing: false`
+ * leaves the product's default processing switches instead of copying the live ones. */
+export function isolatedWorker(prefix: string, extra: Record<string, string> = {}, options: { processing?: boolean } = {}) {
   const state = join(homedir(), ".local/state/voicelayer");
   const cache = join(homedir(), ".cache");
   const settings = JSON.parse(readFileSync(join(state, "stt-settings.json"), "utf8"));
@@ -30,7 +31,7 @@ export function isolatedWorker(prefix: string, extra: Record<string, string> = {
   mkdirSync(tmp);
   mkdirSync(join(home, "state"));
   const processing = join(state, "processing-settings.json");
-  if (existsSync(processing)) copyFileSync(processing, join(home, "state/processing-settings.json"));
+  if (options.processing !== false && existsSync(processing)) copyFileSync(processing, join(home, "state/processing-settings.json"));
   return { home, env: {
       PATH: process.env.PATH!, HOME: home, TMPDIR: tmp, HF_HUB_OFFLINE: "1", HF_HUB_DISABLE_TELEMETRY: "1",
       HF_HUB_CACHE: join(cache, "huggingface/hub"), VOICELAYER_PARAKEET_PYTHON: runtime.python,
@@ -79,6 +80,30 @@ function pressure() {
   return execFileSync("/usr/bin/memory_pressure", ["-Q"]).toString().trim().split("\n").at(-1);
 }
 
+/** System-wide free memory as a whole percentage, or null when memory_pressure says nothing parseable. */
+function freePercent(): number | null {
+  const match = /free percentage:\s*(\d{1,3})%/.exec(pressure() ?? "");
+  return match ? Number(match[1]) : null;
+}
+
+/** sha256 of a Python's installed distributions (name==version, sorted): what the interpreter would import. */
+function pythonDigest(python: string) {
+  const listing = execFileSync(python, ["-I", "-c",
+    "import importlib.metadata as m\nprint('\\n'.join(sorted({(d.metadata['Name'] or '?').lower() + '==' + d.version for d in m.distributions()})))"],
+    { stdio: ["ignore", "pipe", "ignore"] }).toString();
+  return new Bun.CryptoHasher("sha256").update(listing).digest("hex");
+}
+
+function runtimeProvenance() {
+  const state = join(homedir(), ".local/state/voicelayer");
+  const parakeet = JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8")).python as string;
+  const mlx = readFileSync("/opt/homebrew/bin/mlx_lm.server", "utf8").split("\n")[0].slice(2);
+  const version = execFileSync(mlx, ["-I", "-c", "import importlib.metadata as m; print(m.version('mlx-lm'))"],
+    { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  return { bun_version: Bun.version, parakeet_python_sha256: pythonDigest(parakeet), mlx_python_sha256: pythonDigest(mlx),
+    mlx_lm_version: version };
+}
+
 function git(...args: string[]) {
   return execFileSync("git", args, { cwd: project }).toString().trim();
 }
@@ -88,8 +113,13 @@ async function modelProvenance() {
   const weights = join(cache, "voicelayer/models/parakeet-tdt-0.6b-v3/model.safetensors");
   const hash = new Bun.CryptoHasher("sha256");
   for await (const bytes of Bun.file(weights).stream()) hash.update(bytes);
-  return { parakeetSha256: hash.digest("hex"),
-    qwenRevision: readFileSync(join(cache, "huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit/refs/main"), "utf8").trim() };
+  const repo = join(cache, "huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit");
+  const qwenRevision = readFileSync(join(repo, "refs/main"), "utf8").trim();
+  // The snapshot's files point at content-addressed blobs; hash the name -> blob map.
+  const snapshot = join(repo, "snapshots", qwenRevision);
+  const qwen = new Bun.CryptoHasher("sha256");
+  for (const name of readdirSync(snapshot).sort()) qwen.update(name + " " + basename(readlinkSync(join(snapshot, name))) + "\n");
+  return { parakeetSha256: hash.digest("hex"), qwenRevision, qwenSha256: qwen.digest("hex") };
 }
 
 // The row's closure digest, and whether any closure file differs from HEAD in this checkout.
@@ -118,7 +148,7 @@ async function realtimeMain(name: string, flags: string[]) {
   health();
   const directory = join(reports, name);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
-  const memoryBefore = pressure();
+  const memoryBefore = freePercent();
   try {
     const clips = await corpus(root);
     const selected = limit === undefined ? clips : clips.filter(c => groupOf(c.seconds) === "le20").slice(0, limit);
@@ -129,8 +159,8 @@ async function realtimeMain(name: string, flags: string[]) {
       measured_sha: git("rev-parse", "HEAD"), ...closure,
       host: { cpu, memory_bytes: Number(execFileSync("sysctl", ["-n", "hw.memsize"]).toString().trim()) },
       models: { recognizer: "parakeet", parakeet_sha256: models.parakeetSha256, qwen_revision: models.qwenRevision,
-        polish_model: DEFAULT_POLISH_MODEL, stop: "physical" },
-      bun_version: Bun.version,
+        qwen_sha256: models.qwenSha256, polish_model: DEFAULT_POLISH_MODEL, stop: "physical" },
+      runtime: runtimeProvenance(),
     };
     const config = join(directory, "provenance.json");
     const fixed = JSON.stringify({ ...provenance, clips: selected.map(c => c.id) });
@@ -155,25 +185,41 @@ async function realtimeMain(name: string, flags: string[]) {
       }
       passes.push({ ...loads, takes: readPass(directory, selected, pass) });
     }
-    const takes = passes.flatMap(p => p.takes);
-    const receipt = buildReceipt({ clips, selected, passes, provenance: { ...provenance, measured_at: new Date().toISOString() },
-      memory: { pressure_before: memoryBefore, pressure_after: pressure(),
-        max_tree_rss_mb: Math.max(...takes.map(t => t.tree_rss_mb ?? 0)) } });
+    // Every worker wrote or matched the run's switches; the receipt carries what they really ran.
+    const ran = JSON.parse(readFileSync(join(directory, "rt-settings.json"), "utf8")) as
+      { settings: RealtimeSettings; mlx_lm_version: string; polish_model: string };
+    if (ran.mlx_lm_version !== provenance.runtime.mlx_lm_version || ran.polish_model !== DEFAULT_POLISH_MODEL) {
+      throw new Error("Workers ran a different polish runtime than the provenance names");
+    }
+    const receipt = buildReceipt({ clips, selected, passes, settings: ran.settings,
+      provenance: { ...provenance, measured_at: new Date().toISOString() },
+      memory: { free_percent_before: memoryBefore, free_percent_after: freePercent() } });
     if (closure.dirty) receipt.complete = false;
     const local = join(directory, "receipt.json");
     writeFileSync(local, JSON.stringify(receipt, null, 2) + "\n");
     console.log(ROW, "value", receipt.value_ms, "groups", JSON.stringify(receipt.groups),
       "plain words", JSON.stringify(receipt.plain_words), "complete", receipt.complete);
+    // The checker judges the receipt before anything is published, and its verdict is the exit status.
+    const checked = Bun.spawnSync(["python3", "-B", join(project, "ratchet/dictation_ready.py"), "check-receipt", "--file", local],
+      { cwd: project, env: process.env, stdout: "pipe", stderr: "inherit" });
+    const verdict = JSON.parse(checked.stdout.toString()) as { status: string; failures: string[] };
+    writeFileSync(join(directory, "check.json"), JSON.stringify(verdict, null, 2) + "\n");
+    console.log("Receipt check", verdict.status, (verdict.failures ?? []).join("; ") || "no failures");
+    if (limit !== undefined) {
+      // A smoke run is incomplete by design; it succeeds only when that is its sole failure.
+      if (verdict.failures.some(f => !f.startsWith("incomplete:"))) throw new Error("Smoke receipt has failures beyond being a smoke run");
+      console.log("Smoke run sound: every take passed the checker; the row never counts it");
+      return;
+    }
+    if (verdict.status === "FAIL" || checked.exitCode !== (verdict.status === "NO-CEILING" ? 3 : 0)) {
+      throw new Error("Receipt check failed");
+    }
     if (publish) {
       if (!receipt.complete) throw new Error("Only a complete receipt from a clean checkout can be committed");
       const target = join(project, "ratchet/receipts/m1", `${ROW}-${provenance.measured_sha.slice(0, 12)}.json`);
       writeFileSync(target, JSON.stringify(receipt, null, 2) + "\n", { flag: "wx" });
       console.log("Receipt", target);
     }
-    try {
-      execFileSync("python3", ["-B", join(project, "ratchet/dictation_ready.py"), "check-receipt", "--file", local],
-        { cwd: project, stdio: "inherit" });
-    } catch { console.log("Receipt check did not pass (see the reasons above)"); }
   } finally { health(); }
 }
 
@@ -182,7 +228,7 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   const parent = join(homedir(), ".vlv");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const sockets = mkdtempSync(join(parent, "rt-"));
-  const { home, env } = isolatedWorker("dictation-rt-");
+  const { home, env } = isolatedWorker("dictation-rt-", {}, { processing: false });
   const python = Bun.which("python3");
   if (!python) throw new Error("python3 required for the paced recorder");
   const rec = join(home, "rec");
@@ -204,8 +250,19 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   // Allowlist only, as in measure(): no user tokens, live paths, dotenv or personal vocabulary.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e",
     'import {realtimeArm} from "./scripts/dictation-realtime"; await realtimeArm()'],
-    { cwd: project, stdout: "inherit", stderr: Bun.file(join(home, "worker.log")), env });
-  try { await supervise(child); }
+    { cwd: project, stdout: "inherit", stderr: "pipe", env });
+  // Product logs can carry transcript text: nothing from stderr is saved, and only short error lines are shown.
+  const errors = (async () => {
+    let rest = "";
+    for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
+      const lines = (rest + new TextDecoder().decode(chunk)).split("\n");
+      rest = lines.pop() ?? "";
+      for (const line of lines) {
+        if (/^(?:error|Error|\S*Error:)|Timed out|exited|refused|failed/.test(line)) console.error("worker:", line.slice(0, 160));
+      }
+    }
+  })();
+  try { await supervise(child); await errors; }
   finally {
     for (const name of ["v.sock", "m.sock", "p.sock"]) { try { unlinkSync(join(sockets, name)); } catch {} }
     try { rmdirSync(sockets); } catch {}

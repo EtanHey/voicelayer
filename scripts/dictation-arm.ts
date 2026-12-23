@@ -27,14 +27,14 @@ export function observe(endpoint: string) {
 }
 
 /** The private polish server: installed mlx_lm, OS-assigned loopback port, never 8080/8880. */
-export async function startPrivateMLX(home: string, model: string, cacheArgs: string[]) {
+export async function startPrivateMLX(home: string, model: string, cacheArgs: string[], options: { log?: boolean } = {}) {
   const binary = "/opt/homebrew/bin/mlx_lm.server";
   const python = readFileSync(binary, "utf8").split("\n")[0].slice(2);
   if (!python.startsWith("/") || !python.includes("python")) throw new Error("MLX Python launcher required");
   const ready = join(home, "ready.json");
   const server = Bun.spawn([python, "-B", join(import.meta.dir, "dictation-mlx.py"), String(process.pid),
     ready, binary, "--host", "127.0.0.1", "--port", "0", "--model", model, ...cacheArgs],
-    { env: process.env, stdout: "ignore", stderr: Bun.file(join(home, "mlx.log")) });
+    { env: process.env, stdout: "ignore", stderr: options.log === false ? "ignore" : Bun.file(join(home, "mlx.log")) });
   const deadline = Date.now() + 120_000;
   while (!existsSync(ready)) {
     if (server.exitCode !== null || Date.now() > deadline) {
