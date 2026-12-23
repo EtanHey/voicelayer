@@ -907,7 +907,6 @@ async function runCorpusReplay(options: {
   // Inherited pipes can keep the runner waiting for EOF from a surviving
   // grandchild. Write both streams directly so the watchdog can drain it.
   const log = openSync(daemonLogPath, constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
-  if (supervised) daemonEnvironment.VOICELAYER_CORPUS_RUNNER_PID = String(process.pid);
   const daemonProcess = (() => {
     try {
       return Bun.spawn(

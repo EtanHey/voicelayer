@@ -16,6 +16,7 @@ DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
 
 def started(pid):
+    # We rely on stable process start times only on macOS.
     # The C locale and UTC keep identities comparable across different shells.
     result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="],
                             env={"LC_ALL": "C", "TZ": "UTC"}, capture_output=True, text=True)
@@ -60,7 +61,8 @@ def owned(path, owner):
             meta = os.fstat(marker)
             if not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.getuid() or meta.st_nlink != 1:
                 raise ValueError("invalid marker")
-            pid, birth, identity = os.read(marker, 256).decode("ascii").split("\n")
+            record = os.read(marker, 256)
+            pid, birth, identity = record.decode("ascii").split("\n")
             if (not pid.isdecimal() or not 1 < int(pid) < 2**31 or identity != str(info.st_ino)
                     or not re.fullmatch(r"[A-Za-z]{3} [A-Za-z]{3} [ 0-9]\d \d\d:\d\d:\d\d \d{4}", birth)):
                 raise ValueError("invalid owner")
@@ -72,7 +74,7 @@ def owned(path, owner):
             elif str(owner) != pid or current != birth:
                 raise ValueError("corpus owner changed")
             # A killed shell may still have a watchdog draining its process group.
-            deadline = time.monotonic() + 5
+            deadline = time.monotonic() + 14
             while True:
                 try:
                     fcntl.flock(marker, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -83,20 +85,30 @@ def owned(path, owner):
                     time.sleep(.025)
             if not os.path.samestat(meta, os.stat(MARKER, dir_fd=directory, follow_symlinks=False)):
                 raise ValueError("marker changed")
-            yield directory
+            yield directory, record
 
 
 def remove(path, owner=None, retain_log=False):
-    with owned(path, owner) as directory:
-        if directory is None:
+    with owned(path, owner) as entry:
+        if entry is None:
             return
+        directory, record = entry
         keep = [MARKER]
         if retain_log and stat.S_ISREG(os.stat("daemon.log", dir_fd=directory, follow_symlinks=False).st_mode):
             keep.append("daemon.log")
         empty(directory, keep)
+        if not os.path.samestat(os.fstat(directory), os.lstat(path)):
+            raise ValueError("corpus directory changed")
         os.unlink(MARKER, dir_fd=directory)
-        if len(keep) == 1 and os.path.samestat(os.fstat(directory), os.lstat(path)):
-            os.rmdir(path)
+        if len(keep) == 1:
+            try:
+                os.rmdir(path)
+            except OSError:
+                # A late writer can race the last unlink. Leave the next sweep
+                # the validated record, without overwriting a new marker.
+                with opened(MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY, directory) as marker:
+                    os.write(marker, record)
+                raise
 
 
 def create(root, owner):
@@ -125,13 +137,18 @@ def create(root, owner):
 
 
 def drain(proc):
-    for sig, seconds in [(signal.SIGTERM, 1), (signal.SIGKILL, 2)]:
-        deadline = time.monotonic() + seconds
+    # Match terminateVerifyDaemon's grace so daemon exit hooks can reap generators.
+    for sig, seconds in [(signal.SIGTERM, 10), (signal.SIGKILL, 2)]:
         try:
+            proc.poll()
+            os.killpg(proc.pid, 0)  # Never escalate after observing an empty group.
             os.killpg(proc.pid, sig)
-            while time.monotonic() < deadline:
+            deadline = time.monotonic() + seconds
+            while True:
                 proc.poll()
                 os.killpg(proc.pid, 0)
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(.025)
         except ProcessLookupError:
             proc.wait(timeout=1)

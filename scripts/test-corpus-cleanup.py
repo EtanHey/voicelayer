@@ -1,5 +1,7 @@
 """Real shell gate, synthetic runner. Run with python3 scripts/test-corpus-cleanup.py."""
+import errno
 import os
+import runpy
 from pathlib import Path
 import signal
 import subprocess
@@ -7,12 +9,13 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().with_name("voicelayer-verify.sh")
 
 
 def await_file(path):
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 25
     while not path.exists():
         if time.monotonic() > deadline:
             raise TimeoutError(path.name)
@@ -43,14 +46,15 @@ def runner():
 
 class Cleanup(unittest.TestCase):
     def setUp(self):
-        base = Path.home() / ".build.noindex"
+        base = SCRIPT.parent.parent / ".build.noindex"
         base.mkdir(exist_ok=True)
         tmp = tempfile.TemporaryDirectory(dir=base)
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.repo = self.root / "repo"
         self.repo.mkdir()
-        self.env = dict(HOME=str(self.root), TMPDIR=str(self.root), PATH=os.environ["PATH"],
+        # The script runs in repo/. Keep socket names short even in deep worktrees.
+        self.env = dict(HOME=str(self.root), TMPDIR="..", PATH=os.environ["PATH"],
                         GIT_CONFIG_NOSYSTEM="1", VOICELAYER_VERIFY_REPO_ROOT=str(self.repo),
                         VOICELAYER_VERIFY_CORPUS_ROOT=str(self.root / "synthetic"),
                         VOICELAYER_VERIFY_LIVE_WHISPER_PIDS_CMD="/usr/bin/true",
@@ -58,7 +62,7 @@ class Cleanup(unittest.TestCase):
                         VOICELAYER_VERIFY_CORPUS_RUNNER=str(self.root / "runner"))
         for args in [["init", "-q"], ["-c", "user.name=Fixture", "-c", "user.email=test@example.com",
                                      "commit", "-qm", "fixture", "--allow-empty"]]:
-            subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True)
+            subprocess.run(["git", *args], cwd=self.repo, env=dict(self.env, TMPDIR=str(self.root)), check=True)
         (self.repo / ".git/info/exclude").write_text(".verified/\n")
         stub = self.root / "runner"
         stub.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{Path(__file__).resolve()}" runner\n')
@@ -69,15 +73,15 @@ class Cleanup(unittest.TestCase):
         gate.mkdir()
         with (gate / "output").open("w") as output:
             proc = subprocess.Popen(["bash", SCRIPT, "--force", "--corpus", "1"],
-                                    env=dict(self.env, GATE=str(gate)), stdout=output, stderr=output)
-        self.addCleanup(proc.wait, timeout=10)
+                                    cwd=self.repo, env=dict(self.env, GATE=str(gate)), stdout=output, stderr=output)
+        self.addCleanup(proc.wait, timeout=20)
         self.addCleanup((gate / "exit").touch)
         await_file(gate / "ready")
-        return proc, Path((gate / "work").read_text())
+        return proc, (self.repo / (gate / "work").read_text()).resolve()
 
     def finish(self, proc, name):
         (self.root / name / "exit").touch()
-        self.assertEqual(proc.wait(timeout=10), 7)
+        self.assertEqual(proc.wait(timeout=20), 7)
 
     def test_writer(self):
         proc, work = self.start("writer")
@@ -108,6 +112,35 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(work.exists())
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.root / "killed/runner-pid").read_text()), 0)
+
+    def test_reaped_empty_group(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        proc = subprocess.Popen([sys.executable, "-B", "-c", "pass"], start_new_session=True)
+        self.assertEqual(proc.wait(timeout=5), 0)
+        with patch.object(os, "killpg", side_effect=ProcessLookupError) as probe:
+            helper["drain"](proc)
+        probe.assert_called_once_with(proc.pid, 0)
+
+    def test_late_write(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        work = self.killed()
+        marker = work / helper["MARKER"]
+        original = marker.read_bytes()
+        rmdir = os.rmdir
+
+        def late_write(path, **kwargs):
+            if path == str(work):
+                (work / "late.wav").write_bytes(b"RIFF" + bytes(40))
+            return rmdir(path, **kwargs)
+
+        with patch.object(os, "rmdir", late_write):
+            with self.assertRaises(OSError) as failure:
+                helper["remove"](str(work))
+        self.assertEqual(failure.exception.errno, errno.ENOTEMPTY)
+        self.assertTrue(marker.is_file(), "late write left staging without an owner marker")
+        self.assertEqual(marker.read_bytes(), original)
+        self.finish(self.start("next")[0], "next")
+        self.assertFalse(work.exists())
 
     def test_archive_failure(self):
         proc, work = self.start("archive")
