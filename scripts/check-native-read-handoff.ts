@@ -100,7 +100,9 @@ try {
   // The adjacent one-frame fences play in order on one node (0.021 ms apart
   // at 48 kHz). We timestamp their .dataPlayedBack callbacks, which already
   // include device latency and can be stamped out of order (-0.02 ms on hosted CI).
-  const callbackOrderAllowanceMs = 1;
+  // Hosted callback delays are not bounded, so allow just under one 512-frame render
+  // cycle (10.7 ms). Real overlap would skip the fixture's 100 ms tail and still fail.
+  const callbackOrderAllowanceMs = 10;
   const hosted = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
   // One of 81 hosted submissions took 50.27 ms, with two more at 45.77 and 47.04.
   // Allow hosted jitter while staying below the fixture's 100 ms pre-drain tail.
