@@ -34,7 +34,8 @@ interface Seam { offset: number; mark: string }
 /** "1. " at a line start belongs to its item, never a seam. */
 function listMarker(text: string, word: Word, mark: string): boolean {
   return mark === ". " && /^\d+$/u.test(word.key) &&
-    /^[ \t]*$/u.test(text.slice(text.lastIndexOf("\n", word.start - 1) + 1, word.start));
+    // Same whitespace as the guard's marker grammar (a non-breaking space too).
+    /^\s*$/u.test(text.slice(text.lastIndexOf("\n", word.start - 1) + 1, word.start));
 }
 
 /**

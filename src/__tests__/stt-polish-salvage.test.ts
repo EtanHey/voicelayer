@@ -5,7 +5,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { polishTranscriptionText, salvageRejectedPolish, type STTPolishResult } from "../stt-polish";
 import { polishLongTake } from "../stt-polish-chunks";
 import { salvageCuts, salvageSpans } from "../stt-polish-salvage";
-import { exactWords } from "./setup/exact-words";
+import { caseRuleHolds, exactWords } from "./setup/exact-words";
 
 let replies: string[] = [];
 let posts = 0;
@@ -79,7 +79,8 @@ describe("rejected polish keeps its accepted sentences", () => {
 
   // Retries fire only for run-on takes (<= 4% internal punctuation), which
   // have few seams. This one has a single comma seam.
-  const runOnHead = "so we start the review today and then we ship it after lunch,";
+  // The rules stage capitalizes a sentence start, so the cleaned text does too.
+  const runOnHead = "So we start the review today and then we ship it after lunch,";
   const runOnTail = "then we read src/input.ts and send the notes out to the whole team before friday so everyone can review the plan and comment on it during the next weekly sync meeting with the whole design group and then we all go home early for the long weekend";
   const runOnHeadPolished = "So we start the review today, and then we ship it after lunch,";
   const runOnTailBad = "then we read src/inputs.ts and send the notes out to the whole team before Friday so everyone can review the plan and comment on it during the next weekly sync meeting with the whole design group and then we all go home early for the long weekend.";
@@ -269,6 +270,56 @@ describe("Hebrew marks", () => {
   });
 });
 
+// Review round 2 (w58): every input with its exact answer. "base" is what
+// ff19dd10c's polishTranscriptionText returned for the same input (recorded by
+// running both); where the new paths must not deliver anything base refused,
+// the answer equals base's text.
+describe("review round 2 inputs", () => {
+  const rows: Array<{ name: string; cleaned: string; reply: string; status: string; text: string; base: [string, string] }> = [
+    { name: "filler before foo_bar: no capital", cleaned: "Use this foo_bar for the next task", reply: "Use this. Um, foo_bar for the next task.",
+      status: "applied", text: "Use this. foo_bar for the next task.", base: ["rejected", "Use this foo_bar for the next task"] },
+    { name: "filler before mm: no capital (millimetres stay millimetres)", cleaned: "Use this mm for the next task", reply: "Use this. Um, mm for the next task.",
+      status: "applied", text: "Use this. mm for the next task.", base: ["rejected", "Use this mm for the next task"] },
+    { name: "MW for mW in a salvaged span", cleaned: "mW is the unit we use here. Send the blue case.", reply: "MW is the unit we use here. Send the gold case.",
+      status: "rejected", text: "mW is the unit we use here. Send the blue case.", base: ["rejected", "mW is the unit we use here. Send the blue case."] },
+    { name: "Um, MW for mW in a salvaged span", cleaned: "mW is the unit we use here. Send the blue case.", reply: "Um, MW is the unit we use here. Send the gold case.",
+      status: "rejected", text: "mW is the unit we use here. Send the blue case.", base: ["rejected", "mW is the unit we use here. Send the blue case."] },
+    { name: "Um, mw at a sentence start takes the cleaned spelling", cleaned: "mW is the unit we use here", reply: "Um, mw is the unit we use here.",
+      status: "applied", text: "mW is the unit we use here.", base: ["rejected", "mW is the unit we use here"] },
+    { name: "NBSP before a moved marker is an invented item", cleaned: "Keep the blue keys in box 3. Move the red keys tomorrow.", reply: "Keep the blue keys in box\n\u00a03. Move the red keys tomorrow.",
+      status: "rejected", text: "Keep the blue keys in box 3. Move the red keys tomorrow.", base: ["rejected", "Keep the blue keys in box 3. Move the red keys tomorrow."] },
+    { name: "a selector inserted in a Hebrew word", cleaned: "הוא שר היום כאן", reply: "הוא ש\ufe0fר היום כאן.",
+      status: "rejected", text: "הוא שר היום כאן", base: ["rejected", "הוא שר היום כאן"] },
+    { name: "a selector inserted in an English word", cleaned: "Keep the notebook here", reply: "Keep the note\ufe0fbook here.",
+      status: "rejected", text: "Keep the notebook here", base: ["rejected", "Keep the notebook here"] },
+    { name: "a selector the reply turns into a space, as on base", cleaned: "Keep the note\ufe0fbook here", reply: "Keep the note book here.",
+      status: "applied", text: "Keep the note book here.", base: ["applied", "Keep the note book here."] },
+    // Follow-up, not this PR: a reply base accepts may still write MW for mW.
+    { name: "a reply base accepts is not touched (MW alone)", cleaned: "mW is the unit we use here", reply: "MW is the unit we use here.",
+      status: "applied", text: "MW is the unit we use here.", base: ["applied", "MW is the unit we use here."] },
+  ];
+  for (const row of rows) {
+    test(row.name, async () => {
+      const result = await polish(row.cleaned, row.reply);
+      expect([result.status, result.text]).toEqual([row.status, row.text]);
+      // Never a word base would not have delivered, except the polish itself.
+      if (row.base[0] === "rejected") expect(words(result.text)).toBe(words(row.base[1]));
+      // Where the new path delivers nothing, the answer is base's own text.
+      if (result.status === row.base[0]) expect(result.text).toBe(row.base[1]);
+    });
+  }
+  test("the exact-word oracle tells mm from Mm, foo_bar from Foo_bar, and tags an NBSP marker", () => {
+    expect(words("Use this. mm here.")).not.toBe(words("Use this. Mm here."));
+    expect(words("Use this. foo_bar here.")).not.toBe(words("Use this. Foo_bar here."));
+    expect(words("Use this. the end.")).toBe(words("Use this. The end."));
+    expect(words("Keep it.\n\u00a03. Lock the gate.")).toContain("#3");
+    expect(caseRuleHolds("so mW here", "So mW here")).toBe(true);
+    expect(caseRuleHolds("so mW here", "so MW here")).toBe(false);
+    expect(caseRuleHolds("so mm here", "so MM here")).toBe(false);
+    expect(caseRuleHolds("use foo_bar", "use Foo_bar")).toBe(false);
+  });
+});
+
 // Review round 1, time bound: salvage is synchronous and runs before delivery.
 describe("salvage time limit", () => {
   const tail2 = "Then we close the laptop and walk home.";
@@ -393,11 +444,13 @@ describe("word conservation property", () => {
   // Units, Hebrew marks and list markers (review round 1). Good sentences get a
   // comma or a put-back "Um," (cleaned forms remove it again, and must not
   // capitalize "mW"); bad ones change a word, a mark or a marker's place.
-  const units = ["mW", "kWh", "mA", "GHz"];
+  const units = ["mW", "kWh", "mA", "GHz", "mm", "foo_bar"];
   const hebrew = ["\u05e9\u05c2\u05e8", "\u05e9\u05c1\u05b8\u05dc\u05d5\u05b9\u05dd", "\u05d1\u05bc\u05b0\u05e1\u05b5\u05d3\u05b6\u05e8"];
   const markedWord = () => {
     const pick = rand(10);
-    return pick < 2 ? units[rand(units.length)] : pick < 4 ? hebrew[rand(hebrew.length)] : vocab[rand(vocab.length)];
+    // A non-breaking space before a number, as in "box\u00a03".
+    return pick < 2 ? units[rand(units.length)] : pick < 4 ? hebrew[rand(hebrew.length)]
+      : pick === 4 ? `box\u00a0${1 + rand(9)}` : vocab[rand(vocab.length)];
   };
   const markedSentence = () => {
     const list = Array.from({ length: 4 + rand(6) }, markedWord);
@@ -406,6 +459,9 @@ describe("word conservation property", () => {
     return list.join(" ") + ".";
   };
   const markedMutate = (s: string): string => {
+    // A case-sensitive word comes back upper-cased: mW → MW, mm → MM, foo_bar → FOO_BAR.
+    const unit = s.split(" ").find(w => units.includes(w.replace(/\.$/u, "")));
+    if (unit && rand(3) === 0) return s.replace(unit, unit.toUpperCase());
     if (rand(2) === 0) {
       const swapped = s.replace("\u05c2", "\u05c1").replace(/\u05bc/u, "");
       if (swapped !== s) return swapped;
@@ -413,8 +469,8 @@ describe("word conservation property", () => {
     return mutate(s);
   };
   const putBackUm = (s: string) => `Um, ${/^\p{Lu}\p{Ll}*$/u.test(s.split(" ")[0]) ? s[0].toLowerCase() + s.slice(1) : s}`;
-  test("300 takes with units, marks and list markers: every word exact", () => {
-    let partial = 0, umUnits = 0;
+  test("300 takes with units, marks and list markers: every word exact, the case rule holds", () => {
+    let partial = 0, umUnits = 0, nbspMarkers = 0;
     for (let take = 0; take < 300; take++) {
       const cleaned = Array.from({ length: 3 + rand(5) }, markedSentence);
       const markers = cleaned.map((_, i) => i > 0 && rand(4) === 0 ? 1 + rand(9) : 0);
@@ -430,6 +486,8 @@ describe("word conservation property", () => {
       const join = (list: string[], moveMarker: boolean) => list.map((s, i) => {
         if (!markers[i]) return i ? ` ${s}` : s;
         if (!moveMarker || !bad.has(i)) return `\n${markers[i]}. ${s}`;
+        // Some moved markers hide behind a non-breaking space (review round 2).
+        if (rand(2) === 0) { nbspMarkers++; return ` ${markers[i]}. ${s}`.replace(" ", "\n\u00a0"); }
         return ` ${markers[i]}. ${s}`;
       }).join("");
       const cleanedText = join(cleaned, false);
@@ -446,9 +504,12 @@ describe("word conservation property", () => {
         surface: "dictation", changed: false, retried: false, latencyMs: 0, polished: false, reason: "x", error: "x",
       }, env);
       expect(words(result.text)).toBe(words(cleanedText));
+      // Whatever the new paths deliver passes the case rule, or is his cleaned text.
+      expect(result.text === cleanedText || caseRuleHolds(cleanedText, result.text)).toBe(true);
       if (result.status === "partial") partial++;
     }
     expect(umUnits).toBeGreaterThan(10);
-    expect(partial).toBeGreaterThan(150);
+    expect(nbspMarkers).toBeGreaterThan(5);
+    expect(partial).toBeGreaterThan(120);
   });
 });

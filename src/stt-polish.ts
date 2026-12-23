@@ -1257,8 +1257,12 @@ function hasExplicitSelfCorrectionCue(text: string): boolean {
 
 // Each line-start marker with its place in the conserved word order, so a
 // supplied "3." only counts where he put it, never moved onto another item.
+// The one grammar for a line-start list marker: detecting one and collecting
+// one use the same whitespace (a non-breaking space included).
+const LINE_LIST_MARKER = /(?:^|\n)\s*(\d{1,2})\.\s+\S/gu;
+
 function lineListMarkers(text: string): string {
-  return [...text.matchAll(/(?:^|\n)[ \t]*(\d{1,2})\.(?=\s|$)/gu)]
+  return [...text.matchAll(LINE_LIST_MARKER)]
     .map(match => `${conservedContentTokens(text.slice(0, match.index)).length}:${match[1]}`)
     .join(",");
 }
@@ -1364,9 +1368,10 @@ function conservedContentTokens(
   // Do not use compactContentSequence: erasing word boundaries would equate
   // "the rapist" with "therapist". contentTokens also equates "a" with "an"
   // and zero with "no". Only numeric spelling and known code joins belong here.
-  // Letters keep their attached marks after NFKC (sin dot is not shin dot);
-  // a lone mark and variation selectors are not words.
-  const wordPattern = /[\p{L}\p{N}'’][\p{L}\p{M}\p{N}'’]*(?:\.{3})?|[,.!?;:]/gu;
+  // Letters keep their attached marks after NFKC (sin dot is not shin dot). A
+  // lone mark is not a word, and a variation selector ends a word exactly as
+  // on base: it is neither part of the word nor erased.
+  const wordPattern = /[\p{L}\p{N}'’](?:[\p{L}\p{N}'’]|(?![\uFE00-\uFE0F\u180B-\u180D\u180F\u{E0100}-\u{E01EF}])\p{M})*(?:\.{3})?|[,.!?;:]/gu;
   // These patterns only participate in the paired comparison after the ordinary
   // lexical check fails. The source spelling must correspond to a completed
   // command in the reply at the same position in the ordered token stream.
@@ -1383,7 +1388,7 @@ function conservedContentTokens(
       if (/^[,.!?;:]$/u.test(token)) return null;
       // Require the exact contraction spelling before equating it with its
       // unpunctuated variant. A curly apostrophe is the same glyph choice.
-      const lower = token.toLowerCase().replace(/’/gu, "'").replace(/[\uFE00-\uFE0F]/gu, "");
+      const lower = token.toLowerCase().replace(/’/gu, "'");
       const cutoff = lower.endsWith("...");
       const spelling = cutoff ? lower.slice(0, -3) : lower;
       const base = NEGATION_TOKENS.has(spelling) ? spelling.replace(/'/gu, "") : spelling;
@@ -1532,12 +1537,13 @@ function validatePolishCandidate(
     return "polish response self-correction rewrite changed too much text";
   }
   if (
-    /(?:^|\n)\s*\d{1,2}\.\s+\S/u.test(candidate) &&
+    lineListMarkers(candidate) !== "" &&
     !hasNumberedMarkdownList(cleanedText) &&
     !allowedSpokenListRewrite &&
     // A marker the cleaned text already starts a line with, at the same place
     // in his words, is not invented (a long take's later chunk starts at "3.").
-    lineListMarkers(candidate) !== lineListMarkers(cleanedText)
+    // A positive match only: two empty lists never excuse anything.
+    !(lineListMarkers(cleanedText) !== "" && lineListMarkers(candidate) === lineListMarkers(cleanedText))
   ) {
     return POLISH_REJECTION_REASONS.INVENTED_LIST_ITEM;
   }
@@ -1743,6 +1749,49 @@ const CLEANUP_FILLER = /^(?:um|uh|er)$/iu;
 const CLEANUP_FILLER_ACRONYM = /^(?:UM|UH|ER)$/u;
 const SENTENCE_START = /(?:^|[.!?]["'”’)\]]*\s+|\n\s*)$/u;
 
+// Only a whole plain lower-case token of three letters or more takes a
+// sentence capital: never "mm", "mg", "foo_bar" or "mW".
+function takesSentenceCapital(word: string): boolean {
+  return /^\p{Ll}+(?:['’]\p{Ll}+)*$/u.test(word) && (word.match(/\p{Ll}/gu)?.length ?? 0) >= 3;
+}
+
+const CASE_TOKEN = /[\p{L}\p{M}\p{N}_]+(?:['’.\-][\p{L}\p{M}\p{N}_]+)*/gu;
+
+// The case rule for what only the new paths deliver (a second chance, a
+// salvaged span, a stitched take), never for a reply base accepts. Aligned
+// whole tokens: a cleaned word with a capital after its first letter, a digit
+// or an underscore must come back identical; any other may change only the
+// case of its first letter. Fails closed over the alignment cap.
+export function polishCaseRuleViolated(cleaned: string, result: string): boolean {
+  const a = cleaned.match(CASE_TOKEN) ?? [], b = result.match(CASE_TOKEN) ?? [];
+  if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return true;
+  const ids = new Map<string, number>();
+  const id = (word: string) => {
+    const key = word.toLowerCase().replace(/’/gu, "'");
+    let value = ids.get(key);
+    if (value === undefined) ids.set(key, value = ids.size);
+    return value;
+  };
+  const ka = Int32Array.from(a, id), kb = Int32Array.from(b, id);
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  const rest = (text: string) => [...text].slice(1).join("");
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (ka[i] === kb[j]) {
+      const source = a[i].replace(/’/gu, "'"), word = b[j].replace(/’/gu, "'");
+      const exact = /[\p{N}_]/u.test(source) || /\p{Lu}/u.test(rest(source));
+      if (exact ? word !== source : rest(word) !== rest(source)) return true;
+      i++; j++;
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else j++;
+  }
+  return false;
+}
+
 /**
  * The cleaned forms win, as with number forms. Polish sees the raw text and
  * puts back an um/uh/er the rules stage removed: drop it again. A word polish
@@ -1750,7 +1799,8 @@ const SENTENCE_START = /(?:^|[.!?]["'”’)\]]*\s+|\n\s*)$/u;
  * only ever move toward the cleaned text; every guard still runs afterwards.
  */
 function restoreCleanedForms(cleaned: string, reply: string): string {
-  const pattern = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+  // Whole tokens: "foo_bar" and "v2" are one word each.
+  const pattern = /[\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*/gu;
   const a = [...cleaned.matchAll(pattern)], b = [...reply.matchAll(pattern)];
   if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return reply;
   // Word keys once, as integers, never per cell.
@@ -1777,13 +1827,8 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
     else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
     else j++;
   }
-  // Only a plain lower-case word takes a sentence capital: never "mW", "iOS",
-  // "foo_bar" or "v2", and never a lower-case word the cleaned text itself
-  // starts a sentence with (the rules stage capitalizes, so that case is his).
-  const takesCapital = (word: RegExpMatchArray, source: RegExpMatchArray | undefined) =>
-    /^\p{Ll}+(?:['’]\p{Ll}+)*$/u.test(word[0]) &&
-    !(source && source[0] === word[0] && SENTENCE_START.test(cleaned.slice(0, source.index!)));
-  const edits: Array<{ start: number; end: number; text: string; capitalize?: boolean }> = [];
+  const atSentenceStart = (word: RegExpMatchArray) => SENTENCE_START.test(cleaned.slice(0, word.index!));
+  const edits: Array<{ start: number; end: number; text: string; next?: string; capitalize?: boolean }> = [];
   const hunk = (i0: number, i1: number, j0: number, j1: number) => {
     if (j0 === j1) return;
     const inserted = b.slice(j0, j1);
@@ -1791,10 +1836,16 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
       // Take the filler's own trailing comma and space; at the very end, the space before it.
       if (j1 < b.length) {
         const start = b[j0].index!;
-        // A removed filler that opened a sentence hands the capital to the next word.
-        const capitalize = SENTENCE_START.test(reply.slice(0, start)) &&
-          takesCapital(b[j1], matchedTo[j1] >= 0 ? a[matchedTo[j1]] : undefined);
-        edits.push({ start, end: b[j1].index!, text: "", capitalize });
+        // A removed filler that opened a sentence: a word the cleaned text also
+        // starts a sentence with takes its cleaned spelling; otherwise only a
+        // whole plain lower-case word of three letters or more gets the capital.
+        const source = matchedTo[j1] >= 0 ? a[matchedTo[j1]] : undefined;
+        const opens = SENTENCE_START.test(reply.slice(0, start));
+        if (opens && source && atSentenceStart(source)) {
+          edits.push({ start, end: b[j1].index!, text: "", next: source[0] });
+        } else {
+          edits.push({ start, end: b[j1].index!, text: "", capitalize: opens && takesSentenceCapital(b[j1][0]) });
+        }
       } else {
         edits.push({ start: j0 > 0 ? end(b[j0 - 1]) : b[j0].index!, end: end(b[j1 - 1]), text: "" });
       }
@@ -1803,9 +1854,9 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
     if (i0 === i1) return;
     if (a.slice(i0, i1).map(keyOf).join("") !== inserted.map(keyOf).join("")) return;
     let text = cleaned.slice(a[i0].index!, end(a[i1 - 1]));
-    // Keep polish's sentence-start capital, never an identifier's inner capital.
+    // Keep polish's sentence-start capital under the same rule as a filler's.
     if (SENTENCE_START.test(reply.slice(0, b[j0].index!)) && /^\p{Lu}/u.test(inserted[0][0]) &&
-        takesCapital(a[i0], a[i0])) {
+        !atSentenceStart(a[i0]) && takesSentenceCapital(a[i0][0])) {
       text = text[0].toUpperCase() + text.slice(1);
     }
     edits.push({ start: b[j0].index!, end: end(b[j1 - 1]), text });
@@ -1822,7 +1873,9 @@ function restoreCleanedForms(cleaned: string, reply: string): string {
   let result = reply;
   for (const edit of edits.reverse()) {
     result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-    if (edit.capitalize) {
+    if (edit.next !== undefined) {
+      result = result.slice(0, edit.start) + edit.next + result.slice(edit.start + edit.next.length);
+    } else if (edit.capitalize) {
       result = result.slice(0, edit.start) + result.slice(edit.start).replace(/^\p{Ll}/u, c => c.toUpperCase());
     }
   }
@@ -1855,7 +1908,7 @@ function validateWithCleanedForms(
   const restored = guardedCleanedForms(cleaned, candidate);
   // Restoring every change back to the cleaned text is a refusal, not polish.
   return restored !== candidate && restored.trim() !== cleaned.trim() &&
-    !validatePolishCandidate(cleaned, restored, env, commands)
+    !validatePolishCandidate(cleaned, restored, env, commands) && !polishCaseRuleViolated(cleaned, restored)
     ? { projected: restored, validationReason: null }
     : { projected: candidate, validationReason };
 }
@@ -1933,7 +1986,10 @@ function acceptPolishSpan(cleaned: string, candidate: string, env: STTPolishEnv,
   const { projected, validationReason } = validateWithCleanedForms(cleaned, guardedNumberForms(cleaned, candidate), env, commands);
   if (validationReason) return null;
   const restored = restoreSourceEllipsisMarkers(cleaned, projected);
-  return restored === null ? null : guardedPolishText(cleaned, restored);
+  if (restored === null) return null;
+  const span = guardedPolishText(cleaned, restored);
+  // A salvaged span is delivered only by the new path: it obeys the case rule.
+  return polishCaseRuleViolated(cleaned, span) ? null : span;
 }
 
 // On the M4 replay a salvaged take's whole polish call took p90 56-63 ms and at
@@ -1969,7 +2025,8 @@ export function salvageRejectedPolish(
     );
     if (!pieces) return result;
     const text = pieces.map(piece => piece.text).join("");
-    if (validatePolishCandidate(cleanedText, text, env, commands) || restoreSourceEllipsisMarkers(cleanedText, text) === null) {
+    if (validatePolishCandidate(cleanedText, text, env, commands) || restoreSourceEllipsisMarkers(cleanedText, text) === null ||
+        polishCaseRuleViolated(cleanedText, text)) {
       return result;
     }
     const count = (kind: string) => pieces.filter(piece => piece.kind === kind).length;
