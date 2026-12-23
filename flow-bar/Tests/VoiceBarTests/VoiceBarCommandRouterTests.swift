@@ -422,6 +422,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
 
     func testHotkeyHoldStartUsesPressToTalkRecording() {
         let state = VoiceState()
+        state.setConnectionStatus(true) // W44: without a daemon the press is held, see F5AtLaunchTests
         let router = VoiceBarCommandRouter(voiceState: state)
 
         var commands: [[String: Any]] = []

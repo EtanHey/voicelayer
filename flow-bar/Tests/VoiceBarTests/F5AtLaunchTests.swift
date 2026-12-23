@@ -56,7 +56,7 @@ final class F5AtLaunchTests: XCTestCase {
         let takeID = try XCTUnwrap(records(sent()).first?["take_id"] as? String)
         XCTAssertFalse(sent().contains { $0["cmd"] as? String == "stop" }, "stop waits for the take to open")
 
-        state.handleEvent(["type": "state", "state": "recording", "mode": "ptt", "take_id": takeID])
+        state.handleEvent(["type": "state", "state": "recording", "mode": "ptt", "bar_owned": true, "take_id": takeID])
 
         let stop = try XCTUnwrap(sent().last)
         XCTAssertEqual(stop["cmd"] as? String, "stop")
