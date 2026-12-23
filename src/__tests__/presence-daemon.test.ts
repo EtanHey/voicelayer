@@ -104,6 +104,7 @@ test("F4: a retry reruns only the provider still owed; a new return warms both a
   const warm = spyOn(recognizer, "warmSelectedRecognizer").mockResolvedValue({ outcome: "accept", recognizer_status: {} } as never);
   spies.push(warm);
   expect(await presenceDeps.warm()).toBe(false); // the return: recognizer warmed, clone unreachable (VoiceBar relaunching it)
+  expect(unpark).toHaveBeenCalledWith(false); // default return clears the marker without loading
   expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([1, 1]);
   expect(await presenceDeps.warm(true)).toBe(false); // retry: only the clone is owed
   expect([warm.mock.calls.length, unpark.mock.calls.length]).toEqual([1, 2]);

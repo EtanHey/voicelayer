@@ -554,16 +554,17 @@ def _model_settings() -> dict:
 
 
 def model_idle_unload_enabled() -> bool:
-    """Presence governs residency (2.4.18): the request-idle timer is opt-in, matching
-    modelIdlePolicy() in src/model-residency.ts. A defined VOICELAYER_MODEL_UNLOAD_WHEN_IDLE
-    decides alone; a defined VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS (even empty) opts in;
-    otherwise only a saved unload_when_idle: true does. Away unload is the daemon's job."""
+    """Clone-only default. Keep in sync with cloneKeepWarm in model-residency.ts."""
     flag = os.environ.get("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE")
     if flag is not None:
         return re.fullmatch(r"(?i)(1|true|on|yes)", flag.strip()) is not None
     if os.environ.get("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS") is not None:
         return True
-    return _model_settings().get("unload_when_idle") is True
+    settings = _model_settings()
+    warm = settings.get("clone_keep_warm")
+    if isinstance(warm, bool):
+        return not warm
+    return settings.get("unload_when_idle") is not False
 
 
 DEFAULT_AWAY_SECONDS = 1800.0
@@ -602,9 +603,9 @@ def startup_model_plan(lazy_flag: bool, model_path, voices_root=DEFAULT_VOICES_D
     """(preload_model, prewarm_reference) for the CLI. Presence residency (2.4.18): an engine that
     starts while Etan is away (a login with no input, or a relaunch while parked) starts lazy:
     8880 listens, but nothing loads the model or prepares the reference until the first request
-    or the daemon's return /load, which then prepares the configured reference too. Present
-    startup keeps the eager load. Unreadable presence keeps it as well."""
-    if lazy_flag:
+    or the daemon's return /load, which then prepares the configured reference too. Only keep-warm mode checks presence.
+    It loads eagerly on present or unreadable input."""
+    if lazy_flag or model_idle_unload_enabled():
         return False, None
     try:
         hid = (hid_reader or hid_idle_seconds)()
