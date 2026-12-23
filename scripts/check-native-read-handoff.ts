@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
 
 if (process.argv[2] === "--relay") {
-  const helper = Bun.spawn([process.env.READ_HANDOFF_HELPER!, "--muted"], {
+  const helper = Bun.spawn([process.env.READ_HANDOFF_HELPER!, "--muted", "--handoff-fixture"], {
     stdin: "inherit", stdout: "pipe", stderr: "inherit",
   });
   const stop = () => helper.kill("SIGTERM");
@@ -97,18 +97,26 @@ try {
   const submissionDelay = scheduled - render;
   const drainMargin = drain - scheduled;
   const playbackGap = audible - drain;
-  // Both fences use .dataPlayedBack on the same output route, so both callbacks
-  // already account for device latency. The timestamps cannot isolate callback
-  // delivery jitter from a real gap. Hosted CI measured up to 94 ms between fences.
+  // The adjacent one-frame fences play in order on one node (0.021 ms apart
+  // at 48 kHz). We timestamp their .dataPlayedBack callbacks, which already
+  // include device latency and can be stamped out of order (-0.02 ms on hosted CI).
+  // Hosted callback delays are not bounded, so allow just under one 512-frame render
+  // cycle (10.7 ms). Real overlap would skip the fixture's 100 ms tail and still fail.
+  const callbackOrderAllowanceMs = 10;
   const hosted = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
+  // One of 81 hosted submissions took 50.27 ms, with two more at 45.77 and 47.04.
+  // Allow hosted jitter while staying below the fixture's 100 ms pre-drain tail.
+  const submissionBudgetMs = hosted ? 80 : 50;
   const playbackGapBudgetMs = hosted ? 150 : 50;
   console.log(`Native read handoff: render-to-scheduled ${submissionDelay.toFixed(2)} ms, ` +
     `scheduled-to-drain ${drainMargin.toFixed(2)} ms, drain-to-audible ${playbackGap.toFixed(2)} ms ` +
-    `(${playbackGapBudgetMs} ms budget, ${hosted ? "GitHub-hosted runner" : "standard"})`);
-  assert(submissionDelay >= 0 && submissionDelay <= 50, "Ready successor missed the 50 ms submission budget");
+    `(${submissionBudgetMs} ms submission budget, ${playbackGapBudgetMs} ms gap budget, ${hosted ? "GitHub-hosted runner" : "standard"})`);
+  assert(submissionDelay >= 0 && submissionDelay <= submissionBudgetMs,
+    `Ready successor missed the ${submissionBudgetMs} ms submission budget`);
   assert(drainMargin > 0, "Ready successor waited for the preceding device drain");
-  assert(playbackGap >= 0 && playbackGap <= playbackGapBudgetMs,
-    `Successor playback fell outside the ${playbackGapBudgetMs} ms drain-to-audible window`);
+  assert(playbackGap >= -callbackOrderAllowanceMs && playbackGap <= playbackGapBudgetMs,
+    `Expected drain-to-audible callback gap between -${callbackOrderAllowanceMs} and ${playbackGapBudgetMs} ms, ` +
+    `got ${playbackGap.toFixed(3)} ms`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
