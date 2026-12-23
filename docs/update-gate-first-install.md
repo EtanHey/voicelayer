@@ -52,20 +52,39 @@ drain or stop. The zip's SHA-256 must match the single `sha256` in the tap
 cask, and that cask must be byte-identical to the pinned offer. Promotion
 writes that `sha256` only with an installed-candidate proof. The lease records
 this commit, and completion still requires the installed GitCommit to equal
-it. A substituted zip, a tap that moves after the pin (rechecked before the
-cask install and before the signature repair reinstall), or a brew that
-leaves another build in place therefore still fails, so the check is not
+it. A substituted zip or a tap that moves after the pin (rechecked before the
+cask install and before any reinstall) still fails, so the check is not
 circular. A stale but self-consistent tap is not caught: its cask and zip
-agree, so the update succeeds at the old version (issue #1058, part 2). G1's second reason
-does not apply either: the same updater takes the lease and drives it to
-completion. A missing zip, a checksum mismatch, a missing or malformed
-GitCommit, an explicit `VOICELAYER_UPDATE_TARGET_SHA` that names another
-commit refuses before the gate. So does a managed app at the offered version
-that the run will leave in place (its signature passes) when its GitCommit
-is unreadable or differs from the target. If the signature repair will
-reinstall it from the zip, the update proceeds. A local checkout build still needs an
+agree, so the update succeeds at the old version (issue #1058, part 2). G1's
+second reason does not apply either: the same updater takes the lease and
+drives it to completion.
+
+Refused before the gate: a missing zip, a checksum mismatch, a missing or
+malformed GitCommit, or an explicit `VOICELAYER_UPDATE_TARGET_SHA` that names
+another commit. Nothing about the installed app is predicted before the gate.
+After the cask sync, the updater looks at what is installed. It reinstalls the
+cask once when the signature repair is due, or when the installed GitCommit is
+unreadable or is not the target, and logs the build it replaces. If the
+GitCommit is still not the target after that, the update fails; it never
+exits 0 with another build installed. A local checkout build still needs an
 explicit target, because the commit it builds is not known until after
-`git pull`.
+`git pull`. Dry runs and checkout builds are unchanged.
+
+### Failures after COMMIT (w51)
+
+Inside the installer child (after COMMIT), a moved tap offer or a reinstall
+that leaves another build is reported as what it is: the new VoiceBar was not
+installed, the update is not complete, and voice stays closed. The installer
+writes a recovery receipt (`RECOVERY_REQUIRED`). Before COMMIT the message
+stays "refusing install before COMMIT".
+
+There is no supported recovery command for this state today. The gate stays
+COMMITTED. A rerun of `voicelayer update` needs an OPEN gate. VoiceBar recovers
+an abandoned lease on its own only when a build of the lease's target commit
+is installed and launched (`recoverAbandonedUpdate`). Relaunching the old build
+does not recover it. Once the tap offers another build, brew cannot install
+the target. This holds on main for every failure after COMMIT where the target
+was never installed. It is a gate limit, left for its own change.
 
 ## M1 restore recipe after G0 is released
 

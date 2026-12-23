@@ -693,16 +693,48 @@ update_voicebar_app() {
                 "$VOICEBAR_CANONICAL_APP" \
                 "$CASK_BACKUP_ROOT" \
                 "$VOICEBAR_CASK_TAP_BRANCH"
-            if voicebar_cask_repair_needed; then
-                log "Resident VoiceBar failed canonical signature checks; reinstalling the cask."
-                updater_recheck_pinned_offer || return 1
-                bcs_brew_run reinstall --cask "$VOICEBAR_CASK_NAME"
-            fi
+            updater_finish_cask_target || return 1
             ;;
         *)
             run_cmd env "VOICEBAR_CODESIGN_IDENTITY=$VOICEBAR_STABLE_CODESIGN_IDENTITY" bash "$PACKAGE_ROOT/flow-bar/build-app.sh" "${BUILD_APP_ARGS[@]+"${BUILD_APP_ARGS[@]}"}"
             ;;
     esac
+}
+
+# After the cask sync, look at what is installed rather than predicting it:
+# reinstall once when the signature repair is due or (real run with a target)
+# the installed GitCommit is unreadable or not the target; then require it.
+updater_finish_cask_target() {
+    local target="${VOICELAYER_UPDATE_TARGET_SHA:-}" installed="" reason=""
+    local check_target=0
+    if [[ -n "$target" ]] && ! bcs_commands_are_simulated; then check_target=1; fi
+    if [[ "$check_target" -eq 1 ]]; then installed="$(updater_installed_app_commit)"; fi
+    if voicebar_cask_repair_needed; then
+        reason="Resident VoiceBar failed canonical signature checks"
+    elif [[ "$check_target" -eq 1 && -z "$installed" ]]; then
+        reason="Installed VoiceBar has no readable GitCommit"
+    elif [[ "$check_target" -eq 1 && "$installed" != "$target" ]]; then
+        reason="Installed VoiceBar is build $installed, not the target $target"
+    fi
+    [[ -n "$reason" ]] || return 0
+    log "$reason; replacing it: reinstalling the cask (once) to install commit ${target:-from the tap}."
+    updater_recheck_pinned_offer || return 1
+    bcs_brew_run reinstall --cask "$VOICEBAR_CASK_NAME" || return 1
+    [[ "$check_target" -eq 1 ]] || return 0
+    installed="$(updater_installed_app_commit)"
+    if [[ "$installed" != "$target" ]]; then
+        local found="without a readable GitCommit"
+        [[ -z "$installed" ]] || found="build $installed"
+        updater_report_incomplete "after one reinstall, VoiceBar is $found, not the target $target"
+        return 1
+    fi
+}
+
+# Failure inside the installer child, after COMMIT: say what is true.
+updater_report_incomplete() {
+    err "$1. The new VoiceBar was not installed and the update is not complete."
+    err "Voice stays closed until VoiceBar commit ${VOICELAYER_UPDATE_TARGET_SHA:-of this update} is installed and launched; keep the update-gate recovery receipt named below."
+    err "Do not just rerun voicelayer update: the gate is not open. No supported command recovers a failed update whose target build was never installed, and none can install it once the tap offers another build (docs/update-gate-first-install.md, failures after COMMIT)."
 }
 
 verify_voicebar_hotkey_health() {
@@ -891,10 +923,15 @@ updater_recheck_pinned_offer() {
 
 updater_validate_offer() {
     local current
-    current="$(updater_offer_identity)" || return 1
-    [[ -n "${VOICELAYER_UPDATE_PINNED_OFFER:-}" && "$current" = "$VOICELAYER_UPDATE_PINNED_OFFER" ]] || {
-        err "Tap offer moved; refusing install before COMMIT."; return 1;
-    }
+    current="$(updater_offer_identity)" || current=""
+    [[ -n "$current" && -n "${VOICELAYER_UPDATE_PINNED_OFFER:-}" && "$current" = "$VOICELAYER_UPDATE_PINNED_OFFER" ]] && return 0
+    if [[ -n "${VOICELAYER_INSTALL_OPERATION:-}" ]]; then
+        # Only the installer child carries the operation: this is after COMMIT.
+        updater_report_incomplete "Tap offer moved during the update: the tap's VoiceBar or VoiceLayer recipe changed after this update pinned it"
+    else
+        err "Tap offer moved; refusing install before COMMIT."
+    fi
+    return 1
 }
 
 # Verify refresh freshness independently of release cadence.
@@ -977,7 +1014,7 @@ updater_read_zip_commit() {
 # the app from the zip brew just fetched, so read it there. An explicit
 # VOICELAYER_UPDATE_TARGET_SHA still wins, but only when it names that same app.
 updater_resolve_cask_target() {
-    local offered="$1" repo cask_file zip target installed_commit
+    local offered="$1" repo cask_file zip target
     repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" || {
         err "Cannot resolve the tap to read the update target; refusing update before stopping VoiceBar."; return 1; }
     cask_file="$repo/Casks/$(bcs_cask_name "$VOICEBAR_CASK_NAME").rb"
@@ -991,24 +1028,6 @@ updater_resolve_cask_target() {
     if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$target" ]]; then
         err "VOICELAYER_UPDATE_TARGET_SHA ($VOICELAYER_UPDATE_TARGET_SHA) is not the commit in the fetched VoiceBar $offered zip ($target); refusing update before stopping VoiceBar."
         return 1
-    fi
-    # Cask sync leaves a managed app at the offered version in place unless the
-    # signature repair reinstalls it from the zip. Decide as the run will.
-    if [[ "$(bcs_app_bundle_version "$VOICEBAR_CANONICAL_APP")" == "$offered" &&
-          "$(bcs_cask_registered_version "$(bcs_cask_name "$VOICEBAR_CASK_NAME")")" == "$offered" ]]; then
-        if voicebar_cask_repair_needed; then
-            log "Installed VoiceBar $offered fails canonical signature checks; the repair reinstall installs the zip's commit $target."
-        else
-            installed_commit="$(updater_installed_app_commit)"
-            if [[ -z "$installed_commit" ]]; then
-                err "Installed VoiceBar $offered stays in place (same version, signature passes), but its GitCommit is unreadable, so completion could not be verified; refusing update before stopping VoiceBar."
-                return 1
-            fi
-            if [[ "$installed_commit" != "$target" ]]; then
-                err "Installed VoiceBar $offered is commit $installed_commit, but the tap's $offered zip is commit $target; the app stays in place (same version, signature passes), so the update could not finish; refusing update before stopping VoiceBar."
-                return 1
-            fi
-        fi
     fi
     export VOICELAYER_UPDATE_TARGET_SHA="$target"
     log "Update target: VoiceBar $offered, commit $target (read from the fetched cask zip after its checksum matched the tap)."

@@ -26,7 +26,10 @@ printf '%s\\n' "$*" >> "$CALLS"
 case "$*" in
   --repository) echo "$BREW_ROOT" ;;
   "--cache --cask etanhey/layers/voicebar") echo "$ZIP" ;;
-  "fetch --cask etanhey/layers/voicebar"|"fetch --formula --deps etanhey/layers/voicelayer") ;;
+  "fetch --cask etanhey/layers/voicebar")
+    # Stands in for a tap moving between the pin and the pre-gate offer check.
+    [[ "\${SWAP_ON_FETCH:-0}" != 1 ]] || printf 'cask "voicebar" do\\n  version "2.4.21"\\n  sha256 "%s"\\nend\\n' ${"e".repeat(64)} > "$CASK" ;;
+  "fetch --formula --deps etanhey/layers/voicelayer") ;;
   *) printf 'UNEXPECTED brew %s\\n' "$*" >> "$CALLS"; exit 97 ;;
 esac
 `);
@@ -39,14 +42,17 @@ type Options = {
   zip?: "ok" | "missing" | "tampered" | "no-plist";
   explicit?: string;
   installed?: { version: string; registered: string; commit: string | null };
-  repair?: boolean; // voicebar_cask_repair_needed answer
+  repair?: boolean | string; // voicebar_cask_repair_needed answers in call order, e.g. "1,0"; the last repeats
+  reinstallCommit?: string | null; // what the fake reinstall installs (default TARGET; null = no GitCommit)
+  registeredQueryFailsOnce?: boolean;
+  swapOnFetch?: boolean;
   formulaBehind?: boolean;
   installType?: string;
   firstInstall?: boolean;
   bootstrap?: boolean; // real mode selection under --supervised-bootstrap
   dry?: boolean;
   python?: "warn" | "stdout-junk";
-  pastGate?: "none" | "proceed" | "swap-during-package" | "swap-during-sync";
+  pastGate?: "none" | "proceed" | "real-sync" | "swap-during-package" | "swap-during-sync";
 };
 
 function fixture(o: Options = {}) {
@@ -97,8 +103,16 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
     ? `vl_update_gate() { echo "gate target=\${VOICELAYER_UPDATE_TARGET_SHA:-unset}" >> "$CALLS"; exit 0; }`
     : `vl_update_gate() { echo "gate target=\${VOICELAYER_UPDATE_TARGET_SHA:-unset}" >> "$CALLS"; export VOICELAYER_INSTALL_OPERATION=stub; }
 update_package() { echo PACKAGE >> "$CALLS"; ${pastGate === "swap-during-package" ? swap : ":"}; }
-bcs_sync_cask() { echo SYNC >> "$CALLS"; ${pastGate === "swap-during-sync" ? swap : ":"}; }
-bcs_brew_run() { echo "MUTATE $*" >> "$CALLS"; }
+${pastGate === "real-sync" ? "bcs_update_gate() { :; } # the real sync runs; only its gate helper is stubbed"
+    : `bcs_sync_cask() { echo SYNC >> "$CALLS"; ${pastGate === "swap-during-sync" ? swap : ":"}; }`}
+bcs_brew_run() {
+  echo "MUTATE $*" >> "$CALLS"
+  if [[ "$1" == reinstall ]]; then
+    mkdir -p "$APP/Contents"
+    if [[ -n "$REINSTALL_COMMIT" ]]; then key="<key>GitCommit</key><string>$REINSTALL_COMMIT</string>"; else key=""; fi
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>%s</dict></plist>\n' "$key" > "$APP/Contents/Info.plist"
+  fi
+}
 update_formula() { :; }; run_qwen3_model_step() { :; }; sync_personal_data() { :; }
 repair_and_verify_voicebar_hotkey_path() { :; }; verify_voicebar_stack() { :; }`;
   const body = `source "$1"
@@ -106,6 +120,17 @@ VOICEBAR_CANONICAL_APP="$APP"
 updater_validate_offer_freshness() { :; }; bcs_preflight_tap_refresh() { :; }; validate_args() { :; }; ensure_command() { :; }
 detect_install_type() { echo "$INSTALL_TYPE"; }; ${o.bootstrap ? "" : "voicebar_app_update_mode() { echo cask-sync; }"}
 ${gateStub}
+voicebar_cask_repair_needed() {
+  local n; n=$(( $(cat "$REPAIR_N" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$REPAIR_N"
+  local -a seq; IFS=, read -ra seq <<< "$REPAIR_SEQ"
+  local answer="\${seq[n-1]:-\${seq[\${#seq[@]}-1]}}"
+  [[ "$answer" == 1 ]]
+}
+${o.registeredQueryFailsOnce ? `bcs_cask_registered_version() {
+  # Fails on every call before the gate (no operation yet), answers after it.
+  [[ -n "$VOICELAYER_INSTALL_OPERATION" ]] || return 1
+  printf '%s\n' "$BREW_CASK_SYNC_TEST_CASK_VERSION"
+}` : ""}
 main ${o.dry ? "--dry-run" : ""}`;
   const result = Bun.spawnSync(["bash", "-c", body, "_", script], {
     env: {
@@ -117,7 +142,9 @@ main ${o.dry ? "--dry-run" : ""}`;
       BREW_CASK_SYNC_TEST_CASK_VERSION: o.firstInstall ? "" : o.installed?.registered ?? "2.4.20",
       BREW_CASK_SYNC_TEST_FORMULA_VERSION: o.formulaBehind ? "2.4.20" : "",
       VOICELAYER_UPDATE_TEST_FORMULA_OFFERED_VERSION: "2.4.21",
-      VOICELAYER_UPDATE_TEST_CASK_REPAIR_NEEDED: o.repair ? "1" : "0",
+      REPAIR_SEQ: o.repair === true ? "1" : o.repair ? o.repair : "0", REPAIR_N: join(root, "repair-n"), REG_N: join(root, "reg-n"),
+      REINSTALL_COMMIT: o.reinstallCommit === null ? "" : o.reinstallCommit ?? TARGET,
+      SWAP_ON_FETCH: o.swapOnFetch ? "1" : "0",
       VOICELAYER_UPDATE_TARGET_SHA: o.explicit ?? "",
       VOICELAYER_UPDATE_DRY_RUN_COMMANDS: "0",
       VOICELAYER_INSTALL_OPERATION: "", VOICELAYER_UPDATE_PINNED_OFFER: "", VOICELAYER_SUPERVISED_BOOTSTRAP: o.bootstrap ? "1" : "",
@@ -127,7 +154,7 @@ main ${o.dry ? "--dry-run" : ""}`;
   });
   const lines = readFileSync(calls, "utf8").trim().split("\n").filter(Boolean);
   expect(lines.filter(l => l.startsWith("UNEXPECTED"))).toEqual([]);
-  return { result, lines, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  return { result, lines, app, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
 }
 const gates = (lines: string[]) => lines.filter(l => l.startsWith("gate"));
 
@@ -150,10 +177,6 @@ for (const [name, opts, reason] of [
   ["GitCommit malformed", { commit: "v2.4.21" }, "malformed GitCommit"],
   ["short GitCommit", { commit: "1d74e66e8" }, "malformed GitCommit"],
   ["explicit target differs", { explicit: OTHER }, "is not the commit in the fetched VoiceBar 2.4.21 zip"],
-  ["same version stays in place, built from another commit", { installed: { version: "2.4.21", registered: "2.4.21", commit: OTHER } },
-    `is commit ${OTHER}, but the tap's 2.4.21 zip is commit ${TARGET}; the app stays in place`],
-  ["same version stays in place, GitCommit unreadable", { installed: { version: "2.4.21", registered: "2.4.21", commit: null } },
-    "its GitCommit is unreadable"],
   ["python prints extra stdout", { python: "stdout-junk" }, "the zip reader gave no usable answer"],
 ] as const) {
   test(`refuses before the gate: ${name}`, () => {
@@ -195,17 +218,69 @@ test("app already current, only the formula behind: formula is fetched and the t
   expect(gates(lines)).toEqual([`gate target=${TARGET}`]);
 });
 
-test("same version from another build that the signature repair will reinstall: target is the zip's commit", () => {
-  const { result, lines, stdout } = fixture({ installed: { version: "2.4.21", registered: "2.4.21", commit: OTHER }, repair: true });
+// After COMMIT, nothing is predicted: the run looks at what the sync left and
+// reinstalls once when the build is wrong, then requires the target.
+const SAME = { version: "2.4.21", registered: "2.4.21" };
+const reinstalls = (lines: string[]) => lines.filter(l => l.startsWith("MUTATE reinstall"));
+
+test("gate takes the zip's commit even when a same-version app is another build (no pre-gate prediction)", () => {
+  const { result, lines } = fixture({ installed: { ...SAME, commit: OTHER } });
   expect(result.exitCode).toBe(0);
-  expect(stdout).toContain(`the repair reinstall installs the zip's commit ${TARGET}`);
   expect(gates(lines)).toEqual([`gate target=${TARGET}`]);
 });
+
+for (const [name, opts] of [
+  ["same version, another build: replaced through exactly one reinstall", { installed: { ...SAME, commit: OTHER } }],
+  ["same version, GitCommit unreadable: one reinstall", { installed: { ...SAME, commit: null } }],
+  ["signature answer changes between calls (due, then not)", { installed: { ...SAME, commit: OTHER }, repair: "1,0" }],
+  ["signature answer changes between calls (not, then due)", { installed: { ...SAME, commit: OTHER }, repair: "0,1" }],
+  ["the early registered-version query fails", { installed: { ...SAME, commit: OTHER }, registeredQueryFailsOnce: true }],
+] as const) {
+  test(`real cask sync then target check: ${name}`, () => {
+    const { result, lines, stdout, stderr, app } = fixture({ ...(opts as Options), pastGate: "real-sync" });
+    expect(stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(gates(lines)).toEqual([`gate target=${TARGET}`]);
+    expect(reinstalls(lines)).toEqual(["MUTATE reinstall --cask etanhey/layers/voicebar"]);
+    expect(stdout).toContain("replacing it: reinstalling the cask (once)");
+    if ((opts as Options).installed?.commit === OTHER && (opts as Options).repair !== "1,0")
+      expect(stdout).toContain(`Installed VoiceBar is build ${OTHER}, not the target ${TARGET}`);
+    expect(readFileSync(join(app, "Contents/Info.plist"), "utf8")).toContain(`<string>${TARGET}</string>`);
+  });
+}
+
+test("real cask sync, app already current: no reinstall", () => {
+  const { result, lines } = fixture({ installed: { ...SAME, commit: TARGET }, pastGate: "real-sync" });
+  expect(result.exitCode).toBe(0);
+  expect(reinstalls(lines)).toEqual([]);
+});
+
+for (const [name, reinstallCommit, says] of [
+  ["leaves another build", OTHER, `after one reinstall, VoiceBar is build ${OTHER}, not the target ${TARGET}`],
+  ["leaves no readable GitCommit", null, `after one reinstall, VoiceBar is without a readable GitCommit, not the target ${TARGET}`],
+] as const) {
+  test(`a reinstall that ${name} fails the update, never exit 0`, () => {
+    const { result, lines, stderr } = fixture({ installed: { ...SAME, commit: OTHER }, pastGate: "real-sync", reinstallCommit });
+    expect(result.exitCode).not.toBe(0);
+    expect(reinstalls(lines)).toHaveLength(1);
+    expect(stderr).toContain(says);
+    expect(stderr).toContain("the update is not complete");
+    expect(stderr).toContain(`Voice stays closed until VoiceBar commit ${TARGET} is installed and launched`);
+  });
+}
+
+const afterCommitMessage = (stderr: string) => {
+  expect(stderr).toContain("Tap offer moved during the update");
+  expect(stderr).toContain("The new VoiceBar was not installed and the update is not complete.");
+  expect(stderr).toContain(`Voice stays closed until VoiceBar commit ${TARGET} is installed and launched`);
+  expect(stderr).toContain("Do not just rerun voicelayer update");
+  expect(stderr).not.toContain("before COMMIT");
+};
 
 test("a same-version tap swap during the package step stops before the app is touched", () => {
   const { result, lines, stderr } = fixture({ pastGate: "swap-during-package" });
   expect(result.exitCode).not.toBe(0);
-  expect(stderr).toContain("Tap offer moved");
+  afterCommitMessage(stderr);
   expect(lines).toContain("PACKAGE");
   expect(lines.filter(l => l === "SYNC" || l.startsWith("MUTATE"))).toEqual([]);
 });
@@ -213,9 +288,16 @@ test("a same-version tap swap during the package step stops before the app is to
 test("a tap swap before the signature repair reinstall stops before the reinstall", () => {
   const { result, lines, stderr } = fixture({ pastGate: "swap-during-sync", repair: true });
   expect(result.exitCode).not.toBe(0);
-  expect(stderr).toContain("Tap offer moved");
+  afterCommitMessage(stderr);
   expect(lines).toContain("SYNC");
   expect(lines.filter(l => l.startsWith("MUTATE"))).toEqual([]);
+});
+
+test("a tap that moves before the gate is refused as before COMMIT", () => {
+  const { result, lines, stderr } = fixture({ swapOnFetch: true });
+  expect(result.exitCode).not.toBe(0);
+  expect(stderr).toContain("Tap offer moved; refusing install before COMMIT.");
+  expect(gates(lines)).toEqual([]);
 });
 
 test("control: an unchanged tap reaches the cask sync and the repair reinstall", () => {
