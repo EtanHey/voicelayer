@@ -41,6 +41,7 @@ export interface STTPolishEnv {
   VOICELAYER_STT_POLISH_ADDED_CONTENT_GUARD?: string;
   VOICELAYER_STT_POLISH_WARMUP?: string;
   VOICELAYER_STT_POLISH_WARM_PREFIX?: string;
+  VOICELAYER_STT_POLISH_TOKEN_COUNTS?: string;
   VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS?: string;
 }
 
@@ -368,6 +369,10 @@ function buildPolishUserPrompt(rawText: string, cleanedText: string): string {
 }
 
 interface OpenAIChatCompletionResponse {
+  usage?: {
+    prompt_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown };
+  };
   choices?: Array<{
     message?:
       | string
@@ -376,6 +381,34 @@ interface OpenAIChatCompletionResponse {
         };
   }>;
   error?: unknown;
+}
+
+function logPolishTokenCounts(
+  env: STTPolishEnv,
+  usage: OpenAIChatCompletionResponse["usage"],
+  kind: "warmup" | "polish",
+  attempt = 1,
+  retry: STTPolishRetryReason | null = null,
+): void {
+  if (env.VOICELAYER_STT_POLISH_TOKEN_COUNTS !== "1") return;
+  const prompt = usage?.prompt_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens;
+  const valid = typeof prompt === "number" && Number.isSafeInteger(prompt) &&
+    typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt;
+  // Queue only allowlisted scalars. Never wait for stderr on the polish path.
+  const row = {
+    event: "polish_token_counts", kind, attempt, retry,
+    warm_prefix: isPolishWarmPrefixEnabled(env),
+    prompt_tokens: valid ? prompt : null,
+    cached_tokens: valid ? cached : null,
+  };
+  setImmediate(() => {
+    try {
+      console.error(`[voicelayer] ${JSON.stringify(row)}`);
+    } catch {
+      // Diagnostics are best effort, including when stderr is unavailable.
+    }
+  });
 }
 
 function extractPolishResponseText(payload: OpenAIChatCompletionResponse): string {
@@ -1775,7 +1808,7 @@ async function requestPolishOverHttp(
   cleanedText: string,
   env: STTPolishEnv,
   timeoutMs: number,
-  options: { retryReason?: STTPolishRetryReason } = {},
+  options: { retryReason?: STTPolishRetryReason; attempt: number } = { attempt: 1 },
 ): Promise<string> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -1797,7 +1830,9 @@ async function requestPolishOverHttp(
         }`,
       );
     }
-    return extractPolishResponseText(payload);
+    const text = extractPolishResponseText(payload);
+    logPolishTokenCounts(env, payload.usage, "polish", options.attempt, options.retryReason);
+    return text;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new PolishTransportError(`polish request timed out after ${timeoutMs}ms`, "timeout");
@@ -1850,6 +1885,7 @@ async function requestPolishWarmupOverHttp(
       );
     }
     extractPolishResponseText(payload);
+    logPolishTokenCounts(env, payload.usage, "warmup");
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new Error(`polish warmup timed out after ${timeoutMs}ms`);
@@ -2195,7 +2231,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
                 input.cleanedText,
                 env,
                 remainingMs(),
-                { retryReason },
+                { retryReason, attempt },
               );
               latestResult = applyPolishCandidate(
                 input.cleanedText,
@@ -2260,7 +2296,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             input.cleanedText,
             env,
             remainingMs(),
-            { retryReason },
+            { retryReason, attempt: 2 },
           );
           const retryResult = applyPolishCandidate(
             input.cleanedText,
