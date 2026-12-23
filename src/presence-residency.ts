@@ -43,7 +43,7 @@ export interface PresenceDeps {
   warm(retry?: boolean): Promise<boolean>;
   /** Independent of recognizer admission. False for a refusal (retried on the next tick);
    * "owner-unready" when 8080 has an owner that does not answer health (retried with backoff). */
-  warmPolish?(): Promise<boolean | "owner-unready">;
+  warmPolish?(retry?: boolean): Promise<boolean | "owner-unready">;
   /** A live clone engine of ours could not report its activity on the last read: a client may be
    * synthesizing on 8880 right now, so the park waits for a fresh sample. */
   cloneActivityUnknown?(): boolean;
@@ -178,7 +178,7 @@ export class PresenceResidency {
     if (!this.deps.warmPolish) return;
     this.polishOwed = false;
     if (!retry) this.polishOwnerChecks = 0;
-    const work = this.deps.warmPolish().then(done => {
+    const work = this.deps.warmPolish(retry).then(done => {
       if (this.polishWork !== work) return;
       this.polishRetryAt = -Infinity;
       if (done !== "owner-unready") { this.polishOwed = !done; return; }

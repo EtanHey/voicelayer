@@ -325,8 +325,8 @@ async function main() {
     await shutdownSTTBackends();
     disconnectFromBar();
     await flushSpeechArchives();
-    // Unconfirmed: its marker stays, and the installer refuses to treat the quit as complete.
-    if (!(await polishStopped)) console.error("[voicelayer-daemon] Polish server exit unconfirmed; marker kept for the installer.");
+    // Awaited so the child gets its full 600 ms; an unconfirmed exit is only logged, never a veto.
+    if (!(await polishStopped)) console.error("[voicelayer-daemon] Polish server exit unconfirmed.");
     releaseProcessLock();
     console.error("[voicelayer-daemon] Shutdown complete.");
     process.exit(0);

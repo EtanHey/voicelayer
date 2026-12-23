@@ -72,7 +72,7 @@ function boot(f: ReturnType<typeof fixture>, away = false) {
     ...presenceDeps, hidIdleSeconds: () => idle, awaySeconds: () => 100, lastVoiceActivityMs: () => -Infinity, now: () => clock,
     cloneActivityUnknown: () => false, log: () => {},
     warm: async () => { recognizers++; return true; },
-    warmPolish: async () => { starts++; return server.warmSTTPolishForPresence(f.options); },
+    warmPolish: async retry => { starts++; return server.warmSTTPolishForPresence({ ...f.options, presenceRetry: retry }); },
   });
   const started = startPresenceResidency(null, controller);
   expect(started.warmAtBoot).toBe(!away);
@@ -341,61 +341,6 @@ test("w45 N3: an unready foreign owner on 8080 is rechecked with backoff, then l
   expect(controller.nextDelayMs()).toBe(3_000);
 });
 
-function staleOwner(f: ReturnType<typeof fixture>) {
-  const state = { alive: true, active: false, killedDuring: false, signals: 0 };
-  Object.assign(f.options, {
-    isResidentStack: () => true, isProcessAlive: (pid: number) => pid === 70870 ? state.alive : f.alive(),
-    findPortOwnerPids: () => state.alive ? [70870] : f.alive() ? [12345678] : [],
-    findStalePortOwnerPids: () => state.alive ? [70870] : [],
-    killProcess: () => { state.signals++; state.killedDuring = state.active; state.alive = false; },
-    stopExitTimeoutMs: 5, sleep: async () => {},
-  });
-  return state;
-}
-
-test("w45b B2: Settings On waits for a take still using the old server before it reaps the owner", async () => {
-  const f = fixture();
-  const owner = staleOwner(f);
-  f.options.isEndpointReady = async () => f.alive();
-  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
-  const take = server.withSTTPolishServer(async () => {
-    owner.active = true; started.resolve(); await finish.promise; owner.active = false;
-  }, { ...f.options, polishDeadline: performance.now() + 10_000 });
-  await started.promise;
-  const on = server.ensureSTTPolishServer({ ...f.options, forceRestart: true });
-  await drain();
-  expect(owner.signals).toBe(0); // held until the take finishes
-  finish.resolve();
-  await take;
-  f.gate.resolve();
-  expect((await on).status).toBe("ready");
-  expect(owner.signals).toBe(1);
-  expect(owner.killedDuring).toBe(false);
-  expect(f.children()).toBe(1);
-});
-
-test("w45b B2: a take that joins the check Settings On joined waits for the new server", async () => {
-  const f = fixture();
-  const owner = staleOwner(f);
-  const first = Promise.withResolvers<boolean>();
-  let checks = 0, ranOnNewServer = false;
-  f.options.isEndpointReady = async () => ++checks === 1 ? first.promise : f.alive();
-  const presence = server.warmSTTPolishForPresence(f.options);
-  await drain();
-  expect(checks).toBe(1);
-  const on = server.ensureSTTPolishServer({ ...f.options, forceRestart: true });
-  const take = server.withSTTPolishServer(async () => {
-    owner.active = true; ranOnNewServer = f.alive(); await drain(); owner.active = false;
-  }, { ...f.options, polishDeadline: performance.now() + 10_000 });
-  first.resolve(false);
-  f.gate.resolve();
-  await Promise.all([presence, on, take]);
-  expect(owner.killedDuring).toBe(false);
-  expect(ranOnNewServer).toBe(true);
-  expect(owner.signals).toBe(1);
-  expect(f.children()).toBe(1);
-});
-
 test.each(["presence alone", "lifted by a take"])("w45b B3: the owner watch presence started (%s)", async mode => {
   const f = fixture();
   let watchChecks = 0, inWatch = false;
@@ -423,4 +368,32 @@ test.each(["presence alone", "lifted by a take"])("w45b B3: the owner watch pres
     expect(watchChecks).toBe(20); // a take's watch keeps its own unbounded behaviour
     expect(timers).toHaveLength(1);
   }
+});
+
+test("w45 finding 5: once presence's watch on an owner runs out, its later retries this return start no new one", async () => {
+  const f = fixture();
+  let healthChecks = 0;
+  f.options.findPortOwnerPids = () => [70870];
+  f.options.isProcessAlive = () => true;
+  f.options.isEndpointReady = async () => { healthChecks++; return false; };
+  const timers: Array<() => Promise<void>> = [];
+  const original = globalThis.setTimeout;
+  spies.push(spyOn(globalThis, "setTimeout").mockImplementation(((callback: (...args: unknown[]) => unknown, ms?: number, ...rest: unknown[]) => {
+    if (callback?.name === "check") { timers.push(callback as () => Promise<void>); return original(() => {}, 1e9).unref(); }
+    return original(callback, ms, ...rest);
+  }) as typeof original));
+  const b = boot(f);
+  await b.controller.settled();
+  expect(timers).toHaveLength(1);
+  // Fast negative health: the watch spends its six checks before presence's own retries end.
+  for (let runs = 0; timers.length && runs < 20; runs++) await timers.shift()!();
+  expect(timers).toHaveLength(0);
+  const before = healthChecks;
+  for (let i = 0; i < 6; i++) { b.advance(60_000); await b.controller.tick(); await b.controller.settled(); }
+  expect(healthChecks - before).toBe(6); // the retries still check health
+  expect(timers).toHaveLength(0); // but arm no fresh watch
+  expect(b.controller.isWarmOwed).toBe(false);
+  // A fresh return may watch the owner again.
+  await server.warmSTTPolishForPresence(f.options);
+  expect(timers).toHaveLength(1);
 });

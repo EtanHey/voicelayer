@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { readInstallerGateState } from "./update-gate-storage";
 import { existsSync } from "node:fs";
-import { polishChildExited } from "./polish-child-marker";
 import { resolve } from "node:path";
 import { getMcpSocketPath, updateGateFilePath } from "./paths";
 import { readSpeechSecret } from "./speech-control";
@@ -165,8 +164,7 @@ function readProcessTable(): string {
   if (result.exitCode !== 0) throw Error("UNKNOWN: process table unavailable");
   return result.stdout.toString();
 }
-export function observeInstallerExit(proof: ProcessProof, probes = { identity: installerProcessIdentity, table: readProcessTable },
-  polishChild: () => boolean | "UNKNOWN" = () => polishChildExited(installerProcessIdentity)): InstallerExitObservation {
+export function observeInstallerExit(proof: ProcessProof, probes = { identity: installerProcessIdentity, table: readProcessTable }): InstallerExitObservation {
   const observe = (pid: number, pinned: string): InstallerExitObservation => {
     let current: string | null;
     try { current = probes.identity(pid); } catch { return "UNKNOWN"; }
@@ -196,9 +194,7 @@ export function observeInstallerExit(proof: ProcessProof, probes = { identity: i
       if (Number(parsed[1]) === proof.identities.daemon.pid && daemon === true) return "UNKNOWN";
     }
     if (native === "UNKNOWN" || daemon === "UNKNOWN") return "UNKNOWN";
-    if (native !== true || daemon !== true) return false;
-    // The daemon's own polish child must be gone too: a quit that could not confirm it leaves its marker.
-    return polishChild();
+    return native === true && daemon === true;
   } catch { return "UNKNOWN"; }
 }
 

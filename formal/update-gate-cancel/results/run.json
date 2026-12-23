@@ -13,7 +13,7 @@
     "formal/update-gate-cancel/NoLedger.cfg": "4829fa854297605d42585713dfe3a5ff0eb15da09cb6c3ff14038a76cdfb80ae",
     "formal/update-gate-cancel/Fixed.cfg": "35994917140bc8206c60115bac13ecb1d96c5e4e47c9aaf27b956b4fd7964212",
     "src/update-gate-installer.ts": "0c14dee3a2ac8be7f61d329cfbf3ac330934a5145badd5fe5a6d14edd6a226b1",
-    "src/update-gate-installer-participant.ts": "c005ed874988fc30a1f9431d0f92eadbc1b31c6d6994ada5806f4adc771794a9",
+    "src/update-gate-installer-participant.ts": "daad633ba3a8d0c5b3fbcc9749f1f1bac8caeb44e7b19a449d19793a0aaf22c8",
     "src/update-gate-admission.ts": "5cd6a3a13da5aa3b822da6b4623ba3a127001697660c07cb13507a24885b3d34",
     "src/__tests__/update-gate-drain-readback.test.ts": "e1204f9a3d50a5ae52444e5310f06693a737bfba6c1be5aaa613cf0fad02ad6c",
     "flow-bar/Sources/VoiceBarUI/NativeUpdateGate.swift": "4a65b08844c2664fcae549ca641c03ec8e1efdb85c3fc06b595dd8e4ba5ced52",
