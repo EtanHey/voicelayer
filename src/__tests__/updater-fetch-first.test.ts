@@ -15,6 +15,7 @@ function exercise(offer: string, fail = false, dry = false) {
 updater_validate_offer_freshness() { :; }; print_plan() { :; }; validate_args() { :; }; ensure_command() { :; }
 detect_install_type() { echo git-checkout; }; voicebar_app_update_mode() { echo cask-sync; }
 updater_offer_identity() { echo fixture; }; bcs_tap_repo_path() { echo /stub/tap; }; bcs_preflight_tap_refresh() { :; }
+updater_resolve_cask_target() { :; } # target derivation: update-target-commit.test.ts
 vl_update_gate() { echo gate >> "$CALLS"; bash -c 'echo "pin=\${VOICELAYER_UPDATE_PREFETCHED_CASK_VERSION:-unset}"' >> "$CALLS"; export VOICELAYER_INSTALL_OPERATION=stub; }
 update_package() { :; }; update_voicebar_app() { bcs_brew install --cask example; }
 update_formula() { :; }; run_qwen3_model_step() { :; }; sync_personal_data() { :; }
@@ -48,7 +49,10 @@ test('failed fetch refuses before gate', () => {
   expect(result.exitCode).not.toBe(0); expect(lines).not.toContain('gate');
 });
 test('equal offer proceeds', () => { expect(exercise('2.4.0').lines).toContain('gate'); });
-test('dry run does not fetch', () => { expect(exercise('2.4.1', false, true).lines).toEqual([]); });
+test('dry run does not fetch', () => {
+  // Read-only queries (the target preview) are allowed; fetch and the gate are not.
+  expect(exercise('2.4.1', false, true).lines.filter(l => l.startsWith('fetch') || l === 'gate')).toEqual([]);
+});
 
 test('changed offer after prefetch refuses before mutation', () => {
   const body = `source "$1"; bcs_update_gate() { :; }; bcs_require_brew() { :; }; bcs_tap_update() { :; }; bcs_drift_state() { echo absent; }; bcs_app_bundle_version() { echo 2.4.0; }; bcs_tap_offered_version() { echo 2.4.2; }; bcs_brew_run() { echo install; }; bcs_sync_cask tap/voicebar /nonexistent /nonexistent`;
@@ -70,7 +74,7 @@ test('missing brew simulation succeeds', () => {
   expect(r.exitCode).toBe(0);
 });
 test('installed older formula is fetched', () => {
-  const r = shell('bcs_brew_bin() { echo /stub; }; bcs_preflight_tap_refresh() { :; }; updater_offer_identity() { echo fixture; }; bcs_tap_repo_path() { echo /stub; }; bcs_tap_offered_version() { echo 2.4.1; }; bcs_app_bundle_version() { echo 2.4.0; }; bcs_formula_version() { echo 2.4.0; }; formula_offered_version() { echo 2.4.1; }; preflight_brew() { echo "$*"; }; preflight_cask_download');
+  const r = shell('updater_resolve_cask_target() { :; }; bcs_brew_bin() { echo /stub; }; bcs_preflight_tap_refresh() { :; }; updater_offer_identity() { echo fixture; }; bcs_tap_repo_path() { echo /stub; }; bcs_tap_offered_version() { echo 2.4.1; }; bcs_app_bundle_version() { echo 2.4.0; }; bcs_formula_version() { echo 2.4.0; }; formula_offered_version() { echo 2.4.1; }; preflight_brew() { echo "$*"; }; preflight_cask_download');
   expect(r.exitCode).toBe(0); expect(r.stdout.toString()).toContain('fetch --formula');
 });
 test('real preflight tap refresh pulls branch', () => {

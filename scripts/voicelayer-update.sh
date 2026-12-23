@@ -70,7 +70,8 @@ Runs on the target Mac. SOURCE_HOME is optional personal runtime data, either:
 
 Environment overrides:
   VOICELAYER_SUPERVISED_BOOTSTRAP=1    supervised legacy bootstrap; local TTY required
-  VOICELAYER_UPDATE_TARGET_SHA         candidate commit for the gate lease
+  VOICELAYER_UPDATE_TARGET_SHA         candidate commit for the gate lease; a cask update reads
+                                         it from the fetched zip and refuses a different value
   VOICELAYER_UPDATE_DATA_SOURCE
   VOICELAYER_UPDATE_DATA_MODE
   VOICELAYER_UPDATE_QWEN3_MODEL_REPO
@@ -903,6 +904,113 @@ updater_validate_offer_freshness() {
     }
 }
 
+# Print the GitCommit of the app inside the cask zip, read from the same bytes
+# whose SHA-256 matched the tap cask. Args: cask file, zip, pinned cask hash
+# (empty = no pin), app name. Prints nothing and fails on any doubt.
+updater_cask_zip_commit() {
+    python3 - "$@" <<'PYTARGET'
+import hashlib, io, plistlib, re, sys, zipfile
+cask_path, zip_path, pinned, app = sys.argv[1:5]
+def refuse(why):
+    print(why, file=sys.stderr)
+    raise SystemExit(1)
+try:
+    cask = open(cask_path, "rb").read()
+except OSError:
+    refuse(f"tap cask unreadable: {cask_path}")
+if pinned and hashlib.sha256(cask).hexdigest() != pinned:
+    refuse("tap cask changed after the offer was pinned")
+sums = re.findall(rb'^[ \t]*sha256[ \t]+"([0-9a-f]{64})"[ \t]*$', cask, re.M)
+if len(sums) != 1:
+    refuse("tap cask does not carry exactly one sha256")
+try:
+    data = open(zip_path, "rb").read()
+except OSError:
+    refuse(f"fetched cask zip missing: {zip_path}")
+if hashlib.sha256(data).hexdigest() != sums[0].decode():
+    refuse(f"fetched cask zip checksum differs from the tap cask: {zip_path}")
+name = f"{app}/Contents/Info.plist"
+try:
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        if archive.namelist().count(name) != 1:
+            refuse(f"cask zip does not hold exactly one {name}")
+        info = plistlib.loads(archive.read(name))
+except SystemExit:
+    raise
+except Exception as error:
+    refuse(f"cask zip unreadable: {type(error).__name__}")
+commit = info.get("GitCommit") if isinstance(info, dict) else None
+if commit is None:
+    refuse(f"{name} in the cask zip has no GitCommit")
+if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+    refuse(f"{name} in the cask zip has a malformed GitCommit")
+print(commit)
+PYTARGET
+}
+
+# The gate needs the commit it will later find installed. A cask install places
+# the app from the zip brew just fetched, so read it there. An explicit
+# VOICELAYER_UPDATE_TARGET_SHA still wins, but only when it names that same app.
+updater_resolve_cask_target() {
+    local offered="$1" repo cask_file zip target why installed_commit
+    repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" || {
+        err "Cannot resolve the tap to read the update target; refusing update before stopping VoiceBar."; return 1; }
+    cask_file="$repo/Casks/$(bcs_cask_name "$VOICEBAR_CASK_NAME").rb"
+    zip="$(bcs_brew --cache --cask "$VOICEBAR_CASK_NAME")" && [[ -n "$zip" ]] || {
+        err "Cannot locate the fetched VoiceBar $offered cask zip; refusing update before stopping VoiceBar."; return 1; }
+    if ! why="$(updater_cask_zip_commit "$cask_file" "$zip" "${VOICELAYER_UPDATE_PINNED_OFFER%%:*}" "$(basename "$VOICEBAR_CANONICAL_APP")" 2>&1)"; then
+        err "Cannot verify the VoiceBar $offered commit to install: ${why:-unknown error}; refusing update before stopping VoiceBar."
+        return 1
+    fi
+    target="$why"
+    if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$target" ]]; then
+        err "VOICELAYER_UPDATE_TARGET_SHA ($VOICELAYER_UPDATE_TARGET_SHA) is not the commit in the fetched VoiceBar $offered zip ($target); refusing update before stopping VoiceBar."
+        return 1
+    fi
+    # Brew leaves a managed app at the offered version alone, so a different
+    # build there could never reach the target. Refuse now, not after COMMIT.
+    if [[ "$(bcs_app_bundle_version "$VOICEBAR_CANONICAL_APP")" == "$offered" &&
+          "$(bcs_cask_registered_version "$(bcs_cask_name "$VOICEBAR_CASK_NAME")")" == "$offered" ]]; then
+        installed_commit="$(updater_installed_app_commit)"
+        if [[ -n "$installed_commit" && "$installed_commit" != "$target" ]]; then
+            err "Installed VoiceBar $offered is commit $installed_commit, but the tap's $offered zip is commit $target; brew does not replace an app at the same version, so the update could not finish; refusing update before stopping VoiceBar."
+            return 1
+        fi
+    fi
+    export VOICELAYER_UPDATE_TARGET_SHA="$target"
+    log "Update target: VoiceBar $offered, commit $target (read from the fetched cask zip after its checksum matched the tap)."
+}
+
+updater_installed_app_commit() {
+    local info_plist="$VOICEBAR_CANONICAL_APP/Contents/Info.plist" commit
+    [[ -f "$info_plist" ]] || return 0
+    commit="$(/usr/bin/plutil -extract GitCommit raw -o - "$info_plist" 2>/dev/null)" || return 0
+    [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$commit"
+    return 0
+}
+
+# --dry-run fetches nothing and does not refresh the tap; report from what is cached.
+print_target_preview() {
+    local offered repo cask_file zip why
+    [[ "$(voicebar_app_update_mode)" == cask-sync ]] || {
+        log "TARGET COMMIT: the commit the checkout builds (a real run needs VOICELAYER_UPDATE_TARGET_SHA)"; return 0; }
+    if bcs_brew_bin >/dev/null 2>&1 && offered="$(bcs_tap_offered_version "$VOICEBAR_CASK_NAME")" && [[ -n "$offered" ]] &&
+       repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" &&
+       zip="$(bcs_brew --cache --cask "$VOICEBAR_CASK_NAME" 2>/dev/null)" && [[ -n "$zip" ]]; then
+        cask_file="$repo/Casks/$(bcs_cask_name "$VOICEBAR_CASK_NAME").rb"
+        if why="$(updater_cask_zip_commit "$cask_file" "$zip" "" "$(basename "$VOICEBAR_CANONICAL_APP")" 2>&1)"; then
+            log "TARGET COMMIT: VoiceBar $offered, commit $why (cached cask zip, checksum verified; tap not refreshed in a dry run)"
+            if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$why" ]]; then
+                log "TARGET COMMIT: a real run would refuse: VOICELAYER_UPDATE_TARGET_SHA is $VOICELAYER_UPDATE_TARGET_SHA"
+            fi
+            return 0
+        fi
+        log "TARGET COMMIT: not known yet ($why); a real run fetches the zip and reads it before stopping VoiceBar"
+        return 0
+    fi
+    log "TARGET COMMIT: not known yet (no cached cask zip or tap offer); a real run fetches the zip and reads it before stopping VoiceBar"
+}
+
 preflight_cask_download() {
     local tap repo offered installed formula formula_offer
     if ! bcs_brew_bin >/dev/null 2>&1 && bcs_caller_simulates_commands; then
@@ -955,6 +1063,12 @@ PYVERSION
         fi
     fi
     updater_validate_offer || return 1
+    if bcs_caller_simulates_commands; then
+        # Nothing was fetched; the gate is simulated too.
+        updater_resolve_cask_target "$offered" || log "Simulation: a real run would refuse here, before stopping VoiceBar."
+    else
+        updater_resolve_cask_target "$offered" || return 1
+    fi
     export VOICELAYER_UPDATE_PREFETCHED_CASK_VERSION="$offered"
 }
 
@@ -964,6 +1078,7 @@ main() {
     print_plan
 
     if [[ "$DRY_RUN" -eq 1 ]]; then
+        print_target_preview
         return 0
     fi
 
@@ -994,6 +1109,10 @@ main() {
 
     if [[ "$(voicebar_app_update_mode)" = cask-sync && -z "${VOICELAYER_INSTALL_OPERATION:-}" ]]; then
         preflight_cask_download || return 1
+    elif [[ -z "${VOICELAYER_INSTALL_OPERATION:-}" && -z "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$DRY_RUN_COMMANDS" != "1" ]]; then
+        # A local build stamps the commit git pull lands on; nothing here can know it yet.
+        err "A checkout build needs the commit it will build: git -C $(quote_arg "$PACKAGE_ROOT") fetch, then rerun with VOICELAYER_UPDATE_TARGET_SHA=\"\$(git -C $(quote_arg "$PACKAGE_ROOT") rev-parse @{u})\". Nothing was stopped."
+        return 1
     fi
 
     if [[ "$DRY_RUN_COMMANDS" != "1" ]]; then

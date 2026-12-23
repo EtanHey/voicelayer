@@ -40,6 +40,28 @@ Checkout/global-package repair and other modes retain the normal gate.
 This compatibility does not make the old updater's preceding brew mutation
 idle-gated; it only restores the canonical bundle that brew already installed.
 
+### Cask updates read their target from the fetched zip (w51)
+
+A cask update does derive its target, which G1 refused to do, because its
+source is different. G1 would have read GitCommit from a bundle brew had
+already installed, after mutation. The completion check would then have
+compared the installed app with itself. `voicelayer update` instead reads
+GitCommit from `VoiceBar.app/Contents/Info.plist` inside the cask zip that
+`brew fetch` cached (`brew --cache --cask`). It reads it before any lease,
+drain or stop. The zip's SHA-256 must match the single `sha256` in the tap
+cask, and that cask must be byte-identical to the pinned offer. Promotion
+writes that `sha256` only with an installed-candidate proof. The lease records
+this commit, and completion still requires the installed GitCommit to equal
+it. A stale tap, a substituted zip, or a brew that leaves another build in
+place therefore still fails, so the check is not circular. G1's second reason
+does not apply either: the same updater takes the lease and drives it to
+completion. A missing zip, a checksum mismatch, a missing or malformed
+GitCommit, an explicit `VOICELAYER_UPDATE_TARGET_SHA` that names another
+commit, or a managed app already at the offered version but built from
+another commit refuses before the gate. A local checkout build still needs an
+explicit target, because the commit it builds is not known until after
+`git pull`.
+
 ## M1 restore recipe after G0 is released
 
 For the reported state (no app, OPEN generation 0, formula 2.2.59 from outside
