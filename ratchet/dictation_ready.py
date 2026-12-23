@@ -36,7 +36,7 @@ CONFIG = "ratchet/dictation-ready.json"
 RECEIPT_DIR = "ratchet/receipts/m1"
 WORKFLOW = ".github/workflows/dictation-ready.yml"
 CHECKER = "ratchet/dictation_ready.py"
-SCHEMA = 2
+SCHEMA = 3
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
 # Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
@@ -223,17 +223,49 @@ TAKE = {"id": "s", "release_to_ready_ms": "f", "release_wall_ms": "f", "ready_wa
         "first_pcm_wall_ms": "f", "clip_end_wall_ms": "f", "clip_bytes_emitted": "i",
         "recorder_bytes_emitted": "i", "captured_bytes": "i", "stop_ack": "s", "backend": "s",
         "polish_status": "s", "plain": {"backend": "s", "polish_status": "s", "added": "i", "lost": "i"},
-        "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_rss_mb": "i?"}
+        "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_rss_mb": "i?", "identity_sha256": "s"}
 PASS = {"load1_before": "f", "load1_after": "f", "takes": "list"}
+SETTINGS = {key: "b" for key in ("polish", "smart_chunks", "outro_gate", "coherent_paragraphs", "pause_paragraphs", "chunked_stt")}
+SETTING_KEYS = set(SETTINGS)
+MODELS = {"recognizer": "s", "parakeet_weights_sha256": "s", "parakeet_config_sha256": "s",
+          "parakeet_tokenizer_sha256": "s", "qwen_revision": "s", "qwen_sha256": "s", "polish_model": "t", "stop": "s"}
+RUNTIME = {"bun_version": "s", "parakeet_python_sha256": "s", "mlx_python_sha256": "s", "mlx_lm_version": "s"}
+# The full pin set set-ceiling writes; a pinned config must carry exactly this, nothing less.
+PINS = {"models": {k: v for k, v in MODELS.items() if k != "polish_model"}, "runtime": RUNTIME, "settings": SETTINGS}
+GROUP = {"n": "i", "p50": "f?", "p90": "f?"}
 TOP = {"row": "s", "schema": "i", "measured_sha": "s", "closure_sha256": "s", "closure_files": "i",
-       "dirty": "b", "host": {"cpu": "t", "memory_bytes": "i"},
-       "models": {"recognizer": "s", "parakeet_sha256": "s", "qwen_revision": "s", "qwen_sha256": "s",
-                  "polish_model": "t", "stop": "s"},
-       "runtime": {"bun_version": "s", "parakeet_python_sha256": "s", "mlx_python_sha256": "s", "mlx_lm_version": "s"},
-       "settings": "settings", "polish": "s", "complete": "b", "loaded": "b", "measured_at": "t",
-       "passes": "list", "value_ms": "f?", "groups": "groups", "plain_words": {"added": "i", "lost": "i"},
+       "dirty": "b", "host": {"cpu": "t", "memory_bytes": "i"}, "models": MODELS, "runtime": RUNTIME,
+       "settings": SETTINGS, "polish": "s", "complete": "b", "loaded": "b", "measured_at": "t",
+       "passes": "list", "value_ms": "f?", "groups": {name: GROUP for name, _, _ in GROUPS},
+       "plain_words": {"added": "i", "lost": "i"},
        "memory": {"free_percent_before": "i?", "free_percent_after": "i?", "max_tree_rss_mb": "i?"}}
-SETTING_KEYS = {"polish", "smart_chunks", "outro_gate", "coherent_paragraphs", "pause_paragraphs", "chunked_stt"}
+
+
+def identity_sha256(receipt):
+    """What a worker really loaded: models, runtime and switches, as canonical JSON (the bench's
+    identityDigest() in scripts/dictation-realtime.ts). Every take must carry the receipt's own."""
+    body = {key: receipt[key] for key in ("models", "runtime", "settings")}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def percentile(values, p):
+    """Nearest rank, the same rule as scripts/dictation-stats.ts percentile()."""
+    ordered = sorted(values)
+    return ordered[math.ceil(len(ordered) * p) - 1]
+
+
+def public_shape(receipt):
+    """Reasons a committed receipt breaks the numbers-only contract, judged apart from its result."""
+    if not isinstance(receipt, dict):
+        return ["is not a JSON object"]
+    reasons = shape(receipt, TOP, "")
+    for index, measured in enumerate(receipt.get("passes") if isinstance(receipt.get("passes"), list) else []):
+        reasons += ["pass " + str(index) + " " + r for r in shape(measured, PASS, "")]
+        takes = measured.get("takes") if isinstance(measured, dict) else None
+        for take in takes if isinstance(takes, list) else []:
+            name = take.get("id") if isinstance(take, dict) and isinstance(take.get("id"), str) else "?"
+            reasons += ["pass " + str(index) + " take " + name[:40] + " " + r for r in shape(take, TAKE, "")]
+    return reasons
 
 
 def finite(value):
@@ -254,9 +286,7 @@ def shape(value, schema, where):
           "i?": value is None or type(value) is int, "b": type(value) is bool,
           "s": isinstance(value, str) and bool(LABEL.fullmatch(value)),
           "t": isinstance(value, str) and 0 < len(value) <= 80 and value.isprintable(),
-          "list": isinstance(value, list),
-          "settings": isinstance(value, dict) and set(value) == SETTING_KEYS and all(type(v) is bool for v in value.values()),
-          "groups": isinstance(value, dict) and set(value) == {g for g, _, _ in GROUPS}}[schema]
+          "list": isinstance(value, list)}[schema]
     return [] if ok else [where + " has the wrong type"]
 
 
@@ -299,9 +329,10 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
     """Judge one receipt against the head's corpus, pins, closure and ceiling."""
     if not isinstance(receipt, dict) or receipt.get("row") != ROW or receipt.get("schema") != SCHEMA:
         return dict(status="FAIL", failures=["malformed: not a " + ROW + " schema " + str(SCHEMA) + " receipt"])
-    failures = ["malformed: receipt " + r for r in shape(receipt, TOP, "")]
+    failures = ["malformed: receipt " + r for r in public_shape(receipt)]
     if failures:
         return dict(status="FAIL", failures=failures)
+    identity = identity_sha256(receipt)
     if receipt["complete"] is not True:
         failures.append("incomplete: a smoke or partial run never counts")
     if receipt["dirty"] is not False:
@@ -328,10 +359,12 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             failures.append("stale: measured commit is not in this repository")
         elif closure(git, measured)["sha256"] != receipt["closure_sha256"]:
             failures.append("forged: closure digest does not match its own measured commit")
+        elif len(closure(git, measured)["files"]) != receipt["closure_files"]:
+            failures.append("malformed: recorded closure file count differs from its own measured commit")
     by_id = {clip["id"]: clip for clip in clips}
     passes = receipt["passes"]
     values, groups, words, loaded = [], {name: [] for name, _, _ in GROUPS}, dict(added=0, lost=0), False
-    previous_ready = None
+    previous_ready, rss = None, []
     for index, measured in enumerate(passes):
         problems = shape(measured, PASS, "")
         if problems:
@@ -344,6 +377,8 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             failures.append("incomplete: pass " + str(index) + " is not its plan (every clip in pass 0, "
                             "the <=20 s clips later, each in its rotated order)")
             # Still judge the takes it has, so a smoke run reports their integrity too.
+        # Every take's own 1-minute load counts, not only the pass endpoints.
+        loaded |= any(take["load1"] > LOADED_LOAD1 for take in takes)
         le20 = []
         for take in takes:
             clip = by_id.get(take.get("id")) if isinstance(take, dict) else None
@@ -351,7 +386,12 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
                 failures.append("malformed: pass " + str(index) + " has a take that is not a corpus clip")
                 continue
             problems = take_failures(take, clip)
+            if take["identity_sha256"] != identity:
+                problems.append("wrong-model: take " + take["id"] + " was measured under another model, runtime or "
+                                "switch identity than the receipt names")
             failures.extend(problems)
+            if take["tree_rss_mb"] is not None:
+                rss.append(take["tree_rss_mb"])
             if problems:
                 continue
             if previous_ready is not None and take["first_pcm_wall_ms"] <= previous_ready:
@@ -375,7 +415,14 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
         failures.append("malformed: recorded value differs from its own takes")
     if receipt["plain_words"] != words:
         failures.append("malformed: recorded word totals differ from its own takes")
-    info = {name: dict(n=len(v), p50=p50(v) if v else None) for name, v in groups.items()}
+    info = {name: dict(n=len(v), p50=percentile(v, .5) if v else None, p90=percentile(v, .9) if v else None)
+            for name, v in groups.items()}
+    if receipt["groups"] != info:
+        failures.append("malformed: recorded group summaries differ from its own takes")
+    memory = receipt["memory"]
+    if memory["max_tree_rss_mb"] != (max(rss) if rss else None) or not all(
+            v is None or 0 <= v <= 100 for v in (memory["free_percent_before"], memory["free_percent_after"])):
+        failures.append("malformed: recorded memory differs from its own takes or is not a percentage")
     result = dict(value_ms=value, groups=info, plain_words=words, loaded=loaded, passes=len(passes),
                   measured_sha=receipt["measured_sha"], failures=failures)
     if failures:
@@ -411,9 +458,9 @@ def validate_config(config, where):
     if config.get("ceiling_ms") is not None and not (finite(config["ceiling_ms"]) and config["ceiling_ms"] > 0):
         raise RuntimeError("row config ceiling_ms is not a positive number at " + where)
     pins = config.get("pins")
-    if pins is not None and (not isinstance(pins, dict) or set(pins) - {"models", "runtime", "settings"}
-                             or not all(isinstance(v, dict) and v for v in pins.values())):
-        raise RuntimeError("row config pins are malformed at " + where)
+    if pins is not None and shape(pins, PINS, "pins"):
+        raise RuntimeError("row config pins are not the full typed set set-ceiling writes at " + where
+                           + " (" + "; ".join(shape(pins, PINS, "pins")[:3]) + ")")
     if (config.get("ceiling_ms") is not None or config.get("ceiling_receipt")) and not pins:
         raise RuntimeError("row config has a ceiling without pins at " + where)
     return config
@@ -474,6 +521,13 @@ def absolute(git, ref):
     pool = current or judged
     # Newest measurement on this closure decides; older ones are history.
     path, receipt, verdict = max(pool, key=lambda item: str((item[1] if isinstance(item[1], dict) else {}).get("measured_at", "")))
+    # Every committed receipt keeps the numbers-only contract, whichever one decides the row.
+    broken = [f"malformed: {other} {reason}" for other, data in found
+              for reason in (["is not a schema " + str(SCHEMA) + " " + ROW + " receipt"]
+                             if not (isinstance(data, dict) and data.get("row") == ROW and data.get("schema") == SCHEMA)
+                             else public_shape(data))]
+    if broken:
+        verdict = dict(verdict, status="FAIL", failures=verdict.get("failures", []) + broken)
     return dict(base, receipt=path, **verdict)
 
 
@@ -539,8 +593,7 @@ def set_ceiling(git, receipt_path, ceiling_ms=None):
     new = ceiling_ms if ceiling_ms is not None else verdict["value_ms"]
     if old is not None and new > old:
         raise RuntimeError("refusing to loosen the ceiling without a lead ruling")
-    config["pins"] = {"models": {k: receipt["models"][k] for k in ("recognizer", "parakeet_sha256", "qwen_revision", "qwen_sha256", "stop")},
-                      "runtime": dict(receipt["runtime"]), "settings": dict(receipt["settings"])}
+    config["pins"] = {section: {key: receipt[section][key] for key in fields} for section, fields in PINS.items()}
     config["ceiling_receipt"] = relative
     config["ceiling_ms"] = ceiling_ms
     config_path.write_text(json.dumps(config, indent=2) + "\n")

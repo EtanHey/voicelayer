@@ -28,7 +28,7 @@ import type { Clip } from "./dictation-corpus";
 import { percentile, scoreWords } from "./dictation-stats";
 
 export const ROW = "dictation-ready-le20s";
-export const SCHEMA = 2;
+export const SCHEMA = 3;
 export const WARMUPS = 2;
 export const TAKES_PER_WORKER = 12;
 export const TREE_RSS_BUDGET_MB = 7_000;
@@ -86,6 +86,8 @@ export interface RealtimeTake extends TakeTiming {
   reference: { added: number; missing: number };
   load1: number;
   tree_rss_mb: number | null;
+  /** Digest of the models, runtime and switches this take's worker really loaded (identityDigest). */
+  identity_sha256: string;
 }
 
 /** Fixed order per pass. Pass 0 holds every selected clip; later passes only the row's clips. */
@@ -205,6 +207,58 @@ function archivedBackend(wav: string): string | null {
   } catch { return null; }
 }
 
+/** Where a worker's models and Pythons live: the same paths the parent and the isolated worker resolve. */
+export interface IdentityPaths { parakeetModel: string; hfHub: string; parakeetPython: string }
+
+async function fileSha256(path: string) {
+  const hash = new Bun.CryptoHasher("sha256");
+  for await (const bytes of Bun.file(path).stream()) hash.update(bytes);
+  return hash.digest("hex");
+}
+
+/** sha256 of a Python's version and installed distributions (name==version, sorted). */
+function pythonDigest(python: string) {
+  const listing = execFileSync(python, ["-I", "-c",
+    "import importlib.metadata as m, sys\nprint(sys.version)\nprint('\\n'.join(sorted({(d.metadata['Name'] or '?').lower() + '==' + d.version for d in m.distributions()})))"],
+    { stdio: ["ignore", "pipe", "ignore"] }).toString();
+  return new Bun.CryptoHasher("sha256").update(listing).digest("hex");
+}
+
+/** The models and runtime, by content: Parakeet's weights, config and tokenizer, every file of the
+ * polish model's snapshot, both Pythons and Bun. Read from disk each time it is called. */
+export async function modelIdentity(paths: IdentityPaths, polishModel: string) {
+  const repo = join(paths.hfHub, "models--" + polishModel.replace("/", "--"));
+  const qwenRevision = readFileSync(join(repo, "refs/main"), "utf8").trim();
+  const snapshot = join(repo, "snapshots", qwenRevision);
+  const qwen = new Bun.CryptoHasher("sha256");
+  for (const name of readdirSync(snapshot).sort()) qwen.update(name + " " + await fileSha256(join(snapshot, name)) + "\n");
+  const mlx = readFileSync("/opt/homebrew/bin/mlx_lm.server", "utf8").split("\n")[0].slice(2);
+  const mlxVersion = execFileSync(mlx, ["-I", "-c", "import importlib.metadata as m; print(m.version('mlx-lm'))"],
+    { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
+  return {
+    models: { recognizer: "parakeet",
+      parakeet_weights_sha256: await fileSha256(join(paths.parakeetModel, "model.safetensors")),
+      parakeet_config_sha256: await fileSha256(join(paths.parakeetModel, "config.json")),
+      parakeet_tokenizer_sha256: await fileSha256(join(paths.parakeetModel, "tokenizer.model")),
+      qwen_revision: qwenRevision, qwen_sha256: qwen.digest("hex"), polish_model: polishModel, stop: "physical" },
+    runtime: { bun_version: Bun.version, parakeet_python_sha256: pythonDigest(paths.parakeetPython),
+      mlx_python_sha256: pythonDigest(mlx), mlx_lm_version: mlxVersion },
+  };
+}
+
+function canonical(value: unknown): string {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    return "{" + Object.keys(value).sort().map(key =>
+      JSON.stringify(key) + ":" + canonical((value as Record<string, unknown>)[key])).join(",") + "}";
+  }
+  return JSON.stringify(value);
+}
+
+/** The receipt's identity: canonical JSON of models, runtime and switches (ratchet/dictation_ready.py identity_sha256). */
+export function identityDigest(body: { models: unknown; runtime: unknown; settings: unknown }) {
+  return new Bun.CryptoHasher("sha256").update(canonical({ models: body.models, runtime: body.runtime, settings: body.settings })).digest("hex");
+}
+
 /** The processing switches a worker really ran with. */
 export interface RealtimeSettings {
   polish: boolean; smart_chunks: boolean; outro_gate: boolean;
@@ -262,6 +316,9 @@ export async function realtimeArm() {
   try { writeFileSync(pinned, mine, { flag: "wx" }); } catch {
     if (readFileSync(pinned, "utf8") !== mine) throw new Error("Worker settings differ from the run's first worker");
   }
+  // What this worker really loads, hashed from disk now; every take it saves carries it.
+  const identity = identityDigest({ ...(await modelIdentity({ parakeetModel: process.env.VOICELAYER_PARAKEET_MODEL!,
+    hfHub: process.env.HF_HUB_CACHE!, parakeetPython: process.env.VOICELAYER_PARAKEET_PYTHON! }, DEFAULT_POLISH_MODEL)), settings });
 
   const control = process.env.DICTATION_BENCH_CONTROL!;
   const recorderPath = join(home, "rec-receipt.json");
@@ -324,7 +381,7 @@ export async function realtimeArm() {
     return { id: clip.id, pass: task.pass, index, worker: task.worker, warmup, ...live.timing,
       stop_ack: live.stop_ack, captured_bytes: live.captured_bytes, backend: live.backend, polish_status: live.polish,
       plain: { backend: whole.backend, polish_status: whole.polish_status, added: words.added, lost: words.missing },
-      reference: { added: reference.added, missing: reference.missing }, load1, tree_rss_mb: treeRssMb() };
+      reference: { added: reference.added, missing: reference.missing }, load1, tree_rss_mb: treeRssMb(), identity_sha256: identity };
   }
 
   try {
@@ -355,14 +412,16 @@ export async function realtimeArm() {
   }
 }
 
-/** Saved takes for one pass, in plan order, stopping at the first gap. */
-export function readPass(directory: string, clips: Clip[], pass: number): RealtimeTake[] {
+/** Saved takes for one pass, in plan order, stopping at the first gap. A take saved under another
+ * model, runtime or switch identity than `identity` is not reused: it is a gap and is measured again. */
+export function readPass(directory: string, clips: Clip[], pass: number, identity?: string | null): RealtimeTake[] {
   const rows: RealtimeTake[] = [];
   for (const [i, id] of passPlan(clips, pass).entries()) {
     const path = join(directory, `rt-${pass}-${i}.json`);
     if (!existsSync(path)) break;
     const row: RealtimeTake = JSON.parse(readFileSync(path, "utf8"));
     if (row.pass !== pass || row.index !== i || row.id !== id || row.warmup) throw new Error("Invalid realtime checkpoint");
+    if (identity && row.identity_sha256 !== identity) break;
     rows.push(row);
   }
   return rows;
@@ -373,7 +432,7 @@ export function sessions(directory: string) {
     .map(name => JSON.parse(readFileSync(join(directory, name), "utf8")));
 }
 
-/** Passes needed: one, or three once any pass ran with a 1-minute load above 12. */
+/** Passes needed: one, or three once any load sample (pass endpoints or any take's own) is above 12. */
 export function passesNeeded(loads: number[][]): number {
   return loads.some(pass => pass.some(load => load > LOADED_LOAD1)) ? LOADED_PASSES : 1;
 }
@@ -388,8 +447,13 @@ export function receiptTake(take: RealtimeTake) {
     stop_ack: take.stop_ack, backend: take.backend, polish_status: take.polish_status,
     plain: { backend: take.plain.backend, polish_status: take.plain.polish_status, added: take.plain.added, lost: take.plain.lost },
     reference: { added: take.reference.added, missing: take.reference.missing },
-    load1: take.load1, tree_rss_mb: take.tree_rss_mb,
+    load1: take.load1, tree_rss_mb: take.tree_rss_mb, identity_sha256: take.identity_sha256,
   };
+}
+
+/** Every load sample of each pass: its endpoints and each take's own. */
+export function passLoads(passes: { load1_before: number; load1_after: number; takes: { load1: number }[] }[]) {
+  return passes.map(p => [p.load1_before, p.load1_after, ...p.takes.map(t => t.load1)]);
 }
 
 export function buildReceipt(input: {
@@ -400,7 +464,7 @@ export function buildReceipt(input: {
   const { clips, selected, passes } = input;
   const summary = summarize(clips, passes);
   const all = selected.length === clips.length && selected.every((clip, i) => clip.id === clips[i].id);
-  const loaded = passes.some(p => Math.max(p.load1_before, p.load1_after) > LOADED_LOAD1);
+  const loaded = passesNeeded(passLoads(passes)) === LOADED_PASSES;
   const full = passes.length === (loaded ? LOADED_PASSES : 1) && passes.every((p, i) =>
     p.takes.length === passPlan(clips, i).length);
   const rss = passes.flatMap(p => p.takes.map(t => t.tree_rss_mb)).filter((v): v is number => v !== null);

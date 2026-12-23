@@ -111,15 +111,21 @@ for VoiceBar on an isolated socket, the product socket client hands its `record`
 a fake `rec` (`scripts/dictation-paced-rec.py`) plays the clip against a sample clock, then
 silence. The stop is sent only after the recorder reports the clip's last byte; the clock runs
 from that send to the `transcription` event. Each take is also decoded through the plain
-whole-file path and the words compared (lost and added must both be 0, per take). The 20-40 s and
-over-40 s groups are reported as information. Above a 1-minute load of 12 the run needs exactly 3
-passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
+whole-file path and the words compared (lost and added must both be 0, per take). The comparison
+is with the same take decoded whole, not with the corpus reference, so main's own differences
+from the reference do not count against it. A word lost by both paths alike is therefore not
+caught by this row. The 20-40 s and over-40 s groups are reported as information. If any
+1-minute load sample is above 12 (a pass's start or end, or any take's own), the run needs
+exactly 3 passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
 private Qwen polish server): a polished take needs both. Workers restart every 12 takes or above
 7 GB of process-tree memory and discard 2 warm-up takes. Workers run the product's default
 processing switches, never the live ones, and every worker of a run must report the same switches.
+Each worker hashes, from disk, what it loads: Parakeet's weights, config and tokenizer, every
+file of the polish model's snapshot, both Python environments and Bun. Every take carries that
+identity. A saved take from another identity is not reused on resume; it is measured again.
 
-A receipt holds named numbers and fixed labels only: no text and no raw process output. Worker
-stderr is never saved. The bench checks its own receipt before writing it to `ratchet/receipts/`,
+A receipt holds named numbers and fixed labels only: no text and no raw process output. No line
+of worker stderr is saved or shown; the bench prints only fixed codes and their counts. The bench checks its own receipt before writing it to `ratchet/receipts/`,
 and a failed check fails the command. A smoke run succeeds only when being a smoke run
 (`incomplete`) is its sole failure; its takes are still checked one by one.
 
@@ -139,9 +145,11 @@ files stay in, because capture waits on speech and on the device-drain fence.
 
 It fails when:
 
-- the receipt is missing, malformed (an unnamed field, a wrong type, a number written as a
-  string), incomplete (a smoke run), dirty, not from an M1, stale (the closure changed), or
-  forged (the digest does not reproduce at its own commit);
+- the receipt is missing, malformed (an unnamed field or a wrong type at any level, a number
+  written as a string, or a summary number that differs from the one recomputed from its takes),
+  incomplete (a smoke run), dirty, not from an M1, stale (the closure changed), or forged (the
+  digest does not reproduce at its own commit);
+- any committed receipt, not only the one that decides the row, breaks that numbers-only shape;
 - the passes are not exactly the plan (every clip in pass 0, then the <=20 s clips, each pass in
   its rotated order), a pass is repeated, or a loaded run does not have exactly 3 passes;
 - a take's clock did not start at key release, its clip was not played at real-time pace, its
@@ -150,6 +158,7 @@ It fails when:
   fallback fails the take), or a polish result other than `applied` (which includes the
   no-change reply);
 - any take lost or added a word against the plain path (each count checked separately, never netted);
+- a take was measured under another model, runtime or switch identity than its receipt names;
 - the models, the runtime (Bun, both Python environments, mlx-lm) or the processing switches
   differ from the pins, or the value is above the ceiling.
 
@@ -158,7 +167,8 @@ leaves both the closure and the row's policy files untouched. Those files are
 `dictation-ready.json` (ceiling and pins), `dictation_ready.py`, the `Dictation ready` workflow
 and `receipts/m1/`. Any other change is judged absolutely. A ceiling may never loosen against the
 current base, and dropping a receipt-derived ceiling counts as loosening. A missing or broken
-config fails. On main the check is absolute, so a stale main is red on main, not on unrelated PRs.
+config fails, and so does a pinned config without the full typed pin set that `set-ceiling`
+writes. On main the check is absolute, so a stale main is red on main, not on unrelated PRs.
 
 **Trust model:** this row guards against mistakes, not against someone inventing a receipt. A
 receipt is a file that anyone with push access could write by hand. Nothing signs it, and no
@@ -168,8 +178,10 @@ wrong fail loudly; they do not prove that a run happened. The `Dictation ready` 
 fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
 Until the checker reaches the base branch, the job has nothing trusted to run, and says so.
 
-**Ceiling:** none until the lead sets one from a complete receipt measured on main
-(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`). That also
-pins the recognizer weights, the Qwen revision and snapshot, the stop kind, the runtime and the
-processing switches. Until then the row reports its value as `NO-CEILING` (exit 3), never PASS.
+**Ceiling:** none until the lead sets one from a complete receipt
+(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`). The first
+measurement may be made on the PR branch. That PR merges with a merge commit, so the measured
+commit stays in main's history and the receipt does not go stale on main. `set-ceiling` also
+pins Parakeet's weights, config and tokenizer, the Qwen revision and snapshot, the stop kind,
+the runtime and the processing switches. Until then the row reports its value as `NO-CEILING` (exit 3), never PASS.
 Ceilings only tighten.

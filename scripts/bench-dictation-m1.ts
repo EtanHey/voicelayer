@@ -1,11 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { corpus, type Clip } from "./dictation-corpus";
 import type { Probe } from "./dictation-prefix-probe";
 import { readRound, report } from "./dictation-report";
-import { buildReceipt, groupOf, passPlan, passesNeeded, readPass, ROW, type RealtimeSettings } from "./dictation-realtime";
+import { buildReceipt, groupOf, identityDigest, modelIdentity, passLoads, passPlan, passesNeeded, readPass, ROW, type RealtimeSettings } from "./dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
@@ -86,40 +86,8 @@ function freePercent(): number | null {
   return match ? Number(match[1]) : null;
 }
 
-/** sha256 of a Python's installed distributions (name==version, sorted): what the interpreter would import. */
-function pythonDigest(python: string) {
-  const listing = execFileSync(python, ["-I", "-c",
-    "import importlib.metadata as m\nprint('\\n'.join(sorted({(d.metadata['Name'] or '?').lower() + '==' + d.version for d in m.distributions()})))"],
-    { stdio: ["ignore", "pipe", "ignore"] }).toString();
-  return new Bun.CryptoHasher("sha256").update(listing).digest("hex");
-}
-
-function runtimeProvenance() {
-  const state = join(homedir(), ".local/state/voicelayer");
-  const parakeet = JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8")).python as string;
-  const mlx = readFileSync("/opt/homebrew/bin/mlx_lm.server", "utf8").split("\n")[0].slice(2);
-  const version = execFileSync(mlx, ["-I", "-c", "import importlib.metadata as m; print(m.version('mlx-lm'))"],
-    { stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
-  return { bun_version: Bun.version, parakeet_python_sha256: pythonDigest(parakeet), mlx_python_sha256: pythonDigest(mlx),
-    mlx_lm_version: version };
-}
-
 function git(...args: string[]) {
   return execFileSync("git", args, { cwd: project }).toString().trim();
-}
-
-async function modelProvenance() {
-  const cache = join(homedir(), ".cache");
-  const weights = join(cache, "voicelayer/models/parakeet-tdt-0.6b-v3/model.safetensors");
-  const hash = new Bun.CryptoHasher("sha256");
-  for await (const bytes of Bun.file(weights).stream()) hash.update(bytes);
-  const repo = join(cache, "huggingface/hub/models--mlx-community--Qwen3-4B-Instruct-2507-4bit");
-  const qwenRevision = readFileSync(join(repo, "refs/main"), "utf8").trim();
-  // The snapshot's files point at content-addressed blobs; hash the name -> blob map.
-  const snapshot = join(repo, "snapshots", qwenRevision);
-  const qwen = new Bun.CryptoHasher("sha256");
-  for (const name of readdirSync(snapshot).sort()) qwen.update(name + " " + basename(readlinkSync(join(snapshot, name))) + "\n");
-  return { parakeetSha256: hash.digest("hex"), qwenRevision, qwenSha256: qwen.digest("hex") };
 }
 
 // The row's closure digest, and whether any closure file differs from HEAD in this checkout.
@@ -154,27 +122,32 @@ async function realtimeMain(name: string, flags: string[]) {
     const selected = limit === undefined ? clips : clips.filter(c => groupOf(c.seconds) === "le20").slice(0, limit);
     const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
     const closure = closureState();
-    const models = await modelProvenance();
+    const state = join(homedir(), ".local/state/voicelayer");
+    const identity = await modelIdentity({ parakeetModel: join(homedir(), ".cache/voicelayer/models/parakeet-tdt-0.6b-v3"),
+      hfHub: join(homedir(), ".cache/huggingface/hub"),
+      parakeetPython: JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8")).python }, DEFAULT_POLISH_MODEL);
     const provenance = {
       measured_sha: git("rev-parse", "HEAD"), ...closure,
       host: { cpu, memory_bytes: Number(execFileSync("sysctl", ["-n", "hw.memsize"]).toString().trim()) },
-      models: { recognizer: "parakeet", parakeet_sha256: models.parakeetSha256, qwen_revision: models.qwenRevision,
-        qwen_sha256: models.qwenSha256, polish_model: DEFAULT_POLISH_MODEL, stop: "physical" },
-      runtime: runtimeProvenance(),
+      ...identity,
     };
     const config = join(directory, "provenance.json");
     const fixed = JSON.stringify({ ...provenance, clips: selected.map(c => c.id) });
     if (!existsSync(config)) writeFileSync(config, fixed, { flag: "wx" });
     if (readFileSync(config, "utf8") !== fixed) throw new Error("Provenance changed. Use a fresh run name.");
+    // Takes saved under another identity than this invocation's are measured again, never reused.
+    const switches = join(directory, "rt-settings.json");
+    const expected = () => existsSync(switches)
+      ? identityDigest({ ...identity, settings: JSON.parse(readFileSync(switches, "utf8")).settings }) : null;
     const passes: { load1_before: number; load1_after: number; takes: ReturnType<typeof readPass> }[] = [];
-    for (let pass = 0; pass < passesNeeded(passes.map(p => [p.load1_before, p.load1_after])); pass++) {
+    for (let pass = 0; pass < passesNeeded(passLoads(passes)); pass++) {
       const session = join(directory, `rt-session-${pass}.json`);
       if (!existsSync(session)) writeFileSync(session, JSON.stringify({ load1_before: loadavg()[0], load1_after: null }));
       const plan = passPlan(selected, pass);
-      let start = readPass(directory, selected, pass).length;
+      let start = readPass(directory, selected, pass, expected()).length;
       while (start < plan.length) {
         await realtimeWorker(selected, directory, pass, start);
-        const saved = readPass(directory, selected, pass).length;
+        const saved = readPass(directory, selected, pass, expected()).length;
         if (saved <= start) throw new Error("No observations saved");
         start = saved;
       }
@@ -183,7 +156,7 @@ async function realtimeMain(name: string, flags: string[]) {
         loads.load1_after = loadavg()[0];
         writeFileSync(session, JSON.stringify(loads));
       }
-      passes.push({ ...loads, takes: readPass(directory, selected, pass) });
+      passes.push({ ...loads, takes: readPass(directory, selected, pass, expected()) });
     }
     // Every worker wrote or matched the run's switches; the receipt carries what they really ran.
     const ran = JSON.parse(readFileSync(join(directory, "rt-settings.json"), "utf8")) as
@@ -251,18 +224,24 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e",
     'import {realtimeArm} from "./scripts/dictation-realtime"; await realtimeArm()'],
     { cwd: project, stdout: "inherit", stderr: "pipe", env });
-  // Product logs can carry transcript text: nothing from stderr is saved, and only short error lines are shown.
+  // Product logs can carry transcript text: no stderr line is saved or shown. Only fixed codes and counts.
+  const codes: Record<string, number> = { lines: 0, timeout: 0, exited: 0, refused: 0, failed: 0, error: 0 };
   const errors = (async () => {
     let rest = "";
     for await (const chunk of child.stderr as ReadableStream<Uint8Array>) {
       const lines = (rest + new TextDecoder().decode(chunk)).split("\n");
       rest = lines.pop() ?? "";
       for (const line of lines) {
-        if (/^(?:error|Error|\S*Error:)|Timed out|exited|refused|failed/.test(line)) console.error("worker:", line.slice(0, 160));
+        codes.lines++;
+        const code = /Timed out/.test(line) ? "timeout" : /exited/.test(line) ? "exited" : /refused/i.test(line) ? "refused"
+          : /failed/i.test(line) ? "failed" : /^(?:error|Error|\S*Error:)/.test(line) ? "error" : null;
+        if (code) codes[code]++;
       }
     }
   })();
-  try { await supervise(child); await errors; }
+  const report = () => console.error("worker stderr codes", Object.entries(codes).map(([k, v]) => k + "=" + v).join(" "));
+  try { await supervise(child); await errors; report(); }
+  catch (error) { await errors; report(); throw error; }
   finally {
     for (const name of ["v.sock", "m.sock", "p.sock"]) { try { unlinkSync(join(sockets, name)); } catch {} }
     try { rmdirSync(sockets); } catch {}

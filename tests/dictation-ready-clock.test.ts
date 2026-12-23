@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { TakeClock, groupOf, passPlan, receiptTake, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
+import { TakeClock, buildReceipt, groupOf, identityDigest, passPlan, readPass, receiptTake, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const SECONDS = 0.6;
@@ -59,7 +59,7 @@ function asReceiptTake(timing: ReturnType<TakeClock["timing"]>, captured: number
   return receiptTake({ ...timing, id: "clip", pass: 0, index: 0, worker: "w", warmup: false, stop_ack: "accept",
     captured_bytes: captured, backend: "parakeet-resident", polish_status: "applied",
     plain: { backend: "parakeet-resident", polish_status: "applied", added: 0, lost: 0 },
-    reference: { added: 0, missing: 0 }, load1: 2.5, tree_rss_mb: 100 });
+    reference: { added: 0, missing: 0 }, load1: 2.5, tree_rss_mb: 100, identity_sha256: "0".repeat(64) });
 }
 
 async function checkTake(take: object) {
@@ -104,6 +104,44 @@ describe("dictation-ready-le20s receipt takes", () => {
     expect(leaky).toEqual(sound);
     expect(Object.keys(leaky)).not.toContain("text");
     expect(Object.keys(leaky)).not.toContain("worker");
+  });
+});
+
+describe("dictation-ready-le20s identity and load", () => {
+  const body = { models: { recognizer: "parakeet", qwen_sha256: "d".repeat(64), polish_model: "mlx-community/Qwen3-4B-Instruct-2507-4bit" },
+    runtime: { bun_version: "1.4.5", mlx_lm_version: "0.31.3" }, settings: { polish: true, smart_chunks: false } };
+
+  it("digests the identity exactly as the checker does", async () => {
+    const checker = Bun.spawn(["python3", "-B", "-c",
+      "import importlib.util, json, sys\n" +
+      "s = importlib.util.spec_from_file_location('d', sys.argv[1]); d = importlib.util.module_from_spec(s); s.loader.exec_module(d)\n" +
+      "print(d.identity_sha256(json.load(sys.stdin)))", join(project, "ratchet/dictation_ready.py")], {
+      env: process.env, stdin: Buffer.from(JSON.stringify(body)), stdout: "pipe", stderr: "pipe",
+    });
+    const out = (await new Response(checker.stdout).text()).trim();
+    expect(await checker.exited).toBe(0);
+    expect(identityDigest(body)).toBe(out);
+    expect(identityDigest({ ...body, settings: { ...body.settings, smart_chunks: true } })).not.toBe(out);
+  });
+
+  it("does not reuse a take saved under another identity", () => {
+    const directory = mkdtempSync(join(process.env.VOICELAYER_TMP_ROOT!, "dr-pass-"));
+    const clips = [{ id: "a", seconds: 3 }, { id: "b", seconds: 4 }] as never[];
+    passPlan(clips, 0).forEach((id, index) => writeFileSync(join(directory, `rt-0-${index}.json`), JSON.stringify(
+      { id, pass: 0, index, warmup: false, identity_sha256: index === 0 ? "1".repeat(64) : "2".repeat(64) })));
+    expect(readPass(directory, clips, 0).length).toBe(2);
+    expect(readPass(directory, clips, 0, "1".repeat(64)).length).toBe(1);
+    expect(readPass(directory, clips, 0, "2".repeat(64)).length).toBe(0);
+  });
+
+  it("counts a take's own load, not only the pass endpoints", () => {
+    const clips = [{ id: "a", seconds: 3 }] as never[];
+    const takes = [{ id: "a", release_to_ready_ms: 500, plain: { added: 0, lost: 0 }, reference: { added: 0, missing: 0 },
+      load1: 13, tree_rss_mb: 1 }] as RealtimeTake[];
+    const receipt = buildReceipt({ clips, selected: clips, passes: [{ load1_before: 3, load1_after: 3, takes }], provenance: {},
+      settings: {} as never, memory: { free_percent_before: 50, free_percent_after: 50 } });
+    expect(receipt.loaded).toBe(true);
+    expect(receipt.complete).toBe(false);
   });
 });
 

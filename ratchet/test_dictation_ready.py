@@ -25,13 +25,13 @@ CLIPS = [dict(id="synthetic-0", seconds=3.0), dict(id="synthetic-1", seconds=12.
          dict(id="synthetic-4", seconds=50.0)]
 LE20 = ["synthetic-0", "synthetic-1", "synthetic-2"]
 SECONDS = {c["id"]: c["seconds"] for c in CLIPS}
-MODELS = dict(recognizer="parakeet", parakeet_sha256="a" * 64, qwen_revision="b" * 40, qwen_sha256="d" * 64,
+MODELS = dict(recognizer="parakeet", parakeet_weights_sha256="a" * 64, parakeet_config_sha256="c" * 64,
+              parakeet_tokenizer_sha256="9" * 64, qwen_revision="b" * 40, qwen_sha256="d" * 64,
               polish_model="mlx-community/Qwen3-4B-Instruct-2507-4bit", stop="physical")
 RUNTIME = dict(bun_version="1.4.5", parakeet_python_sha256="e" * 64, mlx_python_sha256="f" * 64, mlx_lm_version="0.31.3")
 SETTINGS = dict(polish=True, smart_chunks=False, outro_gate=True, coherent_paragraphs=False,
                 pause_paragraphs=True, chunked_stt=False)
-PINS = dict(models={k: MODELS[k] for k in ("recognizer", "parakeet_sha256", "qwen_revision", "qwen_sha256", "stop")},
-            runtime=dict(RUNTIME), settings=dict(SETTINGS))
+PINS = dict(models={k: v for k, v in MODELS.items() if k != "polish_model"}, runtime=dict(RUNTIME), settings=dict(SETTINGS))
 
 
 def plan(index):
@@ -72,7 +72,10 @@ def summary(data):
             per_pass.append(dr.p50(values))
     data["value_ms"] = dr.p50(per_pass) if per_pass else None
     data["plain_words"] = words
-    data["groups"] = {k: dict(n=len(v), p50=dr.p50(v) if v else None, p90=None) for k, v in groups.items()}
+    data["groups"] = {k: dict(n=len(v), p50=dr.percentile(v, .5) if v else None, p90=dr.percentile(v, .9) if v else None)
+                      for k, v in groups.items()}
+    rss = [t["tree_rss_mb"] for run in data["passes"] for t in run["takes"] if isinstance(t.get("tree_rss_mb"), int)]
+    data["memory"]["max_tree_rss_mb"] = max(rss) if rss else None
     return data
 
 
@@ -87,10 +90,13 @@ def receipt_for(repo, sha, passes=1, load=3.0, **overrides):
         runs.append(dict(load1_before=load, load1_after=load, takes=takes))
     git = dr.Git(repo)
     data = dict(row=dr.ROW, schema=dr.SCHEMA, measured_sha=sha, closure_sha256=dr.closure(git, sha)["sha256"],
-                closure_files=1, dirty=False, host=dict(cpu="Apple M1 Pro", memory_bytes=32 << 30),
+                closure_files=len(dr.closure(git, sha)["files"]), dirty=False, host=dict(cpu="Apple M1 Pro", memory_bytes=32 << 30),
                 models=dict(MODELS), runtime=dict(RUNTIME), settings=dict(SETTINGS), polish="on", complete=True,
                 loaded=load > 12, measured_at="2026-12-23T12:00:00Z", passes=runs,
                 memory=dict(free_percent_before=60, free_percent_after=55, max_tree_rss_mb=4000))
+    for run in runs:
+        for t in run["takes"]:
+            t["identity_sha256"] = dr.identity_sha256(data)
     summary(data)
     data.update(overrides)
     return data
@@ -168,10 +174,11 @@ class DictationReadyTests(unittest.TestCase):
         self.assertEqual(result["status"], "FAIL", result)
         self.assertTrue(any(f.startswith(prefix) for f in result["failures"]), result["failures"])
 
-    def edited(self, edit, passes=1, load=3.0):
+    def edited(self, edit, passes=1, load=3.0, resummarize=True):
         data = receipt_for(self.repo.path, self.base, passes=passes, load=load)
         edit(data)
-        summary(data)
+        if resummarize:
+            summary(data)
         self.repo.receipt(data)
         self.pinned()
         return self.judge()
@@ -211,8 +218,8 @@ class DictationReadyTests(unittest.TestCase):
         self.pinned()
         result = self.judge()
         self.assertEqual(result["status"], "PASS", result)
-        self.assertEqual(result["groups"]["20to40"], dict(n=1, p50=630.0))
-        self.assertEqual(result["groups"]["gt40"], dict(n=1, p50=640.0))
+        self.assertEqual(result["groups"]["20to40"], dict(n=1, p50=630.0, p90=630.0))
+        self.assertEqual(result["groups"]["gt40"], dict(n=1, p50=640.0, p90=640.0))
 
     def test_over_ceiling_fails(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base))
@@ -221,7 +228,7 @@ class DictationReadyTests(unittest.TestCase):
 
     # -- the seven receipts review round 1 found passing on 99a54ce2d -------------------------
     def test_r1_missing_polish_status_fails(self):
-        self.assertFailure(self.edited(lambda d: d["passes"][0]["takes"][0].pop("polish_status")), "malformed: take")
+        self.assertFailure(self.edited(lambda d: d["passes"][0]["takes"][0].pop("polish_status")), "malformed: receipt pass 0 take synthetic-0 polish_status missing")
 
     def test_r1_skipped_polish_fails(self):
         def skip(d):
@@ -244,12 +251,12 @@ class DictationReadyTests(unittest.TestCase):
     def test_r1_numeric_string_timing_fails(self):
         def stringly(d):
             d["passes"][0]["takes"][2]["release_to_ready_ms"] = "620"
-        self.assertFailure(self.edited(stringly), "malformed: take synthetic-2")
+        self.assertFailure(self.edited(stringly), "malformed: receipt pass 0 take synthetic-2 release_to_ready_ms has the wrong type")
 
     def test_r1_extra_text_field_fails(self):
         def text(d):
             d["passes"][0]["takes"][0]["transcript"] = "please move the design review"
-        self.assertFailure(self.edited(text), "malformed: take synthetic-0 has unnamed field transcript")
+        self.assertFailure(self.edited(text), "malformed: receipt pass 0 take synthetic-0 has unnamed field transcript")
 
     def test_r1_repeated_loaded_pass_counts_once(self):
         def repeat(d):
@@ -261,6 +268,53 @@ class DictationReadyTests(unittest.TestCase):
             d["passes"][2] = copy.deepcopy(d["passes"][1])
             d["passes"][2]["takes"] = [next(t for t in d["passes"][1]["takes"] if t["id"] == i) for i in plan(2)]
         self.assertFailure(self.edited(replay, passes=3, load=13.0), "repeated: pass 2")
+
+    # -- review round 2 (w23): receipts that passed on d8db68ead ------------------------------
+    def test_r2_partial_pins_fail(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base, models=dict(MODELS, parakeet_weights_sha256="c" * 64),
+                                      settings=dict(SETTINGS, smart_chunks=True)))
+        self.repo.config(pins=dict(models=dict(recognizer="parakeet")), ceiling_ms=1000)
+        with self.assertRaisesRegex(RuntimeError, "full typed set"):
+            self.judge()
+        self.repo.config(pins=dict(PINS, settings=dict(SETTINGS, polish="yes")), ceiling_ms=1000)
+        with self.assertRaisesRegex(RuntimeError, "full typed set"):
+            self.judge()
+
+    def test_r2_group_summaries_are_exact_numbers_recomputed_from_the_takes(self):
+        for name, edit in (("text", lambda d: d["groups"]["le20"].update(note="please move the review")),
+                           ("string p50", lambda d: d["groups"]["le20"].update(p50="610")),
+                           ("n=0", lambda d: d["groups"]["le20"].update(n=0, p50=None, p90=None))):
+            with self.subTest(name):
+                self.assertFailure(self.edited(edit, resummarize=False), "malformed:")
+
+    def test_r2_every_committed_receipt_keeps_the_contract(self):
+        older = receipt_for(self.repo.path, self.base, measured_at="2026-12-20T12:00:00Z")
+        older["passes"][0]["takes"][0]["transcript"] = "please move the review"
+        self.repo.receipt(older, f"{dr.RECEIPT_DIR}/{dr.ROW}-older.json")
+        self.repo.receipt(receipt_for(self.repo.path, self.base, measured_at="2026-12-23T12:00:00Z"))
+        self.pinned()
+        self.assertFailure(self.judge(), f"malformed: {dr.RECEIPT_DIR}/{dr.ROW}-older.json")
+        (self.repo.path / dr.RECEIPT_DIR / f"{dr.ROW}-older.json").unlink()
+        self.repo.commit("drop older")
+        self.assertEqual(self.judge()["status"], "PASS")
+        self.repo.write(f"{dr.RECEIPT_DIR}/{dr.ROW}-new.json", json.dumps(dict(row=dr.ROW, schema=dr.SCHEMA, note="text")))
+        self.repo.commit("malformed receipt")
+        self.assertFailure(self.judge(), f"malformed: {dr.RECEIPT_DIR}/{dr.ROW}-new.json")
+
+    def test_r2_one_loaded_take_needs_three_passes(self):
+        def busy(d):
+            d["passes"][0]["takes"][2]["load1"] = 13.0
+            d["loaded"] = True
+        self.assertFailure(self.edited(busy), "incomplete: 1 passes, the plan needs exactly 3")
+        def hidden(d):
+            d["passes"][0]["takes"][2]["load1"] = 13.0
+        self.assertFailure(self.edited(hidden), "malformed: recorded loaded flag")
+
+    def test_r2_take_from_another_model_identity_fails(self):
+        def swapped(d):
+            other = dict(d, models=dict(MODELS, parakeet_config_sha256="0" * 64))
+            d["passes"][0]["takes"][1]["identity_sha256"] = dr.identity_sha256(other)
+        self.assertFailure(self.edited(swapped), "wrong-model: take synthetic-1 was measured under another")
 
     def test_loaded_run_needs_exactly_three_passes(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base, load=13.0))
@@ -294,8 +348,8 @@ class DictationReadyTests(unittest.TestCase):
 
     def test_wrong_models_runtime_or_settings_fail(self):
         self.pinned()
-        self.repo.receipt(receipt_for(self.repo.path, self.base, models=dict(MODELS, parakeet_sha256="c" * 64)))
-        self.assertFailure(self.judge(), "wrong-model: models.parakeet_sha256")
+        self.repo.receipt(receipt_for(self.repo.path, self.base, models=dict(MODELS, parakeet_weights_sha256="c" * 64)))
+        self.assertFailure(self.judge(), "wrong-model: models.parakeet_weights_sha256")
         self.repo.receipt(receipt_for(self.repo.path, self.base, runtime=dict(RUNTIME, mlx_lm_version="0.31.2"),
                                       measured_at="2026-12-24"))
         self.assertFailure(self.judge(), "wrong-model: runtime.mlx_lm_version")
