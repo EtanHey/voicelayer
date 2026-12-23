@@ -291,6 +291,39 @@ describe("polish baseline while the generation thread is still loading", () => {
     } finally { probe.mockRestore(); timer.mockRestore(); clock.mockRestore(); }
   });
 
+  it("aborts the launch fetch at 10 seconds and admits work without a baseline sample", async () => {
+    const logs: string[] = [];
+    let reads = 0;
+    polish.setPolishRssProbeForTests(async () => { reads++; return 2434; });
+    const started = Promise.withResolvers<AbortSignal | null | undefined>();
+    const timer = spyOn(globalThis, "setTimeout");
+    const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign((_url: unknown, init?: RequestInit) => {
+      const signal = init?.signal;
+      started.resolve(signal);
+      return new Promise<Response>((_, reject) => {
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      });
+    }, { preconnect: globalThis.fetch.preconnect }));
+    try {
+      const launch = polish.ensureSTTPolishServer({
+        ...fakeServers().options,
+        env: { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1", VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000" },
+        log: line => logs.push(line),
+      });
+      const signal = await started.promise;
+      const expire = timer.mock.calls.find(([, ms]) => ms === 10_000)?.[0];
+      if (typeof expire !== "function") throw new Error("Missing launch probe deadline");
+      expect(signal?.aborted).toBe(false);
+      expire();
+      expect(signal?.aborted).toBe(true);
+      expect(await launch).toMatchObject({ status: "ready" });
+      expect(logs.filter(line => line.includes("polish_baseline_probe_failed"))).toEqual([
+        '[voicelayer] {"event":"polish_baseline_probe_failed","reason":"timeout"}',
+      ]);
+      expect(reads).toBe(0);
+    } finally { probe.mockRestore(); timer.mockRestore(); }
+  });
+
   it("aborts the in-flight probe on stop and never publishes ready", async () => {
     const statuses: string[] = [];
     const unsubscribe = polish.onSTTPolishServerStatus(s => statuses.push(s.status));
