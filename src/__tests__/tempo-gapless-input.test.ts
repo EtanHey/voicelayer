@@ -323,7 +323,7 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
     const hang = hangingDecoder("fallback-stream", false);
     // Always leaves a partial output, which the hung decoder may be killed too early to write.
     const failing = join(directory, "failing-decoder.sh");
-    writeFileSync(failing, `#!/bin/sh\nprintf partial > "$6"\nexit 3\n`, { mode: 0o755 });
+    writeFileSync(failing, `#!/bin/sh\nprintf partial > "$6" && : > '${failing}.wrote'\nexit 3\n`, { mode: 0o755 });
     using generations = recordGenerations();
     for (const decoder of [hang.path, failing, join(directory, "no-such-afconvert"), null]) {
       const spawned: string[][] = [];
@@ -335,6 +335,7 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
       expect(await proc.exited).toBe(0);
       expect(spawned.map(argv => argv[2])).toEqual([mp3]);
     }
+    expect(existsSync(`${failing}.wrote`)).toBe(true);
     expect(generations.pids).toHaveLength(2); // the hung decoder and the failing one
     expect(alive(generations.pids[0])).toBe(false);
     expect(readdirSync(directory).filter(name => name.startsWith("fallback-stream.mp3."))).toEqual([]);
