@@ -423,14 +423,24 @@ def test_digit_heavy_text_keeps_the_two_attempt_time_allowance(monkeypatch, capl
 
 def test_failed_request_does_not_book_generation_as_encode_time(monkeypatch, tmp_path, caplog):
     """The synthesis_stages row of a failed request counts discarded generation as token time."""
-    import time as real_time
+    import tts_clone_runtime
+
+    # Scope the clock to stage measurements. The request loop keeps its real clock.
+    now = 0.0
+    monkeypatch.setattr(tts_clone_runtime, "time", SimpleNamespace(perf_counter=lambda: now))
 
     class SlowRunaway:
         def generate(self, *, max_tokens=1200, **kwargs):
-            real_time.sleep(0.1)
+            nonlocal now
+            now += 0.100
             yield SimpleNamespace(token_count=max_tokens, samples=0, sample_rate=24000)
 
-    install_fake_mlx_audio(monkeypatch, SlowRunaway(), icl_generate_audio)
+    def generate_audio(**kwargs):
+        nonlocal now
+        now += 0.030  # File API overhead outside model iteration on each attempt.
+        icl_generate_audio(**kwargs)
+
+    install_fake_mlx_audio(monkeypatch, SlowRunaway(), generate_audio)
     voices_root = tmp_path / "voices"
     voices_root.mkdir()
     sample = voices_root / "clip.wav"
@@ -445,8 +455,8 @@ def test_failed_request_does_not_book_generation_as_encode_time(monkeypatch, tmp
     stages = next(line for line in caplog.text.splitlines() if "synthesis_stages" in line)
     encode_ms = float(stages.split("encode_ms=")[1].split()[0])
     token_ms = float(stages.split("token_ms=")[1].split()[0])
-    assert token_ms >= 90, stages
-    assert encode_ms < token_ms / 4, stages
+    assert token_ms == 5 * 100, stages
+    assert encode_ms == 5 * 30, stages
 
 
 def test_synthesize_rejects_profile_model_mismatch(
