@@ -91,3 +91,52 @@ Reusing an output directory is rejected explicitly to avoid stale results.
 
 The 2.3 port has its own [bug/fix/head replay receipts](receipts/pr680-2.3-harness-replay.generated.json),
 measured at `6e0787ddd023d69585e6e6fbf541894de5cdd5da`: all nine contracts met with `error: null`.
+
+### dictation-ready-le20s (measured on the M1, checked everywhere)
+
+The sprint's number: time from key release to text ready, p50 over the corpus takes of 20 s or
+less, polish on, Apple M1. It is a `measured` row, kept out of `ROWS` (the behaviour rows hosted
+CI executes and caches), because a hosted runner has no models and is not an M1.
+
+**Measure (M1, under heavy-run):**
+
+```sh
+bun scripts/bench-dictation-m1.ts <run-name> realtime --clips 3     # smoke: never counts
+bun scripts/bench-dictation-m1.ts <run-name> realtime --receipt     # full run, resumable by name
+```
+
+Each clip plays through the product's F5 capture loop at real-time pace: the worker stands in
+for VoiceBar on an isolated socket, the product socket client hands its `record`
+(press_to_talk, take id) and its `stop` (take id, physical press) to `handleSocketCommand`, and
+a fake `rec` (`scripts/dictation-paced-rec.py`) plays the clip against a sample clock, then
+silence. The stop is sent only after the recorder reports the clip's last byte; the clock runs
+from that send to the `transcription` event. Each take is also decoded through the plain
+whole-file path and the words compared (lost and added must both be 0). The 20-40 s and over-40 s
+groups are reported as information. Above a 1-minute load of 12 the run needs 3 passes; the value
+is then the median of the pass p50s. Two models stay resident (Parakeet and the private Qwen
+polish server): a polished take needs both. Workers restart every 12 takes or above 7 GB of
+process-tree memory and discard 2 warm-up takes. Receipts hold numbers and public corpus ids only.
+
+**Check (anywhere, no models):**
+
+```sh
+python3 ratchet/run.py --row dictation-ready-le20s --ref HEAD --output .verified/ratchet/dr
+python3 ratchet/dictation_ready.py check --ref HEAD --base origin/main
+```
+
+A receipt (`ratchet/receipts/m1/dictation-ready-le20s-<sha12>.json`) binds to the digest of the
+dictation *closure*: every tracked file the bench entrypoints import, followed transitively,
+plus the files they run by path (`ENTRYPOINTS`/`EXTRAS` in `dictation_ready.py`). It fails when
+missing, malformed, incomplete (a smoke run), dirty, not from an M1, on another model or with
+polish off, stale (closure changed), forged (digest not reproducible at its own commit), when a
+take's clock did not start at key release or its clip was not played at real-time pace, when
+words differ from the plain path, when a loaded run has fewer than 3 passes, or above the
+ceiling. Against a base, a change that leaves the closure untouched is `INHERITED` and passes
+without an M1 run; a change to the closure needs its own receipt. On main the check is absolute,
+so a stale main is red on main, not on unrelated PRs. The `Dictation ready` workflow runs it on
+ubuntu with the base's checker.
+
+**Ceiling:** none until the lead sets one from a complete receipt measured on main
+(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`), which also
+pins the recognizer weights, the Qwen revision and the stop kind. Until then the row reports its
+value as `NO-CEILING` (exit 3), never PASS. Ceilings only tighten.

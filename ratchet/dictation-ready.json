@@ -1,0 +1,7 @@
+{
+  "row": "dictation-ready-le20s",
+  "description": "Key release to text ready, p50 over the corpus takes of 20 s or less, polish on, real-time paced capture, Apple M1. Set by the lead from a complete M1 receipt (python3 ratchet/dictation_ready.py set-ceiling); until then the row reports NO-CEILING.",
+  "ceiling_ms": null,
+  "ceiling_receipt": null,
+  "pins": null
+}

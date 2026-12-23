@@ -1,0 +1,348 @@
+/**
+ * dictation-ready-le20s, the bench side: each corpus clip plays through the product's F5
+ * capture loop at real-time pace, and the clock runs from key release to text ready.
+ *
+ * The worker stands in for VoiceBar only. It listens on an isolated socket, the product's
+ * socket client connects to it and hands every command to the product's handleSocketCommand,
+ * exactly as the daemon wires them. A take is the app's own sequence: `record` (press_to_talk,
+ * a take id) at key press, `stop` with that take id at key release, then the `transcription`
+ * event and the `dictation_delivered` acknowledgement. The microphone is a fake `rec`
+ * (scripts/dictation-paced-rec.py) that plays the clip against a sample clock and then
+ * emits silence like an open device. The release is sent only after the recorder reports the
+ * clip's last byte, so the measured span holds no speech time.
+ *
+ * Only two large models are resident: Parakeet (the selected recognizer) and the private
+ * Qwen polish server. A polished take needs both, so they cannot be loaded one at a time
+ * without measuring a cold load instead of the release path. The worker exits after a fixed
+ * take count or when its process tree passes the memory budget; the parent starts a fresh
+ * worker, which discards two warm-up takes first.
+ *
+ * Takes record numbers and public corpus ids only, never text.
+ */
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { loadavg } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import type { Clip } from "./dictation-corpus";
+import { percentile, scoreWords } from "./dictation-stats";
+
+export const ROW = "dictation-ready-le20s";
+export const SCHEMA = 1;
+export const WARMUPS = 2;
+export const TAKES_PER_WORKER = 12;
+export const TREE_RSS_BUDGET_MB = 7_000;
+export const LOADED_LOAD1 = 12;
+export const LOADED_PASSES = 3;
+
+export type Group = "le20" | "20to40" | "gt40";
+export function groupOf(seconds: number): Group {
+  if (!(seconds > 0)) throw new Error("Invalid clip length");
+  return seconds <= 20 ? "le20" : seconds <= 40 ? "20to40" : "gt40";
+}
+
+export interface RecorderReceipt {
+  first_pcm_wall_ms: number | null;
+  clip_end_wall_ms: number | null;
+  clip_bytes_emitted: number;
+  emitted_bytes: number;
+  stopped_wall_ms: number | null;
+}
+
+export interface Stamp { mono: number; wall: number }
+
+/** Key release to text ready. Both ends are stamped in this process, on the same two clocks. */
+export class TakeClock {
+  protected released?: Stamp;
+  protected readied?: Stamp;
+  constructor(protected now: () => Stamp = () => ({ mono: performance.now(), wall: Date.now() })) {}
+  release(): Stamp { return this.released = this.now(); }
+  ready(at: Stamp = this.now()): void { this.readied = at; }
+  timing(recorder: RecorderReceipt) {
+    if (!this.released || !this.readied) throw new Error("Take clock incomplete");
+    return {
+      release_to_ready_ms: this.readied.mono - this.released.mono,
+      release_wall_ms: this.released.wall, ready_wall_ms: this.readied.wall,
+      first_pcm_wall_ms: recorder.first_pcm_wall_ms, clip_end_wall_ms: recorder.clip_end_wall_ms,
+      clip_bytes_emitted: recorder.clip_bytes_emitted,
+    };
+  }
+}
+
+export type TakeTiming = ReturnType<TakeClock["timing"]>;
+export interface RealtimeTake extends TakeTiming {
+  id: string;
+  pass: number;
+  index: number;
+  worker: string;
+  warmup: boolean;
+  polish_status: string | null;
+  plain: { added: number; lost: number };
+  reference: { added: number; missing: number };
+  load1: number;
+  tree_rss_mb: number | null;
+}
+
+/** Fixed order per pass. Pass 0 holds every selected clip; later passes only the row's clips. */
+export function passPlan(clips: Pick<Clip, "id" | "seconds">[], pass: number) {
+  const chosen = pass === 0 ? clips : clips.filter(clip => groupOf(clip.seconds) === "le20");
+  const offset = (pass * 7) % Math.max(1, chosen.length);
+  return [...chosen.slice(offset), ...chosen.slice(0, offset)].map(clip => clip.id);
+}
+
+const p50 = (values: number[]) => percentile(values, .5);
+
+/** The row's number: p50 per pass over <=20 s takes, then the lower median of those. */
+export function summarize(clips: Pick<Clip, "id" | "seconds">[], passes: { takes: RealtimeTake[] }[]) {
+  const seconds = new Map(clips.map(clip => [clip.id, clip.seconds]));
+  const groups: Record<Group, number[]> = { le20: [], "20to40": [], gt40: [] };
+  const values: number[] = [];
+  const words = { added: 0, lost: 0 };
+  for (const { takes } of passes) {
+    const le20: number[] = [];
+    for (const take of takes) {
+      const group = groupOf(seconds.get(take.id)!);
+      groups[group].push(take.release_to_ready_ms);
+      if (group === "le20") le20.push(take.release_to_ready_ms);
+      words.added += take.plain.added;
+      words.lost += take.plain.lost;
+    }
+    if (le20.length) values.push(p50(le20));
+  }
+  return {
+    value_ms: values.length ? p50(values) : null,
+    groups: Object.fromEntries(Object.entries(groups).map(([name, v]) =>
+      [name, { n: v.length, p50: v.length ? p50(v) : null, p90: v.length ? percentile(v, .9) : null }])),
+    plain_words: words,
+  };
+}
+
+/** Sum of resident memory for this process and its descendants (MLX server, Parakeet worker). */
+export function treeRssMb(root = process.pid): number | null {
+  try {
+    const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,rss="]).toString().trim().split("\n")
+      .map(line => line.trim().split(/\s+/).map(Number));
+    const children = new Map<number, number[]>();
+    for (const [pid, ppid] of rows) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+    const rss = new Map(rows.map(([pid, , kb]) => [pid, kb]));
+    let total = 0;
+    for (const todo = [root]; todo.length;) {
+      const pid = todo.pop()!;
+      total += rss.get(pid) ?? 0;
+      todo.push(...(children.get(pid) ?? []));
+    }
+    return Math.round(total / 1024);
+  } catch { return null; }
+}
+
+interface Event { data: Record<string, unknown>; at: Stamp }
+
+/** The VoiceBar end of the socket: NDJSON in, every event stamped on arrival. */
+function voiceBarStandIn(path: string) {
+  const events: Event[] = [];
+  let peer: { write(data: string): number } | undefined;
+  let buffer = "";
+  const server = Bun.listen({
+    unix: path,
+    socket: {
+      open(socket) { peer = socket; },
+      data(_socket, chunk) {
+        const at = { mono: performance.now(), wall: Date.now() };
+        buffer += chunk.toString();
+        let newline: number;
+        while ((newline = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, newline);
+          buffer = buffer.slice(newline + 1);
+          if (line.trim()) events.push({ data: JSON.parse(line), at });
+        }
+      },
+      close() { peer = undefined; },
+    },
+  });
+  async function until(predicate: (event: Event) => boolean, from: number, timeoutMs: number, label: string) {
+    const deadline = performance.now() + timeoutMs;
+    for (let seen = from; ; await Bun.sleep(2)) {
+      for (; seen < events.length; seen++) {
+        if (predicate(events[seen])) return events[seen];
+      }
+      if (performance.now() > deadline) throw new Error("Timed out waiting for " + label);
+    }
+  }
+  return {
+    events, until, stop: () => server.stop(true),
+    connected: () => peer !== undefined,
+    send(command: Record<string, unknown>) {
+      if (!peer) throw new Error("Product socket client is not connected");
+      peer.write(JSON.stringify(command) + "\n");
+    },
+  };
+}
+
+function readRecorder(path: string): RecorderReceipt | null {
+  try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; }
+}
+
+// Imported only by a fresh child with isolated HOME and state already installed.
+export async function realtimeArm() {
+  const home = process.env.HOME!;
+  if (process.env.VOICELAYER_STATE_DIR !== join(home, "state") ||
+      process.env.QA_VOICE_RECORDINGS_DIR !== join(home, "archive") ||
+      process.env.VOICELAYER_TMP_ROOT !== join(home, "tmp") ||
+      !process.env.DICTATION_BENCH_SOCKETS?.includes("/.vlv/rt-") ||
+      process.env.VOICELAYER_SOCKET_PATH !== join(process.env.DICTATION_BENCH_SOCKETS, "v.sock") ||
+      process.env.VOICELAYER_MCP_SOCKET_PATH !== join(process.env.DICTATION_BENCH_SOCKETS, "m.sock") ||
+      process.env.DICTATION_BENCH_CONTROL !== join(home, "rec-control.json")) throw new Error("Missing benchmark isolation");
+  const parent = Number(process.env.BENCH_PARENT);
+  if (process.ppid !== parent) throw new Error("Missing benchmark parent");
+  setInterval(() => { if (process.ppid !== parent) process.exit(1); }, 500).unref();
+  const task: { clips: Clip[]; directory: string; pass: number; start: number; worker: string } =
+    JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
+  process.env.QA_VOICE_STT_POLISH = "on";
+  const { startPrivateMLX } = await import("./dictation-arm");
+  const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
+  const { polishCacheArgs } = await import("../src/stt-polish-server");
+  const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }));
+  const server = mlx.server;
+  process.env.QA_VOICE_STT_POLISH_ENDPOINT = mlx.endpoint;
+  const bar = voiceBarStandIn(process.env.VOICELAYER_SOCKET_PATH!);
+  const stopAll = () => { if (server.exitCode === null) server.kill(); };
+  process.on("exit", stopAll);
+  process.on("SIGTERM", () => process.exit(143));
+  process.on("SIGINT", () => process.exit(130));
+  const input = await import("../src/input");
+  const { physicalStopInput } = await import("../src/physical-stop-input");
+  const { processingEnv } = await import("../src/processing-settings");
+  const { getBackend } = await import("../src/stt");
+  const { handleSocketCommand } = await import("../src/socket-handlers");
+  const client = await import("../src/socket-client");
+  client.onCommand(handleSocketCommand);
+  client.connectToBar(process.env.VOICELAYER_SOCKET_PATH, { role: "test", acceptsCommands: true });
+  await bar.until(e => e.data.type === "client_hello", 0, 10_000, "client hello");
+  const info = { mlx: mlx.version, model: DEFAULT_POLISH_MODEL };
+  writeFileSync(join(home, "settings.json"), JSON.stringify(info));
+
+  const control = process.env.DICTATION_BENCH_CONTROL!;
+  const recorderPath = join(home, "rec-receipt.json");
+  const plainPath = join(home, "tmp", "plain.wav");
+
+  async function realtime(clip: Clip) {
+    if (existsSync(recorderPath)) unlinkSync(recorderPath);
+    writeFileSync(control, JSON.stringify({ clip: clip.wav, receipt: recorderPath }));
+    const take = randomUUID();
+    const from = bar.events.length;
+    bar.send({ cmd: "record", id: "r-" + take, take_id: take, silence_mode: "thoughtful", timeout_seconds: 3600, press_to_talk: true });
+    const ack = await bar.until(e => e.data.type === "ack" && e.data.id === "r-" + take, from, 10_000, "record ack");
+    if (ack.data.outcome !== "accept") throw new Error("Record refused: " + String(ack.data.reason ?? ack.data.outcome));
+    const deadline = performance.now() + clip.seconds * 1000 * 2 + 15_000;
+    while (!readRecorder(recorderPath)?.clip_end_wall_ms) {
+      if (performance.now() > deadline) throw new Error("Recorder never finished the clip");
+      await Bun.sleep(2);
+    }
+    const clock = new TakeClock();
+    const release = bar.events.length;
+    clock.release();
+    bar.send({ cmd: "stop", id: "s-" + take, take_id: take, scope: "capture", physical_press: true });
+    const ready = await bar.until(e => e.data.type === "transcription" && e.data.take_id === take, release, 120_000, "transcription");
+    clock.ready(ready.at);
+    bar.send({ cmd: "dictation_delivered", take_id: take, delivery_id: take });
+    await bar.until(e => e.data.type === "state" && e.data.state === "idle" && e.data.source === "recording",
+      bar.events.indexOf(ready), 30_000, "idle after delivery");
+    const stopDeadline = performance.now() + 10_000;
+    while (!readRecorder(recorderPath)?.stopped_wall_ms) {
+      if (performance.now() > stopDeadline) throw new Error("Recorder never stopped");
+      await Bun.sleep(5);
+    }
+    return { timing: clock.timing(readRecorder(recorderPath)!), text: String(ready.data.text ?? ""),
+      polish: typeof ready.data.polish_status === "string" ? ready.data.polish_status : null };
+  }
+
+  // The existing bench's whole-file path: the same audio handed to the same recognizer at once.
+  async function plain(clip: Clip) {
+    const pcm = readFileSync(clip.wav).subarray(44);
+    const press = physicalStopInput(pcm, true);
+    writeFileSync(plainPath, input.createWavBuffer(press.pcmData));
+    const result = await (await getBackend()).transcribe(plainPath);
+    const env = processingEnv();
+    const boundary = input.shouldBuildBoundaryContext(result.text, env)
+      ? await input.buildBoundaryContext(plainPath, result.segments, result.segmentsAudioSha256, env) : undefined;
+    const final = await input.finalizeTranscriptionResultForSurface(result.text, "dictation", env, boundary);
+    return final.text.trim() ? final.text : "";
+  }
+
+  async function measure(clip: Clip, index: number, warmup: boolean): Promise<RealtimeTake> {
+    const load1 = loadavg()[0];
+    const live = await realtime(clip);
+    const words = scoreWords(await plain(clip), live.text);
+    const reference = scoreWords(clip.reference, live.text);
+    return { id: clip.id, pass: task.pass, index, worker: task.worker, warmup, ...live.timing,
+      polish_status: live.polish, plain: { added: words.added, lost: words.missing },
+      reference: { added: reference.added, missing: reference.missing }, load1, tree_rss_mb: treeRssMb() };
+  }
+
+  try {
+    const plan = passPlan(task.clips, task.pass);
+    const byId = new Map(task.clips.map(clip => [clip.id, clip]));
+    const shortest = [...task.clips].sort((a, b) => a.seconds - b.seconds);
+    for (let w = 0; w < WARMUPS; w++) {
+      const row = await measure(shortest[w % shortest.length], -1 - w, true);
+      writeFileSync(join(task.directory, `warmup-${task.worker}-${w}.json`), JSON.stringify(row));
+    }
+    let done = 0;
+    for (let i = task.start; i < plan.length && done < TAKES_PER_WORKER; i++, done++) {
+      if (server.exitCode !== null) throw new Error("Private MLX server exited");
+      const row = await measure(byId.get(plan[i])!, i, false);
+      const file = join(task.directory, `rt-${task.pass}-${i}.json`);
+      writeFileSync(file + ".pending", JSON.stringify(row));
+      renameSync(file + ".pending", file);
+      console.log(task.pass, i, row.id, row.polish_status, Math.round(row.release_to_ready_ms), "ms",
+        "plain +" + row.plain.added + "/-" + row.plain.lost, row.tree_rss_mb + " MB");
+      if ((row.tree_rss_mb ?? 0) > TREE_RSS_BUDGET_MB) { console.log("Memory budget reached; restarting worker"); break; }
+    }
+  } finally {
+    client.disconnectFromBar();
+    bar.stop();
+    stopAll();
+    await server.exited;
+  }
+}
+
+/** Saved takes for one pass, in plan order, stopping at the first gap. */
+export function readPass(directory: string, clips: Clip[], pass: number): RealtimeTake[] {
+  const rows: RealtimeTake[] = [];
+  for (const [i, id] of passPlan(clips, pass).entries()) {
+    const path = join(directory, `rt-${pass}-${i}.json`);
+    if (!existsSync(path)) break;
+    const row: RealtimeTake = JSON.parse(readFileSync(path, "utf8"));
+    if (row.pass !== pass || row.index !== i || row.id !== id || row.warmup) throw new Error("Invalid realtime checkpoint");
+    rows.push(row);
+  }
+  return rows;
+}
+
+export function sessions(directory: string) {
+  return readdirSync(directory).filter(name => name.startsWith("rt-session-"))
+    .map(name => JSON.parse(readFileSync(join(directory, name), "utf8")));
+}
+
+/** Passes needed: one, or three once any pass ran with a 1-minute load above 12. */
+export function passesNeeded(loads: number[][]): number {
+  return loads.some(pass => pass.some(load => load > LOADED_LOAD1)) ? LOADED_PASSES : 1;
+}
+
+export function buildReceipt(input: {
+  clips: Clip[]; selected: Clip[]; passes: { load1_before: number; load1_after: number; takes: RealtimeTake[] }[];
+  provenance: Record<string, unknown>; memory: Record<string, unknown>;
+}) {
+  const { clips, selected, passes } = input;
+  const summary = summarize(clips, passes);
+  const all = selected.length === clips.length && selected.every((clip, i) => clip.id === clips[i].id);
+  const loaded = passes.some(p => Math.max(p.load1_before, p.load1_after) > LOADED_LOAD1);
+  const full = passes.length >= (loaded ? LOADED_PASSES : 1) && passes.every((p, i) =>
+    p.takes.length === passPlan(clips, i).length);
+  const strip = ({ worker, warmup, pass, index, ...take }: RealtimeTake) => take;
+  return {
+    row: ROW, schema: SCHEMA, ...input.provenance, polish: "on", complete: all && full, loaded,
+    passes: passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(strip) })),
+    ...summary, memory: input.memory,
+  };
+}
