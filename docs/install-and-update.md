@@ -29,6 +29,18 @@ Add to Login Items so it starts on login: System Settings → General → Login 
 osascript -e 'tell application "System Events" to make login item at end with properties {path:"/Applications/VoiceBar.app", hidden:true}'
 ```
 
+## VoiceBar copies moved by the updater
+
+Run `voicelayer doctor --dry-run` to see which backups qualify and why.
+Each successful `voicelayer doctor --apply`, including updater repairs that
+move no apps, checks `~/.voicelayer/voicebar-dedupe-backup/YYYYmmdd-HHMMSS/`.
+A copy can go immediately when its entire file tree, contents and modes match
+a cached VoiceBar.zip verified against the local tap cask's SHA-256.
+There is no download. Otherwise, copies stay for seven days from the folder
+timestamp, even if more than two accumulate. Cleanup skips links, unknown
+layouts and saved LaunchAgents. A cleanup failure or timeout warns and
+leaves the update result intact. The source-build backup below is separate.
+
 ## Install safety (this PR)
 `build-app.sh` never destroys a working resident app:
 - **Refuses to replace** `/Applications/VoiceBar.app` while VoiceBar is **running** (quit first, or set `VOICEBAR_FORCE_APP_REPLACE=1` only after an explicit go).

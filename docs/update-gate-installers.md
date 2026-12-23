@@ -177,7 +177,9 @@ bundle if it would otherwise have left that instance alone; it does not launch
 the newly built target in that case. Dedupe instead selects the verified
 canonical bundle as its recovery target before moving the original stray into backup. The parent updater
 also adopts that target only after its canonical identity/signature check, so a
-nested dedupe cannot invalidate the parent's restoration path. Build refuses an
+nested dedupe cannot invalidate the parent's restoration path. Only after
+autostart repair does dedupe run [bounded backup cleanup](install-and-update.md#voicebar-copies-moved-by-the-updater).
+It excludes the active recovery target. Build refuses an
 unexpected process after controlled quit instead of force-stopping it. These are
 isolated whole-script proofs, not installed-app qualification.
 
