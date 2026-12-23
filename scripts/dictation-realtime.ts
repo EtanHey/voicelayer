@@ -265,6 +265,22 @@ export interface RealtimeSettings {
   coherent_paragraphs: boolean; pause_paragraphs: boolean; chunked_stt: boolean;
 }
 
+/** The resident Parakeet launches only for its owner, VoiceBar's MCP daemon (registerParakeetDaemonOwner in
+ * src/parakeet-server.ts): VOICEBAR_PARENT_PID names the parent and this process holds the daemon lock. The F5
+ * path runs inside that daemon, so the worker takes the same ownership, through a lock at QA_VOICE_MCP_PID_PATH
+ * in its private home, never the live one. Without it every request is a provider error and falls back to Whisper. */
+export async function claimParakeetOwner() {
+  const { acquireProcessLock, getMcpPidFilePath } = await import("../src/process-lock");
+  const { registerParakeetDaemonOwner } = await import("../src/parakeet-server");
+  if (!acquireProcessLock(getMcpPidFilePath(), { killAlive: false }).acquired) throw new Error("Private daemon lock unavailable");
+  if (!registerParakeetDaemonOwner()) throw new Error("Parakeet ownership refused");
+}
+
+/** The recognizer that ships: resident Parakeet with no fallback (the checker's wrong-runtime rule). */
+export function shipsRecognizer(label: string | null): boolean {
+  return !!label && label.startsWith("parakeet-resident") && !/whisper|fallback|mixed\(/.test(label);
+}
+
 // Imported only by a fresh child with isolated HOME and state already installed.
 export async function realtimeArm() {
   const home = process.env.HOME!;
@@ -274,12 +290,24 @@ export async function realtimeArm() {
       !process.env.DICTATION_BENCH_SOCKETS?.includes("/.vlv/rt-") ||
       process.env.VOICELAYER_SOCKET_PATH !== join(process.env.DICTATION_BENCH_SOCKETS, "v.sock") ||
       process.env.VOICELAYER_MCP_SOCKET_PATH !== join(process.env.DICTATION_BENCH_SOCKETS, "m.sock") ||
-      process.env.DICTATION_BENCH_CONTROL !== join(home, "rec-control.json")) throw new Error("Missing benchmark isolation");
+      process.env.DICTATION_BENCH_CONTROL !== join(home, "rec-control.json") ||
+      process.env.VOICELAYER_CONTROL_LAYER_BASE !== join(home, "control") ||
+      process.env.QA_VOICE_STT_POLISH_LOG_PATH !== join(home, "polish.jsonl") ||
+      process.env.QA_VOICE_MCP_PID_PATH !== join(home, "mcp.pid")) throw new Error("Missing benchmark isolation");
   const parent = Number(process.env.BENCH_PARENT);
-  if (process.ppid !== parent) throw new Error("Missing benchmark parent");
+  if (process.ppid !== parent || process.env.VOICEBAR_PARENT_PID !== String(parent)) throw new Error("Missing benchmark parent");
   setInterval(() => { if (process.ppid !== parent) process.exit(1); }, 500).unref();
-  const task: { clips: Clip[]; directory: string; pass: number; start: number; worker: string } =
+  await claimParakeetOwner();
+  const task: { clips: Clip[]; directory: string; pass: number; start: number; worker: string; preflightOnly?: boolean } =
     JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
+  const shortest = [...task.clips].sort((a, b) => a.seconds - b.seconds);
+  const { getBackend } = await import("../src/stt");
+  // Before anything else loads: the recognizer that ships must load and answer, or the run stops here.
+  const probe = await (await getBackend()).transcribe(shortest[0].wav);
+  if (!shipsRecognizer(probe.backend)) throw new Error("Recognizer preflight failed: " + String(probe.backend).slice(0, 80));
+  console.log("Recognizer preflight", probe.backend, Math.round(probe.durationMs) + " ms");
+  const { shutdownParakeetEngines } = await import("../src/parakeet-server");
+  if (task.preflightOnly) return shutdownParakeetEngines();
   process.env.QA_VOICE_STT_POLISH = "on";
   const { startPrivateMLX } = await import("./dictation-arm");
   const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
@@ -295,7 +323,6 @@ export async function realtimeArm() {
   const input = await import("../src/input");
   const { physicalStopInput } = await import("../src/physical-stop-input");
   const { processingEnv } = await import("../src/processing-settings");
-  const { getBackend } = await import("../src/stt");
   const { handleSocketCommand } = await import("../src/socket-handlers");
   const client = await import("../src/socket-client");
   client.onCommand(handleSocketCommand);
@@ -387,7 +414,6 @@ export async function realtimeArm() {
   try {
     const plan = passPlan(task.clips, task.pass);
     const byId = new Map(task.clips.map(clip => [clip.id, clip]));
-    const shortest = [...task.clips].sort((a, b) => a.seconds - b.seconds);
     for (let w = 0; w < WARMUPS; w++) {
       const row = await measure(shortest[w % shortest.length], -1 - w, true);
       writeFileSync(join(task.directory, `warmup-${task.worker}-${w}.json`), JSON.stringify(row));
@@ -409,6 +435,7 @@ export async function realtimeArm() {
     bar.stop();
     stopAll();
     await server.exited;
+    await shutdownParakeetEngines();
   }
 }
 

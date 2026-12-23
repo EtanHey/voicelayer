@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { TakeClock, buildReceipt, groupOf, identityDigest, passPlan, readPass, receiptTake, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
+import { TakeClock, buildReceipt, claimParakeetOwner, groupOf, identityDigest, passPlan, readPass, receiptTake, shipsRecognizer, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const SECONDS = 0.6;
@@ -142,6 +142,37 @@ describe("dictation-ready-le20s identity and load", () => {
       settings: {} as never, memory: { free_percent_before: 50, free_percent_after: 50 } });
     expect(receipt.loaded).toBe(true);
     expect(receipt.complete).toBe(false);
+  });
+});
+
+describe("dictation-ready-le20s recognizer", () => {
+  it("owns the resident Parakeet as the daemon does, through the private lock", async () => {
+    const { parakeetServer } = await import("../src/parakeet-server");
+    const { releaseProcessLock } = await import("../src/process-lock");
+    const model = mkdtempSync(join(process.env.VOICELAYER_TMP_ROOT!, "dr-model-"));
+    for (const name of ["config.json", "model.safetensors", "tokenizer.model"]) writeFileSync(join(model, name), "");
+    const keys = ["VOICELAYER_PARAKEET_MODEL", "VOICELAYER_PARAKEET_PYTHON", "VOICEBAR_PARENT_PID"] as const;
+    const saved = keys.map(key => process.env[key]);
+    Object.assign(process.env, { VOICELAYER_PARAKEET_MODEL: model, VOICELAYER_PARAKEET_PYTHON: process.execPath,
+      VOICEBAR_PARENT_PID: String(process.ppid) });
+    try {
+      // The failed smoke run's state: assets present, but nobody owns the resident engine.
+      expect(parakeetServer.isAvailable()).toBe(false);
+      await claimParakeetOwner();
+      expect(parakeetServer.isAvailable()).toBe(true);
+    } finally {
+      releaseProcessLock();
+      keys.forEach((key, i) => { if (saved[i] === undefined) delete process.env[key]; else process.env[key] = saved[i]; });
+    }
+    expect(parakeetServer.isAvailable()).toBe(false);
+  });
+
+  it("accepts only the recognizer that ships", () => {
+    expect(shipsRecognizer("parakeet-resident")).toBe(true);
+    expect(shipsRecognizer("parakeet-resident+trailing-gap+kept-native")).toBe(true);
+    expect(shipsRecognizer("parakeet-resident+fallback-provider-error->whisper.cpp")).toBe(false);
+    expect(shipsRecognizer("whisper-server")).toBe(false);
+    expect(shipsRecognizer(null)).toBe(false);
   });
 });
 

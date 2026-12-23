@@ -102,14 +102,20 @@ function closureState() {
 // dictation-ready-le20s: every clip through the F5 capture loop at real-time pace, key release
 // to text ready. `--clips N` is a smoke run over the first N clips of 20 s or less; its receipt
 // is marked incomplete and the row never counts it. `--receipt` copies a complete receipt from
-// a clean checkout into ratchet/receipts/m1/ for committing.
+// a clean checkout into ratchet/receipts/m1/ for committing. `--preflight` only loads the
+// recognizer in a private worker and transcribes the shortest clip; no clip is timed.
 async function realtimeMain(name: string, flags: string[]) {
   const smoke = flags.indexOf("--clips");
   const limit = smoke >= 0 ? Number(flags[smoke + 1]) : undefined;
   const publish = flags.includes("--receipt");
-  if (flags.some((flag, i) => !["--clips", "--receipt"].includes(flag) && !(smoke >= 0 && i === smoke + 1)) ||
+  if (flags.some((flag, i) => !["--clips", "--receipt", "--preflight"].includes(flag) && !(smoke >= 0 && i === smoke + 1)) ||
       (limit !== undefined && !(Number.isInteger(limit) && limit > 0))) {
-    throw new Error("Expected: <name> realtime [--clips N] [--receipt]");
+    throw new Error("Expected: <name> realtime [--clips N] [--receipt] [--preflight]");
+  }
+  if (flags.includes("--preflight")) {
+    health();
+    try { await realtimeWorker(await corpus(root), join(reports, name), 0, 0, true); } finally { health(); }
+    return;
   }
   const cpu = execFileSync("sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim();
   if (!cpu.startsWith("Apple M1")) throw new Error("M1 only");
@@ -196,7 +202,7 @@ async function realtimeMain(name: string, flags: string[]) {
   } finally { health(); }
 }
 
-async function realtimeWorker(clips: Clip[], directory: string, pass: number, start: number) {
+async function realtimeWorker(clips: Clip[], directory: string, pass: number, start: number, preflightOnly = false) {
   // A Unix socket path must stay under 104 bytes, and worktree paths are long.
   const parent = join(homedir(), ".vlv");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
@@ -208,7 +214,7 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   writeFileSync(rec, `#!/bin/sh\nexec "${python}" -B "${join(import.meta.dir, "dictation-paced-rec.py")}" "$@"\n`, { mode: 0o700 });
   writeFileSync(join(home, "state/stt-settings.json"), JSON.stringify({ version: 1, recognizer: "parakeet" }) + "\n");
   const worker = home.split("/").at(-1)!;
-  writeFileSync(join(home, "task.json"), JSON.stringify({ clips, directory, pass, start, worker }));
+  writeFileSync(join(home, "task.json"), JSON.stringify({ clips, directory, pass, start, worker, preflightOnly }));
   // Parakeet is selected, but any Whisper fallback must never adopt or kill the resident 8178 server.
   const probe = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const whisperPort = probe.port;
@@ -219,6 +225,8 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
     VOICELAYER_SOCKET_PATH: join(sockets, "v.sock"), VOICELAYER_MCP_SOCKET_PATH: join(sockets, "m.sock"),
     QA_VOICE_STT_POLISH_SOCKET: join(sockets, "p.sock"), DICTATION_BENCH_SOCKETS: sockets,
     DICTATION_BENCH_CONTROL: join(home, "rec-control.json"), VOICELAYER_TEST_FAKE_REC_BIN: rec,
+    // The worker owns the resident Parakeet as the daemon does, through a lock in its private home.
+    QA_VOICE_MCP_PID_PATH: join(home, "mcp.pid"), VOICEBAR_PARENT_PID: String(process.pid),
   });
   // Allowlist only, as in measure(): no user tokens, live paths, dotenv or personal vocabulary.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e",
