@@ -200,7 +200,9 @@ export class CloneEngineClient {
    * error, or that timed out while its worker keeps loading, is not retried (the next request loads on demand). An engine of ours whose model state is not
    * known yet (still starting, or /health unread) may have started lazily, so it stays owed too until
    * /health says loaded (done) or unloaded (load it). */
-  async unpark(): Promise<CloneLoadResult | "not-parked"> {
+  async unpark(keepWarm = true): Promise<CloneLoadResult | "not-parked"> {
+    // A lazy return owes no network work, even during a relaunch or a daemon-only restart.
+    if (!keepWarm) { this.setParked(false); return "not-parked"; }
     if (!this.parked && this.modelLoaded === null && this.resident()) return "unreachable";
     if (!this.parked && this.modelLoaded !== false) return "not-parked";
     if (!this.snapshot) return "unreachable";

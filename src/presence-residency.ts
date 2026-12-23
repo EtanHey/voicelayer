@@ -11,7 +11,7 @@
  *    read-aloud) call it directly, and a request there loads the model on demand. Voice use includes
  *    any client's synthesis on 8880, so someone listening to a read-aloud is present.
  *  - Return (the first keyboard or mouse input after parking, or voice use after it): recognizer and
- *    clone warm up in the background. A request that arrives first loads what it needs on demand.
+ *    optionally the clone warm up in the background. A request that arrives first loads what it needs on demand.
  *  - Boot while away (a login with no input, e.g. a headless Mac): no boot warm-up, and the clone
  *    engine's model is dropped as soon as VoiceBar reports the engine. Models load on the first request or input.
  *  - Never mid-take, mid-Ask, mid-read, or while a model request holds a model: every step rechecks
