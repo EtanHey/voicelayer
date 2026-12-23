@@ -34,8 +34,6 @@ const rejects = [
 const safe = [
   ['punctuation and casing','please keep every word here and save the final answer','Please keep every word here, and save the final answer.'],
   ['paragraphs',`${prefix} The first sentence belongs here. The next sentence belongs below.`,`${prefix}\n\nThe first sentence belongs here.\n\nThe next sentence belongs below.`],
-  ['number spelling','Review 42 dashboard files before 6pm.','Review forty two dashboard files before 6pm.'],
-  ['hyphenated number spelling','Review 42 dashboard files before 6pm.','Review forty-two dashboard files before 6pm.'],
   ['known identifier','תרים את ה handle socket command','תרים את ה-handleSocketCommand'],
   ['literal path','Read .env and src/input.ts before release.','Read .env and src/input.ts before release.'],
   ['fragment and multiplicity','Keep the fu… fragment and both repeated repeated words.','Keep the fu… fragment, and both repeated repeated words.'],
@@ -64,6 +62,13 @@ for(const surface of ['dictation','voice_ask'] as const) {
     const result=await finalizeTranscriptionResultForSurface(raw,surface,env);
     expect(result.polishStatus).toBe('applied');
     expect(result.text).toBe(candidate);
+  });
+  // The number form polish was given wins; the rest of the reply is kept.
+  for(const spelling of ['forty two','forty-two']) test(`${surface} full caller keeps 42 over ${spelling}`,async()=>{
+    reply=`Review ${spelling} dashboard files, before 6pm.`;
+    const result=await finalizeTranscriptionResultForSurface('Review 42 dashboard files before 6pm.',surface,env);
+    expect(result.polishStatus).toBe('applied');
+    expect(result.text).toBe('Review 42 dashboard files, before 6pm.');
   });
   for(const [label,cleaned,candidate] of [
     ['filler deletion','Alpha um bravo charlie delta echo foxtrot golf.','Alpha bravo charlie delta echo foxtrot golf.'],
