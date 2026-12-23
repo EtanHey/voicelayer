@@ -1,5 +1,6 @@
 // G5: these pre-completion fixtures retain COMMITTED; child exit 0 alone returns refusal (1).
 import { afterEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInstallerParticipant, requestInstallerControl, type InstallerParticipantDependencies } from "../update-gate-installer-participant";
@@ -454,14 +455,24 @@ test("installer rejects native impostors and daemons outside the native process 
   await expect(g.participant.refresh(g.lease)).rejects.toThrow("UNKNOWN");
 });
 
-test("production installer refuses MCP socket overrides before opening a connection", async () => {
-  const module = await import("../update-gate-installer-participant");
-  expect(typeof module.assertInstallerSocketPath).toBe("function");
-  const check = module.assertInstallerSocketPath;
-  expect(() => check({})).not.toThrow();
-  for (const env of [{ VOICELAYER_MCP_SOCKET_PATH: "/tmp/foreign.sock" }, { QA_VOICE_MCP_SOCKET_PATH: "/tmp/foreign.sock" }, { VOICELAYER_TMP_ROOT: "/tmp/foreign" }]) {
-    expect(() => check(env)).toThrow("noncanonical MCP socket");
-  }
+test("production installer refuses MCP socket overrides before opening a connection", () => {
+  // A real Bun test must reject a missing tmp root. Exercise production
+  // resolution in a plain child, without opening a socket or changing the preload.
+  const installer = join(import.meta.dir, "../update-gate-installer-participant.ts");
+  const child = spawnSync(process.execPath, ["-e", `
+    import assert from "node:assert/strict";
+    const { assertInstallerSocketPath: check } = await import(${JSON.stringify(installer)});
+    assert.doesNotThrow(() => check({}));
+    for (const env of [
+      { VOICELAYER_MCP_SOCKET_PATH: "/tmp/foreign.sock" },
+      { QA_VOICE_MCP_SOCKET_PATH: "/tmp/foreign.sock" },
+      { VOICELAYER_TMP_ROOT: "/tmp/foreign" },
+    ]) {
+      assert.throws(() => check(env), /noncanonical MCP socket/);
+    }
+  `], { env: process.env, encoding: "utf8", timeout: 15_000 });
+  expect(child.stderr).toBe("");
+  expect(child.status).toBe(0);
 });
 
 test("installer docs disclose that native receipts rely on the daemon HMAC verification", () => {
