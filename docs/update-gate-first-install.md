@@ -52,13 +52,18 @@ drain or stop. The zip's SHA-256 must match the single `sha256` in the tap
 cask, and that cask must be byte-identical to the pinned offer. Promotion
 writes that `sha256` only with an installed-candidate proof. The lease records
 this commit, and completion still requires the installed GitCommit to equal
-it. A stale tap, a substituted zip, or a brew that leaves another build in
-place therefore still fails, so the check is not circular. G1's second reason
+it. A substituted zip, a tap that moves after the pin (rechecked before the
+cask install and before the signature repair reinstall), or a brew that
+leaves another build in place therefore still fails, so the check is not
+circular. A stale but self-consistent tap is not caught: its cask and zip
+agree, so the update succeeds at the old version (issue #1058, part 2). G1's second reason
 does not apply either: the same updater takes the lease and drives it to
 completion. A missing zip, a checksum mismatch, a missing or malformed
 GitCommit, an explicit `VOICELAYER_UPDATE_TARGET_SHA` that names another
-commit, or a managed app already at the offered version but built from
-another commit refuses before the gate. A local checkout build still needs an
+commit refuses before the gate. So does a managed app at the offered version
+that the run will leave in place (its signature passes) when its GitCommit
+is unreadable or differs from the target. If the signature repair will
+reinstall it from the zip, the update proceeds. A local checkout build still needs an
 explicit target, because the commit it builds is not known until after
 `git pull`.
 

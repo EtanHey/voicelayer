@@ -4,12 +4,26 @@ import { join } from 'path';
 import { bundleFixtureRoot } from './setup/bundle-fixtures';
 
 const script = process.env.UPDATER_TEST_SCRIPT ?? join(import.meta.dir, '../../scripts/voicelayer-update.sh');
+// Safety: no spawn here may reach the real Homebrew. A fake that refuses every
+// verb sits first on PATH and is the script's brew path, unless a test supplies
+// its own strict fake.
+const guardDir = mkdtempSync(join(bundleFixtureRoot(), 'no-brew-'));
+writeFileSync(join(guardDir, 'brew'), `#!/bin/bash\necho "UNEXPECTED brew $*" >&2\nexit 97\n`);
+chmodSync(join(guardDir, 'brew'), 0o755);
+const noBrew = () => ({ PATH: `${guardDir}:${process.env.PATH}`, BREW_CASK_SYNC_BREW_BIN: join(guardDir, 'brew') });
 function exercise(offer: string, fail = false, dry = false) {
   const root = mkdtempSync(join(bundleFixtureRoot(), 'fetch-first-'));
   const calls = join(root, 'calls');
   const brew = join(root, 'brew');
   writeFileSync(calls, '');
-  writeFileSync(brew, `#!/bin/bash\nprintf '%s\n' "$*" >> "$CALLS"\n[[ "$1" != fetch || "$FAIL" != 1 ]]\n`);
+  writeFileSync(brew, `#!/bin/bash
+printf '%s\\n' "$*" >> "$CALLS"
+case "$*" in
+  "fetch --cask "*|"fetch --formula "*) [[ "$FAIL" != 1 ]] ;;
+  --repository|"--cache --cask "*|"install --cask example") ;;
+  *) printf 'UNEXPECTED brew %s\\n' "$*" >> "$CALLS"; exit 97 ;;
+esac
+`);
   chmodSync(brew, 0o755);
   const body = `source "$1"
 updater_validate_offer_freshness() { :; }; print_plan() { :; }; validate_args() { :; }; ensure_command() { :; }
@@ -22,12 +36,13 @@ update_formula() { :; }; run_qwen3_model_step() { :; }; sync_personal_data() { :
 repair_and_verify_voicebar_hotkey_path() { :; }; verify_voicebar_stack() { :; }
 main ${dry ? '--dry-run' : ''}`;
   const result = Bun.spawnSync(['bash', '-c', body, '_', script], { env: { ...process.env,
-    BREW_CASK_SYNC_BREW_BIN: brew, BREW_CASK_SYNC_TEST_APP_VERSION: '2.4.0',
+    PATH: `${root}:${process.env.PATH}`, BREW_CASK_SYNC_BREW_BIN: brew, BREW_CASK_SYNC_TEST_APP_VERSION: '2.4.0',
     BREW_CASK_SYNC_TEST_OFFERED_VERSION: offer, BREW_CASK_SYNC_TEST_FORMULA_VERSION: '',
     CALLS: calls, FAIL: fail ? '1' : '0' }, stdout: 'pipe', stderr: 'pipe' });
   const output = result.stdout.toString() + result.stderr.toString();
   const lines = readFileSync(calls, 'utf8').trim().split('\n').filter(Boolean);
   rmSync(root, { recursive: true, force: true });
+  expect(lines.filter(l => l.startsWith('UNEXPECTED'))).toEqual([]);
   return { result, output, lines };
 }
 test('fetch precedes gate and install', () => {
@@ -50,24 +65,26 @@ test('failed fetch refuses before gate', () => {
 });
 test('equal offer proceeds', () => { expect(exercise('2.4.0').lines).toContain('gate'); });
 test('dry run does not fetch', () => {
-  // Read-only queries (the target preview) are allowed; fetch and the gate are not.
-  expect(exercise('2.4.1', false, true).lines.filter(l => l.startsWith('fetch') || l === 'gate')).toEqual([]);
+  // Only the target preview's read-only queries may run: no fetch, install, upgrade, reinstall or gate.
+  const { result, lines } = exercise('2.4.1', false, true);
+  expect(result.exitCode).toBe(0);
+  expect(lines.filter(l => !['--repository', '--cache --cask etanhey/layers/voicebar'].includes(l))).toEqual([]);
 });
 
 test('changed offer after prefetch refuses before mutation', () => {
   const body = `source "$1"; bcs_update_gate() { :; }; bcs_require_brew() { :; }; bcs_tap_update() { :; }; bcs_drift_state() { echo absent; }; bcs_app_bundle_version() { echo 2.4.0; }; bcs_tap_offered_version() { echo 2.4.2; }; bcs_brew_run() { echo install; }; bcs_sync_cask tap/voicebar /nonexistent /nonexistent`;
-  const r = Bun.spawnSync(['bash', '-c', body, '_', join(import.meta.dir, '../../scripts/lib/brew-cask-sync.sh')], {env: {...process.env, VOICELAYER_UPDATE_PREFETCHED_CASK_VERSION: '2.4.1'}, stdout:'pipe', stderr:'pipe'});
+  const r = Bun.spawnSync(['bash', '-c', body, '_', join(import.meta.dir, '../../scripts/lib/brew-cask-sync.sh')], {env: {...process.env, ...noBrew(), VOICELAYER_UPDATE_PREFETCHED_CASK_VERSION: '2.4.1'}, stdout:'pipe', stderr:'pipe'});
   expect(r.exitCode).not.toBe(0); expect(r.stdout.toString()).not.toContain('install');
 });
 test('unreadable existing app refuses before gate', () => {
   const body = `source "$1"; VOICEBAR_CANONICAL_APP="$2"; updater_validate_offer_freshness() { :; }; bcs_preflight_tap_refresh() { :; }; updater_offer_identity() { echo fixture; }; bcs_tap_repo_path() { echo /stub; }; bcs_tap_offered_version() { echo 2.4.1; }; bcs_app_bundle_version() { :; }; preflight_brew() { :; }; preflight_cask_download`;
-  const r = Bun.spawnSync(['bash','-c',body,'_',script,import.meta.dir], {env: {...process.env}, stdout:'pipe',stderr:'pipe'});
+  const r = Bun.spawnSync(['bash','-c',body,'_',script,import.meta.dir], {env: {...process.env, ...noBrew()}, stdout:'pipe',stderr:'pipe'});
   expect(r.exitCode).not.toBe(0);
   expect(r.stderr.toString()).toContain('Cannot read installed VoiceBar version');
 });
 
 function shell(body: string) {
-  return Bun.spawnSync(['bash','-c', `source "$1"; updater_validate_offer_freshness() { :; }; ${body}`, '_', script], {env:{...process.env}, stdout:'pipe',stderr:'pipe'});
+  return Bun.spawnSync(['bash','-c', `source "$1"; updater_validate_offer_freshness() { :; }; ${body}`, '_', script], {env: {...process.env, ...noBrew()}, stdout:'pipe',stderr:'pipe'});
 }
 test('missing brew simulation succeeds', () => {
   const r = shell('bcs_brew_bin() { return 1; }; bcs_caller_simulates_commands() { return 0; }; preflight_cask_download');

@@ -695,6 +695,7 @@ update_voicebar_app() {
                 "$VOICEBAR_CASK_TAP_BRANCH"
             if voicebar_cask_repair_needed; then
                 log "Resident VoiceBar failed canonical signature checks; reinstalling the cask."
+                updater_recheck_pinned_offer || return 1
                 bcs_brew_run reinstall --cask "$VOICEBAR_CASK_NAME"
             fi
             ;;
@@ -883,6 +884,11 @@ print(":".join(parts))
 PYPIN
 }
 
+# Brew installs by token, so the tap must still be the offer the target was read from.
+updater_recheck_pinned_offer() {
+    [[ -z "${VOICELAYER_UPDATE_PINNED_OFFER:-}" ]] || updater_validate_offer
+}
+
 updater_validate_offer() {
     local current
     current="$(updater_offer_identity)" || return 1
@@ -904,15 +910,16 @@ updater_validate_offer_freshness() {
     }
 }
 
-# Print the GitCommit of the app inside the cask zip, read from the same bytes
-# whose SHA-256 matched the tap cask. Args: cask file, zip, pinned cask hash
-# (empty = no pin), app name. Prints nothing and fails on any doubt.
+# Read the GitCommit of the app inside the cask zip, from the same bytes whose
+# SHA-256 matched the tap cask. Args: cask file, zip, pinned cask hash (empty =
+# no pin), app name. Stdout carries exactly one line, "OK <sha>" or
+# "ERR <reason>"; Python's own warnings stay on stderr and are never parsed.
 updater_cask_zip_commit() {
     python3 - "$@" <<'PYTARGET'
 import hashlib, io, plistlib, re, sys, zipfile
 cask_path, zip_path, pinned, app = sys.argv[1:5]
 def refuse(why):
-    print(why, file=sys.stderr)
+    print(f"ERR {why}")
     raise SystemExit(1)
 try:
     cask = open(cask_path, "rb").read()
@@ -944,37 +951,63 @@ if commit is None:
     refuse(f"{name} in the cask zip has no GitCommit")
 if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
     refuse(f"{name} in the cask zip has a malformed GitCommit")
-print(commit)
+print(f"OK {commit}")
 PYTARGET
+}
+
+# Sets UPDATER_ZIP_COMMIT (exactly 40 hex) and returns 0, or sets
+# UPDATER_ZIP_REASON and returns 1. Only a whole-output protocol match counts.
+updater_read_zip_commit() {
+    local out status=0
+    UPDATER_ZIP_COMMIT="" UPDATER_ZIP_REASON=""
+    out="$(updater_cask_zip_commit "$@")" || status=$?
+    if [[ "$status" -eq 0 && "$out" =~ ^OK\ ([0-9a-f]{40})$ ]]; then
+        UPDATER_ZIP_COMMIT="${BASH_REMATCH[1]}"
+        return 0
+    fi
+    if [[ "$status" -ne 0 && "$out" == "ERR "* && "$out" != *$'\n'* ]]; then
+        UPDATER_ZIP_REASON="${out#ERR }"
+    else
+        UPDATER_ZIP_REASON="the zip reader gave no usable answer (exit $status)"
+    fi
+    return 1
 }
 
 # The gate needs the commit it will later find installed. A cask install places
 # the app from the zip brew just fetched, so read it there. An explicit
 # VOICELAYER_UPDATE_TARGET_SHA still wins, but only when it names that same app.
 updater_resolve_cask_target() {
-    local offered="$1" repo cask_file zip target why installed_commit
+    local offered="$1" repo cask_file zip target installed_commit
     repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" || {
         err "Cannot resolve the tap to read the update target; refusing update before stopping VoiceBar."; return 1; }
     cask_file="$repo/Casks/$(bcs_cask_name "$VOICEBAR_CASK_NAME").rb"
     zip="$(bcs_brew --cache --cask "$VOICEBAR_CASK_NAME")" && [[ -n "$zip" ]] || {
         err "Cannot locate the fetched VoiceBar $offered cask zip; refusing update before stopping VoiceBar."; return 1; }
-    if ! why="$(updater_cask_zip_commit "$cask_file" "$zip" "${VOICELAYER_UPDATE_PINNED_OFFER%%:*}" "$(basename "$VOICEBAR_CANONICAL_APP")" 2>&1)"; then
-        err "Cannot verify the VoiceBar $offered commit to install: ${why:-unknown error}; refusing update before stopping VoiceBar."
+    if ! updater_read_zip_commit "$cask_file" "$zip" "${VOICELAYER_UPDATE_PINNED_OFFER%%:*}" "$(basename "$VOICEBAR_CANONICAL_APP")"; then
+        err "Cannot verify the VoiceBar $offered commit to install: $UPDATER_ZIP_REASON; refusing update before stopping VoiceBar."
         return 1
     fi
-    target="$why"
+    target="$UPDATER_ZIP_COMMIT"
     if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$target" ]]; then
         err "VOICELAYER_UPDATE_TARGET_SHA ($VOICELAYER_UPDATE_TARGET_SHA) is not the commit in the fetched VoiceBar $offered zip ($target); refusing update before stopping VoiceBar."
         return 1
     fi
-    # Brew leaves a managed app at the offered version alone, so a different
-    # build there could never reach the target. Refuse now, not after COMMIT.
+    # Cask sync leaves a managed app at the offered version in place unless the
+    # signature repair reinstalls it from the zip. Decide as the run will.
     if [[ "$(bcs_app_bundle_version "$VOICEBAR_CANONICAL_APP")" == "$offered" &&
           "$(bcs_cask_registered_version "$(bcs_cask_name "$VOICEBAR_CASK_NAME")")" == "$offered" ]]; then
-        installed_commit="$(updater_installed_app_commit)"
-        if [[ -n "$installed_commit" && "$installed_commit" != "$target" ]]; then
-            err "Installed VoiceBar $offered is commit $installed_commit, but the tap's $offered zip is commit $target; brew does not replace an app at the same version, so the update could not finish; refusing update before stopping VoiceBar."
-            return 1
+        if voicebar_cask_repair_needed; then
+            log "Installed VoiceBar $offered fails canonical signature checks; the repair reinstall installs the zip's commit $target."
+        else
+            installed_commit="$(updater_installed_app_commit)"
+            if [[ -z "$installed_commit" ]]; then
+                err "Installed VoiceBar $offered stays in place (same version, signature passes), but its GitCommit is unreadable, so completion could not be verified; refusing update before stopping VoiceBar."
+                return 1
+            fi
+            if [[ "$installed_commit" != "$target" ]]; then
+                err "Installed VoiceBar $offered is commit $installed_commit, but the tap's $offered zip is commit $target; the app stays in place (same version, signature passes), so the update could not finish; refusing update before stopping VoiceBar."
+                return 1
+            fi
         fi
     fi
     export VOICELAYER_UPDATE_TARGET_SHA="$target"
@@ -991,21 +1024,21 @@ updater_installed_app_commit() {
 
 # --dry-run fetches nothing and does not refresh the tap; report from what is cached.
 print_target_preview() {
-    local offered repo cask_file zip why
+    local offered repo cask_file zip
     [[ "$(voicebar_app_update_mode)" == cask-sync ]] || {
         log "TARGET COMMIT: the commit the checkout builds (a real run needs VOICELAYER_UPDATE_TARGET_SHA)"; return 0; }
     if bcs_brew_bin >/dev/null 2>&1 && offered="$(bcs_tap_offered_version "$VOICEBAR_CASK_NAME")" && [[ -n "$offered" ]] &&
        repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" &&
        zip="$(bcs_brew --cache --cask "$VOICEBAR_CASK_NAME" 2>/dev/null)" && [[ -n "$zip" ]]; then
         cask_file="$repo/Casks/$(bcs_cask_name "$VOICEBAR_CASK_NAME").rb"
-        if why="$(updater_cask_zip_commit "$cask_file" "$zip" "" "$(basename "$VOICEBAR_CANONICAL_APP")" 2>&1)"; then
-            log "TARGET COMMIT: VoiceBar $offered, commit $why (cached cask zip, checksum verified; tap not refreshed in a dry run)"
-            if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$why" ]]; then
+        if updater_read_zip_commit "$cask_file" "$zip" "" "$(basename "$VOICEBAR_CANONICAL_APP")"; then
+            log "TARGET COMMIT: VoiceBar $offered, commit $UPDATER_ZIP_COMMIT (cached cask zip, checksum verified; tap not refreshed in a dry run)"
+            if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$UPDATER_ZIP_COMMIT" ]]; then
                 log "TARGET COMMIT: a real run would refuse: VOICELAYER_UPDATE_TARGET_SHA is $VOICELAYER_UPDATE_TARGET_SHA"
             fi
             return 0
         fi
-        log "TARGET COMMIT: not known yet ($why); a real run fetches the zip and reads it before stopping VoiceBar"
+        log "TARGET COMMIT: not known yet ($UPDATER_ZIP_REASON); a real run fetches the zip and reads it before stopping VoiceBar"
         return 0
     fi
     log "TARGET COMMIT: not known yet (no cached cask zip or tap offer); a real run fetches the zip and reads it before stopping VoiceBar"
@@ -1125,6 +1158,8 @@ main() {
     fi
     if [[ -n "${VOICELAYER_UPDATE_PINNED_OFFER:-}" ]]; then updater_validate_offer || return 1; fi
     update_package
+    # The package step can take minutes; the cask install must still be the pinned offer.
+    updater_recheck_pinned_offer || return 1
     update_voicebar_app
     # Dedupe may move the original QA bundle into backup. Only a canonical app
     # that passed the existing identity/signature check may replace that target.
