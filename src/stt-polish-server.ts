@@ -12,7 +12,6 @@ import {
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
   getSTTPolishMode,
-  isPolishWarmPrefixEnabled,
   polishFailureKind,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
@@ -265,9 +264,8 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
  */
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
   if (awaitingModelLoad) {
-    // A waiting take can confirm load itself. The default prefix probe still
-    // prepares the actual prompt before any take, including the launch starter.
-    if (queuedPolishDeadline > performance.now() && !isPolishWarmPrefixEnabled(env)) return;
+    // A waiting take can fill the cache and confirm load itself.
+    if (queuedPolishDeadline > performance.now()) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
     // child first, without re-entering the manager or sending any dictation.

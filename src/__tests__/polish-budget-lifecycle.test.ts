@@ -65,7 +65,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     env: { ...env, ...settings } });
   const generated = () => Response.json({ choices: [{ message: { content: "Keep both." } }] });
 
-  it.each([false, true])("a take starting its own launch runs only a prefix probe (prefix %p) and leaves no deadline", async prefix => {
+  it.each([false, true])("a take starting its own launch skips the probe (prefix %p) and leaves no deadline", async prefix => {
     const { options } = fakeServers();
     const original = polish.withSTTPolishServer;
     const manager = spyOn(polish, "withSTTPolishServer").mockImplementation((work, params) => original(work, { ...options, ...params }));
@@ -75,7 +75,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     try {
       expect(await take({ VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? undefined : "0" })).toMatchObject({ status: "applied", text: "Keep both." });
       const methods = () => network.mock.calls.map(([, init]) => init?.method);
-      expect(methods()).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
+      expect(methods()).toEqual(["GET", "POST"]);
       await polish.stopSTTPolishServerAndWait();
       network.mockClear();
       await polish.ensureSTTPolishServer(options);
@@ -370,7 +370,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     expect(calls).toBe(1); // Expired work must not send the take even after the launch succeeds.
   });
 
-  it.each([false, true])("admits a queued take without an extra small probe, retaining prefix preparation (prefix %p)", async prefix => {
+  it.each([false, true])("admits a queued take without a launch probe (prefix %p)", async prefix => {
     const { options, currentPid } = fakeServers();
     const ready = Promise.withResolvers<boolean>();
     const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? undefined : "0" };
@@ -393,8 +393,8 @@ describe("polish baseline while the generation thread is still loading", () => {
       expect(reads).toEqual([]);
       ready.resolve(true);
       expect(await take).toMatchObject({ text: "Keep both.", status: "applied" });
-      expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
-      expect(reads).toEqual(prefix ? [2680, 2680] : [2680]);
+      expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+      expect(reads).toEqual([2680]);
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", baseline_rss_mb: 2680 });
       footprint += 769;
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed" });
@@ -402,6 +402,37 @@ describe("polish baseline while the generation thread is still loading", () => {
       ready.resolve(true);
       await launch;
       probe.mockRestore();
+    }
+  });
+
+  it("sends the waiting take as the first generation even with prefix warming explicitly on", async () => {
+    const { options, currentPid } = fakeServers();
+    const listening = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<boolean>();
+    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1" };
+    const posts: string[] = [];
+    const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "GET") return Response.json({ data: [] });
+      posts.push(JSON.parse(String(init?.body)).messages[1].content);
+      return generated();
+    }, { preconnect: globalThis.fetch.preconnect }));
+    polish.setPolishRssProbeForTests(async () => 2680);
+    const launch = polish.ensureSTTPolishServer({ ...options, env: settings, isEndpointReady: async () => {
+      if (!currentPid()) return false;
+      listening.resolve();
+      return ready.promise;
+    } });
+    try {
+      await listening.promise;
+      const result = take(settings);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      ready.resolve(true);
+      expect(await result).toMatchObject({ status: "applied", text: "Keep both." });
+      expect(posts).toEqual(["Raw Whisper text:\nkeep both\n\nVoiceLayer cleaned text to fix:\nkeep both"]);
+    } finally {
+      ready.resolve(true);
+      await launch;
+      network.mockRestore();
     }
   });
 
