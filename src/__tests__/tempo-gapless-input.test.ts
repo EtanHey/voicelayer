@@ -321,18 +321,21 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
     const mp3 = join(directory, "fallback-stream.mp3");
     writeFileSync(mp3, "ID3 not a wav");
     const hang = hangingDecoder("fallback-stream", false);
+    // Always leaves a partial output, which the hung decoder may be killed too early to write.
+    const failing = join(directory, "failing-decoder.sh");
+    writeFileSync(failing, `#!/bin/sh\nprintf partial > "$6"\nexit 3\n`, { mode: 0o755 });
     using generations = recordGenerations();
-    for (const decoder of [hang.path, join(directory, "no-such-afconvert"), null]) {
+    for (const decoder of [hang.path, failing, join(directory, "no-such-afconvert"), null]) {
       const spawned: string[][] = [];
       const { proc, started } = startFilePlayer(mp3, RATE, () => true, {
-        player: "afplay", isResidentStack: true, tempoPlayer: "/sox/play", decoder, decodeTimeoutMs: 300,
+        player: "afplay", isResidentStack: true, tempoPlayer: "/sox/play", decoder, decodeTimeoutMs: decoder === failing ? 4_000 : 300,
         spawn: argv => { spawned.push(argv); return { pid: 8600, exited: Promise.resolve(0), kill() {} }; },
       });
       expect(await started).toBe(true);
       expect(await proc.exited).toBe(0);
       expect(spawned.map(argv => argv[2])).toEqual([mp3]);
     }
-    expect(generations.pids).toHaveLength(1); // only the hung decoder launched
+    expect(generations.pids).toHaveLength(2); // the hung decoder and the failing one
     expect(alive(generations.pids[0])).toBe(false);
     expect(readdirSync(directory).filter(name => name.startsWith("fallback-stream.mp3."))).toEqual([]);
   });
