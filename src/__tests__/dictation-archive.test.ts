@@ -31,15 +31,18 @@ it("leaves another writer's completed archive intact when a download fails", asy
   expect(readdirSync(dirname(archive))).toEqual(["test-clean.tar.gz"]);
 });
 
-it("rejects a bad download and preserves an existing bad archive for diagnosis", async () => {
+it("rejects a bad download and replaces a damaged archive only with verified bytes", async () => {
   const archive = archivePath();
   await expect(ensureArchive(archive, digest, path => writeFileSync(path, "wrong")))
     .rejects.toThrow("Invalid LibriSpeech archive digest");
   expect(readdirSync(dirname(archive))).toEqual([]);
   writeFileSync(archive, "existing");
-  await expect(ensureArchive(archive, digest, () => { throw new Error("unexpected download"); }))
+  await expect(ensureArchive(archive, digest, path => writeFileSync(path, "wrong")))
     .rejects.toThrow("Invalid LibriSpeech archive digest");
   expect(readFileSync(archive, "utf8")).toBe("existing");
+  await ensureArchive(archive, digest, path => writeFileSync(path, contents));
+  expect(readFileSync(archive, "utf8")).toBe(contents);
+  expect(readdirSync(dirname(archive))).toEqual(["test-clean.tar.gz"]);
 });
 
 it("keeps overlapping downloads separate and reuses the verified result", async () => {

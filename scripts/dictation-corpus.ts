@@ -32,19 +32,19 @@ export function frozenPCM(clip: Clip) {
 }
 
 export async function ensureArchive(archive: string, expectedDigest: string, download: (path: string) => void) {
-  async function verify(path: string) {
+  async function matches(path: string) {
     const hash = new Bun.CryptoHasher("sha256");
     for await (const bytes of Bun.file(path).stream()) hash.update(bytes);
-    if (hash.digest("hex") !== expectedDigest) throw new Error("Invalid LibriSpeech archive digest");
+    return hash.digest("hex") === expectedDigest;
   }
-  if (existsSync(archive)) return verify(archive);
+  if (existsSync(archive) && await matches(archive)) return;
 
   // Keep each writer on the destination volume and publish only verified bytes.
+  // The rename also replaces a damaged archive left by an interrupted older download.
   const partial = `${archive}.${randomUUID()}.part`;
   try {
     download(partial);
-    await verify(partial);
-    if (existsSync(archive)) return verify(archive);
+    if (!await matches(partial)) throw new Error("Invalid LibriSpeech archive digest");
     renameSync(partial, archive);
   } finally {
     rmSync(partial, { force: true });
