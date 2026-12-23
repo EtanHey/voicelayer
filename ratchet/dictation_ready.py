@@ -36,7 +36,7 @@ CONFIG = "ratchet/dictation-ready.json"
 RECEIPT_DIR = "ratchet/receipts/m1"
 WORKFLOW = ".github/workflows/dictation-ready.yml"
 CHECKER = "ratchet/dictation_ready.py"
-SCHEMA = 3
+SCHEMA = 4
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
 # Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
@@ -225,7 +225,8 @@ TAKE = {"id": "s", "release_to_ready_ms": "f", "release_wall_ms": "f", "ready_wa
         "polish_status": "s", "plain": {"backend": "s", "polish_status": "s", "added": "i", "lost": "i"},
         "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_rss_mb": "i?", "identity_sha256": "s"}
 PASS = {"load1_before": "f", "load1_after": "f", "takes": "list"}
-SETTINGS = {key: "b" for key in ("polish", "smart_chunks", "outro_gate", "coherent_paragraphs", "pause_paragraphs", "chunked_stt")}
+SETTINGS = {key: "b" for key in ("polish", "warm_prefix", "smart_chunks", "outro_gate", "coherent_paragraphs",
+                                    "pause_paragraphs", "chunked_stt")}
 SETTING_KEYS = set(SETTINGS)
 MODELS = {"recognizer": "s", "parakeet_weights_sha256": "s", "parakeet_config_sha256": "s",
           "parakeet_tokenizer_sha256": "s", "qwen_revision": "s", "qwen_sha256": "s", "polish_model": "t", "stop": "s"}
@@ -345,6 +346,9 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
         failures.append("wrong-runtime: recognizer is not Parakeet")
     if not receipt["settings"]["polish"] or receipt["polish"] != "on":
         failures.append("wrong-model: polish was not on")
+    if not receipt["settings"]["warm_prefix"]:
+        # 2.4.21 primes the polish prompt prefix before every take; without it a take pays ~5 s more.
+        failures.append("wrong-model: the polish prefix warm-up was not on")
     pins = config.get("pins")
     if pins:
         for section in sorted(pins):

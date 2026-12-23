@@ -29,7 +29,7 @@ MODELS = dict(recognizer="parakeet", parakeet_weights_sha256="a" * 64, parakeet_
               parakeet_tokenizer_sha256="9" * 64, qwen_revision="b" * 40, qwen_sha256="d" * 64,
               polish_model="mlx-community/Qwen3-4B-Instruct-2507-4bit", stop="physical")
 RUNTIME = dict(bun_version="1.4.5", parakeet_python_sha256="e" * 64, mlx_python_sha256="f" * 64, mlx_lm_version="0.31.3")
-SETTINGS = dict(polish=True, smart_chunks=False, outro_gate=True, coherent_paragraphs=False,
+SETTINGS = dict(polish=True, warm_prefix=True, smart_chunks=False, outro_gate=True, coherent_paragraphs=False,
                 pause_paragraphs=True, chunked_stt=False)
 PINS = dict(models={k: v for k, v in MODELS.items() if k != "polish_model"}, runtime=dict(RUNTIME), settings=dict(SETTINGS))
 
@@ -359,6 +359,18 @@ class DictationReadyTests(unittest.TestCase):
         self.repo.receipt(receipt_for(self.repo.path, self.base, models=dict(MODELS, polish_model="mlx-community/other"),
                                       measured_at="2026-12-26"))
         self.assertFailure(self.judge(), "wrong-model: polish model")
+
+    def test_warm_prefix_recorded_off_fails_with_or_without_pins(self):
+        off = dict(SETTINGS, warm_prefix=False)
+        self.repo.receipt(receipt_for(self.repo.path, self.base, settings=off))
+        self.assertFailure(self.judge(), "wrong-model: the polish prefix warm-up was not on")
+        self.repo.config(pins=dict(PINS), ceiling_ms=1000)
+        self.assertFailure(self.judge(), "wrong-model: the polish prefix warm-up was not on")
+
+    def test_receipt_without_the_warm_prefix_setting_is_malformed(self):
+        def drop(d):
+            d["settings"].pop("warm_prefix")
+        self.assertFailure(self.edited(drop), "malformed")
 
     def test_wrong_host_fails(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base, host=dict(cpu="Apple M4 Max", memory_bytes=1)))

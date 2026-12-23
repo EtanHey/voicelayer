@@ -28,7 +28,7 @@ import type { Clip } from "./dictation-corpus";
 import { percentile, scoreWords } from "./dictation-stats";
 
 export const ROW = "dictation-ready-le20s";
-export const SCHEMA = 3;
+export const SCHEMA = 4;
 export const WARMUPS = 2;
 export const TAKES_PER_WORKER = 12;
 export const TREE_RSS_BUDGET_MB = 7_000;
@@ -261,7 +261,8 @@ export function identityDigest(body: { models: unknown; runtime: unknown; settin
 
 /** The processing switches a worker really ran with. */
 export interface RealtimeSettings {
-  polish: boolean; smart_chunks: boolean; outro_gate: boolean;
+  /** 2.4.21: the polish prompt-prefix warm-up runs (the warm-up on and its prefix on). */
+  polish: boolean; warm_prefix: boolean; smart_chunks: boolean; outro_gate: boolean;
   coherent_paragraphs: boolean; pause_paragraphs: boolean; chunked_stt: boolean;
 }
 
@@ -315,6 +316,13 @@ export async function realtimeArm() {
   const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }), { log: false });
   const server = mlx.server;
   process.env.QA_VOICE_STT_POLISH_ENDPOINT = mlx.endpoint;
+  // The app starts its managed polish server at launch and primes it before any take with one synthetic
+  // one-token request carrying the first polish prefix (settlePolishBaseline). That server is fixed to
+  // 8080, which is the live app's, so this worker's private server gets the same request here. Each take
+  // then sends its own recording-start warm-up, as on an already resident server.
+  const polishModule = await import("../src/stt-polish");
+  const launchEnv = (await import("../src/processing-settings")).processingEnv();
+  await polishModule.requestPolishWarmupOverHttp(mlx.endpoint, launchEnv, 10_000, new AbortController().signal);
   const bar = voiceBarStandIn(process.env.VOICELAYER_SOCKET_PATH!);
   const stopAll = () => { if (server.exitCode === null) server.kill(); };
   process.on("exit", stopAll);
@@ -330,7 +338,8 @@ export async function realtimeArm() {
   await bar.until(e => e.data.type === "client_hello", 0, 10_000, "client hello");
   const env = processingEnv();
   const settings: RealtimeSettings = {
-    polish: (await import("../src/stt-polish")).getSTTPolishMode(env) === "on",
+    polish: polishModule.getSTTPolishMode(env) === "on",
+    warm_prefix: polishModule.isSTTPolishWarmupEnabled(env) && polishModule.isPolishWarmPrefixEnabled(env),
     smart_chunks: (await import("../src/stt")).isSmartWavChunkingEnabled(env),
     outro_gate: (await import("../src/stt-outro-gate")).outroGateEnabled(env),
     coherent_paragraphs: (await import("../src/stt-coherent-paragraphs")).coherentParagraphsEnabled(env),

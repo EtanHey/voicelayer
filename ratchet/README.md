@@ -120,6 +120,11 @@ exactly 3 passes; the value is then the median of the pass p50s. Two models stay
 private Qwen polish server): a polished take needs both. Workers restart every 12 takes or above
 7 GB of process-tree memory and discard 2 warm-up takes. Workers run the product's default
 processing switches, never the live ones, and every worker of a run must report the same switches.
+Since 2.4.21 the app starts its polish server at launch and primes it with one synthetic one-token
+request carrying the first polish prefix, and every take sends its own prefix warm-up at recording
+start. The product's managed server is fixed to the live app's port, so each worker sends that same
+launch request to its private server before its first take. The receipt records `warm_prefix`
+(the warm-up and its prefix both on); a receipt with it off fails, pinned or not.
 Each worker hashes, from disk, what it loads: Parakeet's weights, config and tokenizer, every
 file of the polish model's snapshot, both Python environments and Bun. Every take carries that
 identity. A saved take from another identity is not reused on resume; it is measured again.
