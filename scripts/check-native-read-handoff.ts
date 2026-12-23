@@ -97,9 +97,10 @@ try {
   const submissionDelay = scheduled - render;
   const drainMargin = drain - scheduled;
   const playbackGap = audible - drain;
-  // Both fences use .dataPlayedBack on the same output route, so both callbacks
-  // already account for device latency. The timestamps cannot isolate callback
-  // delivery jitter from a real gap. Hosted CI measured up to 121.13 ms between fences.
+  // The adjacent one-frame fences play in order on one node (0.021 ms apart
+  // at 48 kHz). We timestamp their .dataPlayedBack callbacks, which already
+  // include device latency and can be stamped out of order (-0.02 ms on hosted CI).
+  const callbackOrderAllowanceMs = 1;
   const hosted = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
   // One of 81 hosted submissions took 50.27 ms, with two more at 45.77 and 47.04.
   // Allow hosted jitter while staying below the fixture's 100 ms pre-drain tail.
@@ -111,8 +112,9 @@ try {
   assert(submissionDelay >= 0 && submissionDelay <= submissionBudgetMs,
     `Ready successor missed the ${submissionBudgetMs} ms submission budget`);
   assert(drainMargin > 0, "Ready successor waited for the preceding device drain");
-  assert(playbackGap >= 0 && playbackGap <= playbackGapBudgetMs,
-    `Successor playback fell outside the ${playbackGapBudgetMs} ms drain-to-audible window`);
+  assert(playbackGap >= -callbackOrderAllowanceMs && playbackGap <= playbackGapBudgetMs,
+    `Expected drain-to-audible callback gap between -${callbackOrderAllowanceMs} and ${playbackGapBudgetMs} ms, ` +
+    `got ${playbackGap.toFixed(3)} ms`);
 } finally {
   rmSync(root, { recursive: true, force: true });
 }
