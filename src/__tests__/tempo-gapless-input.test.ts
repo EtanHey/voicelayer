@@ -103,14 +103,15 @@ function renderPlayArgv(argv: string[], output: string): Float32Array {
  * A decoder that writes a partial output, reports its pid through a FIFO (the deterministic barrier: the read finishes
  * only once the partial file exists), then hangs. Returns the script and the pending pid.
  */
-function hangingDecoder(name: string): { path: string; pid: Promise<number> } {
+// report=false: a short deadline can kill the script before it writes, so take the pid from recordGenerations().
+function hangingDecoder(name: string, report = true): { path: string; pid: Promise<number> } {
   const fifo = join(directory, `${name}.fifo`);
   rmSync(fifo, { force: true });
   expect(Bun.spawnSync(["mkfifo", fifo], { env: process.env }).exitCode).toBe(0);
   const path = join(directory, `${name}.sh`);
-  writeFileSync(path, `#!/bin/sh\nprintf partial > "$6"\necho $$ > '${fifo}'\nexec sleep 30\n`);
+  writeFileSync(path, `#!/bin/sh\nprintf partial > "$6"\n${report ? `echo $$ > '${fifo}'\n` : ""}exec sleep 30\n`);
   chmodSync(path, 0o755);
-  return { path, pid: readFile(fifo, "utf8").then(text => Number(text.trim())) };
+  return { path, pid: report ? readFile(fifo, "utf8").then(text => Number(text.trim())) : Promise.resolve(NaN) };
 }
 
 function alive(pid: number): boolean {
@@ -121,11 +122,12 @@ function alive(pid: number): boolean {
 function recordGenerations() {
   const real = generation.runSpeechGeneration;
   const calls: string[][] = [];
+  const pids: number[] = [];
   const spy = spyOn(generation, "runSpeechGeneration").mockImplementation((argv, signal, timeoutMs, onSpawn) => {
     calls.push(argv);
-    return real(argv, signal, timeoutMs, onSpawn);
+    return real(argv, signal, timeoutMs, pid => { pids.push(pid); onSpawn?.(pid); });
   });
-  return { calls, restore: () => spy.mockRestore() };
+  return { calls, pids, restore: () => spy.mockRestore(), [Symbol.dispose]: () => spy.mockRestore() };
 }
 
 /**
@@ -231,14 +233,14 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
 
   it.skipIf(!encoder)("native: a hung decoder is reaped at its deadline and SoX renders the original MP3", async () => {
     const mp3 = await productChunk(24_000, "hang-native");
-    const hang = hangingDecoder("hang-native");
+    const hang = hangingDecoder("hang-native", false);
     const generations = recordGenerations();
     try {
       const begun = performance.now();
       const { pcm, scratch } = await nativeSubmission(mp3, { decoder: hang.path, timeoutMs: 300 });
       const elapsed = performance.now() - begun;
-      const pid = await hang.pid;
-      expect(alive(pid)).toBe(false);
+      expect(generations.pids).toHaveLength(2); // the decoder, then SoX
+      expect(alive(generations.pids[0])).toBe(false);
       expect(elapsed).toBeLessThan(10_000);
       expect(scratch.filter(name => name.includes(".decoded."))).toEqual([]);
       expect(generations.calls.map(argv => argv[0])).toEqual([hang.path, sox!]);
@@ -318,7 +320,8 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
   it("streaming: a hung or unlaunchable decoder falls back to SoX on the original file", async () => {
     const mp3 = join(directory, "fallback-stream.mp3");
     writeFileSync(mp3, "ID3 not a wav");
-    const hang = hangingDecoder("fallback-stream");
+    const hang = hangingDecoder("fallback-stream", false);
+    using generations = recordGenerations();
     for (const decoder of [hang.path, join(directory, "no-such-afconvert"), null]) {
       const spawned: string[][] = [];
       const { proc, started } = startFilePlayer(mp3, RATE, () => true, {
@@ -329,7 +332,8 @@ describe("w11: scaled-rate tempo input keeps every sample of each chunk", () => 
       expect(await proc.exited).toBe(0);
       expect(spawned.map(argv => argv[2])).toEqual([mp3]);
     }
-    expect(alive(await hang.pid)).toBe(false);
+    expect(generations.pids).toHaveLength(1); // only the hung decoder launched
+    expect(alive(generations.pids[0])).toBe(false);
     expect(readdirSync(directory).filter(name => name.startsWith("fallback-stream.mp3."))).toEqual([]);
   });
 
