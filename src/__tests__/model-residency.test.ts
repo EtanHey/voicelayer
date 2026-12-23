@@ -1,3 +1,4 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { rmSync } from "fs";
@@ -6,6 +7,8 @@ import { ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-
 import { resetSTTPolishServerManagerForTests, withSTTPolishServer } from "../stt-polish-server";
 
 import { __resetWhisperServerStateForTests, __setWhisperServerTestHooksForTests, ensureServer, transcribeViaServer } from "../whisper-server";
+
+useFakePolishProbe();
 
 const settings = join(process.env.VOICELAYER_STATE_DIR!, "idle-test.json");
 afterEach(() => { rmSync(settings, { force: true }); resetSTTPolishServerManagerForTests(); });

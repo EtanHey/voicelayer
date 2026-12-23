@@ -1,12 +1,15 @@
 // 2.4.18 presence governs: while Etan is present, no request-idle timer unloads Whisper or the polish
 // server. The saved idle_unload_seconds is shortened to stand in for "no requests for more than 600 s";
 // only an explicit opt-in (saved unload_when_idle, or its env) arms the old timer.
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { getStateDir } from "../paths";
 import { __resetWhisperServerStateForTests, __setWhisperServerTestHooksForTests, ensureServer } from "../whisper-server";
 import { resetSTTPolishServerManagerForTests, withSTTPolishServer } from "../stt-polish-server";
+
+useFakePolishProbe();
 
 const KEYS = ["VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "VOICELAYER_MODEL_SETTINGS_PATH"] as const;
 const saved = Object.fromEntries(KEYS.map(k => [k, process.env[k]]));

@@ -243,7 +243,7 @@ function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
-function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
+export function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
   return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
 }
@@ -386,7 +386,7 @@ interface OpenAIChatCompletionResponse {
 function logPolishTokenCounts(
   env: STTPolishEnv,
   usage: OpenAIChatCompletionResponse["usage"],
-  kind: "warmup" | "polish",
+  kind: "baseline" | "warmup" | "polish",
   attempt = 1,
   retry: STTPolishRetryReason | null = null,
 ): void {
@@ -1711,7 +1711,7 @@ class PolishTransportError extends Error {
   }
 }
 
-function polishFailureKind(error: unknown): STTPolishFailureKind {
+export function polishFailureKind(error: unknown): STTPolishFailureKind {
   if (error instanceof PolishTransportError) return error.failureKind;
   if (error instanceof Error && error.name === "AbortError") return "timeout";
   if (error && typeof error === "object") {
@@ -1831,6 +1831,7 @@ async function requestPolishOverHttp(
       );
     }
     const text = extractPolishResponseText(payload);
+    controller.signal.throwIfAborted();
     logPolishTokenCounts(env, payload.usage, "polish", options.attempt, options.retryReason);
     return text;
   } catch (err) {
@@ -1843,10 +1844,11 @@ async function requestPolishOverHttp(
   }
 }
 
-async function requestPolishWarmupOverHttp(
+export async function requestPolishWarmupOverHttp(
   endpoint: string,
   env: STTPolishEnv,
   timeoutMs: number,
+  launchSignal?: AbortSignal,
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
@@ -1854,7 +1856,7 @@ async function requestPolishWarmupOverHttp(
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
+      signal: launchSignal ? AbortSignal.any([launchSignal, controller.signal]) : controller.signal,
       // The single-entry MLX cache can reuse everything through the user
       // template header. Never send actual dictation during warm-up.
       body: JSON.stringify(isPolishWarmPrefixEnabled(env)
@@ -1874,7 +1876,7 @@ async function requestPolishWarmupOverHttp(
           }),
     });
     if (!response.ok) {
-      throw new Error(`polish warmup failed: ${response.status} ${response.statusText}`);
+      throw new PolishTransportError(`polish warmup failed: ${response.status} ${response.statusText}`, "endpoint-error");
     }
     const payload = (await response.json()) as OpenAIChatCompletionResponse;
     if (payload.error) {
@@ -1885,10 +1887,12 @@ async function requestPolishWarmupOverHttp(
       );
     }
     extractPolishResponseText(payload);
-    logPolishTokenCounts(env, payload.usage, "warmup");
+    controller.signal.throwIfAborted();
+    launchSignal?.throwIfAborted();
+    logPolishTokenCounts(env, payload.usage, launchSignal ? "baseline" : "warmup");
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`polish warmup timed out after ${timeoutMs}ms`);
+      throw new PolishTransportError(`polish warmup timed out after ${timeoutMs}ms`, "timeout");
     }
     throw err;
   } finally {
@@ -1899,10 +1903,10 @@ async function requestPolishWarmupOverHttp(
 export async function warmPolishEndpoint(env: STTPolishEnv = process.env): Promise<STTPolishWarmupResult> {
   if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) || getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT) return warmPolishEndpointReady(env);
   const { withSTTPolishServer } = await import("./stt-polish-server");
-  return withSTTPolishServer(() => warmPolishEndpointReady(env), { env });
+  return withSTTPolishServer(confirm => warmPolishEndpointReady(env, confirm), { env });
 }
 
-async function warmPolishEndpointReady(env: STTPolishEnv): Promise<STTPolishWarmupResult> {
+async function warmPolishEndpointReady(env: STTPolishEnv, confirmGeneration?: () => void): Promise<STTPolishWarmupResult> {
   const startedAt = performance.now();
   const buildResult = (
     status: STTPolishWarmupStatus,
@@ -1937,6 +1941,7 @@ async function warmPolishEndpointReady(env: STTPolishEnv): Promise<STTPolishWarm
       env,
       getSTTPolishWarmupTimeoutMs(env),
     );
+    confirmGeneration?.();
     return buildResult("warmed");
   } catch (err) {
     return buildResult(
@@ -2102,7 +2107,7 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      withSTTPolishServer(() => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt), { env }),
+      withSTTPolishServer(confirm => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt, confirm), { env, polishDeadline: deadline }),
       new Promise<STTPolishResult>(resolve => {
         timer = setTimeout(() => {
           const mode = getSTTPolishMode(env);
@@ -2120,7 +2125,7 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
   } finally { clearTimeout(timer); }
 }
 
-async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false): Promise<STTPolishResult> {
+async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false, confirmGeneration?: () => void): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
   const mode = getSTTPolishMode(env);
   const surface = input.surface ?? "dictation";
@@ -2194,6 +2199,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
         env,
         remainingMs(),
       );
+      confirmGeneration?.();
       const result = applyPolishCandidate(
         input.cleanedText,
         polishedText,

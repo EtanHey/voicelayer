@@ -1,3 +1,4 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, it, spyOn } from "bun:test";
 import {
@@ -10,6 +11,8 @@ import {
 import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
 describe("stt-polish-server", () => {
+  useFakePolishProbe();
+
   it("does not restart a busy healthy owner after an unclassified failure", async () => {
     resetSTTPolishServerManagerForTests();
     let spawns = 0;

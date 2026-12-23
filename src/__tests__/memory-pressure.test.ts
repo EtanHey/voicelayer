@@ -4,6 +4,7 @@ import { sttTestPaths } from "./setup/stt-env";
  * with mlx_lm's defaults (10 KV caches, no byte cap; 2.3 GB on 2026-11-11) and memory pressure
  * unloaded only Parakeet, at the first warning, while the polish cache stayed.
  */
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { describe, expect, it } from "bun:test";
 import {
   ensureSTTPolishServer, releaseSTTPolishServerForMemoryPressure, resetSTTPolishServerManagerForTests,
@@ -44,6 +45,8 @@ function fakePolish(stderrLines: string[] = []) {
 }
 
 describe("c8-M2 polish prompt cache has a hard cap", () => {
+  useFakePolishProbe();
+
   it("launches mlx_lm.server with an entry and byte cap when the binary supports them", async () => {
     resetSTTPolishServerManagerForTests();
     const { options, spawnCalls } = fakePolish();
