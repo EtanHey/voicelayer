@@ -35,7 +35,7 @@ export async function polishLongTake(input: STTPolishInput, budgetMs: number,
   run: (input: STTPolishInput, deadline: number) => Promise<STTPolishResult>): Promise<STTPolishResult> {
   const started = performance.now(), deadline = started + budgetMs;
   const parts = planLongTakeChunks(input.cleanedText), output: string[] = [];
-  let applied = 0, attempted = 0;
+  let applied = 0, attempted = 0, partial = 0;
   let failure: STTPolishResult | undefined;
   for (const part of parts) {
     const [, prefix, body, suffix] = /^(\s*)([\s\S]*?)(\s*)$/u.exec(part.text)!;
@@ -43,15 +43,17 @@ export async function polishLongTake(input: STTPolishInput, budgetMs: number,
     if (part.eligible && performance.now() < deadline && failure?.status !== "failed") {
       let result = await run({ ...input, rawText: body, cleanedText: body }, deadline);
       attempted++;
+      // A salvaged chunk keeps its guarded spans; it counts toward a partial take.
+      const usable = (status: string) => status === "applied" || status === "partial";
       // A chunk that came back after the shared deadline is not trusted: keep its source slice.
-      if (result.status === "applied" && performance.now() >= deadline) {
+      if (usable(result.status) && performance.now() >= deadline) {
         result = { ...result, status: "rejected", text: body, polished: false, changed: false, reason: "chunk returned after the shared deadline" };
       }
-      if (result.status === "applied" && !preservesChunkSeam(body, result.text,
+      if (usable(result.status) && !preservesChunkSeam(body, result.text,
         part.start > 0 && !terminal(input.cleanedText.slice(0, part.start)), part.end < input.cleanedText.length)) {
         result = { ...result, status: "rejected", text: body, polished: false, changed: false, reason: "chunk seam changed" };
       }
-      if (result.status === "applied") { text = result.text; applied++; }
+      if (usable(result.status)) { text = result.text; applied++; if (result.status === "partial") partial++; }
       else failure ??= result;
       if (result.status === "failed") failure = result;
     }
@@ -59,14 +61,14 @@ export async function polishLongTake(input: STTPolishInput, budgetMs: number,
   }
   // Only the END of the whole take receives a terminal floor, never an internal seam.
   const text = restoreSentencePunctuation(output.join(""));
-  const complete = applied === parts.length;
+  const complete = applied === parts.length && !partial;
   return {
     inputText: input.cleanedText, text, polishedText: applied ? text : null,
     mode: "on", status: complete ? "applied" : applied ? "partial" : failure?.status ?? "skipped",
     surface: input.surface ?? "dictation", changed: text !== input.cleanedText,
     polished: applied > 0, retried: false, latencyMs: performance.now() - started,
     chunkCounts: { applied, attempted, total: parts.length },
-    reason: `Long-take chunks: applied=${applied}/${parts.length}, attempted=${attempted}; ${failure?.status ?? (performance.now() >= deadline ? "shared budget expired" : "deterministic spans")}`,
+    reason: `Long-take chunks: applied=${applied}/${parts.length}, attempted=${attempted}${partial ? `, salvaged=${partial}` : ""}; ${failure?.status ?? (performance.now() >= deadline ? "shared budget expired" : "deterministic spans")}`,
     ...(failure?.failureKind ? { failureKind: failure.failureKind } : {}),
   };
 }

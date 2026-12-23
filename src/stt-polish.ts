@@ -1,4 +1,5 @@
 import { POLISH_CHUNK_CHARS, polishLongTake } from "./stt-polish-chunks";
+import { salvageSpans } from "./stt-polish-salvage";
 import { getSTTDictionaryCommands } from "./stt-cleanup";
 import { canonicalDeliveryInput, restoreSourceEllipsisMarkers } from "./stt-delivery-format";
 import { requireIsolatedOverride } from "./test-isolation";
@@ -1254,6 +1255,10 @@ function hasExplicitSelfCorrectionCue(text: string): boolean {
   );
 }
 
+function lineListMarkers(text: string): string {
+  return [...text.matchAll(/(?:^|\n)[ \t]*(\d{1,2})\.(?=\s|$)/gu)].map(match => match[1]).join(",");
+}
+
 function hasNumberedMarkdownList(text: string): boolean {
   return /(?:^|\n)\s*1\.\s+\S/u.test(text) && /(?:^|\n)\s*2\.\s+\S/u.test(text);
 }
@@ -1485,6 +1490,8 @@ function validatePolishCandidate(
   cleanedText: string,
   polishedText: string,
   env: STTPolishEnv,
+  // Salvage validates many spans; it loads the commands once (~15 ms each).
+  dictionaryCommands: ReadonlySet<string> = getSTTDictionaryCommands(env),
 ): string | null {
   const candidate = polishedText.trim();
   const allowedSelfCorrectionRewrite = isAllowedSelfCorrectionRewrite(
@@ -1507,7 +1514,7 @@ function validatePolishCandidate(
     !allowedSelfCorrectionRewrite &&
     !allowedSpokenListRewrite;
   if (!candidate) return "empty polish response";
-  const commandRule = standaloneDictionaryCommandsPreserved(cleanedText, candidate, getSTTDictionaryCommands(env));
+  const commandRule = standaloneDictionaryCommandsPreserved(cleanedText, candidate, dictionaryCommands);
   if (commandRule !== "ok") return commandRule;
   if (/Raw Whisper text:|VoiceLayer cleaned text to fix:/i.test(candidate)) {
     return "polish response echoed the prompt";
@@ -1521,7 +1528,10 @@ function validatePolishCandidate(
   if (
     /(?:^|\n)\s*\d{1,2}\.\s+\S/u.test(candidate) &&
     !hasNumberedMarkdownList(cleanedText) &&
-    !allowedSpokenListRewrite
+    !allowedSpokenListRewrite &&
+    // A marker the cleaned text already starts a line with is not invented
+    // (a long take's later chunk starts at "3.", without its "1." and "2.").
+    lineListMarkers(candidate) !== lineListMarkers(cleanedText)
   ) {
     return POLISH_REJECTION_REASONS.INVENTED_LIST_ITEM;
   }
@@ -1722,6 +1732,101 @@ function restoreNumberForms(cleaned: string, reply: string): string {
   return result + reply.slice(offset);
 }
 
+// Exactly what the rules stage removes; all-caps forms are acronyms it keeps.
+const CLEANUP_FILLER = /^(?:um|uh|er)$/iu;
+const CLEANUP_FILLER_ACRONYM = /^(?:UM|UH|ER)$/u;
+const SENTENCE_START = /(?:^|[.!?]["'”’)\]]*\s+|\n\s*)$/u;
+
+/**
+ * The cleaned forms win, as with number forms. Polish sees the raw text and
+ * puts back an um/uh/er the rules stage removed: drop it again. A word polish
+ * only joined or split ("e-mail" → "email") keeps the cleaned spelling. Words
+ * only ever move toward the cleaned text; every guard still runs afterwards.
+ */
+function restoreCleanedForms(cleaned: string, reply: string): string {
+  const pattern = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+  const a = [...cleaned.matchAll(pattern)], b = [...reply.matchAll(pattern)];
+  if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return reply;
+  const key = (match: RegExpMatchArray) => match[0].toLowerCase().replace(/’/gu, "'");
+  const end = (match: RegExpMatchArray) => match.index! + match[0].length;
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i][j] = key(a[i]) === key(b[j]) ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  const edits: Array<{ start: number; end: number; text: string }> = [];
+  const hunk = (i0: number, i1: number, j0: number, j1: number) => {
+    if (j0 === j1) return;
+    const inserted = b.slice(j0, j1);
+    if (i0 === i1 && inserted.every(m => CLEANUP_FILLER.test(m[0]) && !CLEANUP_FILLER_ACRONYM.test(m[0]))) {
+      // Take the filler's own trailing comma and space; at the very end, the space before it.
+      edits.push(j1 < b.length
+        ? { start: b[j0].index!, end: b[j1].index!, text: "" }
+        : { start: j0 > 0 ? end(b[j0 - 1]) : b[j0].index!, end: end(b[j1 - 1]), text: "" });
+      return;
+    }
+    if (i0 === i1) return;
+    const source = a.slice(i0, i1).map(key).join(""), target = inserted.map(key).join("");
+    if (source !== target) return;
+    let text = cleaned.slice(a[i0].index!, end(a[i1 - 1]));
+    // Keep polish's sentence-start capital, never an identifier's inner capital.
+    if (SENTENCE_START.test(reply.slice(0, b[j0].index!)) && /^\p{Lu}/u.test(inserted[0][0])) {
+      text = text[0].toUpperCase() + text.slice(1);
+    }
+    edits.push({ start: b[j0].index!, end: end(b[j1 - 1]), text });
+  };
+  let i = 0, j = 0, i0 = 0, j0 = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && key(a[i]) === key(b[j])) {
+      hunk(i0, i, j0, j);
+      i++; j++; i0 = i; j0 = j;
+    } else if (j >= b.length || (i < a.length && lcs[i + 1][j] >= lcs[i][j + 1])) i++;
+    else j++;
+  }
+  hunk(i0, i, j0, j);
+  let result = reply;
+  for (const edit of edits.reverse()) {
+    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+    // A removed filler that opened a sentence hands the capital to the next word.
+    if (!edit.text && SENTENCE_START.test(result.slice(0, edit.start))) {
+      result = result.slice(0, edit.start) + result.slice(edit.start).replace(/^\p{Ll}/u, c => c.toUpperCase());
+    }
+  }
+  return result;
+}
+
+/** A projection failure leaves the reply as it was for normal validation. */
+export function guardedCleanedForms(cleaned: string, candidate: string, project = restoreCleanedForms): string {
+  try {
+    return project(cleaned, candidate);
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_cleaned_form_guard_error"}');
+    } catch {
+      // A logging failure must not discard the candidate either.
+    }
+    return candidate;
+  }
+}
+
+/**
+ * Cleaned forms are a second chance, never a rewrite of accepted polish: they
+ * apply only when the reply as given is refused. A refusal keeps its first reason.
+ */
+function validateWithCleanedForms(
+  cleaned: string, candidate: string, env: STTPolishEnv, commands: ReadonlySet<string>,
+): { projected: string; validationReason: string | null } {
+  const validationReason = validatePolishCandidate(cleaned, candidate, env, commands);
+  if (!validationReason) return { projected: candidate, validationReason };
+  const restored = guardedCleanedForms(cleaned, candidate);
+  // Restoring every change back to the cleaned text is a refusal, not polish.
+  return restored !== candidate && restored.trim() !== cleaned.trim() &&
+    !validatePolishCandidate(cleaned, restored, env, commands)
+    ? { projected: restored, validationReason: null }
+    : { projected: candidate, validationReason };
+}
+
 /** A projection failure leaves the original reply for normal validation. */
 export function guardedNumberForms(
   cleaned: string,
@@ -1762,8 +1867,10 @@ function applyPolishCandidate(
     !/[\r\n]/u.test(trimmedPolishedText)
     ? trimmedPolishedText.replace(/^[-—][ \t]+(?=\S)/u, "")
     : trimmedPolishedText;
-  const projected = guardedNumberForms(cleanedText, candidateText);
-  const validationReason = validatePolishCandidate(cleanedText, projected, env);
+  const commands = getSTTDictionaryCommands(env);
+  const { projected, validationReason } = validateWithCleanedForms(
+    cleanedText, guardedNumberForms(cleanedText, candidateText), env, commands,
+  );
   const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, projected);
   const rejectionReason = validationReason ??
     (restoredText === null ? POLISH_REJECTION_REASONS.CHANGED_LEXICAL_CONTENT : null);
@@ -1786,6 +1893,60 @@ function applyPolishCandidate(
     );
   }
   return buildResult(guardedPolishText(cleanedText, restoredText), candidateText, "applied", undefined, retried);
+}
+
+/** The same acceptance path as a whole reply, for one span. */
+function acceptPolishSpan(cleaned: string, candidate: string, env: STTPolishEnv, commands: ReadonlySet<string>): string | null {
+  const { projected, validationReason } = validateWithCleanedForms(cleaned, guardedNumberForms(cleaned, candidate), env, commands);
+  if (validationReason) return null;
+  const restored = restoreSourceEllipsisMarkers(cleaned, projected);
+  return restored === null ? null : guardedPolishText(cleaned, restored);
+}
+
+/**
+ * A rejected reply keeps every span the guards accept; only a failing span
+ * falls back to its own text. The stitched take must pass the whole-take guards
+ * too, or the take stays rejected. Runs after any retry decision; no model call.
+ */
+export function salvageRejectedPolish(
+  cleanedText: string,
+  result: STTPolishResult,
+  env: STTPolishEnv,
+): STTPolishResult {
+  if (result.status !== "rejected" || result.mode !== "on" || !result.polishedText) return result;
+  const startedAt = performance.now();
+  try {
+    // Only commands present in the cleaned text are checked; none without a "/".
+    const commands = cleanedText.includes("/") ? getSTTDictionaryCommands(env) : new Set<string>();
+    const pieces = salvageSpans(
+      cleanedText,
+      result.polishedText,
+      (cleaned, candidate) => acceptPolishSpan(cleaned, candidate, env, commands),
+      (cleaned, candidate) => punctuationFloorFallbackText(cleaned, candidate),
+    );
+    if (!pieces) return result;
+    const text = pieces.map(piece => piece.text).join("");
+    if (validatePolishCandidate(cleanedText, text, env, commands) || restoreSourceEllipsisMarkers(cleanedText, text) === null) {
+      return result;
+    }
+    const count = (kind: string) => pieces.filter(piece => piece.kind === kind).length;
+    return {
+      ...result,
+      text,
+      status: "partial",
+      changed: text !== cleanedText,
+      polished: true,
+      latencyMs: result.latencyMs + performance.now() - startedAt,
+      reason: `Polish salvage: polished=${count("polished")}, unchanged=${count("same")}, raw=${count("raw")}; ${result.reason ?? "rejected"}`,
+    };
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_salvage_error"}');
+    } catch {
+      // The rejected result is still delivered.
+    }
+    return result;
+  }
 }
 
 /**
@@ -2337,7 +2498,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             ? "rejected"
             : null;
       if (retryReason && remainingMs() < 2_000) {
-        const exhausted = buildResult(buildFallbackText(result.polishedText ?? undefined), result.polishedText, result.status, result.error);
+        const exhausted = salvageRejectedPolish(input.cleanedText, buildResult(buildFallbackText(result.polishedText ?? undefined), result.polishedText, result.status, result.error), env);
         writePolishLog(exhausted, input.rawText, input.cleanedText, env);
         return exhausted;
       }
@@ -2359,7 +2520,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
                 remainingMs(),
                 { retryReason, attempt },
               );
-              latestResult = applyPolishCandidate(
+              latestResult = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
                 input.cleanedText,
                 retryPolishedText,
                 mode,
@@ -2367,7 +2528,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
                 buildFallbackText,
                 env,
                 true,
-              );
+              ), env);
               if (
                 latestResult.status !== "applied" ||
                 latestResult.polishedText !== input.cleanedText ||
@@ -2424,7 +2585,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             remainingMs(),
             { retryReason, attempt: 2 },
           );
-          const retryResult = applyPolishCandidate(
+          const retryResult = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
             input.cleanedText,
             retryPolishedText,
             mode,
@@ -2432,18 +2593,18 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             buildFallbackText,
             env,
             true,
-          );
+          ), env);
           writePolishLog(retryResult, input.rawText, input.cleanedText, env);
           return retryResult;
         } catch (retryErr) {
-          const retryFailedResult = buildResult(
+          const retryFailedResult = salvageRejectedPolish(input.cleanedText, buildResult(
             buildFallbackText(result.polishedText ?? undefined),
             result.polishedText,
             result.status,
             retryErr instanceof Error ? retryErr.message : String(retryErr),
             true,
             polishFailureKind(retryErr),
-          );
+          ), env);
           writePolishLog(
             retryFailedResult,
             input.rawText,
@@ -2453,8 +2614,9 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
           return retryFailedResult;
         }
       }
-      writePolishLog(result, input.rawText, input.cleanedText, env);
-      return result;
+      const settled = salvageRejectedPolish(input.cleanedText, result, env);
+      writePolishLog(settled, input.rawText, input.cleanedText, env);
+      return settled;
     } catch (err) {
       const result = buildResult(
         buildFallbackText(),
@@ -2487,14 +2649,14 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
       },
       getSTTPolishSocketTimeoutMs(env),
     );
-    const result = applyPolishCandidate(
+    const result = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
       input.cleanedText,
       polishedText,
       mode,
       buildResult,
       buildFallbackText,
       env,
-    );
+    ), env);
     writePolishLog(result, input.rawText, input.cleanedText, env);
     return result;
   } catch (err) {

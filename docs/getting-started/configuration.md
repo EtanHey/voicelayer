@@ -35,6 +35,8 @@ Every otherwise unformatted long final gets a deterministic text-only paragraph 
 
 The default fallback can also paragraph one long list item on a single unwrapped line. It keeps the original marker and indents continuation paragraphs within that item. When prose meets the initial 80-word and four-sentence-unit floors but preferred paragraph sizes prevent a split, the floor uses the most balanced safe sentence boundary. Existing multi-line lists, paragraphs and code spans retain their layout; text without safe sentence boundaries stays unchanged.
 
+A polish reply that changes, drops or adds a word is not thrown away whole. VoiceLayer keeps every span of it that passes the same guards, cut only where the reply and the cleaned text share the same mark and space between aligned words, and gives the cleaned text only to the span that fails. The stitched take must pass the whole-take guards too, or the take stays unpolished. Such a take reports `partial`. Before that, a refused reply gets one second chance with the cleaned forms restored: an “um”, “uh” or “er” the cleanup removed and the model put back is removed again, and a word the model only joined or split (“e-mail” → “email”) keeps the cleaned spelling. This never rewrites a reply the guards already accept. Neither step calls the model, and a retry decision is made first, as before.
+
 Default transcription cleanup removes pure acoustic fillers such as “um”, “uh” and “er”, while retaining retractions, cut-off fragments and repeated speech. The explicit aggressive-filler option additionally removes legacy discourse expressions. Dictionary, numeric and spoken-command transformations remain distinct.
 
 ### TTS (Text-to-Speech)
