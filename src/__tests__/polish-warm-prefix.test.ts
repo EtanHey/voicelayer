@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { expect, it, spyOn } from "bun:test";
 import { polishTranscriptionText, warmPolishEndpoint } from "../stt-polish";
 
@@ -13,6 +14,7 @@ it("opt-in warm-up sends the actual first polish body with a one-token budget", 
   });
   try {
     const env = {
+      ...sttTestPaths(),
       QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
       QA_VOICE_STT_POLISH_MODEL: "fixture-model",
       QA_VOICE_STT_POLISH: "on",
@@ -81,6 +83,7 @@ it("a timed-out prefix warm-up leaves the next polish free to finish", async () 
   });
   try {
     const env = {
+      ...sttTestPaths(),
       QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
       QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARM_PREFIX: "1",
       VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "100",
@@ -102,6 +105,7 @@ it("keeps a cold prefix in flight beyond the ordinary 1.5 s warm-up deadline", a
   });
   try {
     const env = {
+      ...sttTestPaths(),
       QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
       QA_VOICE_STT_POLISH: "on",
     };

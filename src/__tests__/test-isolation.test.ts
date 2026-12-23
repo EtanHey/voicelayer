@@ -23,7 +23,6 @@ import {
   TTS_DISABLED_FILE,
   TTS_HISTORY_FILE,
   VOICE_DISABLED_FILE,
-  defaultStateDir,
   getMcpSocketPath,
   getStateDir,
   getTmpRoot,
@@ -158,17 +157,10 @@ describe("R-014 preload isolates every VoiceLayer path", () => {
   });
 
   it("env-taking helpers read the passed env's roots, not the frozen module consts", () => {
-    expect(getVoiceBarSocketPath({} as NodeJS.ProcessEnv)).toBe(
-      "/tmp/voicelayer.sock",
-    );
-    expect(
-      getVoiceBarSocketPath({
-        VOICELAYER_TMP_ROOT: "/isolated-root",
-      } as NodeJS.ProcessEnv),
-    ).toBe("/isolated-root/voicelayer.sock");
-    expect(recordingStateFilePath({} as NodeJS.ProcessEnv)).toBe(
-      join(defaultStateDir(), "recording-state.json"),
-    );
+    expect(() => getVoiceBarSocketPath({})).toThrow("requires VOICELAYER_TMP_ROOT");
+    expect(getVoiceBarSocketPath({ VOICELAYER_TMP_ROOT: "/isolated-root" })).toBe("/isolated-root/voicelayer.sock");
+    expect(() => recordingStateFilePath({})).toThrow("requires VOICELAYER_STATE_DIR");
+    expect(recordingStateFilePath({ VOICELAYER_STATE_DIR: "/isolated-state" })).toBe("/isolated-state/recording-state.json");
     expect(SOCKET_PATH.startsWith(ISOLATION_ROOT)).toBe(true);
   });
 });

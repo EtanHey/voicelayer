@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { getSTTPolishLogPath, getSTTPolishSocketPath, polishTranscriptionText } from "../stt-polish";
 import { requireIsolatedOverride } from "../test-isolation";
 import { withChildFixtureEnv } from "./setup/child-env";
 
@@ -19,7 +20,32 @@ test("test resolvers refuse a missing preload even with explicit path overrides"
   expect(() => requireIsolatedOverride({
     NODE_ENV: "test", VOICELAYER_TEST_ISOLATED: "1",
   }, "VOICELAYER_TMP_ROOT")).toThrow("isolated test requires VOICELAYER_TMP_ROOT");
-  expect(() => requireIsolatedOverride({}, "VOICELAYER_TMP_ROOT")).not.toThrow();
+});
+
+test("a partial test env cannot resolve the live polish log", () => {
+  for (const env of [{}, { VOICELAYER_TEST_ISOLATED: "0" }]) {
+    expect(() => { getSTTPolishLogPath(env); }).toThrow("isolated test requires QA_VOICE_STT_POLISH_LOG_PATH");
+    for (const path of ["", "  "]) {
+      expect(() => { getSTTPolishLogPath({ ...env, QA_VOICE_STT_POLISH_LOG_PATH: path }); })
+        .toThrow("isolated test requires QA_VOICE_STT_POLISH_LOG_PATH");
+    }
+  }
+  const redirect = process.env.QA_VOICE_STT_POLISH_LOG_PATH!;
+  expect(getSTTPolishLogPath({ QA_VOICE_STT_POLISH_LOG_PATH: redirect })).toBe(redirect);
+});
+
+test("the same process guard covers other missing test redirects", () => {
+  expect(() => getSTTPolishSocketPath({})).toThrow("isolated test requires QA_VOICE_STT_POLISH_SOCKET");
+  expect(getSTTPolishSocketPath({ QA_VOICE_STT_POLISH_SOCKET: "/synthetic-only" })).toBe("/synthetic-only");
+});
+
+test("a refused polish log rejects the take before transport or chunk recovery", async () => {
+  for (const text of ["hello", "hello ".repeat(1000)]) {
+    await expect(polishTranscriptionText({
+      rawText: text, cleanedText: text,
+      env: { QA_VOICE_STT_POLISH_ENDPOINT: "http://fixture.invalid/v1/chat/completions" },
+    })).rejects.toThrow("isolated test requires QA_VOICE_STT_POLISH_LOG_PATH");
+  }
 });
 
 function within(root: string, path: string): boolean {

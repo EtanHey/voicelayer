@@ -1,3 +1,4 @@
+import { sttTestPaths } from "./setup/stt-env";
 import { testSocket } from "./setup/test-tmp";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
@@ -9,7 +10,7 @@ import {
   getSTTPolishMode,
   getSTTPolishSocketTimeoutMs,
   getSTTPolishTimeoutMs,
-  polishTranscriptionText,
+  type STTPolishInput,
   type STTPolishResult,
 } from "../stt-polish";
 import * as sttPolish from "../stt-polish";
@@ -17,6 +18,11 @@ import * as polishServerManager from "../stt-polish-server";
 import { guardPolishQuestionMarks } from "../stt-polish-question-marks";
 import * as questionMarkGuard from "../stt-polish-question-marks";
 import { finalizeTranscriptionResultForSurface } from "../input";
+
+// Preserve each fixture's socket, HTTP endpoint, log and vocabulary overrides.
+function polishTranscriptionText(input: STTPolishInput) {
+  return sttPolish.polishTranscriptionText({ ...input, env: { ...sttTestPaths(), ...input.env } });
+}
 
 let TEST_DIR = "";
 let TEST_SOCKET = "";
@@ -225,7 +231,7 @@ describe("stt-polish", () => {
     const refusedEndpoint = `http://127.0.0.1:${probe.port}/v1/chat/completions`;
     probe.stop(true);
     try {
-      const env = { QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG, QA_VOICE_STT_CORRECTIONS: "off" };
+      const env = { ...sttTestPaths(), QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG, QA_VOICE_STT_CORRECTIONS: "off" };
       const refused = await finalizeTranscriptionResultForSurface("keep every word", surface, { ...env, QA_VOICE_STT_POLISH_ENDPOINT: refusedEndpoint });
       expect(refused.text).toBe("Keep every word.");
       expect(recovery).toHaveBeenCalledTimes(1);
@@ -259,6 +265,7 @@ describe("stt-polish", () => {
     const recovery = spyOn(polishServerManager, "recoverDefaultSTTPolishServerAfterFailure").mockImplementation(() => {});
     try {
       const result = await finalizeTranscriptionResultForSurface("keep every word", "dictation", {
+        ...sttTestPaths(),
         QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${(peer.address() as { port: number }).port}/v1/chat/completions`,
         QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG,
       });
