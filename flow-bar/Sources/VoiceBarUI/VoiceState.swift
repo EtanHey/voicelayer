@@ -1213,6 +1213,10 @@ public final class VoiceState {
         let playbackElapsedMs: Int?
         var stopOnOpen = false
         var physicalStop = false
+        /// W44: a physical press made before the daemon's command client connected. It is sent on connect
+        /// instead of being rejected; `modeBeforeHold` is what a cancel or an expired wait returns to.
+        var waitsForDaemon = false
+        var modeBeforeHold: VoiceMode = .idle
     }
     private enum DeferredBarRecordingPhase {
         case queued(DeferredBarRecording)
@@ -1802,6 +1806,10 @@ public final class VoiceState {
     public var barInitiatedSafetyTimeout: Duration = .seconds(3660)
     public var recordStartAckTimeout: Duration = .seconds(2)
     public var recordStartLateRecoveryWindow: Duration = .seconds(10)
+    /// W44: how long a physical press made before the daemon connected waits for it. Same bound as the
+    /// existing late record-start recovery; past it the press fails with the usual "VoiceLayer is starting".
+    public var daemonWaitRecordTimeout: Duration = .seconds(10)
+    private var daemonWaitRecordTimeoutTask: Task<Void, Never>?
     public var recordingIdleFinalTranscriptGrace: Duration = .seconds(2)
 
     public init(
@@ -2412,6 +2420,13 @@ public final class VoiceState {
             barInitiatedRecording = false
             barInitiatedTimeout?.cancel()
             confirmationText = nil
+            if request.waitsForDaemon {
+                daemonWaitRecordTimeoutTask?.cancel(); daemonWaitRecordTimeoutTask = nil
+                hotkeyPhase = .idle
+                mode = isConnected ? .idle : request.modeBeforeHold
+                onModeChange?(mode)
+                return // Never sent: there is nothing for the daemon to cancel.
+            }
             mode = microphoneTakeID != nil || processingTakeCount > 0 ? .transcribing : .idle
             onModeChange?(mode)
             return // This local B has not been sent. Never cancel A's physical drain.
@@ -3453,11 +3468,16 @@ public final class VoiceState {
     }
 
     /// Start recording from the Voice Bar. Delivery selects focus when the final arrives.
-    public func record(pressToTalk: Bool = false) {
+    /// `waitForDaemon` (W44, physical presses only): with no command client yet, hold the take and send it
+    /// when the daemon connects instead of letting the send fail.
+    public func record(pressToTalk: Bool = false, waitForDaemon: Bool = false) {
         guard !isHidden else { return }
         guard case nil = deferredBarRecording else { return }
         let queuesBehindDrain = isRecordingDrainPending
-        guard queuesBehindDrain || mode == .idle || mode == .error || mode == .speaking || isPlaybackPaused || (mode == .transcribing && canRecordDuringProcessing) else { return }
+        let holdsForDaemon = waitForDaemon && !isConnected && !queuesBehindDrain
+        let modeBeforeHold = mode
+        guard queuesBehindDrain || mode == .idle || mode == .error || mode == .speaking || isPlaybackPaused || (mode == .transcribing && canRecordDuringProcessing) ||
+            (holdsForDaemon && mode == .disconnected) else { return }
         guard queuesBehindDrain || pendingIntent?.command != .record else { return }
         quitAwaitingLegacyArchive = false
         let pressedAt = mode == .speaking ? playbackElapsedMilliseconds() : nil
@@ -3494,7 +3514,7 @@ public final class VoiceState {
         ])
         releaseRemoteCaptureOwnership(preservingPossibleTranscript: true)
         barInitiatedRecording = true
-        if pressToTalk, isConnected {
+        if pressToTalk, isConnected || holdsForDaemon {
             mode = .recording
             onModeChange?(.recording)
             expandFromCollapse()
@@ -3520,7 +3540,48 @@ public final class VoiceState {
         locallyStartedDictationTakes.insert(takeID)
         if queuesBehindDrain {
             deferredBarRecording = .queued(DeferredBarRecording(takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt))
+        } else if holdsForDaemon {
+            deferredBarRecording = .queued(DeferredBarRecording(
+                takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt,
+                waitsForDaemon: true, modeBeforeHold: modeBeforeHold == .disconnected ? .disconnected : .idle
+            ))
+            logDiagnostic("record_waiting_for_daemon", details: ["recordCommandUptimeMs": String(commandUptimeMs)])
+            scheduleDaemonWaitRecordTimeout(takeID: takeID)
         } else { sendBarRecordingStart(takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt) }
+    }
+
+    private var daemonWaitingRequest: DeferredBarRecording? {
+        if case let .queued(request) = deferredBarRecording, request.waitsForDaemon { return request }
+        return nil
+    }
+
+    private func scheduleDaemonWaitRecordTimeout(takeID: String) {
+        daemonWaitRecordTimeoutTask?.cancel()
+        let timeout = daemonWaitRecordTimeout
+        daemonWaitRecordTimeoutTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: timeout)
+            guard let self, !Task.isCancelled, !isConnected, daemonWaitingRequest?.takeID == takeID else { return }
+            failDaemonWaitingRecord()
+        }
+    }
+
+    /// The daemon never connected: drop the unsent take and show the existing record-start rejection.
+    private func failDaemonWaitingRecord() {
+        guard let request = daemonWaitingRequest else { return }
+        deferredBarRecording = nil
+        locallyStartedDictationTakes.remove(request.takeID)
+        activeBarTakeID = nil
+        barInitiatedRecording = false
+        barInitiatedTimeout?.cancel()
+        releaseRemoteCaptureOwnership(preservingPossibleTranscript: true)
+        clearRecordStartLateRecovery(clearPasteTarget: true)
+        logDiagnostic("record_daemon_wait_expired")
+        hotkeyPhase = .idle
+        resetAudioLevels()
+        mode = .error
+        errorMessage = "VoiceLayer is starting"
+        onModeChange?(.error)
+        expandFromCollapse()
     }
 
     private func sendBarRecordingStart(takeID: String, pressToTalk: Bool, playbackElapsedMs: Int?) {
@@ -3538,6 +3599,7 @@ public final class VoiceState {
     private func startQueuedRecordingIfCaptureReleased() {
         guard !isHidden, isConnected, !isRecordingDrainPending, microphoneTakeID == nil,
               case let .queued(request) = deferredBarRecording else { return }
+        if request.waitsForDaemon { daemonWaitRecordTimeoutTask?.cancel(); daemonWaitRecordTimeoutTask = nil }
         deferredBarRecording = .opening(request)
         activeBarTakeID = request.takeID
         barInitiatedRecording = true
@@ -4581,6 +4643,8 @@ public final class VoiceState {
                 onModeChange?(.idle)
                 startCollapseTimer()
             }
+            // W44: a press made before the daemon connected starts now (stop/cancel intent kept).
+            if daemonWaitingRequest != nil { startQueuedRecordingIfCaptureReleased() }
             return
         }
 

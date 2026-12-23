@@ -2798,10 +2798,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func handleHotkeyHoldStart() {
-        guard !shouldSuppressLaunchStartCommand(rawCommand: "native-hotkey") else {
-            resetHotkeyTracking()
-            return
-        }
+        // W44: his own key or button press is never suppressed at launch; before the daemon connects the
+        // router holds it and starts the take on connect.
         commandRouter.handleHotkeyHoldStart()
     }
 
@@ -2850,9 +2848,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return false
         }
 
+        // Socket local-control starts only (a client replaying a command into a fresh launch). Physical presses
+        // are never suppressed (W44); URL starts were already exempt.
         let wouldStartRecording =
             rawCommand == "start-recording" ||
-            rawCommand == "native-hotkey" ||
             (rawCommand == "toggle" && (voiceState.mode == .idle || voiceState.mode == .error))
         guard wouldStartRecording else { return false }
 
@@ -4050,10 +4049,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func handleHotkeyKeyDown(from source: HotkeyInputSource) {
         retireSettledCaptureGesture()
         let now = CFAbsoluteTimeGetCurrent()
-        if source == .native, shouldSuppressLaunchStartCommand(rawCommand: "native-hotkey") {
-            resetHotkeyTracking()
-            return
-        }
         guard !shouldIgnoreIncomingHotkeyEvent(from: source, now: now) else {
             NSLog("[VoiceBar] Ignoring duplicate %@ keyDown", source == .native ? "native" : "legacy socket")
             return

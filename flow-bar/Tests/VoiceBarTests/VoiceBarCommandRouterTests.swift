@@ -724,7 +724,8 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(spyRouter.handledURLs.map(\.absoluteString), ["voicebar://stop-recording"])
     }
 
-    func testAppDelegateSuppressesLaunchGraceNativeHotkeyStarts() {
+    /// W44: his own press is never dropped during the launch grace window; only socket local-control starts are.
+    func testAppDelegateRoutesLaunchGraceNativeHotkeyStarts() {
         let app = AppDelegate()
         let spyRouter = SpyCommandRouter()
         app.commandRouter = spyRouter
@@ -734,8 +735,25 @@ final class VoiceBarCommandRouterTests: XCTestCase {
 
         app.handleHotkeyHoldStart()
 
-        XCTAssertEqual(spyRouter.holdStartCount, 0)
-        XCTAssertEqual(app.voiceState.hotkeyPhase, .idle)
+        XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding)
+    }
+
+    /// W44: the real key path (keyDown -> 160 ms hold -> hold start) also passes during the grace window.
+    func testLaunchGraceNativeKeyDownReachesHoldStart() {
+        let app = AppDelegate()
+        let spyRouter = SpyCommandRouter()
+        app.commandRouter = spyRouter
+        app.externalStartCommandGraceDeadline = CFAbsoluteTimeGetCurrent() + 60
+        app.hotkeyEnabled = true
+        app.configureHotkeyCallbacksForTesting()
+
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { spyRouter.holdStartCount == 1 })
+        app.handleHotkeyKeyUp(from: .native)
+
+        XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(spyRouter.holdEndCount, 1)
     }
 
     func testAppDelegateRoutesHotkeyCallbacksThroughInjectedRouterWithoutDirectStateMutation() {

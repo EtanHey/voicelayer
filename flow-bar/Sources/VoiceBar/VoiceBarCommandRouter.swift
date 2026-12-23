@@ -140,16 +140,19 @@ class VoiceBarCommandRouter: BarCommandRouting {
         physicalKeyDown = true
         hotkeyLocked = false
         defer { physicalCaptureTakeID = voiceState.activeCaptureTakeID }
-        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
+        // W44: a physical press before the daemon connects is held and sent on connect, never dropped.
+        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true, waitForDaemon: true); return }
         if voiceState.isPlaybackPaused {
-            voiceState.record(pressToTalk: true)
+            voiceState.record(pressToTalk: true, waitForDaemon: true)
             return
         }
         switch voiceState.mode {
         case .idle, .error, .speaking:
-            voiceState.record(pressToTalk: true)
+            voiceState.record(pressToTalk: true, waitForDaemon: true)
+        case .disconnected:
+            if !voiceState.isConnected { voiceState.record(pressToTalk: true, waitForDaemon: true) }
         case .transcribing:
-            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true) }
+            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true, waitForDaemon: true) }
         default:
             return
         }
