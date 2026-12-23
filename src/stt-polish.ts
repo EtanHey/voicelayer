@@ -1621,6 +1621,99 @@ function validatePolishCandidate(
   return null;
 }
 
+const ordinalWords = [
+  "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+  "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+  "seventeenth", "eighteenth", "nineteenth",
+];
+const ordinalTens = ["twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth"];
+
+function ordinalForm(n: number): string {
+  const unit = n % 10;
+  const suffix = n >= 11 && n <= 13 ? "th" : ["th", "st", "nd", "rd"][unit] ?? "th";
+  return n + suffix;
+}
+
+const numberForms = new Map<string, string>();
+for (const [word, n] of Object.entries(NUMBER_WORD_VALUES)) {
+  numberForms.set(word, String(n));
+  if (n === 0) continue;
+  numberForms.set(n < 20 ? ordinalWords[n] : ordinalTens[n / 10 - 2], ordinalForm(n));
+  if (n < 20) continue;
+  for (const [unit, value] of Object.entries(UNIT_NUMBER_WORD_VALUES)) {
+    if (!value) continue;
+    numberForms.set(word + " " + unit, String(n + value));
+    numberForms.set(word + " " + ordinalWords[value], ordinalForm(n + value));
+  }
+}
+
+function numberSpans(text: string, skipMarkers: boolean) {
+  // Mask only for matching. All offsets refer to the original UTF-16 string.
+  const input = skipMarkers ? text.replace(/^[ \t]*\d{1,2}\.([ \t]+)/gmu, m => " ".repeat(m.length)) : text;
+  const words = [...input.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)];
+  const spans = [];
+  let fence = "";
+  let end = 0;
+  for (let i = 0; i < words.length; i++) {
+    const start = words[i].index;
+    for (const [ticks] of input.slice(end, start).matchAll(/`+/gu)) {
+      if (!fence) fence = ticks;
+      else if (ticks === fence) fence = "";
+    }
+    const word = words[i][0].toLowerCase();
+    end = start + words[i][0].length;
+    const next = words[i + 1];
+    const pair = next && /^(?:[ \t]+|-)$/u.test(input.slice(end, next.index))
+      ? numberForms.get(word + " " + next[0].toLowerCase()) : undefined;
+    if (pair) {
+      end = next.index + next[0].length;
+      i++;
+    }
+    const digit = /^\d+(?:st|nd|rd|th)?$/u.test(word);
+    const key = pair ?? (digit ? word : numberForms.get(word));
+    if (!key) continue;
+    const before = text.slice(Math.max(0, start - 2), start);
+    const after = text.slice(end, end + 2);
+    const protectedSpan = !!fence || /[=(\[][ \t]$/u.test(before) ||
+      /[\/\\@#$=+*(\[<%-]$|\w[.:,]$/u.test(before) ||
+      /^[\/\\=+*()\]<>%-]|^[.:,]\w/u.test(after) ||
+      (digit && /^[ \t]*$/u.test(text.slice(text.lastIndexOf("\n", start - 1) + 1, start)) && /^\.\s/u.test(after));
+    spans.push({ start, end, key, digit, protectedSpan });
+  }
+  return spans;
+}
+
+// Project only equal values in order. Full lexical validation still runs on
+// the result, including pronoun protection, and polishedText keeps the reply.
+function restoreNumberForms(cleaned: string, reply: string): string {
+  const source = numberSpans(cleaned, false);
+  const target = numberSpans(reply, hasNumberedMarkdownList(reply) && isAllowedSpokenListRewrite(cleaned, reply));
+  let result = "";
+  let offset = 0;
+  let uncertain = Math.max(0, source.length - target.length);
+  for (let i = 0; i < target.length; i++) {
+    const from = source[i];
+    const to = target[i];
+    if (!from) {
+      uncertain++;
+      continue;
+    }
+    if (from.digit === to.digit) continue;
+    if (source.length !== target.length || from.key !== to.key || from.protectedSpan || to.protectedSpan) {
+      uncertain++;
+      continue;
+    }
+    let spelling = cleaned.slice(from.start, from.end);
+    if (!from.digit && /(?:^|[.!?\n])\s*$/u.test(reply.slice(0, to.start))) {
+      spelling = spelling[0].toUpperCase() + spelling.slice(1);
+    }
+    result += reply.slice(offset, to.start) + spelling;
+    offset = to.end;
+  }
+  if (uncertain) console.error(`[voicelayer] ${JSON.stringify({ event: "polish_number_form_unmapped", count: uncertain })}`);
+  return result + reply.slice(offset);
+}
+
 function applyPolishCandidate(
   cleanedText: string,
   polishedText: string,
@@ -1643,8 +1736,9 @@ function applyPolishCandidate(
     !/[\r\n]/u.test(trimmedPolishedText)
     ? trimmedPolishedText.replace(/^[-—][ \t]+(?=\S)/u, "")
     : trimmedPolishedText;
-  const validationReason = validatePolishCandidate(cleanedText, candidateText, env);
-  const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, candidateText);
+  const projected = restoreNumberForms(cleanedText, candidateText);
+  const validationReason = validatePolishCandidate(cleanedText, projected, env);
+  const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, projected);
   const rejectionReason = validationReason ??
     (restoredText === null ? POLISH_REJECTION_REASONS.CHANGED_LEXICAL_CONTENT : null);
   if (mode === "shadow") {
