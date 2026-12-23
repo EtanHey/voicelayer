@@ -42,6 +42,7 @@ def stop(*_):
 
 signal.signal(signal.SIGTERM, stop)
 started = time.monotonic()
+clip_end_due = None
 try:
     while not stopping and os.getppid() == parent:
         # Catch up on the sample clock after a stall, never run ahead of it by more than a frame.
@@ -58,9 +59,12 @@ try:
             if offset < len(clip):
                 state["clip_bytes_emitted"] = min(len(clip), state["emitted_bytes"])
                 if state["clip_bytes_emitted"] == len(clip):
-                    state["clip_end_wall_ms"] = time.time() * 1000
-                    write_receipt()
+                    # The clip has played once its last frame's 20 ms slot has passed, not when it is written.
+                    clip_end_due = started + state["emitted_bytes"] / BYTES_PER_SECOND
         time.sleep(max(0, started + state["emitted_bytes"] / BYTES_PER_SECOND - time.monotonic()))
+        if clip_end_due is not None and state["clip_end_wall_ms"] is None and time.monotonic() >= clip_end_due:
+            state["clip_end_wall_ms"] = time.time() * 1000
+            write_receipt()
 except BrokenPipeError:
     pass
 finally:
