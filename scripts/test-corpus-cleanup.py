@@ -121,6 +121,39 @@ class Cleanup(unittest.TestCase):
             helper["drain"](proc)
         probe.assert_called_once_with(proc.pid, 0)
 
+    @unittest.skipUnless(sys.platform == "darwin", "Darwin zombie group semantics")
+    def test_unreaped_group(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        # Hold the leader until a sibling has joined its group. Only the sibling
+        # remains unreaped when drain probes the group.
+        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, preexec_fn=os.setpgrp) as leader:
+            with subprocess.Popen(["/usr/bin/true"], preexec_fn=lambda: os.setpgid(0, leader.pid)) as sibling:
+                leader.stdin.close()
+                self.assertEqual(leader.wait(timeout=5), 0)
+                deadline = time.monotonic() + 5
+                while True:
+                    try:
+                        os.killpg(leader.pid, 0)
+                    except PermissionError as error:
+                        self.assertEqual(error.errno, errno.EPERM)
+                        break
+                    if time.monotonic() >= deadline:
+                        self.fail("expected Darwin EPERM for the unreaped group")
+                    time.sleep(.01)
+
+                killpg = os.killpg
+
+                def reap_after_denial(pid, sig):
+                    try:
+                        killpg(pid, sig)
+                    except PermissionError:
+                        sibling.wait(timeout=5)
+                        raise
+
+                with patch.object(os, "killpg", side_effect=reap_after_denial) as probes:
+                    self.assertTrue(helper["drain"](leader))
+                self.assertGreaterEqual(probes.call_count, 2)
+
     def test_late_write(self):
         helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
         work = self.killed()

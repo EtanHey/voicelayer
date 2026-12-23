@@ -139,21 +139,24 @@ def create(root, owner):
 def drain(proc):
     # Match terminateVerifyDaemon's grace so daemon exit hooks can reap generators.
     for sig, seconds in [(signal.SIGTERM, 10), (signal.SIGKILL, 2)]:
-        try:
+        deadline = time.monotonic() + seconds
+        sent = False
+        while time.monotonic() < deadline:
             proc.poll()
-            os.killpg(proc.pid, 0)  # Never escalate after observing an empty group.
-            os.killpg(proc.pid, sig)
-            deadline = time.monotonic() + seconds
-            while True:
-                proc.poll()
+            try:
                 os.killpg(proc.pid, 0)
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(.025)
-        except ProcessLookupError:
-            proc.wait(timeout=1)
-            return
-    raise RuntimeError("corpus process group did not exit")
+                if not sent:
+                    os.killpg(proc.pid, sig)
+                    sent = True
+            except ProcessLookupError:
+                proc.wait(timeout=1)
+                return True
+            except PermissionError:
+                # Darwin also returns EPERM for zombies. Only ESRCH proves absence.
+                pass
+            time.sleep(.025)
+    print("corpus process group did not exit", file=sys.stderr)
+    return False
 
 
 def run(path, owner, command):
@@ -163,16 +166,18 @@ def run(path, owner, command):
             return 1
         proc = subprocess.Popen(command, start_new_session=True,
                                 env=dict(os.environ, VOICELAYER_VERIFY_GROUP=str(os.getpid())))
+        status = 1
         try:
             while os.getppid() == owner and not os.path.lexists(os.path.join(path, ".cancel")):
                 try:
                     code = proc.wait(timeout=.1)
-                    return code if code >= 0 else 128 - code
+                    status = code if code >= 0 else 128 - code
+                    break
                 except subprocess.TimeoutExpired:
                     pass
-            return 1
         finally:
-            drain(proc)
+            drained = drain(proc)
+        return status if drained or status else 1
 
 
 if __name__ == "__main__":
