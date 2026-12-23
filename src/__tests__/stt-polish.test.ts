@@ -2007,6 +2007,60 @@ describe("stt-polish", () => {
     expect(result.error).toContain("changed protected tokens");
   });
 
+  it.each([
+    ["wait... six more", "Wait... 6 more.", "Wait... six more."],
+    ["wait… six more", "Wait… 6 more.", "Wait… six more."],
+    ["try e.g. six more", "Try e.g. 6 more.", "Try e.g. six more."],
+    ["we waited six more arrived", "We waited. 6 more arrived.", "We waited. Six more arrived."],
+    ["time left six seconds", "Time left: 6 seconds.", "Time left: six seconds."],
+    ["it took six seconds", "It took 6 seconds.", "It took six seconds."],
+    ["twenty six people came", "26 people came.", "Twenty six people came."],
+    ["pick this one please", "Pick this 1, please.", "Pick this one, please."],
+    ["use the third option", "Use the 3rd option.", "Use the third option."],
+    ["take the 21st train", "Take the twenty-first train.", "Take the 21st train."],
+    ["1. Wait six seconds.\n2. Wait 6 more.", "1. Wait 6 seconds.\n2. Wait six more.", "1. Wait six seconds.\n2. Wait 6 more."],
+    ["יש 6 דקות", "יש 6 דקות.", "יש 6 דקות."],
+    ["run `echo six` then wait six seconds", "Run `echo 6`, then wait 6 seconds.", "Run `echo 6`, then wait six seconds."],
+    ["use foo(six) then wait 6 seconds", "Use foo(6), then wait six seconds.", "Use foo(6), then wait 6 seconds."],
+  ])("preserves number form in %s", async (cleanedText, reply, expected) => {
+    server = createMockPolishServer(() => ({ text: reply }));
+    const result = await polishTranscriptionText({
+      rawText: cleanedText, cleanedText,
+      env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_SOCKET: TEST_SOCKET, QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG },
+    });
+    expect(result).toMatchObject({ status: "applied", text: expected, polishedText: reply });
+  });
+
+  it("keeps the candidate when number restoration throws and logs no text", () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const reply = "It took 6 seconds.";
+      const projected = sttPolish.guardedNumberForms("it took six seconds", reply, () => {
+        throw new Error(reply);
+      });
+      expect(projected).toBe(reply);
+      expect(errors.mock.calls).toEqual([['[voicelayer] {"event":"polish_number_form_guard_error"}']]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
+  it("counts unmapped number forms without logging the text", async () => {
+    const cleanedText = "run `echo six` tonight";
+    server = createMockPolishServer(() => ({ text: "Run `echo 6` tonight." }));
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const result = await polishTranscriptionText({
+        rawText: cleanedText, cleanedText,
+        env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_SOCKET: TEST_SOCKET, QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG },
+      });
+      expect(result.text).toBe("Run `echo 6` tonight.");
+      expect(errors.mock.calls).toEqual([['[voicelayer] {"event":"polish_number_form_unmapped","count":1}']]);
+    } finally {
+      errors.mockRestore();
+    }
+  });
+
   it("allows punctuation repair when digit tokens are only written as equivalent number words", async () => {
     server = createMockPolishServer(() => ({
       text: "The imaginary orchard has three silver gates. Three quiet gardeners walk beside the stream and gather fallen leaves. A clockwork owl counts the baskets. Can the lantern keeper open the north gate?",
@@ -2025,7 +2079,7 @@ describe("stt-polish", () => {
     });
 
     expect(result).toMatchObject({
-      text: "The imaginary orchard has three silver gates. Three quiet gardeners walk beside the stream and gather fallen leaves. A clockwork owl counts the baskets. Can the lantern keeper open the north gate?",
+      text: "The imaginary orchard has 3 silver gates. Three quiet gardeners walk beside the stream and gather fallen leaves. A clockwork owl counts the baskets. Can the lantern keeper open the north gate?",
       status: "applied",
       changed: true,
     });
@@ -2048,7 +2102,7 @@ describe("stt-polish", () => {
     });
 
     expect(result).toMatchObject({
-      text: "Review forty two dashboard files before 6pm.",
+      text: "Review 42 dashboard files before 6pm.",
       status: "applied",
       changed: true,
     });
