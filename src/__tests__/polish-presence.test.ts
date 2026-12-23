@@ -1,4 +1,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { existsSync, readdirSync } from "fs";
+import { updateGateFilePath } from "../paths";
+import * as admission from "../update-gate-admission";
 import { sttTestPaths } from "./setup/stt-env";
 import { presenceDeps, startPresenceResidency, stopPresenceResidency } from "../presence-daemon";
 import { PresenceResidency } from "../presence-residency";
@@ -64,16 +67,16 @@ function fixture() {
 }
 
 function boot(f: ReturnType<typeof fixture>, away = false) {
-  let idle = away ? 500 : 0, recognizers = 0, starts = 0;
+  let idle = away ? 500 : 0, recognizers = 0, starts = 0, clock = Date.now();
   const controller = new PresenceResidency({
-    ...presenceDeps, hidIdleSeconds: () => idle, awaySeconds: () => 100, lastVoiceActivityMs: () => -Infinity,
+    ...presenceDeps, hidIdleSeconds: () => idle, awaySeconds: () => 100, lastVoiceActivityMs: () => -Infinity, now: () => clock,
     cloneActivityUnknown: () => false, log: () => {},
     warm: async () => { recognizers++; return true; },
     warmPolish: async () => { starts++; return server.warmSTTPolishForPresence(f.options); },
   });
   const started = startPresenceResidency(null, controller);
   expect(started.warmAtBoot).toBe(!away);
-  return { controller, counts: () => [starts, recognizers], setIdle: (n: number) => { idle = n; } };
+  return { controller, counts: () => [starts, recognizers], setIdle: (n: number) => { idle = n; }, advance: (ms: number) => { clock += ms; } };
 }
 
 test("present boot primes once as maintenance, an overlapping take joins, warmed is recorded before dispatch", async () => {
@@ -127,6 +130,9 @@ test("an unreachable external owner stays owed without replacement, a failed lau
   expect(f.children()).toBe(0);
   f.options.findPortOwnerPids = () => [];
   f.options.spawn = () => { throw new Error("provider refused to launch"); };
+  await b.controller.tick(); // the owner recheck backs off: not due yet
+  expect(b.counts()).toEqual([1, 0]);
+  b.advance(3_000);
   await b.controller.tick();
   await b.controller.settled();
   await b.controller.tick();
@@ -253,4 +259,84 @@ test("the daemon wires polish to presence, and another owed step cannot repeat i
   await controller.tick();
   expect(warm).toBe(2);
   expect(start).toHaveBeenCalledTimes(1);
+});
+
+const admissionsHeld = () => {
+  const ledger = updateGateFilePath() + ".admissions";
+  return existsSync(ledger) ? readdirSync(ledger).length : 0;
+};
+
+test("w45 N1: the presence launch checks the update gate but holds no admission while it loads", async () => {
+  const f = fixture();
+  const caps = Promise.withResolvers<boolean>();
+  f.options.probeCacheCaps = () => caps.promise;
+  const b = boot(f);
+  await drain();
+  expect(b.counts()).toEqual([1, 0]);
+  expect(f.alive()).toBe(false); // still loading: binary checks before spawn
+  expect(admissionsHeld()).toBe(0); // an update drain is not held up by it
+  caps.resolve(true);
+  f.gate.resolve();
+  await b.controller.settled();
+  expect(f.children()).toBe(1);
+  expect(admissionsHeld()).toBe(0);
+});
+
+test("w45 N4: a park while the start waits for the gate lock launches nothing", async () => {
+  const f = fixture();
+  const lock = Promise.withResolvers<void>();
+  const real = admission.withFreshAsyncVoiceAdmission;
+  // The contended lock path: the admission body runs only after a later turn.
+  spies.push(spyOn(admission, "withFreshAsyncVoiceAdmission").mockImplementation(
+    ((work, options) => lock.promise.then(() => real(work, options))) as typeof real));
+  const b = boot(f);
+  await drain();
+  expect(b.counts()).toEqual([1, 0]);
+  expect(server.sttPolishServerResident()).toBe(true);
+  b.setIdle(500);
+  expect(await b.controller.tick()).toBe("parked");
+  lock.resolve();
+  f.gate.resolve();
+  await b.controller.settled();
+  await drain();
+  expect(f.children()).toBe(0);
+  expect(f.posts).toEqual([]);
+  expect(server.sttPolishServerResident()).toBe(false);
+});
+
+test("w45 N3: an unready foreign owner on 8080 is rechecked with backoff, then left alone until he returns", async () => {
+  const f = fixture();
+  f.options.findPortOwnerPids = () => [93210];
+  let checks = 0, now = 1_000_000, idle = 0;
+  f.options.isEndpointReady = async () => { checks++; return false; };
+  const controller = new PresenceResidency({
+    ...presenceDeps, hidIdleSeconds: () => idle, awaySeconds: () => 1800, now: () => now,
+    lastVoiceActivityMs: () => -Infinity, busy: () => false, anyResident: () => false,
+    cloneActivityUnknown: () => false, log: () => {}, warm: async () => true,
+    warmPolish: () => server.warmSTTPolishForPresence(f.options),
+  });
+  controller.bootAway();
+  await controller.settled();
+  expect(checks).toBe(1);
+  const delays: number[] = [];
+  for (let i = 0; i < 40; i++) {
+    const delay = controller.nextDelayMs();
+    delays.push(delay);
+    now += delay;
+    await controller.tick();
+    await controller.settled();
+  }
+  expect(checks).toBe(1 + 6);
+  expect(delays.slice(0, 6)).toEqual([3_000, 6_000, 12_000, 24_000, 48_000, 60_000]);
+  expect(controller.isWarmOwed).toBe(false);
+  expect(controller.nextDelayMs()).toBe(60_000);
+  expect(f.children()).toBe(0);
+  // Away and back: a return tries again from the start.
+  idle = 5_000;
+  await controller.tick();
+  idle = 0;
+  expect(await controller.tick()).toBe("warming");
+  await controller.settled();
+  expect(checks).toBe(8);
+  expect(controller.nextDelayMs()).toBe(3_000);
 });

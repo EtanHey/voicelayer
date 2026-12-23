@@ -381,6 +381,8 @@ export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishP
 let polishProcess: ManagedPolishProcess | null = null;
 let stoppingPolishProcess: ManagedPolishProcess | null = null;
 let polishLaunch: Promise<STTPolishServerStatus> | null = null;
+/** The shared launch was started by a forced (Settings On) caller. */
+let polishLaunchForced = false;
 let queuedPolishDeadline = 0;
 let idleEnv: STTPolishEnv | undefined;
 const polishResidency = new ModelResidency(async () => {
@@ -495,9 +497,16 @@ export function resetSTTPolishServerManagerForTests(): void {
 let presenceStart: object | null = null;
 export function sttPolishServerResident(): boolean { return polishProcess !== null || presenceStart !== null; }
 
+/** Done, owed after a refusal (retried soon), or owed because 8080 has an
+ * owner that does not answer health yet (retried with backoff). */
+export type PresencePolishWarm = boolean | "owner-unready";
+
 /** Background only. Do not book voice or hold a model-use guard: F5 can join
- * the launch and park must be able to cancel it, even before a child exists. */
-export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+ * the launch and park must be able to cancel it, even before a child exists.
+ * The update gate is checked under a brief admission that ends before the
+ * launch: a drain must not wait up to the 120 s startup timeout for a load
+ * that holds no take. An update's quit stops the server with the daemon. */
+export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<PresencePolishWarm> {
   return asPresenceMaintenance(async () => {
     const start = {};
     presenceStart = start;
@@ -508,14 +517,17 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
       const env = options.env ?? processingEnv();
       if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) ||
           getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT || modelIdlePolicy(env).unload_when_idle) return true;
-      return await withFreshAsyncVoiceAdmission(async () => {
-        if (presenceStart !== start) return true;
+      const admitted = await withFreshAsyncVoiceAdmission(() => {
         if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
-        try { if (readInstallerGateState().kind !== "OPEN") return false; }
+        try { return readInstallerGateState().kind === "OPEN"; }
         catch { return false; }
-        const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
-        return status.status !== "starting";
       }, { maxWaitMs: 0 });
+      // A contended gate lock runs the check on a later turn. A park in between
+      // bumped the generation, and this start must not capture the new one.
+      if (presenceStart !== start) return true;
+      if (!admitted) return false;
+      const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
+      return status.status === "starting" ? "owner-unready" : true;
     } catch (error) {
       if (error instanceof UpdateBusyError || error instanceof VoiceAdmissionCancelledError) return false;
       (options.log ?? console.error)('[voicelayer] {"event":"presence_polish_failed"}');
@@ -574,7 +586,11 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
   const generation = polishGeneration;
   if (polishLaunch) {
     queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
-    return polishLaunch;
+    if (!options.forceRestart || polishLaunchForced) return polishLaunch;
+    // Settings On joined a plain check. If that check only found an unready
+    // owner to watch, run the forced path the user asked for: reap and relaunch.
+    return polishLaunch.then(status => status.status === "starting" && generation === polishGeneration
+      ? ensureSTTPolishServerReserved(options, takeDeadline) : status);
   }
   // Share the initial health check too: two independent checks can finish
   // on opposite sides of a launch, or even outlive a failed launch.
@@ -583,6 +599,7 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
     if (polishLaunch === tracked) polishLaunch = null;
   });
   polishLaunch = tracked;
+  polishLaunchForced = options.forceRestart === true;
   return tracked.then(status => generation === polishGeneration ? publishSTTPolishServerStatus(status) : status);
 }
 

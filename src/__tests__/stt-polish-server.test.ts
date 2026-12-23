@@ -7,6 +7,7 @@ import {
   recoverDefaultSTTPolishServerAfterFailure,
   resetSTTPolishServerManagerForTests,
   stopSTTPolishServerAndWait,
+  type EnsureSTTPolishServerOptions,
 } from "../stt-polish-server";
 import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
@@ -323,6 +324,33 @@ describe("stt-polish-server", () => {
       expect(probes).toBe(atExit);
       expect(statuses.filter((status) => status === "timeout")).toHaveLength(1);
     } finally { off(); resetSTTPolishServerManagerForTests(); }
+  });
+
+  it("w45 N2: Settings On that joins a non-forced owner check still reaps the unready owner", async () => {
+    resetSTTPolishServerManagerForTests();
+    let alive = true, spawns = 0;
+    const health = Promise.withResolvers<boolean>();
+    const signals: string[] = [];
+    const base: EnsureSTTPolishServerOptions = {
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
+      isResidentStack: () => true, findBinary: () => "/tmp/mlx_lm.server",
+      isEndpointReady: async () => spawns > 0 || health.promise,
+      isProcessAlive: (pid) => pid === 70870 && alive,
+      findStalePortOwnerPids: () => alive ? [70870] : [],
+      findPortOwnerPids: () => alive ? [70870] : spawns ? [456] : [],
+      killProcess: (_pid, signal) => { signals.push(signal!); alive = false; },
+      spawn: () => { expect(alive).toBe(false); spawns++; return { pid: 456 }; },
+      probeCacheCaps: async () => true, stopExitTimeoutMs: 5, sleep: async () => {}, appendEvent: () => {}, log: () => {},
+    };
+    try {
+      const check = ensureSTTPolishServer(base);
+      const on = ensureSTTPolishServer({ ...base, forceRestart: true });
+      health.resolve(false);
+      expect(await check).toEqual({ status: "starting", pid: 70870 });
+      expect(await on).toEqual({ status: "ready", pid: 456 });
+      expect(signals).toEqual(["SIGTERM"]);
+      expect(spawns).toBe(1);
+    } finally { resetSTTPolishServerManagerForTests(); }
   });
 
   it("1b N2 waits for a reaped orphan that exits more than 500ms after SIGTERM", async () => {
