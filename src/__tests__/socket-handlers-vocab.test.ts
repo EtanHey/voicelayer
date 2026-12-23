@@ -212,6 +212,7 @@ describe("socket vocabulary commands", () => {
     expect(
       cleanupTranscriptionText("פול סטאק", {
         QA_VOICE_STT_VOCABULARY_PATH: vocabPath,
+        QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
       }),
     ).toBe("Full Stack");
 
