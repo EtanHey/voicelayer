@@ -64,7 +64,7 @@ import { startLogRotation, stopLogRotation } from "./log-rotation";
 import { initEnrichedPATH } from "./resolve-binary";
 import { primeRecordingProvenanceProbes } from "./recording-provenance";
 import {
-  stopSTTPolishServer,
+  stopSTTPolishServerForShutdown,
 } from "./stt-polish-server";
 import {
   startSTTPolishStatusReporting,
@@ -319,11 +319,14 @@ async function main() {
     daemonHeartbeat = null;
     stopLogRotation();
     unsubscribePolishStatus();
-    stopSTTPolishServer();
+    // Our own polish child, even mid-launch: TERM, 300 ms, KILL, 300 ms (inside VoiceBar's 1 s grace).
+    const polishStopped = stopSTTPolishServerForShutdown().catch(() => false);
     daemon.stop(); // Stop new admissions before cancelling/draining STT.
     await shutdownSTTBackends();
     disconnectFromBar();
     await flushSpeechArchives();
+    // Unconfirmed: its marker stays, and the installer refuses to treat the quit as complete.
+    if (!(await polishStopped)) console.error("[voicelayer-daemon] Polish server exit unconfirmed; marker kept for the installer.");
     releaseProcessLock();
     console.error("[voicelayer-daemon] Shutdown complete.");
     process.exit(0);

@@ -7,8 +7,12 @@ import {
   recoverDefaultSTTPolishServerAfterFailure,
   resetSTTPolishServerManagerForTests,
   stopSTTPolishServerAndWait,
+  stopSTTPolishServerForShutdown,
   type EnsureSTTPolishServerOptions,
 } from "../stt-polish-server";
+import { existsSync, rmSync } from "fs";
+import { polishChildExited, polishChildMarkerPath } from "../polish-child-marker";
+import { observeInstallerExit } from "../update-gate-installer-participant";
 import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
 describe("stt-polish-server", () => {
@@ -926,5 +930,65 @@ describe("stt-polish-server", () => {
         resetSTTPolishServerManagerForTests();
       }
     });
+  });
+});
+
+describe("w45b B1: daemon quit and the polish child", () => {
+  const start = "Wed Dec 23 21:00:00 2026";
+  function launching(ignore: Array<string>) {
+    const signals: string[] = [];
+    const exit = Promise.withResolvers<number>(), spawned = Promise.withResolvers<void>(), ready = Promise.withResolvers<boolean>();
+    let alive = false, checks = 0;
+    const launch = ensureSTTPolishServer({
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
+      probeCacheCaps: async () => true, findPortOwnerPids: () => [], processStart: () => start,
+      isEndpointReady: async () => ++checks === 1 ? false : ready.promise,
+      isProcessAlive: () => alive,
+      spawn: () => {
+        alive = true;
+        spawned.resolve();
+        return { pid: 424242, exited: exit.promise, kill: (signal: NodeJS.Signals = "SIGTERM") => {
+          signals.push(signal);
+          if (!ignore.includes(signal)) { alive = false; exit.resolve(0); }
+        } };
+      },
+      sleep: async () => {}, appendEvent: () => {}, log: () => {},
+    });
+    return { launch, signals, spawned: spawned.promise, ready };
+  }
+
+  it("confirms the exit of a child that ignores the first SIGTERM while it loads", async () => {
+    resetSTTPolishServerManagerForTests();
+    try {
+      const child = launching(["SIGTERM"]);
+      await child.spawned; // the launch now waits on readiness: mid-startup
+      expect(existsSync(polishChildMarkerPath())).toBe(true);
+      const stopped = await stopSTTPolishServerForShutdown({ stopExitTimeoutMs: 5, log: () => {} });
+      child.ready.resolve(false);
+      await child.launch;
+      expect(stopped).toBe(true);
+      expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      expect(existsSync(polishChildMarkerPath())).toBe(false);
+    } finally { resetSTTPolishServerManagerForTests(); rmSync(polishChildMarkerPath(), { force: true }); }
+  });
+
+  it("an exit it cannot confirm keeps the marker, and the installer does not count the quit as complete", async () => {
+    resetSTTPolishServerManagerForTests();
+    try {
+      const child = launching(["SIGTERM", "SIGKILL"]);
+      await child.spawned;
+      const logs: string[] = [];
+      expect(await stopSTTPolishServerForShutdown({ stopExitTimeoutMs: 5, log: line => logs.push(line) })).toBe(false);
+      expect(logs).toEqual(['[voicelayer] {"event":"polish_shutdown_unconfirmed"}']);
+      expect(existsSync(polishChildMarkerPath())).toBe(true);
+      const proof = { identities: { native: { pid: 101 }, daemon: { pid: 102 } }, native: "n", daemon: "d" } as never;
+      const gone = { identity: () => null, table: () => "123 /usr/bin/other\n" };
+      const stillRunning = () => polishChildExited(pid => pid === 424242 ? `${start} /Library/Frameworks/Python.app/Contents/MacOS/Python` : null);
+      expect(observeInstallerExit(proof, gone, stillRunning)).toBe(false);
+      expect(observeInstallerExit(proof, gone, () => polishChildExited(() => null))).toBe(true);
+      expect(observeInstallerExit(proof, gone, () => polishChildExited(() => "Thu Dec 24 08:00:00 2026 /usr/bin/other"))).toBe(true);
+      child.ready.resolve(false);
+      await child.launch;
+    } finally { resetSTTPolishServerManagerForTests(); rmSync(polishChildMarkerPath(), { force: true }); }
   });
 });

@@ -5,6 +5,8 @@ import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledE
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
 import { accessSync, constants } from "fs";
+import { clearPolishChild, recordPolishChild, sampleProcessStart } from "./polish-child-marker";
+import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
 import { processingEnv } from "./processing-settings";
 import { resolveBinary } from "./resolve-binary";
@@ -73,6 +75,10 @@ export interface EnsureSTTPolishServerOptions {
   sleep?: (ms: number) => Promise<void>;
   startupTimeoutMs?: number;
   log?: (message: string) => void;
+  /** Start time of a spawned child, recorded for the installer's exit check. Tests inject it. */
+  processStart?: (pid: number) => string | null;
+  /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
+  ownerWatchChecks?: number;
   /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
@@ -383,6 +389,12 @@ let stoppingPolishProcess: ManagedPolishProcess | null = null;
 let polishLaunch: Promise<STTPolishServerStatus> | null = null;
 /** The shared launch was started by a forced (Settings On) caller. */
 let polishLaunchForced = false;
+/** Requests (takes, Asks, warm-ups) running against the server now; a forced restart waits for zero. */
+let activeWork = 0;
+let workIdleWaiters: Array<() => void> = [];
+function workIdle(): Promise<void> {
+  return activeWork === 0 ? Promise.resolve() : new Promise(resolve => workIdleWaiters.push(resolve));
+}
 let queuedPolishDeadline = 0;
 let idleEnv: STTPolishEnv | undefined;
 const polishResidency = new ModelResidency(async () => {
@@ -413,16 +425,32 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
       try { joined = await ensureSTTPolishServerReserved(options, options.polishDeadline); }
       catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); }
     }
+    // A forced restart (Settings On) that began while this take waited: use the new server, not the one
+    // it is about to reap. The take's own deadline still bounds the wait.
+    while (options.loadOnDemand !== false && polishLaunch && polishLaunchForced) {
+      try { joined = await ensureSTTPolishServerReserved(options, options.polishDeadline); }
+      catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); break; }
+    }
     // Only a validated generation from the child serving this use proves load.
     // A late response must never confirm a replacement, even with PID reuse.
     const proc = polishProcess;
-    return work(() => {
-      if (proc && polishProcess === proc && stoppingPolishProcess !== proc &&
-          (options.polishDeadline === undefined || performance.now() < options.polishDeadline)) {
-        awaitingModelLoad = false;
-      }
-    }, primed && primed.ready === joined && primed.proc === proc && stoppingPolishProcess !== proc
-      ? primed.probe.signal : undefined);
+    const signal = primed && primed.ready === joined && primed.proc === proc && stoppingPolishProcess !== proc
+      ? primed.probe.signal : undefined;
+    // Counted in the same turn as the launch check above: a forced restart starts
+    // its launch only at zero, so it never stops a server under this request.
+    activeWork++;
+    let request: Promise<T>;
+    try {
+      request = work(() => {
+        if (proc && polishProcess === proc && stoppingPolishProcess !== proc &&
+            (options.polishDeadline === undefined || performance.now() < options.polishDeadline)) {
+          awaitingModelLoad = false;
+        }
+      }, signal);
+    } catch (error) { request = Promise.reject(error); }
+    return request.finally(() => {
+      if (--activeWork === 0) for (const resolve of workIdleWaiters.splice(0)) resolve();
+    });
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
     void checkPolishMemoryAfterRequest().catch(() => {});
@@ -430,7 +458,8 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
 }
 
 const reapedOwnerPids = new Set<number>();
-let ownerWatch: { pid: number; timer?: ReturnType<typeof setTimeout> } | null = null;
+type OwnerWatch = { pid: number; timer?: ReturnType<typeof setTimeout>; checksLeft?: number };
+let ownerWatch: OwnerWatch | null = null;
 /**
  * Bumped by every stop. A launch captures it at start and re-checks it after
  * each await: a stale launch spawns nothing more, terminates what it spawned,
@@ -481,6 +510,8 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
 
 export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
+  activeWork = 0;
+  for (const resolve of workIdleWaiters.splice(0)) resolve();
   cacheCapSupport.clear();
   polishBaseline = null;
   awaitingModelLoad = false;
@@ -526,7 +557,7 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
       // bumped the generation, and this start must not capture the new one.
       if (presenceStart !== start) return true;
       if (!admitted) return false;
-      const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
+      const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false, ownerWatchChecks: POLISH_OWNER_RETRIES });
       return status.status === "starting" ? "owner-unready" : true;
     } catch (error) {
       if (error instanceof UpdateBusyError || error instanceof VoiceAdmissionCancelledError) return false;
@@ -540,6 +571,36 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
 
 export function stopSTTPolishServer(): void {
   resetSTTPolishServerManager(true);
+}
+
+/** Daemon quit: SIGTERM, this long, SIGKILL, this long again (600 ms in all). VoiceBar gives the daemon
+ * 1.0 s after its own SIGTERM before SIGKILL, and the installer allows 5 s for both participants to exit. */
+export const POLISH_SHUTDOWN_STEP_MS = 300;
+
+/**
+ * Stop the child this daemon spawned and confirm it exited, even mid-launch.
+ * Never touches an adopted or foreign owner. False when the exit could not be
+ * confirmed: the child's marker stays, so the installer does not go on as if
+ * every participant had exited.
+ */
+export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  const children = [...new Set([polishProcess, stoppingPolishProcess])].filter((proc): proc is ManagedPolishProcess => proc !== null);
+  cancelSTTPolishLaunch();
+  let confirmed = true;
+  for (const proc of children) {
+    stoppingPolishProcess = proc;
+    let exited = false;
+    try {
+      proc.kill?.("SIGTERM");
+      exited = await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_SHUTDOWN_STEP_MS, options);
+    } catch { exited = false; }
+    if (!exited) { confirmed = false; continue; }
+    clearPolishChild(proc.pid);
+    if (polishProcess === proc) polishProcess = null;
+    if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
+  }
+  if (!confirmed) (options.log ?? console.error)('[voicelayer] {"event":"polish_shutdown_unconfirmed"}');
+  return confirmed;
 }
 
 /**
@@ -583,6 +644,12 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
       error: `Polish server unload unconfirmed (PID ${stoppingPolishProcess.pid})` });
   }
 
+  // Settings On never stops a server a request is using: wait for active use to end, then decide again.
+  // The decision below and the launch it starts run in one turn, so no request can start in between.
+  if (options.forceRestart && activeWork > 0) {
+    await workIdle();
+    return ensureSTTPolishServerReserved(options, takeDeadline);
+  }
   const generation = polishGeneration;
   if (polishLaunch) {
     queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
@@ -702,6 +769,7 @@ async function startAndWaitForPolishServer(
   ownerWatch = null;
   const proc = spawnPolishServer(args, options);
   polishProcess = proc;
+  recordPolishChild(proc.pid, (options.processStart ?? sampleProcessStart)(proc.pid));
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
   polishBaseline = null;
   lastPolishCache = null;
@@ -711,6 +779,7 @@ async function startAndWaitForPolishServer(
   void proc.exited?.then(
     () => {
       exited = true;
+      clearPolishChild(proc.pid);
       if (primed?.proc === proc) { primed.probe.abort(); primed = null; }
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
@@ -933,8 +1002,10 @@ function isPolishProcessAlive(pid: number, options: EnsureSTTPolishServerOptions
 
 function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolishServerOptions, generation: number): STTPolishServerStatus {
   if (ownerWatch && ownerWatch.pid !== pid) { clearTimeout(ownerWatch.timer); ownerWatch = null; }
+  // A take or Settings reaching the same owner keeps watching it: lift a presence limit.
+  if (ownerWatch && options.ownerWatchChecks === undefined) ownerWatch.checksLeft = undefined;
   if (!ownerWatch) {
-    const watch: { pid: number; timer?: ReturnType<typeof setTimeout> } = { pid };
+    const watch: OwnerWatch = { pid, checksLeft: options.ownerWatchChecks };
     let degraded = false;
     const arm = (ms: number) => {
       watch.timer = setTimeout(check, ms);
@@ -952,6 +1023,8 @@ function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolis
       }
       if (!degraded) { degraded = true; publishSTTPolishServerStatus({ status: "timeout" }); }
       if (!alive) { ownerWatch = null; return; }
+      // Presence's watch ends with the same bound as its retries; the next return starts again.
+      if (watch.checksLeft !== undefined && --watch.checksLeft <= 0) { ownerWatch = null; return; }
       arm(options.ownerWatchIntervalMs ?? 5_000);
     };
     ownerWatch = watch;
