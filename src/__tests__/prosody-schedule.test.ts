@@ -43,13 +43,15 @@ describe("Macroscope #562: delivered results are not retained by the scheduler",
     // Deliver one chunk past the ones checked: the newest delivery may still sit on this test's own stack.
     for (const index of [0, 1, 2, 3]) { const result = await clock.until(scheduler.chunk(index)); expect(result.length).toBeGreaterThan(0); }
     const delivered = p.segments.map((_, i) => i).filter((i) => i < p.chunks[2].end);
-    // Microtasks keep all three collections in one turn, where WeakRef targets
-    // can still be live. Give each GC its own turn before dereferencing anything.
-    for (let i = 0; i < 3; i++) {
+    // A dereferenced target stays live for this turn. Keep only indices between
+    // probes and bound the wait so a scheduler that retains even one result fails.
+    let survivors = delivered;
+    for (let round = 0; round < 20 && survivors.length > 0; round++) {
       await new Promise<void>((resolve) => setTimeout(resolve, 1));
       Bun.gc(true);
+      survivors = delivered.filter((i) => refs.get(i)!.deref() !== undefined);
     }
-    expect(delivered.filter((i) => refs.get(i)?.deref() !== undefined)).toEqual([]);
+    expect(survivors).toEqual([]);
     await clock.until(scheduler.close());
   });
 });
