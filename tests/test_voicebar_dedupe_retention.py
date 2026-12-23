@@ -91,6 +91,14 @@ class Retention(unittest.TestCase):
         for copy in (changed, mode, extra):
             self.assertTrue(copy.exists())
 
+    def test_local_timestamp_margin(self):
+        self.now -= timedelta(hours=1)
+        young = self.save(7)
+        expired = self.save(8)
+        self.invoke()
+        self.assertTrue(young.exists())
+        self.assertFalse(expired.exists())
+
     def test_no_zip(self):
         self.publish().unlink()
         young = [self.save(i) for i in (1, 2, 6)]

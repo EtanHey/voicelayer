@@ -15,6 +15,8 @@ from pathlib import Path
 
 IDENTITY = Path(__file__).resolve().with_name("voicebar-bundle-identity.sh")
 STAMP = "%Y%m%d-%H%M%S"
+# Local timestamps need a day of margin for time-zone and daylight-saving changes.
+EXPIRY = timedelta(days=8)
 
 
 def digest(stream):
@@ -198,7 +200,7 @@ def prune():
             continue
         if moved > now:
             continue
-        expired = now - moved >= timedelta(days=7)
+        expired = now - moved >= EXPIRY
         remaining = set(folder.iterdir())
         for group in ("Applications", "bundles"):
             parent = folder / group

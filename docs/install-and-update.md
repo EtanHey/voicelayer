@@ -36,8 +36,9 @@ Each successful `voicelayer doctor --apply`, including updater repairs that
 move no apps, checks `~/.voicelayer/voicebar-dedupe-backup/YYYYmmdd-HHMMSS/`.
 A copy can go immediately when its entire file tree, contents and modes match
 a cached VoiceBar.zip verified against the local tap cask's SHA-256.
-There is no download. Otherwise, copies stay for seven days from the folder
-timestamp, even if more than two accumulate. Cleanup skips linked backup
+There is no download. Otherwise, copies stay for at least seven days, even if
+more than two accumulate. Cleanup waits eight days from the local folder
+timestamp to allow for time-zone and daylight-saving changes. Cleanup skips linked backup
 paths, linked bundles, linked Contents or Info.plist, unknown layouts and
 saved LaunchAgents. Inside the app it compares link targets literally and
 removes links without following them.
