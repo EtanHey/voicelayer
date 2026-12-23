@@ -1,6 +1,6 @@
 /** Daemon wiring for presence residency (src/presence-residency.ts): real models, real HID clock. */
 import { cloneEngineClient, fileCloneParkMarker } from "./clone-engine-client";
-import { anyModelInUse, asPresenceMaintenance, lastModelUseMs, modelAwaySeconds } from "./model-residency";
+import { anyModelInUse, asPresenceMaintenance, cloneKeepWarm, lastModelUseMs, modelAwaySeconds } from "./model-residency";
 import { residencyBusy } from "./model-residency-busy";
 import { parakeetServer } from "./parakeet-server";
 import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
@@ -65,7 +65,7 @@ async function warm(retry = false): Promise<boolean> {
     let recognizer: string = warmPending.recognizer ? "not-run" : "done";
     let loadFailed = false;
     const [clone] = await Promise.all([
-      warmPending.clone ? cloneEngineClient.unpark() : Promise.resolve("done" as const),
+      warmPending.clone ? cloneEngineClient.unpark(cloneKeepWarm()) : Promise.resolve("done" as const),
       warmPending.recognizer ? runRecognizerBootWarmup(async () => {
         const result = await warmSelectedRecognizer();
         recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";

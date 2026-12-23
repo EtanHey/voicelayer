@@ -636,3 +636,13 @@ test("model requests count as voice use and hold the busy guard", () => {
   end(); end();
   expect(anyModelInUse()).toBe(false);
 });
+
+test("on-demand return clears a restored park even before VoiceBar reconnects", async () => {
+  const { client, calls } = cloneHarness();
+  const saved: boolean[] = [];
+  client.enable({ load: () => true, save: value => { saved.push(value); } });
+  expect(await client.unpark(false)).toBe("not-parked");
+  expect(client.parkedByPresence).toBe(false);
+  expect(saved).toEqual([false]);
+  expect(calls).toEqual([]);
+});
