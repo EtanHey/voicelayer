@@ -5,10 +5,12 @@ import { createHash } from "node:crypto";
 import {
   accessSync,
   constants,
+  closeSync,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   readdirSync,
   realpathSync,
@@ -739,6 +741,10 @@ export async function waitForInteractionRunner(
   }
 }
 
+// The shell watchdog owns one session through runner exit, including on SIGKILL
+// of the shell. Standalone invocations still have to own each group themselves.
+const supervised = process.env.VOICELAYER_VERIFY_GROUP === String(process.ppid);
+
 export async function runSwiftRuntimeInteractionLeg(options: {
   clock?: DeadlineClock;
   repoRoot: string;
@@ -764,7 +770,7 @@ export async function runSwiftRuntimeInteractionLeg(options: {
   );
   const processHandle = Bun.spawn(command, {
     cwd: options.repoRoot,
-    detached: true,
+    detached: !supervised,
     stdin: "ignore",
     stdout: "inherit",
     stderr: "inherit",
@@ -794,7 +800,7 @@ export async function runSwiftRuntimeInteractionLeg(options: {
     Number.isFinite(configuredTerminationGrace) && configuredTerminationGrace >= 0
       ? configuredTerminationGrace
       : DEFAULT_INTERACTION_TERMINATION_GRACE_MS;
-  const interactionRunner: VerifyDaemonProcess = {
+  const interactionRunner: VerifyDaemonProcess = supervised ? processHandle : {
     exited: waitForDetachedProcessGroupExit(
       processHandle,
       Math.max(terminationGraceMs, 1),
@@ -898,26 +904,26 @@ async function runCorpusReplay(options: {
   console.log(`[corpus-replay] resolved fixture recorder: ${resolvedRecorder}`);
   const bar = createVerifyBarServer(voiceBarSocketPath);
   const daemonLogPath = join(options.workDir, "daemon.log");
-  const daemonProcess = Bun.spawn(
-    ["bun", "run", join(options.repoRoot, "src", "mcp-server-daemon.ts")],
-    {
-      cwd: options.repoRoot,
-      detached: true,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: daemonEnvironment,
-    },
-  );
-  const daemon: VerifyDaemonProcess = {
-    exited: daemonProcess.exited,
+  // Inherited pipes can keep the runner waiting for EOF from a surviving
+  // grandchild. Write both streams directly so the watchdog can drain it.
+  const log = openSync(daemonLogPath, constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | constants.O_NOFOLLOW, 0o600);
+  if (supervised) daemonEnvironment.VOICELAYER_CORPUS_RUNNER_PID = String(process.pid);
+  const daemonProcess = (() => {
+    try {
+      return Bun.spawn(
+        ["bun", "run", join(options.repoRoot, "src", "mcp-server-daemon.ts")],
+        { cwd: options.repoRoot, detached: !supervised, stdout: log, stderr: log, env: daemonEnvironment },
+      );
+    } finally {
+      closeSync(log);
+    }
+  })();
+  const daemon: VerifyDaemonProcess = supervised ? daemonProcess : {
+    exited: waitForDetachedProcessGroupExit(daemonProcess, 10_000),
     kill(signal) {
       signalDetachedProcessGroup(daemonProcess, signal);
     },
   };
-  const daemonOutput = Promise.all([
-    new Response(daemonProcess.stdout).text(),
-    new Response(daemonProcess.stderr).text(),
-  ]).then(([stdout, stderr]) => Bun.write(daemonLogPath, `${stdout}${stderr}`));
 
   try {
     await waitForEvent(
@@ -1009,7 +1015,6 @@ async function runCorpusReplay(options: {
     try {
       unlinkSync(mcpSocketPath);
     } catch {}
-    await daemonOutput;
   }
 }
 
