@@ -1,6 +1,6 @@
 import manifest from "./dictation-manifest.json";
-import { createHash } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -29,6 +29,26 @@ export function frozenPCM(clip: Clip) {
   if (createHash("sha256").update(bytes).digest("hex") !== clip.sha256 ||
       validateClip(bytes, clip.reference) !== clip.seconds) throw new Error("Frozen WAV mismatch: " + clip.id);
   return bytes.subarray(44);
+}
+
+export async function ensureArchive(archive: string, expectedDigest: string, download: (path: string) => void) {
+  async function verify(path: string) {
+    const hash = new Bun.CryptoHasher("sha256");
+    for await (const bytes of Bun.file(path).stream()) hash.update(bytes);
+    if (hash.digest("hex") !== expectedDigest) throw new Error("Invalid LibriSpeech archive digest");
+  }
+  if (existsSync(archive)) return verify(archive);
+
+  // Keep each writer on the destination volume and publish only verified bytes.
+  const partial = `${archive}.${randomUUID()}.part`;
+  try {
+    download(partial);
+    await verify(partial);
+    if (existsSync(archive)) return verify(archive);
+    renameSync(partial, archive);
+  } finally {
+    rmSync(partial, { force: true });
+  }
 }
 
 export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env): Promise<Clip[]> {
@@ -70,10 +90,8 @@ export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env)
     const downloads = join(root, "p1-download");
     mkdirSync(downloads, { recursive: true, mode: 0o700 });
     const archive = join(downloads, "test-clean.tar.gz");
-    if (!existsSync(archive)) run("curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", "400000000", "-o", archive, source);
-    const hash = new Bun.CryptoHasher("sha256");
-    for await (const bytes of Bun.file(archive).stream()) hash.update(bytes);
-    if (hash.digest("hex") !== digest) throw new Error("Invalid LibriSpeech archive digest");
+    await ensureArchive(archive, digest, path =>
+      run("curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", "400000000", "-o", path, source));
     const sample = mkdtempSync(join(downloads, "sample-"));
     const paths = books.map(({ id }) => {
       const [speaker, chapter] = id.split("-");
