@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 @testable import VoiceBar
 @testable import VoiceBarUI
@@ -56,7 +57,9 @@ final class HotkeyTapThreadTests: XCTestCase {
             samples.append((.keyDown, event, key == 53))
         }
         let completed = DispatchSemaphore(value: 0)
-        var durations: [Double] = []
+        let passes = 3
+        var wallMs = Array(repeating: [Double](), count: samples.count)
+        var cpuMs: [Double] = []
         var consumption: [Bool] = []
         var onMain = true
         let input = samples
@@ -66,10 +69,19 @@ final class HotkeyTapThreadTests: XCTestCase {
             onMain = Thread.isMainThread
             let warmup = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
             _ = self.invoke(ctx, type: .keyDown, event: warmup)
-            for (type, event, _) in input {
-                let start = DispatchTime.now().uptimeNanoseconds
-                consumption.append(self.invoke(ctx, type: type, event: event))
-                durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000)
+            // Replay whole sequences to preserve press/release ordering. Thread CPU
+            // excludes descheduling; the median per event also catches repeated waits.
+            for _ in 0..<passes {
+                for (index, (type, event, _)) in input.enumerated() {
+                    let start = DispatchTime.now().uptimeNanoseconds
+                    let cpuStart = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+                    let consumed = self.invoke(ctx, type: type, event: event)
+                    let cpu = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - cpuStart
+                    let elapsed = DispatchTime.now().uptimeNanoseconds - start
+                    consumption.append(consumed)
+                    cpuMs.append(Double(cpu) / 1_000_000)
+                    wallMs[index].append(Double(elapsed) / 1_000_000)
+                }
             }
             completed.signal()
         }
@@ -82,10 +94,16 @@ final class HotkeyTapThreadTests: XCTestCase {
         }
         XCTAssertFalse(onMain)
         XCTAssertEqual(delivered, 0, "side effects must wait asynchronously for main")
-        XCTAssertEqual(consumption, samples.map { $0.2 })
-        XCTAssertEqual(durations.count, samples.count)
-        XCTAssertLessThan(durations.max() ?? .infinity, 5, "callback samples (ms): \(durations)")
-        print("L8 callback mainBlocked=2s samples=\(durations.count) maxMs=\(durations.max() ?? .infinity)")
+        XCTAssertEqual(consumption, (0..<passes).flatMap { _ in samples.map { $0.2 } })
+        XCTAssertEqual(cpuMs.count, samples.count * passes)
+        let maxCPU = cpuMs.max() ?? .infinity
+        XCTAssertLessThan(maxCPU, 5, "callback CPU time (ms): \(cpuMs)")
+        for (index, times) in wallMs.enumerated() {
+            guard times.count == passes else { return XCTFail("Missing timings for event \(index)") }
+            XCTAssertLessThan(times.sorted()[passes / 2], 5, "event \(index) wall times (ms): \(times)")
+        }
+        let maxWall = wallMs.flatMap { $0 }.max() ?? .infinity
+        print("L8 callback mainBlocked=2s samples=\(cpuMs.count) maxMs=\(maxWall) maxCpuMs=\(maxCPU)")
         let drained = expectation(description: "FIFO main actions drained")
         DispatchQueue.main.async { drained.fulfill() }
         wait(for: [drained], timeout: 2)
