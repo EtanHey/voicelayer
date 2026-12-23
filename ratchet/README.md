@@ -118,10 +118,12 @@ caught by this row. The 20-40 s and over-40 s groups are reported as information
 1-minute load sample is above 12 (a pass's start or end, or any take's own), the run needs
 exactly 3 passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
 private Qwen polish server): a polished take needs both. Workers restart every 12 takes, or after a
-take whose sampled peak passed the memory budget, and discard 2 warm-up takes. Memory is the summed
+take whose sampled peak passed the 8 GiB memory budget, and discard 2 warm-up takes. Memory is the summed
 physical footprint of the bench's whole process tree, the quantity heavy-run's 12 GiB limit uses,
 sampled every second during each take; `ps` RSS misses MLX's Metal buffers and compressed pages.
-Each take records its peak as `tree_footprint_mb`. Workers run the product's default
+Each take records its peak as `tree_footprint_mb`. Parakeet keeps MLX's buffer cache after every take
+up to 30 s, so the product's own resident recognizer grows with use. A fresh worker starts the next take
+without that cache, so its timing can differ slightly from an app that has kept it (not measured). Workers run the product's default
 processing switches, never the live ones, and every worker of a run must report the same switches.
 Since 2.4.21 the app starts its polish server at launch and primes it with one synthetic one-token
 request carrying the first polish prefix, and every take sends its own prefix warm-up at recording

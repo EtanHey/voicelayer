@@ -32,8 +32,13 @@ export const SCHEMA = 5;
 export const WARMUPS = 2;
 export const TAKES_PER_WORKER = 12;
 /** heavy-run stops the job above 12 GiB of summed physical footprint (heavy_watchdog.py measure);
- * a worker restarts after a take whose sampled peak passed this. Provisional until the diagnostic run. */
-export const TREE_FOOTPRINT_BUDGET_MB = 10_000;
+ * a worker restarts after a take whose sampled peak passed this. Measured on the M1 (w20-diag-b8ad44765):
+ * a fresh worker holds about 5.8 GiB (Parakeet 2.8, polish 2.9), and Parakeet keeps MLX's buffer cache
+ * after every take up to 30 s (src/parakeet-worker.py clears it only on the long path), so the tree
+ * reaches 10.5 GiB after a 28 s take. A long take started on top of that cache passed 12 GiB at
+ * b3ca23b82. Above 8 GiB the next take starts in a fresh worker; the largest rise seen within one take
+ * was 2.1 GiB. */
+export const TREE_FOOTPRINT_BUDGET_MB = 8_000;
 export const LOADED_LOAD1 = 12;
 export const LOADED_PASSES = 3;
 
