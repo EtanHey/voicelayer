@@ -2008,6 +2008,10 @@ describe("stt-polish", () => {
   });
 
   it.each([
+    ["wait... six more", "Wait... 6 more.", "Wait... six more."],
+    ["wait… six more", "Wait… 6 more.", "Wait… six more."],
+    ["try e.g. six more", "Try e.g. 6 more.", "Try e.g. six more."],
+    ["we waited six more arrived", "We waited. 6 more arrived.", "We waited. Six more arrived."],
     ["time left six seconds", "Time left: 6 seconds.", "Time left: six seconds."],
     ["it took six seconds", "It took 6 seconds.", "It took six seconds."],
     ["twenty six people came", "26 people came.", "Twenty six people came."],
@@ -2025,6 +2029,20 @@ describe("stt-polish", () => {
       env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_SOCKET: TEST_SOCKET, QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG },
     });
     expect(result).toMatchObject({ status: "applied", text: expected, polishedText: reply });
+  });
+
+  it("keeps the candidate when number restoration throws and logs no text", () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const reply = "It took 6 seconds.";
+      const projected = sttPolish.guardedNumberForms("it took six seconds", reply, () => {
+        throw new Error(reply);
+      });
+      expect(projected).toBe(reply);
+      expect(errors.mock.calls).toEqual([['[voicelayer] {"event":"polish_number_form_guard_error"}']]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it("counts unmapped number forms without logging the text", async () => {

@@ -9,6 +9,7 @@ import { appendFile, mkdir } from "fs/promises";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { isProseOne } from "./rules-engine";
+import { endsWithAbbreviation } from "./stt-transcript-alignment";
 import { guardPolishQuestionMarks } from "./stt-polish-question-marks";
 import { NDJSONByteFramer } from "./ndjson-byte-framer";
 import { SocketOutboundQueue } from "./socket-outbound-queue";
@@ -1683,6 +1684,13 @@ function numberSpans(text: string, skipMarkers: boolean) {
   return spans;
 }
 
+function startsNumberSentence(text: string, start: number): boolean {
+  const prefix = text.slice(0, start).trimEnd();
+  if (prefix.endsWith("...") || prefix.endsWith("…")) return false;
+  if (prefix.endsWith(".")) return !endsWithAbbreviation(text, prefix.length);
+  return !prefix || /[!?]$/u.test(prefix) || text.slice(prefix.length, start).includes("\n");
+}
+
 // Project only equal values in order. Full lexical validation still runs on
 // the result, including pronoun protection, and polishedText keeps the reply.
 function restoreNumberForms(cleaned: string, reply: string): string {
@@ -1704,7 +1712,7 @@ function restoreNumberForms(cleaned: string, reply: string): string {
       continue;
     }
     let spelling = cleaned.slice(from.start, from.end);
-    if (!from.digit && /(?:^|[.!?\n])\s*$/u.test(reply.slice(0, to.start))) {
+    if (!from.digit && startsNumberSentence(reply, to.start)) {
       spelling = spelling[0].toUpperCase() + spelling.slice(1);
     }
     result += reply.slice(offset, to.start) + spelling;
@@ -1712,6 +1720,24 @@ function restoreNumberForms(cleaned: string, reply: string): string {
   }
   if (uncertain) console.error(`[voicelayer] ${JSON.stringify({ event: "polish_number_form_unmapped", count: uncertain })}`);
   return result + reply.slice(offset);
+}
+
+/** A projection failure leaves the original reply for normal validation. */
+export function guardedNumberForms(
+  cleaned: string,
+  candidate: string,
+  project = restoreNumberForms,
+): string {
+  try {
+    return project(cleaned, candidate);
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_number_form_guard_error"}');
+    } catch {
+      // A logging failure must not discard the candidate either.
+    }
+    return candidate;
+  }
 }
 
 function applyPolishCandidate(
@@ -1736,7 +1762,7 @@ function applyPolishCandidate(
     !/[\r\n]/u.test(trimmedPolishedText)
     ? trimmedPolishedText.replace(/^[-—][ \t]+(?=\S)/u, "")
     : trimmedPolishedText;
-  const projected = restoreNumberForms(cleanedText, candidateText);
+  const projected = guardedNumberForms(cleanedText, candidateText);
   const validationReason = validatePolishCandidate(cleanedText, projected, env);
   const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, projected);
   const rejectionReason = validationReason ??
