@@ -78,6 +78,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
     final class SpyCommandRouter: VoiceBarCommandRouter {
         var handledURLs: [URL] = []
         var holdStartCount = 0
+        var physicalHoldStarts = 0
         var holdEndCount = 0
         var doubleTapCount = 0
 
@@ -89,8 +90,9 @@ final class VoiceBarCommandRouterTests: XCTestCase {
             handledURLs.append(url)
         }
 
-        override func handleHotkeyHoldStart() {
+        override func handleHotkeyHoldStart(physical: Bool = false) {
             holdStartCount += 1
+            if physical { physicalHoldStarts += 1 }
         }
 
         override func handleHotkeyHoldEnd(holdDuration: TimeInterval) {
@@ -422,7 +424,6 @@ final class VoiceBarCommandRouterTests: XCTestCase {
 
     func testHotkeyHoldStartUsesPressToTalkRecording() {
         let state = VoiceState()
-        state.setConnectionStatus(true) // W44: without a daemon the press is held, see F5AtLaunchTests
         let router = VoiceBarCommandRouter(voiceState: state)
 
         var commands: [[String: Any]] = []
@@ -725,23 +726,8 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(spyRouter.handledURLs.map(\.absoluteString), ["voicebar://stop-recording"])
     }
 
-    /// W44: his own press is never dropped during the launch grace window; only socket local-control starts are.
-    func testAppDelegateRoutesLaunchGraceNativeHotkeyStarts() {
-        let app = AppDelegate()
-        let spyRouter = SpyCommandRouter()
-        app.commandRouter = spyRouter
-        app.externalStartCommandGraceDeadline = CFAbsoluteTimeGetCurrent() + 60
-        app.voiceState.hotkeyEnabled = true
-        app.voiceState.setHotkeyPhase(.holding)
-
-        app.handleHotkeyHoldStart()
-
-        XCTAssertEqual(spyRouter.holdStartCount, 1)
-        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding)
-    }
-
-    /// W44: the real key path (keyDown -> 160 ms hold -> hold start) also passes during the grace window.
-    func testLaunchGraceNativeKeyDownReachesHoldStart() {
+    /// W44: his own key reaches the router during the launch grace window, marked physical.
+    func testLaunchGraceNativeKeyReachesHoldStartAsPhysical() {
         let app = AppDelegate()
         let spyRouter = SpyCommandRouter()
         app.commandRouter = spyRouter
@@ -754,6 +740,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         app.handleHotkeyKeyUp(from: .native)
 
         XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(spyRouter.physicalHoldStarts, 1)
         XCTAssertEqual(spyRouter.holdEndCount, 1)
     }
 

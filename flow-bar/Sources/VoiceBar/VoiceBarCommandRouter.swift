@@ -5,6 +5,12 @@ class VoiceBarCommandRouter: BarCommandRouting {
     private var physicalKeyDown = false
     private var physicalCaptureTakeID: String?
     private var hotkeyLocked = false
+    /// W44: his own press made while no daemon is connected. Only a press: no take id, mode, intent or meter.
+    /// It starts through the ordinary connected path if the gesture is still active when the daemon connects.
+    private var waitingPressGeneration: Int?
+    private var nextWaitingPressGeneration = 0
+    var waitingPressTimeout: TimeInterval = 10
+    var hasWaitingPress: Bool { waitingPressGeneration != nil }
     private let voiceState: VoiceState
     private let resetHotkeyState: () -> Void
     private let showVoiceBar: () -> Void
@@ -92,6 +98,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
     /// Playback uses stop so the teleprompter remains visible until the daemon
     /// confirms playback idle; recording uses cancel to discard the capture.
     func handleEscape() {
+        if hasWaitingPress { abandonWaitingPress(reportUnavailable: false); resetHotkeyState(); return }
         if voiceState.queuedRecordingTakeID != nil { handleCancel(); return }
         switch voiceState.mode {
         case .speaking:
@@ -117,6 +124,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
     }
 
     func handlePhysicalPressStop() {
+        if hasWaitingPress { abandonWaitingPress(reportUnavailable: true); return }
         guard voiceState.mode == .recording else { return }
         resetHotkeyState()
         voiceState.stop(physicalPress: true)
@@ -136,29 +144,64 @@ class VoiceBarCommandRouter: BarCommandRouting {
         showVoiceBar()
     }
 
-    func handleHotkeyHoldStart() {
+    func handleHotkeyHoldStart(physical: Bool = false) {
         physicalKeyDown = true
         hotkeyLocked = false
+        if physical, !voiceState.isConnected, !voiceState.isHidden {
+            physicalCaptureTakeID = nil
+            beginWaitingPress()
+            return
+        }
+        startPressToTalk()
+    }
+
+    /// The daemon's command client connected: a still-active waiting press starts now, exactly once.
+    func handleDaemonConnected() {
+        guard hasWaitingPress else { return }
+        waitingPressGeneration = nil
+        startPressToTalk()
+    }
+
+    private func beginWaitingPress() {
+        nextWaitingPressGeneration += 1
+        let generation = nextWaitingPressGeneration
+        waitingPressGeneration = generation
+        NSLog("[VoiceBar] Physical press waiting for the daemon to connect")
+        DispatchQueue.main.asyncAfter(deadline: .now() + waitingPressTimeout) { [weak self] in
+            guard let self, waitingPressGeneration == generation else { return }
+            abandonWaitingPress(reportUnavailable: true)
+            resetHotkeyState() // The next press is a fresh gesture.
+        }
+    }
+
+    /// Released, second press, Escape or expiry before connect: nothing was sent and nothing opens later.
+    private func abandonWaitingPress(reportUnavailable: Bool) {
+        waitingPressGeneration = nil
+        physicalKeyDown = false
+        hotkeyLocked = false
+        physicalCaptureTakeID = nil
+        if reportUnavailable { voiceState.reportRecordStartUnavailable() }
+    }
+
+    private func startPressToTalk() {
         defer { physicalCaptureTakeID = voiceState.activeCaptureTakeID }
-        // W44: a physical press before the daemon connects is held and sent on connect, never dropped.
-        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true, waitForDaemon: true); return }
+        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
         if voiceState.isPlaybackPaused {
-            voiceState.record(pressToTalk: true, waitForDaemon: true)
+            voiceState.record(pressToTalk: true)
             return
         }
         switch voiceState.mode {
         case .idle, .error, .speaking:
-            voiceState.record(pressToTalk: true, waitForDaemon: true)
-        case .disconnected:
-            if !voiceState.isConnected { voiceState.record(pressToTalk: true, waitForDaemon: true) }
+            voiceState.record(pressToTalk: true)
         case .transcribing:
-            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true, waitForDaemon: true) }
+            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true) }
         default:
             return
         }
     }
 
     func handleHotkeyHoldEnd(holdDuration: TimeInterval) {
+        if hasWaitingPress { abandonWaitingPress(reportUnavailable: true); return }
         let wasDown = physicalKeyDown
         let captureID = physicalCaptureTakeID
         physicalKeyDown = false
@@ -171,6 +214,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
     func handleHotkeyDoubleTap() {
         physicalKeyDown = true
         hotkeyLocked = true
+        if hasWaitingPress { return } // Locked while waiting; the take starts on connect.
         if voiceState.mode == .speaking { voiceState.record(pressToTalk: true) }
         // The first tap already sent the record intent. Double-tap only locks
         // the gesture state so releasing F5 does not stop the active recording.

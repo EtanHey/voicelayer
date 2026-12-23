@@ -2,137 +2,306 @@
 @testable import VoiceBarUI
 import XCTest
 
-/// W44: a physical press before the daemon's command client connects is held, not dropped. Each test orders the
-/// press, release/Escape and connect events explicitly on the main actor; the connect call is the gate.
+/// W44: his own press made before the daemon's command client connects waits as a press, not a take. Every test
+/// orders press, release, Escape, read and connect explicitly; `setConnectionStatus(true)` is the gate.
+@MainActor
 final class F5AtLaunchTests: XCTestCase {
-    private func makeState() -> (VoiceState, () -> [[String: Any]]) {
+    private var commands: [[String: Any]] = []
+
+    private func takeCommands() -> [[String: Any]] {
+        commands.filter { ["record", "stop", "cancel"].contains($0["cmd"] as? String ?? "") }
+    }
+
+    private func records() -> [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+
+    /// The production AppDelegate with hotkey callbacks, a device-free meter observed through mode changes,
+    /// and no daemon connected (launch).
+    private func makeApp(graceWindow: Bool = true) -> (AppDelegate, UIE2ENoDeviceLevelEngine) {
+        let app = AppDelegate()
+        let meter = UIE2ENoDeviceLevelEngine()
+        let gatePath = FileManager.default.temporaryDirectory
+            .appendingPathComponent("w44-\(UUID().uuidString)/update-gate.json").path
+        app.configureAudioLevelMonitoringForTesting(engine: meter, gate: NativeUpdateGate(path: gatePath))
+        app.voiceState.onModeChange = { [weak app] in app?.handleVoiceModeChangeForTesting($0) }
+        app.voiceState.frontmostAppProvider = { nil }
+        app.voiceState.sendCommand = { [weak self] in self?.commands.append($0) }
+        app.externalStartCommandGraceDeadline = graceWindow ? CFAbsoluteTimeGetCurrent() + 60 : nil
+        app.hotkeyEnabled = true
+        app.voiceState.hotkeyEnabled = true
+        app.configureHotkeyCallbacksForTesting()
+        XCTAssertFalse(app.voiceState.isConnected)
+        return (app, meter)
+    }
+
+    private func makeRouter() -> (VoiceState, VoiceBarCommandRouter) {
         let state = VoiceState()
         state.frontmostAppProvider = { nil }
-        var sent: [[String: Any]] = []
-        state.sendCommand = { sent.append($0) }
-        return (state, { sent })
-    }
-
-    private func records(_ commands: [[String: Any]]) -> [[String: Any]] {
-        commands.filter { $0["cmd"] as? String == "record" }
-    }
-
-    func testPressBeforeDaemonConnectsIsHeldThenStartsOnConnect() throws {
-        let (state, sent) = makeState()
+        state.sendCommand = { [weak self] in self?.commands.append($0) }
         let router = VoiceBarCommandRouter(voiceState: state)
-        XCTAssertFalse(state.isConnected)
-
-        router.handleHotkeyHoldStart()
-
-        XCTAssertTrue(sent().isEmpty, "nothing is sent while no daemon can receive it")
-        let held = try XCTUnwrap(state.queuedRecordingTakeID)
-        XCTAssertEqual(state.mode, .recording, "the existing booting wing shows the press was taken")
-        XCTAssertFalse(state.captureLive, "not live until the recorder delivers audio")
-        XCTAssertNil(state.errorMessage)
-
-        state.setConnectionStatus(true)
-
-        let record = try XCTUnwrap(records(sent()).first)
-        XCTAssertEqual(records(sent()).count, 1)
-        XCTAssertEqual(record["take_id"] as? String, held)
-        XCTAssertEqual(record["press_to_talk"] as? Bool, true)
-        XCTAssertNil(state.queuedRecordingTakeID)
-        XCTAssertEqual(state.mode, .recording)
-
-        // A connect snapshot afterwards does not send a second record.
-        state.setConnectionStatus(true)
-        XCTAssertEqual(records(sent()).count, 1)
+        state.onDaemonConnected = { [weak router] in router?.handleDaemonConnected() }
+        return (state, router)
     }
 
-    func testReleaseWhileHeldStopsTheTakeOnceItOpens() throws {
-        let (state, sent) = makeState()
-        let router = VoiceBarCommandRouter(voiceState: state)
-
-        router.handleHotkeyHoldStart()
-        router.handleHotkeyHoldEnd(holdDuration: 0.5)
-        XCTAssertTrue(sent().isEmpty)
-
-        state.setConnectionStatus(true)
-        let takeID = try XCTUnwrap(records(sent()).first?["take_id"] as? String)
-        XCTAssertFalse(sent().contains { $0["cmd"] as? String == "stop" }, "stop waits for the take to open")
-
+    private func micOpened(_ state: VoiceState) throws {
+        let takeID = try XCTUnwrap(records().last?["take_id"] as? String)
         state.handleEvent(["type": "state", "state": "recording", "mode": "ptt", "bar_owned": true, "take_id": takeID])
+    }
 
-        let stop = try XCTUnwrap(sent().last)
+    private func assertStartingShown(_ state: VoiceState, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(state.mode, .error, file: file, line: line)
+        XCTAssertEqual(state.errorMessage, "VoiceLayer is starting", file: file, line: line)
+    }
+
+    // MARK: - Held across connect
+
+    func testHeldKeyWaitsWithoutATakeThenStartsOnceAndReleaseStops() throws {
+        let (app, meter) = makeApp()
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { app.commandRouter.hasWaitingPress })
+
+        XCTAssertTrue(app.commandRouter.hasWaitingPress, "the launch grace window no longer drops his key")
+        XCTAssertTrue(takeCommands().isEmpty)
+        XCTAssertEqual(app.voiceState.mode, .idle, "a waiting press is not a take")
+        XCTAssertNil(app.voiceState.activeCaptureTakeID)
+        XCTAssertNil(app.voiceState.pendingIntent)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding, "the existing held-key sign")
+        XCTAssertEqual(meter.starts, 0, "no microphone meter while nothing was sent")
+
+        app.voiceState.setConnectionStatus(true)
+
+        XCTAssertEqual(records().count, 1)
+        XCTAssertEqual(records().first?["press_to_talk"] as? Bool, true)
+        XCTAssertFalse(app.commandRouter.hasWaitingPress)
+        XCTAssertEqual(meter.starts, 1, "the ordinary connected take starts the meter as on main")
+        try micOpened(app.voiceState)
+
+        app.handleHotkeyKeyUp(from: .native)
+
+        let stops = takeCommands().filter { $0["cmd"] as? String == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?["physical_press"] as? Bool, true)
+        XCTAssertEqual(stops.first?["take_id"] as? String, records().first?["take_id"] as? String)
+        XCTAssertEqual(records().count, 1)
+    }
+
+    func testReleaseBeforeConnectEndsThePressAndNothingOpensLater() {
+        let (app, meter) = makeApp()
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { app.commandRouter.hasWaitingPress })
+
+        app.handleHotkeyKeyUp(from: .native)
+
+        XCTAssertFalse(app.commandRouter.hasWaitingPress)
+        assertStartingShown(app.voiceState)
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertTrue(takeCommands().isEmpty)
+        XCTAssertEqual(meter.starts, 0)
+    }
+
+    // MARK: - Locked and side button
+
+    func testSideButtonClickWaitsLockedThenSecondClickStopsTheStartedTake() throws {
+        let (app, meter) = makeApp()
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
+        XCTAssertTrue(app.commandRouter.hasWaitingPress, "a click is hands-free and waits")
+        XCTAssertEqual(meter.starts, 0)
+
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertEqual(records().count, 1)
+        try micOpened(app.voiceState)
+
+        app.handleHotkeyMouseDown(from: .native)
+
+        let stop = try XCTUnwrap(takeCommands().last)
         XCTAssertEqual(stop["cmd"] as? String, "stop")
-        XCTAssertEqual(stop["take_id"] as? String, takeID)
         XCTAssertEqual(stop["physical_press"] as? Bool, true)
     }
 
-    func testEscapeWhileHeldDropsThePressAndSendsNothing() {
-        let (state, sent) = makeState()
-        let router = VoiceBarCommandRouter(voiceState: state)
+    func testSecondClickBeforeConnectEndsTheLockedWait() {
+        let (app, _) = makeApp()
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
 
-        router.handleHotkeyHoldStart()
-        router.handleEscape()
+        app.handleHotkeyMouseDown(from: .native)
 
-        XCTAssertNil(state.queuedRecordingTakeID)
-        XCTAssertEqual(state.mode, .idle)
-        state.setConnectionStatus(true)
-        XCTAssertTrue(records(sent()).isEmpty)
-        XCTAssertFalse(sent().contains { $0["cmd"] as? String == "cancel" })
+        XCTAssertFalse(app.commandRouter.hasWaitingPress)
+        assertStartingShown(app.voiceState)
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertTrue(takeCommands().isEmpty)
     }
 
-    func testHeldPressFailsVisiblyWhenTheDaemonNeverConnects() {
-        let (state, sent) = makeState()
-        state.daemonWaitRecordTimeout = .milliseconds(20)
-        let router = VoiceBarCommandRouter(voiceState: state)
+    func testDoubleTapLockWaitsAcrossReleaseThenStartsOnConnect() throws {
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart(physical: true)
+        router.handleHotkeyDoubleTap()
+        XCTAssertTrue(router.hasWaitingPress)
+        XCTAssertTrue(takeCommands().isEmpty)
 
-        router.handleHotkeyHoldStart()
-        runMainLoop(until: { state.mode == .error })
-
-        XCTAssertEqual(state.mode, .error)
-        XCTAssertEqual(state.errorMessage, "VoiceLayer is starting")
-        XCTAssertNil(state.queuedRecordingTakeID)
         state.setConnectionStatus(true)
-        XCTAssertTrue(records(sent()).isEmpty, "an expired press never starts later")
+        XCTAssertEqual(records().count, 1)
+        try micOpened(state)
+        router.handleHotkeyHoldEnd(holdDuration: 1) // A locked release never stops.
+        XCTAssertEqual(takeCommands().count, 1)
+        router.handlePhysicalPressStop()
+        XCTAssertEqual(takeCommands().last?["physical_press"] as? Bool, true)
     }
 
-    func testPressAfterTheDaemonDroppedIsHeldUntilItReturns() throws {
-        let (state, sent) = makeState()
+    func testWaitExpiresVisiblyAndTheNextPressIsFresh() {
+        let (app, _) = makeApp()
+        app.commandRouter.waitingPressTimeout = 0.02
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
+
+        runMainLoop(until: { !app.commandRouter.hasWaitingPress })
+
+        assertStartingShown(app.voiceState)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .idle)
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertTrue(takeCommands().isEmpty, "an expired press never starts later")
+
+        app.voiceState.dismissError()
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
+        XCTAssertEqual(records().count, 1, "the gesture was reset: this click starts, it does not stop")
+    }
+
+    func testEscapeWhileWaitingDropsThePressSilently() {
+        let (app, _) = makeApp()
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
+
+        app.commandRouter.handleEscape()
+
+        XCTAssertFalse(app.commandRouter.hasWaitingPress)
+        XCTAssertEqual(app.voiceState.mode, .idle)
+        XCTAssertNil(app.voiceState.errorMessage)
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertTrue(takeCommands().isEmpty)
+    }
+
+    // MARK: - Independent presses and reads
+
+    func testASecondPressAfterAReleasedOneIsIndependent() throws {
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart(physical: true)
+        router.handleHotkeyHoldEnd(holdDuration: 0.5)
+        state.dismissError()
+        router.handleHotkeyHoldStart(physical: true)
+
+        state.setConnectionStatus(true)
+
+        XCTAssertEqual(records().count, 1)
+        XCTAssertFalse(takeCommands().contains { $0["cmd"] as? String == "stop" }, "B is still held")
+        try micOpened(state)
+        router.handleHotkeyHoldEnd(holdDuration: 1)
+        XCTAssertEqual(takeCommands().last?["cmd"] as? String, "stop")
+    }
+
+    func testAReadArrivingWhileWaitingCannotTakeTheRelease() {
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart(physical: true)
+        state.handleEvent(["type": "state", "state": "speaking", "text": "Read", "playback_id": "read", "generation": 1])
+        XCTAssertEqual(state.mode, .speaking)
+
+        router.handleHotkeyHoldEnd(holdDuration: 0.5)
+
+        XCTAssertFalse(router.hasWaitingPress)
+        XCTAssertEqual(state.mode, .speaking, "over a read the message is a notice, the read stays")
+        state.setConnectionStatus(true)
+        XCTAssertTrue(records().isEmpty)
+    }
+
+    func testAPressHeldOverAReadStartsFromTheReadOnConnect() {
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart(physical: true)
+        state.handleEvent(["type": "state", "state": "speaking", "text": "Read", "playback_id": "read", "generation": 1])
+
+        state.setConnectionStatus(true)
+
+        XCTAssertEqual(records().count, 1)
+        XCTAssertEqual(state.mode, .recording)
+    }
+
+    func testAPressAfterTheDaemonDroppedWaitsUntilItReturns() {
+        let (state, router) = makeRouter()
         state.setConnectionStatus(true)
         state.setConnectionStatus(false)
         XCTAssertEqual(state.mode, .disconnected)
-        let router = VoiceBarCommandRouter(voiceState: state)
 
-        router.handleHotkeyHoldStart()
-        let held = try XCTUnwrap(state.queuedRecordingTakeID)
-        XCTAssertTrue(sent().isEmpty)
-
+        router.handleHotkeyHoldStart(physical: true)
+        XCTAssertTrue(router.hasWaitingPress)
         state.setConnectionStatus(true)
-        XCTAssertEqual(records(sent()).first?["take_id"] as? String, held)
+
+        XCTAssertEqual(records().count, 1)
     }
 
-    func testEscapeWhileHeldAfterADropReturnsToDisconnected() {
-        let (state, _) = makeState()
+    /// Main's own path (B2 recheck): a daemon lost after the send does not wedge the next press.
+    func testDaemonLostAfterTheSendDoesNotBlockTheNextPress() {
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart(physical: true)
         state.setConnectionStatus(true)
+        XCTAssertEqual(records().count, 1)
+
         state.setConnectionStatus(false)
-        let router = VoiceBarCommandRouter(voiceState: state)
-
-        router.handleHotkeyHoldStart()
-        router.handleEscape()
-
-        XCTAssertEqual(state.mode, .disconnected)
-    }
-
-    func testConnectedPressStillSendsImmediately() {
-        let (state, sent) = makeState()
         state.setConnectionStatus(true)
-        VoiceBarCommandRouter(voiceState: state).handleHotkeyHoldStart()
-        XCTAssertEqual(records(sent()).count, 1)
-        XCTAssertNil(state.queuedRecordingTakeID)
+        router.handleHotkeyHoldEnd(holdDuration: 1)
+        router.handleHotkeyHoldStart(physical: true)
+
+        XCTAssertEqual(records().count, 2)
     }
 
-    func testNonPhysicalStartsAreNotHeld() {
-        let (state, sent) = makeState()
-        state.record(pressToTalk: true)
-        XCTAssertEqual(records(sent()).count, 1, "URL/socket/tap starts keep today's send-and-reject path")
-        XCTAssertNil(state.queuedRecordingTakeID)
+    // MARK: - Origin and suppressed socket starts
+
+    func testOnlyHisOwnPressWaits() {
+        let (app, _) = makeApp(graceWindow: false)
+        app.handleLocalControlCommand(.startRecording)
+        runMainLoop(until: { !self.records().isEmpty })
+
+        XCTAssertFalse(app.commandRouter.hasWaitingPress)
+        XCTAssertEqual(records().count, 1, "a socket start keeps today's send-and-reject path")
+
+        let (state, router) = makeRouter()
+        router.handleHotkeyHoldStart() // URL, pill and socket callers pass no physical origin.
+        XCTAssertFalse(router.hasWaitingPress)
+        XCTAssertEqual(records().count, 2)
+        XCTAssertFalse(state.isConnected)
+    }
+
+    func testSuppressedSocketStartBeforeTheThresholdLeavesTheKeyGestureAlone() {
+        let (app, _) = makeApp()
+        app.handleHotkeyKeyDown(from: .native)
+        app.handleLocalControlCommand(.startRecording)
+        app.handleLocalControlCommand(.toggle)
+
+        runMainLoop(until: { app.commandRouter.hasWaitingPress })
+        XCTAssertTrue(app.commandRouter.hasWaitingPress, "the key still reached its hold start")
+        app.handleHotkeyKeyUp(from: .native)
+        assertStartingShown(app.voiceState)
+    }
+
+    func testSuppressedSocketStartAfterTheThresholdLeavesTheReleaseWithTheKey() {
+        let (app, _) = makeApp()
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { app.commandRouter.hasWaitingPress })
+
+        app.handleLocalControlCommand(.startRecording)
+        XCTAssertTrue(app.commandRouter.hasWaitingPress)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding)
+
+        app.handleHotkeyKeyUp(from: .native)
+        assertStartingShown(app.voiceState)
+    }
+
+    func testSuppressedSocketStartDuringASideButtonPressLeavesItAlone() {
+        let (app, _) = makeApp()
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleLocalControlCommand(.startRecording)
+        app.handleHotkeyMouseUp(from: .native)
+
+        XCTAssertTrue(app.commandRouter.hasWaitingPress)
+        app.voiceState.setConnectionStatus(true)
+        XCTAssertEqual(records().count, 1)
     }
 
     private func runMainLoop(until condition: () -> Bool, timeout: TimeInterval = 5) {
