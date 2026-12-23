@@ -62,7 +62,7 @@ class Retention(unittest.TestCase):
 
     def save(self, days, name="_Downloads_VoiceBar.app"):
         stamp = (self.now - timedelta(days=days)).strftime("%Y%m%d-%H%M%S")
-        return shutil.copytree(self.app, self.backup / stamp / "bundles" / name)
+        return shutil.copytree(self.app, self.backup / stamp / "bundles" / name, symlinks=True)
 
     def publish(self, ditto=False):
         archive = self.home / "downloads" / ("a" * 64 + "--VoiceBar.zip")
@@ -149,19 +149,60 @@ class Retention(unittest.TestCase):
 
     @unittest.skipUnless(Path("/usr/bin/ditto").exists(), "macOS release packaging")
     def test_release_zip(self):
+        (self.app / "Contents/tool").symlink_to("../binary")
         self.publish(ditto=True)
+        old = self.save(8)
+        changed = self.save(2)
+        (changed / "Contents/tool").unlink()
+        (changed / "Contents/tool").symlink_to(".././binary")
         copy = self.save(1)
         self.invoke()
         self.assertFalse(copy.exists())
+        self.assertFalse(old.exists())
+        self.assertTrue((changed / "Contents/tool").is_symlink())
+
+    def test_redirected_home_state(self):
+        target = self.home / "state"
+        target.mkdir()
+        (self.home / ".voicelayer").symlink_to(target)
+        old = self.save(8)
+        stray = shutil.copytree(self.app, self.home / "Downloads/VoiceBar.app")
+        self.stub("mdfind", 'echo "$HOME/Downloads/VoiceBar.app"')
+        self.invoke()
+        self.assertFalse(stray.exists())
+        self.assertTrue(old.exists())
+
+    def test_interrupted_cleanup(self):
+        old = self.save(8)
+        helper = self.home / "lib/voicebar-backup-retention.py"
+        source = helper.read_text()
+        helper.write_text(source.replace("import shutil", """import shutil
+def interrupt(path):
+    (Path(path) / "Contents/Info.plist").unlink()
+    os.kill(os.getpid(), signal.SIGKILL)
+shutil.rmtree = interrupt
+interrupt.avoids_symlink_attacks = True"""))
+        self.assertIn("warning", self.invoke().lower())
+        leftover = next(old.parent.iterdir())
+        self.assertNotEqual(leftover, old)
+        self.assertFalse((leftover / "Contents/Info.plist").exists())
+        helper.write_text(source)
+        self.invoke()
+        self.assertFalse(old.parent.parent.exists())
 
     def test_nested_links_and_empty_folder(self):
         old = self.save(10)
         (old / "link").symlink_to(self.app)
         empty = self.backup / "20200101-000000"
         empty.mkdir()
-        self.invoke()
+        for group in ("Applications", "bundles"):
+            (empty / group).mkdir()
+        dry = self.invoke("--dry-run")
+        self.assertIn(str(empty / "Applications"), dry)
         self.assertTrue(empty.is_dir())
-        self.assertTrue((old / "link").is_symlink())
+        self.invoke()
+        self.assertFalse(empty.exists())
+        self.assertFalse(old.exists())
         self.assertTrue((self.app / "binary").exists())
 
     def test_same_run_recovery(self):
@@ -185,6 +226,27 @@ class Retention(unittest.TestCase):
         self.invoke()
         self.assertFalse(stray.exists())
         self.assertEqual(len(list(self.backup.glob("*/bundles/*_VoiceBar.app"))), 1)
+
+    @unittest.skipUnless(os.uname().sysname == "Darwin", "Apple developer tools")
+    def test_apple_stub_without_tools(self):
+        old = self.save(8)
+        self.stub("python3", 'touch "$HOME/unexpected"')
+        self.stub("xcode-select", "exit 1")
+        self.script.write_text(self.script.read_text().replace("/usr/bin/python3", '"$HOME/python3"'))
+        self.assertIn("Skipping backup cleanup", self.invoke())
+        self.assertTrue(old.exists())
+
+    def test_metadata_and_pending_links(self):
+        for days, name in [(8, "Contents"), (9, "Contents/Info.plist")]:
+            copy = self.save(days)
+            path = copy / name
+            path.symlink_to(path.rename(self.home / str(days)))
+        link = copy.parent / ".voicebar-removal-in-progress"
+        link.symlink_to(self.app)
+        self.invoke()
+        self.assertTrue(link.is_symlink())
+        self.assertTrue((self.app / "binary").exists())
+        self.assertEqual(len(list(self.backup.glob("*/bundles/*_VoiceBar.app"))), 2)
 
     def test_failure(self):
         old = self.save(8)

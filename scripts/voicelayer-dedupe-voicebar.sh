@@ -212,23 +212,6 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 DEST_BACKUP="$BACKUP_DIR/$STAMP"
 declare -a planned_apps=()
 
-# Validate only destinations we actually need. Never move through a link
-# or nest a second backup inside a same-second collision.
-prepare_backup() {
-  local target="$1" dest
-  for dest in "$HOME_DIR/.voicelayer" "$BACKUP_DIR" "$DEST_BACKUP" "${target%/*}" "$target"; do
-    if [[ -L "$dest" ]]; then
-      echo "Refusing symlinked backup destination: $dest" >&2
-      return 1
-    fi
-  done
-  if [[ -e "$target" ]]; then
-    echo "Refusing occupied backup destination: $target" >&2
-    return 1
-  fi
-  run mkdir -p "${target%/*}"
-}
-
 # 6a. The gate already drained and controlled-quit its verified participant.
 # Never signal or force-stop an instance that appeared after that authorization.
 log "-- controlled quit is owned by the update gate"
@@ -248,8 +231,8 @@ for f in "${AGENT_FILES[@]:-}"; do
     continue
   fi
   log "  prune: $f (target=$tgt)"
-  prepare_backup "$DEST_BACKUP/LaunchAgents/$base"
   run launchctl bootout "gui/$(id -u)/${base%.plist}" || true
+  run mkdir -p "$DEST_BACKUP/LaunchAgents"
   run mv "$f" "$DEST_BACKUP/LaunchAgents/" || true
 done
 
@@ -257,7 +240,7 @@ done
 if [[ "$CANON_SOURCE" != "$CANONICAL_APP" ]]; then
   log "-- install canonical app to $CANONICAL_APP"
   if [[ -d "$CANONICAL_APP" ]]; then
-    prepare_backup "$DEST_BACKUP/Applications/VoiceBar.app.was-$STAMP"
+    run mkdir -p "$DEST_BACKUP/Applications"
     if [[ "$APPLY" -eq 0 ]]; then planned_apps+=("$CANONICAL_APP"); fi
     run mv "$CANONICAL_APP" "$DEST_BACKUP/Applications/VoiceBar.app.was-$STAMP"
   fi
@@ -278,10 +261,9 @@ for b in "${BUNDLES[@]:-}"; do
   [[ -n "$b" ]] || continue
   [[ "$b" == "$CANONICAL_APP" ]] && continue
   [[ "$b" == "$CANON_SOURCE" ]] && { log "  (was source, now copied to canonical; backing up original) $b"; }
-  target="$DEST_BACKUP/bundles/$(echo "$b" | tr '/ ' '__')"
-  prepare_backup "$target"
+  run mkdir -p "$DEST_BACKUP/bundles"
   if [[ "$APPLY" -eq 0 ]]; then planned_apps+=("$b"); fi
-  run mv "$b" "$target" || true
+  run mv "$b" "$DEST_BACKUP/bundles/$(echo "$b" | tr '/ ' '__')" || true
 done
 
 # 6e. Reinstall the single canonical LaunchAgent (idempotent installer)
@@ -307,9 +289,14 @@ fi
 # and no cleanup error (including the helper deadline) can fail the update.
 if [[ ! -L "$HOME_DIR/.voicelayer" && ! -L "$BACKUP_DIR" &&
       ( -d "$BACKUP_DIR" || "${#planned_apps[@]}" -gt 0 ) ]]; then
-  brew_bin="$(source "$SCRIPT_DIR/lib/brew-cask-sync.sh" && bcs_brew_bin)" || brew_bin=""
-  python3 -B "$SCRIPT_DIR/lib/voicebar-backup-retention.py" "$APPLY" "$brew_bin" "${planned_apps[@]:-}" ||
-    echo "Warning: VoiceBar backup cleanup failed or timed out; continuing." >&2
+  if [[ "$OSTYPE" == darwin* && "$(command -v python3 || true)" -ef /usr/bin/python3 ]] &&
+     ! xcode-select -p >/dev/null 2>&1; then
+    log "Skipping backup cleanup (Apple developer tools unavailable)."
+  else
+    brew_bin="$(source "$SCRIPT_DIR/lib/brew-cask-sync.sh" && bcs_brew_bin)" || brew_bin=""
+    python3 -I -B "$SCRIPT_DIR/lib/voicebar-backup-retention.py" "$APPLY" "$brew_bin" "${planned_apps[@]:-}" ||
+      echo "Warning: VoiceBar backup cleanup failed or timed out; continuing." >&2
+  fi
 fi
 
 sect "7. Result"

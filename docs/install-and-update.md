@@ -37,9 +37,17 @@ move no apps, checks `~/.voicelayer/voicebar-dedupe-backup/YYYYmmdd-HHMMSS/`.
 A copy can go immediately when its entire file tree, contents and modes match
 a cached VoiceBar.zip verified against the local tap cask's SHA-256.
 There is no download. Otherwise, copies stay for seven days from the folder
-timestamp, even if more than two accumulate. Cleanup skips links, unknown
-layouts and saved LaunchAgents. A cleanup failure or timeout warns and
-leaves the update result intact. The source-build backup below is separate.
+timestamp, even if more than two accumulate. Cleanup skips linked backup
+paths, linked bundles, linked Contents or Info.plist, unknown layouts and
+saved LaunchAgents. Inside the app it compares link targets literally and
+removes links without following them.
+
+Cleanup renames each approved app to `.voicebar-removal-in-progress` in
+its own backup group before deletion. The next run finishes interrupted
+removals and clears empty backup groups and timestamp folders. A cleanup
+failure or timeout warns and leaves the update result intact. If only
+Apple's Python stub is available without selected developer tools, cleanup
+skips without prompting. The source-build backup below is separate.
 
 ## Install safety (this PR)
 `build-app.sh` never destroys a working resident app:

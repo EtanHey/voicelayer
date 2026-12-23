@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import zipfile
+from contextlib import ExitStack
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -23,21 +24,22 @@ def digest(stream):
     return sha.digest()
 
 
-def manifest(app, compare):
-    # Reject links even in Contents (in particular a borrowed Info.plist).
+def manifest(app):
+    # Never descend through a link. Link modes have no portable meaning.
     entries = {}
 
     def visit(path):
-        mode = path.lstat().st_mode
+        info = path.lstat()
+        mode = info.st_mode
         key = str(path.relative_to(app))
         if stat.S_ISDIR(mode):
             entries[key] = (mode, None)
             for child in path.iterdir():
                 visit(child)
         elif stat.S_ISREG(mode):
-            if compare:
-                with path.open("rb") as stream:
-                    entries[key] = (mode, digest(stream))
+            entries[key] = (mode, info.st_size)
+        elif stat.S_ISLNK(mode):
+            entries[key] = (stat.S_IFLNK, os.readlink(path))
         else:
             raise ValueError("unsupported bundle entry")
 
@@ -45,33 +47,33 @@ def manifest(app, compare):
     return entries
 
 
-def zip_manifest(stream):
+def zip_manifest(archive):
     entries = {}
-    with zipfile.ZipFile(stream) as archive:
-        names = {name.rstrip("/") for name in archive.namelist()}
-        for item in archive.infolist():
-            if item.filename.startswith("__MACOSX/"):
-                continue
-            if not item.filename.startswith("VoiceBar.app/") or item.create_system != 3:
-                return None
-            key = item.filename[len("VoiceBar.app/"):].rstrip("/") or "."
-            # ditto --keepParent can store AppleDouble metadata beside its
-            # paired entry. It is consumed on extraction, not an extra file.
-            path = Path(item.filename)
-            if path.name.startswith("._") and str(path.parent / path.name[2:]) in names:
-                with archive.open(item) as data:
-                    if data.read(8) == bytes.fromhex("0005160700020000"):
-                        continue
-            if key in entries:
-                return None
-            mode = item.external_attr >> 16
-            if item.is_dir() and stat.S_ISDIR(mode):
-                entries[key] = (mode, None)
-            elif stat.S_ISREG(mode):
-                with archive.open(item) as data:
-                    entries[key] = (mode, digest(data))
-            else:
-                return None
+    names = {name.rstrip("/") for name in archive.namelist()}
+    for item in archive.infolist():
+        if item.filename.startswith("__MACOSX/"):
+            continue
+        if not item.filename.startswith("VoiceBar.app/") or item.create_system != 3:
+            return None
+        key = item.filename[len("VoiceBar.app/"):].rstrip("/") or "."
+        # ditto --keepParent can store AppleDouble metadata beside its
+        # paired entry. It is consumed on extraction, not an extra file.
+        path = Path(item.filename)
+        if path.name.startswith("._") and str(path.parent / path.name[2:]) in names:
+            with archive.open(item) as data:
+                if data.read(8) == bytes.fromhex("0005160700020000"):
+                    continue
+        if key in entries:
+            return None
+        mode = item.external_attr >> 16
+        if item.is_dir() and stat.S_ISDIR(mode):
+            entries[key] = (mode, None)
+        elif stat.S_ISREG(mode):
+            entries[key] = (mode, item.file_size)
+        elif stat.S_ISLNK(mode):
+            entries[key] = (stat.S_IFLNK, os.fsdecode(archive.read(item)))
+        else:
+            return None
     return entries
 
 
@@ -98,9 +100,13 @@ def published():
         downloads = location("--cache") / "downloads"
         for path in downloads.glob("*--VoiceBar.zip"):
             if stat.S_ISREG(path.lstat().st_mode):
-                with path.open("rb") as stream:
+                with ExitStack() as candidate:
+                    stream = candidate.enter_context(path.open("rb"))
                     if digest(stream).hex() == hashes[0]:
-                        return zip_manifest(stream)
+                        # Keep this verified stream open for lazy content checks.
+                        archive = candidate.enter_context(zipfile.ZipFile(stream))
+                        resources.enter_context(candidate.pop_all())
+                        return archive, zip_manifest(archive)
     except FileNotFoundError:
         pass
     except (OSError, ValueError, subprocess.SubprocessError, zipfile.BadZipFile) as error:
@@ -123,14 +129,49 @@ def eligible(app, expired):
     if result.returncode == 1:
         return False
     result.check_returncode()
-    release = None if expired else published()
-    if not expired and not release:
+    if expired:
+        return True
+    release = published()
+    if not release:
         return False
     try:
-        contents = manifest(app, compare=not expired)
+        contents = manifest(app)
     except ValueError:
         return False
-    return expired or contents == release
+    archive, expected = release
+    if contents != expected:
+        return False
+    for key, (mode, _) in contents.items():
+        if stat.S_ISREG(mode):
+            with archive.open("VoiceBar.app/" + key) as data, (app / key).open("rb") as local:
+                if digest(local) != digest(data):
+                    return False
+    return True
+
+
+PENDING = ".voicebar-removal-in-progress"
+
+
+def remove(app, before):
+    # Pin the checked parent. Only the reserved name can be resumed after
+    # interruption, even if rmtree already removed the bundle metadata.
+    if app.resolve(strict=True) != app:
+        raise RuntimeError("backup path changed")
+    os.chdir(app.parent)
+    if Path.cwd() != app.parent or not os.path.samestat(before, Path(app.name).lstat()):
+        raise RuntimeError("backup parent changed")
+    if app.name != PENDING:
+        if os.path.lexists(PENDING):
+            raise RuntimeError("backup removal already in progress")
+        os.rename(app.name, PENDING)
+    shutil.rmtree(PENDING)
+
+
+def empty_dir(path, apply):
+    if apply:
+        path.rmdir()
+    else:
+        print(f"Would remove {path} (empty directory)")
 
 
 def prune():
@@ -158,43 +199,45 @@ def prune():
         if moved > now:
             continue
         expired = now - moved >= timedelta(days=7)
-        removed = False
+        remaining = set(folder.iterdir())
         for group in ("Applications", "bundles"):
             parent = folder / group
-            if not real_dir(parent):
+            if parent not in remaining or not real_dir(parent):
                 continue
-            for app in parent.iterdir():
-                if group == "Applications":
-                    if app.name != "VoiceBar.app.was-" + folder.name:
+            children = set(parent.iterdir())
+            for app in sorted(children, key=lambda path: path.name != PENDING):
+                resume = app.name == PENDING
+                if not resume:
+                    if group == "Applications":
+                        if app.name != "VoiceBar.app.was-" + folder.name:
+                            continue
+                    elif not re.fullmatch(r"_.+_VoiceBar\.app", app.name):
                         continue
-                elif not re.fullmatch(r"_.+_VoiceBar\.app", app.name):
-                    continue
                 if not real_dir(app) or (restore and app.samefile(restore)):
                     continue
                 before = app.lstat()
-                if not eligible(app, expired):
+                if resume:
+                    reason = "interrupted removal"
+                elif eligible(app, expired):
+                    reason = "at least 7 days old" if expired else "published release match"
+                else:
                     continue
-                reason = "at least 7 days old" if expired else "published release match"
                 print(f"{'Removing' if apply else 'Would remove'} {app} ({reason})", flush=True)
                 if apply:
-                    # Pin the parent across removal. Never recurse on a timestamp or group.
-                    if app.resolve(strict=True) != app:
-                        raise RuntimeError("backup path changed")
-                    os.chdir(parent)
-                    if Path.cwd() != parent or not os.path.samestat(before, Path(app.name).lstat()):
-                        raise RuntimeError("backup parent changed")
-                    shutil.rmtree(app.name)
-                    removed = True
+                    remove(app, before)
                     os.chdir(root)
-                    if not any(parent.iterdir()):
-                        parent.rmdir()
-        if removed and not any(folder.iterdir()):
-            folder.rmdir()
+                children.remove(app)
+            if not children:
+                empty_dir(parent, apply)
+                remaining.remove(parent)
+        if not remaining:
+            empty_dir(folder, apply)
 
 
 if __name__ == "__main__":
     signal.alarm(10)
     try:
-        prune()
+        with ExitStack() as resources:
+            prune()
     except Exception as error:
         sys.exit(f"Warning: VoiceBar backup cleanup failed: {error}")
