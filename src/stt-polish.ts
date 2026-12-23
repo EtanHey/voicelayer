@@ -245,7 +245,7 @@ function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
 
 export function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
-  return raw === "1" || raw === "true" || raw === "yes" || raw === "on";
+  return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
 function getSTTPolishWarmupTimeoutMs(

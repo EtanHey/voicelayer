@@ -265,7 +265,7 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
  */
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<void> {
   if (awaitingModelLoad) {
-    // A waiting take can confirm load itself. The opt-in prefix probe still
+    // A waiting take can confirm load itself. The default prefix probe still
     // prepares the actual prompt before any take, including the launch starter.
     if (queuedPolishDeadline > performance.now() && !isPolishWarmPrefixEnabled(env)) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two

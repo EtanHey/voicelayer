@@ -73,7 +73,7 @@ describe("polish baseline while the generation thread is still loading", () => {
       { preconnect: globalThis.fetch.preconnect }));
     polish.setPolishRssProbeForTests(async () => 2680);
     try {
-      expect(await take({ VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined })).toMatchObject({ status: "applied", text: "Keep both." });
+      expect(await take({ VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? undefined : "0" })).toMatchObject({ status: "applied", text: "Keep both." });
       const methods = () => network.mock.calls.map(([, init]) => init?.method);
       expect(methods()).toEqual(prefix ? ["POST", "GET", "POST"] : ["GET", "POST"]);
       await polish.stopSTTPolishServerAndWait();
@@ -373,7 +373,7 @@ describe("polish baseline while the generation thread is still loading", () => {
   it.each([false, true])("admits a queued take without an extra small probe, retaining prefix preparation (prefix %p)", async prefix => {
     const { options, currentPid } = fakeServers();
     const ready = Promise.withResolvers<boolean>();
-    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? "1" : undefined };
+    const settings = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: prefix ? undefined : "0" };
     const probe = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
       if (init?.method === "GET") return Response.json({ data: [] });
       footprint = 2680;
@@ -402,6 +402,40 @@ describe("polish baseline while the generation thread is still loading", () => {
       ready.resolve(true);
       await launch;
       probe.mockRestore();
+    }
+  });
+
+  it("dispatches a short take during recording-start warm-up and polishes it after prefill", async () => {
+    const warming = Promise.withResolvers<void>();
+    const dispatched = Promise.withResolvers<void>();
+    const prefill = Promise.withResolvers<void>();
+    const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_url: unknown, init?: RequestInit) => {
+      if (init?.method === "GET") return Response.json({ data: [] });
+      const body = JSON.parse(String(init?.body));
+      if (body.max_tokens === 1) warming.resolve();
+      else dispatched.resolve();
+      await prefill.promise;
+      return generated();
+    }, { preconnect: globalThis.fetch.preconnect }));
+    polish.setPolishRssProbeForTests(async () => 2434);
+    try {
+      // Start with a resident server so the gate holds only the recording-start request.
+      network.mockResolvedValueOnce(generated());
+      await polish.ensureSTTPolishServer(fakeServers().options);
+      network.mockClear();
+      setRecordingState("recording");
+      const warm = warmPolishEndpoint(env);
+      await warming.promise;
+      setRecordingState("transcribing");
+      const result = take();
+      await dispatched.promise;
+      prefill.resolve();
+      expect((await warm).status).toBe("warmed");
+      expect(await result).toMatchObject({ text: "Keep both.", status: "applied" });
+      expect(network.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST", "GET", "POST"]);
+    } finally {
+      prefill.resolve();
+      network.mockRestore();
     }
   });
 
