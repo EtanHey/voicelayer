@@ -36,7 +36,7 @@ CONFIG = "ratchet/dictation-ready.json"
 RECEIPT_DIR = "ratchet/receipts/m1"
 WORKFLOW = ".github/workflows/dictation-ready.yml"
 CHECKER = "ratchet/dictation_ready.py"
-SCHEMA = 4
+SCHEMA = 5
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
 # Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
@@ -223,7 +223,7 @@ TAKE = {"id": "s", "release_to_ready_ms": "f", "release_wall_ms": "f", "ready_wa
         "first_pcm_wall_ms": "f", "clip_end_wall_ms": "f", "clip_bytes_emitted": "i",
         "recorder_bytes_emitted": "i", "captured_bytes": "i", "stop_ack": "s", "backend": "s",
         "polish_status": "s", "plain": {"backend": "s", "polish_status": "s", "added": "i", "lost": "i"},
-        "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_rss_mb": "i?", "identity_sha256": "s"}
+        "reference": {"added": "i", "missing": "i"}, "load1": "f", "tree_footprint_mb": "i?", "identity_sha256": "s"}
 PASS = {"load1_before": "f", "load1_after": "f", "takes": "list"}
 SETTINGS = {key: "b" for key in ("polish", "warm_prefix", "smart_chunks", "outro_gate", "coherent_paragraphs",
                                     "pause_paragraphs", "chunked_stt")}
@@ -239,7 +239,7 @@ TOP = {"row": "s", "schema": "i", "measured_sha": "s", "closure_sha256": "s", "c
        "settings": SETTINGS, "polish": "s", "complete": "b", "loaded": "b", "measured_at": "t",
        "passes": "list", "value_ms": "f?", "groups": {name: GROUP for name, _, _ in GROUPS},
        "plain_words": {"added": "i", "lost": "i"},
-       "memory": {"free_percent_before": "i?", "free_percent_after": "i?", "max_tree_rss_mb": "i?"}}
+       "memory": {"free_percent_before": "i?", "free_percent_after": "i?", "max_tree_footprint_mb": "i?"}}
 
 
 def identity_sha256(receipt):
@@ -394,8 +394,8 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
                 problems.append("wrong-model: take " + take["id"] + " was measured under another model, runtime or "
                                 "switch identity than the receipt names")
             failures.extend(problems)
-            if take["tree_rss_mb"] is not None:
-                rss.append(take["tree_rss_mb"])
+            if take["tree_footprint_mb"] is not None:
+                rss.append(take["tree_footprint_mb"])
             if problems:
                 continue
             if previous_ready is not None and take["first_pcm_wall_ms"] <= previous_ready:
@@ -424,7 +424,7 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
     if receipt["groups"] != info:
         failures.append("malformed: recorded group summaries differ from its own takes")
     memory = receipt["memory"]
-    if memory["max_tree_rss_mb"] != (max(rss) if rss else None) or not all(
+    if memory["max_tree_footprint_mb"] != (max(rss) if rss else None) or not all(
             v is None or 0 <= v <= 100 for v in (memory["free_percent_before"], memory["free_percent_after"])):
         failures.append("malformed: recorded memory differs from its own takes or is not a percentage")
     result = dict(value_ms=value, groups=info, plain_words=words, loaded=loaded, passes=len(passes),

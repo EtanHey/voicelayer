@@ -28,10 +28,12 @@ import type { Clip } from "./dictation-corpus";
 import { percentile, scoreWords } from "./dictation-stats";
 
 export const ROW = "dictation-ready-le20s";
-export const SCHEMA = 4;
+export const SCHEMA = 5;
 export const WARMUPS = 2;
 export const TAKES_PER_WORKER = 12;
-export const TREE_RSS_BUDGET_MB = 7_000;
+/** heavy-run stops the job above 12 GiB of summed physical footprint (heavy_watchdog.py measure);
+ * a worker restarts after a take whose sampled peak passed this. Provisional until the diagnostic run. */
+export const TREE_FOOTPRINT_BUDGET_MB = 10_000;
 export const LOADED_LOAD1 = 12;
 export const LOADED_PASSES = 3;
 
@@ -85,7 +87,7 @@ export interface RealtimeTake extends TakeTiming {
   plain: { backend: string | null; polish_status: string | null; added: number; lost: number };
   reference: { added: number; missing: number };
   load1: number;
-  tree_rss_mb: number | null;
+  tree_footprint_mb: number | null;
   /** Digest of the models, runtime and switches this take's worker really loaded (identityDigest). */
   identity_sha256: string;
 }
@@ -124,23 +126,56 @@ export function summarize(clips: Pick<Clip, "id" | "seconds">[], passes: { takes
   };
 }
 
-/** Sum of resident memory for this process and its descendants (MLX server, Parakeet worker). */
-export function treeRssMb(root = process.pid): number | null {
-  try {
-    const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid=,rss="]).toString().trim().split("\n")
-      .map(line => line.trim().split(/\s+/).map(Number));
-    const children = new Map<number, number[]>();
-    for (const [pid, ppid] of rows) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
-    const rss = new Map(rows.map(([pid, , kb]) => [pid, kb]));
-    let total = 0;
-    for (const todo = [root]; todo.length;) {
-      const pid = todo.pop()!;
-      total += rss.get(pid) ?? 0;
-      todo.push(...(children.get(pid) ?? []));
-    }
-    return Math.round(total / 1024);
-  } catch { return null; }
+/**
+ * Physical footprint (MiB) of the bench's whole process tree, the quantity heavy-run's 12 GiB limit sums
+ * (proc_pid_rusage ri_phys_footprint per process; `ps` RSS misses MLX's Metal buffers and compressed
+ * pages, and read 5.2 GB when heavy-run measured 12.1 GiB). Split by role: a `selves` pid counts only
+ * itself, a `subtrees` pid counts with its descendants, and `other` is whatever else is in the tree, such
+ * as a process left from an earlier worker.
+ */
+export type Footprint = { total: number; roles: Record<string, number>; other: number };
+export function treeFootprint(root: number, selves: Record<string, number | null>,
+  subtrees: Record<string, number | null>, read: (pid: number) => number | null): Footprint {
+  const rows = execFileSync("/bin/ps", ["-axo", "pid=,ppid="]).toString().trim().split("\n")
+    .map(line => line.trim().split(/\s+/).map(Number));
+  const children = new Map<number, number[]>();
+  for (const [pid, ppid] of rows) children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  const self = new Map<number, string>(), tree = new Map<number, string>();
+  for (const [role, pid] of Object.entries(selves)) if (pid) self.set(pid, role);
+  for (const [role, pid] of Object.entries(subtrees)) if (pid) tree.set(pid, role);
+  const roles: Record<string, number> = Object.fromEntries([...Object.keys(selves), ...Object.keys(subtrees)].map(role => [role, 0]));
+  let total = 0, other = 0;
+  for (const todo: [number, string | null][] = [[root, null]]; todo.length;) {
+    const [pid, inherited] = todo.pop()!;
+    const subtree = tree.get(pid) ?? inherited;
+    const role = subtree ?? self.get(pid) ?? null;
+    const mb = read(pid) ?? 0;
+    total += mb;
+    if (role) roles[role] += mb; else other += mb;
+    for (const child of children.get(pid) ?? []) todo.push([child, subtree]);
+  }
+  return { total, roles, other };
 }
+
+// Samples treeFootprint every second while a take runs and keeps the highest total (with its split).
+export class FootprintPeak {
+  peak: Footprint | null = null;
+  private timer: ReturnType<typeof setInterval>;
+  constructor(private sample: () => Footprint | null, onStep: (at: Footprint) => void, step = 512) {
+    let printed = 0;
+    const tick = () => {
+      const now = this.sample();
+      if (!now) return;
+      if (!this.peak || now.total > this.peak.total) this.peak = now;
+      if (now.total >= printed + step) { printed = now.total - (now.total % step); onStep(now); }
+    };
+    tick();
+    this.timer = setInterval(tick, 1000);
+  }
+  stop(): Footprint | null { clearInterval(this.timer); return this.peak; }
+}
+export const footprintLine = (f: Footprint | null) => f === null ? "footprint unavailable" :
+  "footprint MiB total=" + f.total + " " + Object.entries(f.roles).map(([k, v]) => k + "=" + v).join(" ") + " other=" + f.other;
 
 interface Event { data: Record<string, unknown>; at: Stamp }
 
@@ -408,16 +443,30 @@ export async function realtimeArm() {
     return { text: final.text.trim() ? final.text : "", backend: result.backend ?? null, polish_status: final.polishStatus ?? null };
   }
 
+  const { processFootprintMb } = await import("../src/stt-polish-server");
+  const { parakeetServer } = await import("../src/parakeet-server");
+  const sampleTree = () => {
+    try {
+      return treeFootprint(parent, { bench: parent, worker: process.pid },
+        { parakeet: parakeetServer.pid, polish: server.pid }, processFootprintMb);
+    } catch { return null; }
+  };
   async function measure(clip: Clip, index: number, warmup: boolean): Promise<RealtimeTake> {
     const load1 = loadavg()[0];
-    const live = await realtime(clip);
-    const whole = await plain(clip);
+    const sampler = new FootprintPeak(sampleTree, at => console.log(task.pass, index, "step", footprintLine(at)));
+    let peak: Footprint | null;
+    let live, whole;
+    try {
+      live = await realtime(clip);
+      whole = await plain(clip);
+    } finally { peak = sampler.stop(); }
+    console.log(task.pass, index, "peak", footprintLine(peak));
     const words = scoreWords(whole.text, live.text);
     const reference = scoreWords(clip.reference, live.text);
     return { id: clip.id, pass: task.pass, index, worker: task.worker, warmup, ...live.timing,
       stop_ack: live.stop_ack, captured_bytes: live.captured_bytes, backend: live.backend, polish_status: live.polish,
       plain: { backend: whole.backend, polish_status: whole.polish_status, added: words.added, lost: words.missing },
-      reference: { added: reference.added, missing: reference.missing }, load1, tree_rss_mb: treeRssMb(), identity_sha256: identity };
+      reference: { added: reference.added, missing: reference.missing }, load1, tree_footprint_mb: peak?.total ?? null, identity_sha256: identity };
   }
 
   try {
@@ -436,8 +485,8 @@ export async function realtimeArm() {
       renameSync(file + ".pending", file);
       console.log(task.pass, i, row.id, row.stop_ack, row.polish_status + "/" + row.plain.polish_status,
         Math.round(row.release_to_ready_ms), "ms", "captured " + row.captured_bytes + "/" + row.recorder_bytes_emitted,
-        "plain +" + row.plain.added + "/-" + row.plain.lost, row.tree_rss_mb + " MB");
-      if ((row.tree_rss_mb ?? 0) > TREE_RSS_BUDGET_MB) { console.log("Memory budget reached; restarting worker"); break; }
+        "plain +" + row.plain.added + "/-" + row.plain.lost, row.tree_footprint_mb + " MB");
+      if ((row.tree_footprint_mb ?? 0) > TREE_FOOTPRINT_BUDGET_MB) { console.log("Memory budget reached; restarting worker"); break; }
     }
   } finally {
     client.disconnectFromBar();
@@ -483,7 +532,7 @@ export function receiptTake(take: RealtimeTake) {
     stop_ack: take.stop_ack, backend: take.backend, polish_status: take.polish_status,
     plain: { backend: take.plain.backend, polish_status: take.plain.polish_status, added: take.plain.added, lost: take.plain.lost },
     reference: { added: take.reference.added, missing: take.reference.missing },
-    load1: take.load1, tree_rss_mb: take.tree_rss_mb, identity_sha256: take.identity_sha256,
+    load1: take.load1, tree_footprint_mb: take.tree_footprint_mb, identity_sha256: take.identity_sha256,
   };
 }
 
@@ -503,11 +552,11 @@ export function buildReceipt(input: {
   const loaded = passesNeeded(passLoads(passes)) === LOADED_PASSES;
   const full = passes.length === (loaded ? LOADED_PASSES : 1) && passes.every((p, i) =>
     p.takes.length === passPlan(clips, i).length);
-  const rss = passes.flatMap(p => p.takes.map(t => t.tree_rss_mb)).filter((v): v is number => v !== null);
+  const rss = passes.flatMap(p => p.takes.map(t => t.tree_footprint_mb)).filter((v): v is number => v !== null);
   return {
     row: ROW, schema: SCHEMA, ...input.provenance, settings: input.settings, polish: "on", complete: all && full, loaded,
     passes: passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(receiptTake) })),
     ...summary,
-    memory: { ...input.memory, max_tree_rss_mb: rss.length ? Math.max(...rss) : null },
+    memory: { ...input.memory, max_tree_footprint_mb: rss.length ? Math.max(...rss) : null },
   };
 }

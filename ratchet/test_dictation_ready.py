@@ -50,7 +50,7 @@ def take(clip_id, value, start_wall):
                 recorder_bytes_emitted=sent, captured_bytes=sent, stop_ack="accept",
                 backend="parakeet-resident", polish_status="applied",
                 plain=dict(backend="parakeet-resident", polish_status="applied", added=0, lost=0),
-                reference=dict(added=0, missing=0), load1=3.0, tree_rss_mb=4000)
+                reference=dict(added=0, missing=0), load1=3.0, tree_footprint_mb=4000)
 
 
 def summary(data):
@@ -74,8 +74,8 @@ def summary(data):
     data["plain_words"] = words
     data["groups"] = {k: dict(n=len(v), p50=dr.percentile(v, .5) if v else None, p90=dr.percentile(v, .9) if v else None)
                       for k, v in groups.items()}
-    rss = [t["tree_rss_mb"] for run in data["passes"] for t in run["takes"] if isinstance(t.get("tree_rss_mb"), int)]
-    data["memory"]["max_tree_rss_mb"] = max(rss) if rss else None
+    rss = [t["tree_footprint_mb"] for run in data["passes"] for t in run["takes"] if isinstance(t.get("tree_footprint_mb"), int)]
+    data["memory"]["max_tree_footprint_mb"] = max(rss) if rss else None
     return data
 
 
@@ -93,7 +93,7 @@ def receipt_for(repo, sha, passes=1, load=3.0, **overrides):
                 closure_files=len(dr.closure(git, sha)["files"]), dirty=False, host=dict(cpu="Apple M1 Pro", memory_bytes=32 << 30),
                 models=dict(MODELS), runtime=dict(RUNTIME), settings=dict(SETTINGS), polish="on", complete=True,
                 loaded=load > 12, measured_at="2026-12-23T12:00:00Z", passes=runs,
-                memory=dict(free_percent_before=60, free_percent_after=55, max_tree_rss_mb=4000))
+                memory=dict(free_percent_before=60, free_percent_after=55, max_tree_footprint_mb=4000))
     for run in runs:
         for t in run["takes"]:
             t["identity_sha256"] = dr.identity_sha256(data)

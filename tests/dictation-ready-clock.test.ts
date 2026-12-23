@@ -4,7 +4,7 @@
 import { describe, expect, it } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { TakeClock, buildReceipt, claimParakeetOwner, groupOf, identityDigest, passPlan, readPass, receiptTake, shipsRecognizer, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
+import { FootprintPeak, TakeClock, buildReceipt, claimParakeetOwner, treeFootprint, groupOf, identityDigest, passPlan, readPass, receiptTake, shipsRecognizer, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
 
 const project = resolve(import.meta.dir, "..");
 const SECONDS = 0.6;
@@ -59,7 +59,7 @@ function asReceiptTake(timing: ReturnType<TakeClock["timing"]>, captured: number
   return receiptTake({ ...timing, id: "clip", pass: 0, index: 0, worker: "w", warmup: false, stop_ack: "accept",
     captured_bytes: captured, backend: "parakeet-resident", polish_status: "applied",
     plain: { backend: "parakeet-resident", polish_status: "applied", added: 0, lost: 0 },
-    reference: { added: 0, missing: 0 }, load1: 2.5, tree_rss_mb: 100, identity_sha256: "0".repeat(64) });
+    reference: { added: 0, missing: 0 }, load1: 2.5, tree_footprint_mb: 100, identity_sha256: "0".repeat(64) });
 }
 
 async function checkTake(take: object) {
@@ -137,7 +137,7 @@ describe("dictation-ready-le20s identity and load", () => {
   it("counts a take's own load, not only the pass endpoints", () => {
     const clips = [{ id: "a", seconds: 3 }] as never[];
     const takes = [{ id: "a", release_to_ready_ms: 500, plain: { added: 0, lost: 0 }, reference: { added: 0, missing: 0 },
-      load1: 13, tree_rss_mb: 1 }] as RealtimeTake[];
+      load1: 13, tree_footprint_mb: 1 }] as RealtimeTake[];
     const receipt = buildReceipt({ clips, selected: clips, passes: [{ load1_before: 3, load1_after: 3, takes }], provenance: {},
       settings: {} as never, memory: { free_percent_before: 50, free_percent_after: 50 } });
     expect(receipt.loaded).toBe(true);
@@ -188,5 +188,30 @@ describe("dictation-ready-le20s summary", () => {
     expect(result.value_ms).toBe(600);
     expect(result.groups["20to40"]).toEqual({ n: 1, p50: 2000, p90: 2000 });
     expect(result.groups.gt40.p50).toBe(4000);
+  });
+});
+
+describe("dictation-ready-le20s memory: the quantity heavy-run limits", () => {
+  it("splits the tree by role: selves alone, subtrees with descendants, the rest as other", async () => {
+    // A labelled subtree (a shell and its sleep) and an unlabelled sleep, both children of this process.
+    const owned = Bun.spawn(["/bin/sh", "-c", "/bin/sleep 30 & wait"], { env: process.env });
+    const loose = Bun.spawn(["/bin/sleep", "30"], { env: process.env });
+    try {
+      await Bun.sleep(300);
+      const read = (pid: number) => pid === process.pid ? 1000 : 10;
+      const split = treeFootprint(process.pid, { worker: process.pid }, { parakeet: owned.pid }, read);
+      expect(split.roles.worker).toBe(1000);
+      expect(split.roles.parakeet).toBe(20);
+      expect(split.other).toBeGreaterThanOrEqual(10);
+      expect(split.total).toBe(split.roles.worker + split.roles.parakeet + split.other);
+    } finally { owned.kill(); loose.kill(); }
+  });
+
+  it("keeps the highest sampled total of a take, not the last one", async () => {
+    const values = [5000, 9000, 6000];
+    let i = 0;
+    const peak = new FootprintPeak(() => ({ total: values[Math.min(i++, values.length - 1)], roles: {}, other: 0 }), () => {});
+    await Bun.sleep(2300);
+    expect(peak.stop()?.total).toBe(9000);
   });
 });

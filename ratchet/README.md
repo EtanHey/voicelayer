@@ -117,14 +117,20 @@ from the reference do not count against it. A word lost by both paths alike is t
 caught by this row. The 20-40 s and over-40 s groups are reported as information. If any
 1-minute load sample is above 12 (a pass's start or end, or any take's own), the run needs
 exactly 3 passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
-private Qwen polish server): a polished take needs both. Workers restart every 12 takes or above
-7 GB of process-tree memory and discard 2 warm-up takes. Workers run the product's default
+private Qwen polish server): a polished take needs both. Workers restart every 12 takes, or after a
+take whose sampled peak passed the memory budget, and discard 2 warm-up takes. Memory is the summed
+physical footprint of the bench's whole process tree, the quantity heavy-run's 12 GiB limit uses,
+sampled every second during each take; `ps` RSS misses MLX's Metal buffers and compressed pages.
+Each take records its peak as `tree_footprint_mb`. Workers run the product's default
 processing switches, never the live ones, and every worker of a run must report the same switches.
 Since 2.4.21 the app starts its polish server at launch and primes it with one synthetic one-token
 request carrying the first polish prefix, and every take sends its own prefix warm-up at recording
 start. The product's managed server is fixed to the live app's port, so each worker sends that same
 launch request to its private server before its first take. The receipt records `warm_prefix`
-(the warm-up and its prefix both on); a receipt with it off fails, pinned or not.
+(the warm-up and its prefix both on); a receipt with it off fails, pinned or not. It records the
+settings at the start of a run, not that every take's warm-up succeeded. A take that races a cold
+polish server start (the app's `joined_launch` case) is not measured by this row: every measured
+take starts on a server that is already running and primed.
 Each worker hashes, from disk, what it loads: Parakeet's weights, config and tokenizer, every
 file of the polish model's snapshot, both Python environments and Bun. Every take carries that
 identity. A saved take from another identity is not reused on resume; it is measured again.
