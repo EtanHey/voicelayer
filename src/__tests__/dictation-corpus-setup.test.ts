@@ -49,7 +49,7 @@ beforeEach(() => {
   writeFileSync(join(bin, "curl"), `#!/bin/sh
 [ "$1" = --stub ] && { echo stub; exit 0; }
 while [ "$1" != -o ]; do shift; done
-echo "$2 $3" >> '${box}/curl.log'
+printf '%s\\t%s\\n' "$2" "$3" >> '${box}/curl.log'
 read mode < '${box}/mode'
 case "$mode" in
   good) /bin/cp '${upstream}' "$2" ;;
@@ -72,7 +72,7 @@ const setup = (download: "good" | "interrupted" | "damaged", installed = "instal
   return corpus(root, { VOICELAYER_BENCH_CORPUS_DIR: join(box, installed) }, pins);
 };
 const requests = () => existsSync(join(box, "curl.log"))
-  ? readFileSync(join(box, "curl.log"), "utf8").trim().split("\n").map(line => line.split(" ")) : [];
+  ? readFileSync(join(box, "curl.log"), "utf8").trim().split("\n").map(line => line.split("\t")) : [];
 const archiveFiles = () => readdirSync(downloads).filter(name => !name.startsWith("sample-"));
 const installedClips = (dir = "installed") => readdirSync(join(box, dir)).length;
 
