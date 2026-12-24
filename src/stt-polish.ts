@@ -516,6 +516,80 @@ const NEGATION_TOKENS = new Set([
   "אין",
 ]);
 
+const NEGATION_GAP_WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+// Quotes, brackets, code and emphasis come in pairs; a "*" opening a line is a bullet.
+const NEGATION_GAP_PAIRED = /["'“”‘’«»()[\]`_]|(?<![\r\n][ \t]*)\*/gu;
+
+/**
+ * A mark that ends a sentence, or a line break. A cutoff (… or ...) is neither.
+ * In his own text the mark needs a space after it: ".env" and "./run" end nothing.
+ */
+function gapEndsSentence(gap: string, spaced: boolean): boolean {
+  return (spaced ? /[.!?;:]["'”’»)\]`*_]*\s|[。！？；：؟\r\n]/u : /[.!?;:。！？；：؟\r\n]/u)
+    .test(gap.replace(/\.{2,}|…/gu, ""));
+}
+
+/**
+ * "do not delete it" must never come back as "do not. Delete it": the words
+ * match, so no other guard objects, but the meaning flips. Where polish or the
+ * punctuation floor put a sentence end right after a negation and the cleaned
+ * text has none there, the cleaned gap returns, with the next word's cleaned
+ * first letter. Everything else stays. A negation that ends the text may gain
+ * its mark. Same negation list as the guards; words never change.
+ */
+export function restoreNegationGaps(cleanedText: string, text: string): string {
+  if (text === cleanedText) return text;
+  const negations = (source: string) => {
+    const words = [...source.matchAll(NEGATION_GAP_WORD)];
+    return words.flatMap((word, index) => {
+      const key = word[0].normalize("NFKC").toLowerCase().replace(/’/gu, "'");
+      if (!NEGATION_TOKENS.has(key)) return [];
+      const end = word.index + word[0].length, next = words[index + 1];
+      return [{ key: key.replace(/'/gu, ""), end, next, gap: next ? source.slice(end, next.index) : "" }];
+    });
+  };
+  const his = negations(cleanedText), delivered = negations(text);
+  // Every delivered text conserves his negations in order, so the k-th is the k-th.
+  if (his.length !== delivered.length || his.some((word, index) => word.key !== delivered[index].key)) return text;
+  let result = text;
+  for (let index = delivered.length - 1; index >= 0; index--) {
+    const { end, next, gap } = delivered[index], source = his[index];
+    if (!next || !source.next || gap === source.gap ||
+        !gapEndsSentence(gap, false) || gapEndsSentence(source.gap, true)) continue;
+    const withoutStops = gap.replace(/(?<!\.)\.(?!\.)|[!?;:。！？；：؟]/gu, "");
+    // Numbered items pass the guards only when he spoke them as a list, so they
+    // keep their lines; only the stop before them goes. A bullet is no such proof.
+    if (/^[^\p{L}\p{N}]*[\r\n]\s*\d{1,2}[.)]\s/u.test(text.slice(end))) {
+      result = result.slice(0, end) + (/:\s*$/u.test(gap) ? gap : withoutStops) + result.slice(next.index);
+      continue;
+    }
+    // A quote or bracket polish opened or closed here must not lose its partner.
+    const paired = (value: string) => (value.match(NEGATION_GAP_PAIRED) ?? []).join("");
+    const restored = paired(gap) === paired(source.gap)
+      ? source.gap : withoutStops.replace(/\s*[\r\n]\s*/gu, " ");
+    const first = source.next[0].charAt(0);
+    const stopCapital = /\p{Ll}/u.test(first) && !/^i(?:['’]|$)/u.test(source.next[0]) &&
+      next[0] === first.toUpperCase() + source.next[0].slice(1);
+    result = result.slice(0, end) + restored +
+      (stopCapital ? first + result.slice(next.index + 1) : result.slice(next.index));
+  }
+  return result;
+}
+
+/** A failure here delivers the text as it was. */
+function guardedNegationGaps(cleanedText: string, text: string): string {
+  try {
+    return restoreNegationGaps(cleanedText, text);
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_negation_gap_guard_error"}');
+    } catch {
+      // A logging failure must not lose the text either.
+    }
+    return text;
+  }
+}
+
 const POLISH_REJECTION_REASONS = {
   SELF_CORRECTION_UNGROUNDED:
     "polish response self-correction introduced new content",
@@ -2029,7 +2103,9 @@ export function salvageRejectedPolish(
       () => now() - startedAt >= limitMs,
     );
     if (!pieces) return result;
-    const text = pieces.map(piece => piece.text).join("");
+    const text = guardedNegationGaps(cleanedText, pieces.map(piece => piece.text).join(""));
+    // Nothing of the polish is left: its only change was a stop after a negation.
+    if (text === cleanedText) return result;
     if (validatePolishCandidate(cleanedText, text, env, commands) || restoreSourceEllipsisMarkers(cleanedText, text) === null ||
         polishCaseRuleViolated(cleanedText, text)) {
       return result;
@@ -2551,13 +2627,15 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
   const surface = input.surface ?? "dictation";
 
   const buildResult = (
-    text: string,
+    proposed: string,
     polishedText: string | null,
     status: STTPolishStatus,
     error?: string,
     retried = false,
     failureKind?: STTPolishFailureKind,
   ): STTPolishResult => {
+    // Accepted replies, second chances, every floor and each long-take chunk pass here.
+    const text = guardedNegationGaps(input.cleanedText, proposed);
     const polished = status === "applied";
     return {
       inputText: input.cleanedText,
