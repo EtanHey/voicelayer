@@ -266,6 +266,7 @@ export class ParakeetServer {
       const health = await this.command(child, { op: "health" }, this.options.startupMs ?? 300_000, false, wake?.onSent);
       if (child.fault) throw child.fault;
       if (health.ready !== true || health.protocol !== 1 || health.pid !== proc.pid) throw new ParakeetServiceError("INVALID", health, "Parakeet health identity mismatch");
+      this.sharedLoadFailure = null;
       this.notify("ready");
       return child;
     } catch (error) { await this.stopPreserving(error); if (!wake?.abandoned()) this.notify("error", "parakeet-startup-failed"); throw error; }
@@ -308,16 +309,23 @@ export class ParakeetServer {
   /**
    * A foreground decode (dictation, Ask, file, re-transcribe): no silent decode starts until it ends, and one already
    * running gets EARLY_YIELD_MS from now. The timer looks up what to end when it fires, so it never ends a
-   * foreground request that followed.
+   * foreground request that followed. The hold ends with the work, or at once when `signal` aborts: a cancelled file
+   * may still be queued behind the very load that nobody wants any more.
    */
-  async foreground<T>(work: () => Promise<T>): Promise<T> {
+  async foreground<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return work();
     this.foregroundHolds++;
     const yieldTimer = setTimeout(() => this.expireEarly?.(), this.options.earlyYieldMs ?? EARLY_YIELD_MS);
-    try { return await work(); }
-    finally {
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
       clearTimeout(yieldTimer);
+      signal?.removeEventListener("abort", release);
       if (--this.foregroundHolds === 0) this.sharedLoadFailure = null;
-    }
+    };
+    signal?.addEventListener("abort", release);
+    try { return await work(); } finally { release(); }
   }
 
   /** Milliseconds since the loaded model last decoded; null when it is not loaded or has never decoded. */
@@ -328,14 +336,16 @@ export class ParakeetServer {
 
   /** `wanted` of every wake-up called and not yet finished. */
   private readonly wakes = new Set<() => boolean>();
-  /** A wake-up's load that failed while a foreground decode waited for it: that decode's own outcome too. */
+  /**
+   * A wake-up's load that failed while foreground decodes waited for it: the outcome of every one of them. It stays
+   * until no foreground decode is left or a load succeeds, so one that joins while the others still hold shares it
+   * too. An unload does not clear it: the first decode's fallback unloads before the next one has read it.
+   */
   private sharedLoadFailure: { error: unknown } | null = null;
 
-  /** One load serves both: the waiting decode goes to its fallback now, never through a second load. */
+  /** One load serves them all: a waiting decode goes to its fallback now, never through a second load. */
   private throwSharedLoadFailure(): void {
-    const failure = this.sharedLoadFailure;
-    this.sharedLoadFailure = null;
-    if (failure) throw failure.error;
+    if (this.sharedLoadFailure) throw this.sharedLoadFailure.error;
   }
 
   /** The load a wake-up starts. Given up once no recording and no foreground decode has wanted it for a while. */

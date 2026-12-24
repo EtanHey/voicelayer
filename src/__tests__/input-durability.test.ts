@@ -865,8 +865,9 @@ describe("input recording durability", () => {
       await recorder.waitForSpawn();
       await Bun.sleep(150);
       expect(events).toEqual(["recorder opens"]);
-      for (let chunk = 0; chunk < 3; chunk++) recorder.push(makePcmChunk());
-      await waitUntil(() => events.length > 1, "wake-up after the first audio");
+      recorder.push(makePcmChunk());
+      await waitUntil(() => events.length > 1, "wake-up after the first chunk");
+      for (let chunk = 0; chunk < 2; chunk++) recorder.push(makePcmChunk());
       await Bun.sleep(50);
       expect(events).toEqual(["recorder opens", "wake reads settings"]);
       recorder.end();
