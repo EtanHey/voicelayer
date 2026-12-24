@@ -24,6 +24,14 @@ def await_file(path):
         time.sleep(.01)  # Poll only. The file determines ordering.
 
 
+def scan(family):
+    """One slow ps on a loaded Mac is not a result, so try again."""
+    deadline = time.monotonic() + 15
+    while (live := family.scan()) is None and time.monotonic() < deadline:
+        pass
+    return live
+
+
 def runner():
     gate = Path(os.environ["GATE"])
     work = Path(os.environ["VOICELAYER_VERIFY_WORK_DIR"])
@@ -143,7 +151,7 @@ class Cleanup(unittest.TestCase):
             try:
                 family = helper["Family"](check)
                 family.known = {stranger.pid: "Mon Jan  1 00:00:00 1990"}
-                self.assertEqual(family.scan(), {check.pid: check.pid}, "a reused pid passed as a descendant")
+                self.assertEqual(scan(family), {check.pid: check.pid}, "a reused pid passed as a descendant")
                 self.assertTrue(helper["drain"](check, family))
                 self.assertIsNotNone(check.poll())
                 self.assertIsNone(same_group.poll())
@@ -165,16 +173,76 @@ sys.stdin.read()"""
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE) as check:
             child = int(check.stdout.readline())
             family = helper["Family"](check)
-            self.assertIn(child, family.scan())
+            self.assertIn(child, scan(family))
             check.stdin.close()
             deadline = time.monotonic() + 5
-            while check.pid in family.scan() and time.monotonic() < deadline:
+            while check.pid in scan(family) and time.monotonic() < deadline:
                 time.sleep(.01)
-            self.assertEqual(set(family.scan()), {child})
+            self.assertEqual(set(scan(family)), {child})
             self.assertTrue(helper["drain"](check, family))
-            self.assertEqual(family.scan(), {})
+            self.assertEqual(scan(family), {})
 
-    def supervise(self, patch, command):
+    def test_late_fork(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        # The leader exits. Its last child forks a writer and exits when told to.
+        code = """import os, sys, time
+if os.fork() == 0:
+    print(os.getpid(), flush=True)
+    sys.stdin.readline()
+    if os.fork() == 0:
+        print(os.getpid(), flush=True)
+        time.sleep(60)
+    os._exit(0)"""
+        with subprocess.Popen([sys.executable, "-B", "-c", code], start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as check:
+            last = int(check.stdout.readline())
+            family = helper["Family"](check)
+            deadline = time.monotonic() + 15
+            while set(scan(family)) != {last} and time.monotonic() < deadline:
+                time.sleep(.01)
+            run, writer = subprocess.run, []
+
+            def fork_after_ps(args, **kwargs):
+                table = run(args, **kwargs)
+                if not writer:
+                    check.stdin.write(b"\n")
+                    check.stdin.flush()
+                    writer.append(int(check.stdout.readline()))
+                    with self.assertRaises(ProcessLookupError):
+                        while time.monotonic() < deadline:
+                            os.getsid(last)
+                return table
+
+            try:
+                with patch.object(subprocess, "run", fork_after_ps):
+                    self.assertTrue(helper["drain"](check, family))
+                self.assertEqual(scan(helper["Family"](check)), {}, "a late fork survived the drain")
+            finally:
+                try:
+                    os.killpg(check.pid, signal.SIGKILL)  # Unreaped, so the group is still ours.
+                except PermissionError:
+                    pass
+
+    def test_pid_reused_during_scan(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        with subprocess.Popen(["/bin/sleep", "60"], start_new_session=True) as stranger, \
+                subprocess.Popen(["/bin/sh", "-c", "sleep 60 >/dev/null & echo $!; wait"],
+                                 start_new_session=True, stdout=subprocess.PIPE) as check:
+            try:
+                child = int(check.stdout.readline())
+                family = helper["Family"](check)
+                self.assertEqual(set(scan(family)), {check.pid, child})
+                # After ps ran, the child's number goes to a process in the stranger's session.
+                getsid, getpgid = os.getsid, os.getpgid
+                with patch.object(os, "getsid", lambda pid: getsid(stranger.pid if pid == child else pid)), \
+                        patch.object(os, "getpgid", lambda pid: getpgid(stranger.pid if pid == child else pid)):
+                    self.assertEqual(set(scan(family)), {check.pid}, "a stranger's session was admitted")
+                self.assertEqual(set(scan(family)), {check.pid, child})
+            finally:
+                stranger.kill()
+                os.killpg(check.pid, signal.SIGKILL)
+
+    def supervise(self, patch, command, phase):
         """Run the real supervisor on a new folder, with patch applied to its module."""
         helper = SCRIPT.parent / "lib/corpus-work.py"
         create = [sys.executable, "-B", helper, "create", self.root, str(os.getpid())]
@@ -182,7 +250,7 @@ sys.stdin.read()"""
         (work / "staged.wav").write_bytes(b"RIFF" + bytes(40))
         code = f"""import os, runpy, subprocess, sys
 helper = runpy.run_path(sys.argv[1])
-helper["drain"].__globals__["DRAIN"] = [(15, .3), (9, .3)]
+helper["drain"].__globals__["DRAIN"] = [(15, {phase}), (9, {phase})]
 {patch}
 sys.exit(helper["run"](sys.argv[2], os.getppid(), sys.argv[3:]))"""
         run = subprocess.run([sys.executable, "-B", "-c", code, helper, work, *command],
@@ -206,7 +274,7 @@ def check(call):
     return checked
 helper["Family"].scan, os.killpg = check(scan), check(killpg)"""
         orphan = "sleep 60 >/dev/null 2>&1 & exit 7"
-        work, run, remove = self.supervise(held, ["/bin/sh", "-c", orphan])
+        work, run, remove = self.supervise(held, ["/bin/sh", "-c", orphan], 8)
         self.assertEqual(run.returncode, 7, run.stderr)
         remove()
         self.assertFalse(work.exists())
@@ -231,7 +299,7 @@ if os.fork() == 0:
 while not os.path.exists(sys.argv[1]):
     time.sleep(.01)"""
         pidfile = self.root / "writer-pid"
-        work, run, remove = self.supervise(blind, [sys.executable, "-B", "-c", code, pidfile])
+        work, run, remove = self.supervise(blind, [sys.executable, "-B", "-c", code, pidfile], .3)
         try:
             self.assertEqual(run.returncode, 1, run.stderr)
             remove()
@@ -239,6 +307,11 @@ while not os.path.exists(sys.argv[1]):
             self.assertFalse((work / "staged.wav").exists())
         finally:
             os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        # Setting the clock back 25 hours dates the flag that far ahead.
+        ahead = time.time() + 25 * 60 * 60
+        os.utime(work / ".undrained", (ahead, ahead))
+        remove()
+        self.assertTrue((work / ".voicelayer-corpus-owner-v1").is_file(), "a clock set back expired the flag")
         os.utime(work / ".undrained", (0, 0))
         remove()
         self.assertFalse(work.exists())

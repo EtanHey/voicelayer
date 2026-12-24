@@ -99,7 +99,7 @@ def undrained(directory):
         info = os.stat(UNDRAINED, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return False
-    return abs(time.time() - info.st_mtime) < UNDRAINED_SECONDS
+    return time.time() - info.st_mtime < UNDRAINED_SECONDS  # A future date is kept too.
 
 
 def remove(path, owner=None, retain_log=False):
@@ -193,6 +193,8 @@ class Family:
                 pid, ppid, pgid, state, birth = line.split(None, 4)
                 try:
                     session = os.getsid(int(pid))
+                    if os.getpgid(int(pid)) != int(pgid):
+                        continue  # Moved or reused since ps ran. The next scan has the truth.
                 except ProcessLookupError:
                     continue
                 if state[0] != "Z" and session != os.getsid(0):
@@ -206,13 +208,15 @@ class Family:
             if grown == live:
                 break
             live = grown
-        self.known = {pid: rows[pid][3] for pid in live}
+        self.known.update((pid, rows[pid][3]) for pid in live)
         return {pid: rows[pid][1] for pid in live}
 
 
 def drain(proc, family=None):
-    """Stop every descendant. Only a scan that finds none proves it."""
+    """Stop every descendant. Two empty scans in a row prove it: the last one could
+    fork and exit after ps ran, and only a fresh ps shows its child."""
     family = family or Family(proc)
+    empty = 0
     for sig, seconds in DRAIN:
         deadline = time.monotonic() + seconds
         sent = False
@@ -220,7 +224,8 @@ def drain(proc, family=None):
         while time.monotonic() < deadline:
             # Scan before signalling, while parents still prove their children.
             live = family.scan()
-            if live == {}:
+            empty = empty + 1 if live == {} else 0
+            if empty == 2:
                 return True
             try:
                 if not sent:
