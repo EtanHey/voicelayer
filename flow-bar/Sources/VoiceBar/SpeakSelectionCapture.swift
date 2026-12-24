@@ -15,6 +15,9 @@ struct SelectionFocusAX {
         var roleStatus: AXError = .success
         var subroleStatus: AXError = .success
         var subroleValueIsValid = true
+        var protectedContent = false
+        /// The failed read that leaves open whether this is a password field (see SecureFieldEvidence).
+        var secureReadError: AXError? = nil
         // Malformed successful focus responses still return .failure to preserve capture policy.
         var queryStatus: AXError? = nil
     }
@@ -81,9 +84,17 @@ struct SelectionFocusAX {
         readApplicationRole: { app in
             let element = AXUIElementCreateApplication(app.pid)
             AXUIElementSetMessagingTimeout(element, 0.2)
-            var role: CFTypeRef?
-            return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+            return readRole(of: element)
         })
+
+    /// The request itself, apart from the element, so a test can see that it is really sent.
+    static func readRole(
+        of element: AXUIElement,
+        copy: (AXUIElement, CFString, UnsafeMutablePointer<CFTypeRef?>) -> AXError = AXUIElementCopyAttributeValue
+    ) -> AXError {
+        var role: CFTypeRef?
+        return copy(element, kAXRoleAttribute as CFString, &role)
+    }
 
     /// A Chromium/Electron app whose AX tree is off answers the focus query with one of these.
     static func isUnreadable(_ status: AXError) -> Bool { status == .noValue || status == .cannotComplete }
@@ -129,7 +140,7 @@ struct SelectionFocusAX {
         return result
     }
 
-    /// Decodes the existing query without additional AX calls or logging attribute values.
+    /// Decodes the focused element through `attribute`; values are never logged.
     static func decodeFocus(_ value: CFTypeRef?, attribute: (String) -> (AXError, CFTypeRef?)) -> (AXError, Focus?) {
         guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return (.failure, Focus(role: nil, subrole: nil,
@@ -137,12 +148,16 @@ struct SelectionFocusAX {
         }
         let (status, roleValue) = attribute(kAXRoleAttribute)
         let (subroleStatus, subroleValue) = attribute(kAXSubroleAttribute)
+        var secure = SecureFieldEvidence()
+        secure.readSubrole { _ in (subroleStatus, subroleValue) }
+        secure.readProtectedContent(attribute)
         let failure: Failure? = status != .success ? .roleQueryFailed
             : roleValue == nil ? .roleAbsent : roleValue is String ? nil : .roleWrongType
         return (.success, Focus(role: status == .success ? roleValue as? String : nil,
                                 subrole: subroleStatus == .success ? subroleValue as? String : nil,
                                 failure: failure, roleStatus: status, subroleStatus: subroleStatus,
-                                subroleValueIsValid: subroleValue == nil || subroleValue is String))
+                                subroleValueIsValid: subroleValue == nil || subroleValue is String,
+                                protectedContent: secure.protectedContent, secureReadError: secure.unresolvedError))
     }
 }
 
@@ -157,6 +172,9 @@ struct SelectionFocusPreflight {
     /// this exact process is still frontmost.
     var copyExemptApp: SelectionFocusAX.AppIdentity?
     var unreadableFocusAllowsCopy: Bool { copyExemptApp != nil }
+    /// Set when the focus became readable only after waiting. The wait is long enough to switch apps in, so
+    /// the read and the Copy go only to this process, the one that was asked.
+    var recoveredApp: SelectionFocusAX.AppIdentity?
 }
 
 final class SpeakSelectionCapture {
@@ -248,8 +266,20 @@ final class SpeakSelectionCapture {
                 return
             }
             let sourceApp = self.frontmostApp()
+            func refuseSwitch(at stage: String) {
+                Self.onMain { complete(.captureFailed.withPreflightDetails(["app_changed_at": stage])) }
+            }
+            if let recoveredApp = preflight.recoveredApp, sourceApp != recoveredApp {
+                refuseSwitch(at: "before_selection")
+                return
+            }
             let prefersCopy = sourceApp.flatMap { self.bundleIdentifier?($0) }.map(Self.prefersCopy) ?? false
             let selectedText = preflight.unreadableFocusAllowsCopy ? nil : self.readAXSelection()
+            // The read asks for whatever is focused now, so an app switched to meanwhile may have answered it.
+            if let recoveredApp = preflight.recoveredApp, self.frontmostApp() != recoveredApp {
+                refuseSwitch(at: "selection")
+                return
+            }
             let comparesWordBoundaries = sourceApp != nil && !prefersCopy
                 && selectedText.map { Self.longestWordRun($0) >= 24 } == true
             // T27: outside T3 Code, AX text that lost its line breaks asks Copy for the structure first.
@@ -269,6 +299,7 @@ final class SpeakSelectionCapture {
                 // Keep AppKit pasteboard/item access serialized with the app's other clipboard users.
                 Self.onMain {
                     self.captureUsingPasteboard(copyExemptApp: preflight.copyExemptApp,
+                                                recoveredApp: preflight.recoveredApp,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
                                                     ? sourceApp : nil,
                                                 axSelection: selectedText) { result in
@@ -504,6 +535,7 @@ final class SpeakSelectionCapture {
     }
 
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
+                                        recoveredApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
                                         axSelection: String?,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
@@ -529,6 +561,11 @@ final class SpeakSelectionCapture {
                 if let blockReason = recheck.blockReason { complete(blockReason); return }
                 if let intendedCopyApp, self.frontmostApp() != intendedCopyApp {
                     complete(.captureFailed)
+                    return
+                }
+                // A separate pin: intendedCopyApp also decides which clipboard bursts are accepted.
+                if let recoveredApp = recoveredApp ?? recheck.recoveredApp, self.frontmostApp() != recoveredApp {
+                    complete(.captureFailed.withPreflightDetails(["app_changed_at": "copy"]))
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
@@ -736,11 +773,13 @@ final class SpeakSelectionCapture {
         }
         if ax.secureInputEnabled() { result.blockReason = .secureField; return done("secure_input") }
         guard ax.trusted() else { result.blockReason = .captureFailed; return done("ax_untrusted") }
+        // Named before the first query: a query that times out leaves time to switch apps.
+        let askedApp = recover ? ax.frontmostApp() : nil
         var (status, focus) = ax.queryFocus()
         fields["ax_status"] = String((focus?.queryStatus ?? status).rawValue)
         fields["final_ax_status"] = fields["ax_status"]
         let unreadable = SelectionFocusAX.isUnreadable(status)
-        if recover, unreadable, let app = ax.frontmostApp() {
+        if unreadable, let app = askedApp {
             fields["manual_ax_attempted"] = "true"
             let recovery = ax.enableManualAccessibility(on: app, status: status, focus: focus,
                                                         retryLimit: focusRetryLimit, step: focusRetryStep)
@@ -762,6 +801,7 @@ final class SpeakSelectionCapture {
             (status, focus) = (recovery.status, recovery.focus)
             if status == .success {
                 result.axEnable = .set
+                result.recoveredApp = app
             } else if ax.isChromiumFamily(app), ax.frontmostApp() == app {
                 result.copyExemptApp = app
             }
@@ -776,20 +816,41 @@ final class SpeakSelectionCapture {
         }
         // An unreadable focus cannot establish permission to synthesize Copy, except in the Chromium-family
         // app that accepted AXManualAccessibility, while it stays frontmost and secure event input stays off.
-        guard status == .success, let focus else {
+        guard status == .success, var focus else {
             if result.unreadableFocusAllowsCopy, !ax.secureInputEnabled() { return done("focus_query_failed") }
             result.copyExemptApp = nil
             result.blockReason = .captureFailed
             return done(focus?.failure?.rawValue ?? (status == .success ? "focus_absent" : "focus_query_failed"))
         }
+        if focus.secureReadError != nil {
+            // The field did not say whether it holds a password. Ask again, in the same app;
+            // with no app to hold on to, waiting is not safe and the refusal stands.
+            if result.recoveredApp == nil { result.recoveredApp = askedApp ?? ax.frontmostApp() }
+            var statuses: [String] = []
+            while result.recoveredApp != nil, let error = focus.secureReadError,
+                  statuses.count < SecureFieldEvidence.retryLimit {
+                statuses.append(String(error.rawValue))
+                ax.sleep(SecureFieldEvidence.retryStep)
+                let (status, next) = ax.queryFocus()
+                if status == .success, let next { focus = next }
+            }
+            fields["secure_read_retry_statuses"] = statuses.joined(separator: ",")
+        }
         fields["role_ax_status"] = String(focus.roleStatus.rawValue)
-        // Evidence only: ordinary selection keeps its existing admission policy.
-        result.clipboardFocusResolved = (focus.subroleStatus == .success && focus.subroleValueIsValid)
-            || focus.subroleStatus == .noValue || focus.subroleStatus == .attributeUnsupported
         let secureInput = ax.secureInputEnabled()
-        if isSecureFocus(role: focus.role, subrole: focus.subrole, secureInput: secureInput) {
+        let isSecure = isSecureFocus(role: focus.role, subrole: focus.subrole, secureInput: secureInput)
+            || focus.protectedContent
+        result.clipboardFocusResolved = focus.secureReadError == nil
+        if isSecure {
             result.blockReason = .secureField
-            return done(secureInput ? "secure_input" : "secure_role")
+            return done(secureInput ? "secure_input" : focus.protectedContent ? "protected_content" : "secure_role")
+        } else if let recoveredApp = result.recoveredApp, ax.frontmostApp() != recoveredApp {
+            result.blockReason = .captureFailed
+            return done("app_changed")
+        } else if let error = focus.secureReadError {
+            fields["secure_read_status"] = String(error.rawValue)
+            result.blockReason = .fieldUnchecked
+            return done("secure_state_unknown")
         } else if focus.role == nil {
             result.blockReason = .captureFailed
             return done(focus.failure?.rawValue ?? "role_absent")
@@ -806,11 +867,13 @@ final class SpeakSelectionCapture {
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.2)
-        var role: CFTypeRef?
-        var subrole: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success else { return nil }
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        guard !isSecureFocus(role: role as? String, subrole: subrole as? String,
+        // The focus may have moved since the preflight, so this element is checked by the same rules.
+        guard let focus = SelectionFocusAX.decodeFocus(element, attribute: { key in
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+            return (status, value)
+        }).1, focus.roleStatus == .success, focus.secureReadError == nil, !focus.protectedContent,
+              !isSecureFocus(role: focus.role, subrole: focus.subrole,
                              secureInput: IsSecureEventInputEnabled()) else { return nil }
         var selected: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success

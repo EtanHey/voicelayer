@@ -635,6 +635,8 @@ final class VoiceStatePasteTests: XCTestCase {
         let other = "Contents/Frameworks/Other Framework.framework/Resources/"
         let rejected: [(String, [String], [String])] = [
             ("SnapshotDirectory", [resources + "v8_context_snapshot.arm64.bin"], data),
+            ("SnapshotBackup", [], data + [resources + "v8_context_snapshot_backup.bin"]),
+            ("SnapshotOtherArch", [], data + [resources + "v8_context_snapshot.arm64.old.bin"]),
             ("SnapshotOnly", [], [resources + "v8_context_snapshot.arm64.bin"]),
             ("SnapshotWithoutPak", [], [data[0], resources + "v8_context_snapshot.arm64.bin"]),
             ("SplitAcrossFrameworks", [], data + [other + "v8_context_snapshot.arm64.bin"]),

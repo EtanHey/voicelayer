@@ -32,6 +32,8 @@ public enum ChromiumFamilyApps {
 
     /// Files every Chromium runtime loads from its framework's Resources.
     static let chromiumRuntimeData = ["icudtl.dat", "resources.pak"]
+    /// The V8 startup snapshot's exact names; a build ships one of them.
+    static let v8Snapshots = ["v8_context_snapshot.bin", "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"]
 
     public static func contains(bundleURL: URL?) -> Bool {
         guard let contents = bundleURL?.appendingPathComponent("Contents") else { return false }
@@ -50,16 +52,7 @@ public enum ChromiumFamilyApps {
             guard name.hasSuffix(" Framework.framework") else { return false }
             let resources = frameworkDirectory.appendingPathComponent("\(name)/Resources")
             return chromiumRuntimeData.allSatisfy { isRegularFile(resources.appendingPathComponent($0)) }
-                && (hasArchive || hasV8Snapshot(in: resources))
-        }
-    }
-
-    /// `v8_context_snapshot.arm64.bin`, `v8_context_snapshot.x86_64.bin` or the unsuffixed name.
-    private static func hasV8Snapshot(in resources: URL) -> Bool {
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: resources.path)) ?? []
-        return names.contains {
-            $0.hasPrefix("v8_context_snapshot") && $0.hasSuffix(".bin")
-                && isRegularFile(resources.appendingPathComponent($0))
+                && (hasArchive || v8Snapshots.contains { isRegularFile(resources.appendingPathComponent($0)) })
         }
     }
 

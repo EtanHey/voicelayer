@@ -10,8 +10,7 @@ import XCTest
 ///
 /// These run the whole ready-time dictation path with the production detector reading a real bundle on disk. The
 /// fake browser answers as Helium did that day: the focus query says -25212, AXManualAccessibility -25205, and only
-/// a read of the app's AXRole (status 0) turns the tree on. Chrome refused the attribute the same way (18 Nov 2026);
-/// its answer to the role read is not measured, so its case here checks our route, not Chrome.
+/// a read of the app's AXRole (status 0) turns the tree on. Chrome Beta measured the same as Helium.
 final class RenamedChromiumBrowserPasteTests: XCTestCase {
     private typealias Kit = DictationPasteAfterRelaunchTests.Kit
     private static let text = "whole fu… שלום"
@@ -38,6 +37,8 @@ final class RenamedChromiumBrowserPasteTests: XCTestCase {
         let kit = Kit()
         var roleReads: [SelectionFocusAX.AppIdentity] = []
         var roleStatus = AXError.success
+        /// Overrides the fake world's answer to AXManualAccessibility.
+        var manualStatus: AXError?
         /// Re-queries after the role read until the tree is on; nil means never.
         var readableAfter: Int? = 1
         var rows: [[String: String]] = []
@@ -55,6 +56,8 @@ final class RenamedChromiumBrowserPasteTests: XCTestCase {
         func ax(bundle: URL) -> SelectionFocusAX {
             var ax = kit.world.ax
             let query = ax.queryFocus
+            let set = ax.setManualAccessibility
+            ax.setManualAccessibility = { [unowned self] app in manualStatus ?? set(app) }
             ax.isChromiumFamily = { _ in ChromiumFamilyApps.contains(bundleURL: bundle) }
             ax.readApplicationRole = { [unowned self] app in
                 roleReads.append(app)
@@ -150,8 +153,40 @@ final class RenamedChromiumBrowserPasteTests: XCTestCase {
         XCTAssertNil(browser.rows.first?["fallback_request"])
     }
 
-    func testProductionAdapterReadsTheRole() {
-        XCTAssertNotNil(SelectionFocusAX.live.readApplicationRole)
+    /// Only "unsupported" says the app needs the other request. A set that failed for another reason does not.
+    func testSetThatFailsForAnotherReasonNeverLeadsToARoleRead() throws {
+        for status in [AXError.cannotComplete, .failure, .invalidUIElement] {
+            let browser = Browser(bundle: try renamedBrowser())
+            browser.manualStatus = status
+            try browser.dictate()
+            XCTAssertEqual(browser.roleReads, [])
+            XCTAssertEqual(browser.rows.map { $0["outcome"] }, ["manual_ax_set_failed", "manual_ax_set_failed"])
+            assertKeptInHistory(browser, Self.nothing)
+
+            let (result, reads) = try preflight(set: status)
+            XCTAssertEqual(reads, 0)
+            XCTAssertEqual(result.blockReason?.outcome, .captureFailed)
+        }
+    }
+
+    func testProductionAdapterAsksTheAppForItsRoleAndReportsTheAnswer() throws {
+        let element = AXUIElementCreateApplication(99_999)
+        var asked: [String] = []
+        let status = SelectionFocusAX.readRole(of: element) { target, attribute, _ in
+            XCTAssertTrue(CFEqual(target, element))
+            asked.append(attribute as String)
+            return .invalidUIElement
+        }
+        XCTAssertEqual(asked, ["AXRole"])
+        XCTAssertEqual(status, .invalidUIElement)
+
+        // No such process: macOS refuses (-25204, or -25211 without the permission), so a reader that does
+        // nothing and reports success, or makes up another error, does not pass.
+        var role: CFTypeRef?
+        let direct = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        let live = try XCTUnwrap(SelectionFocusAX.live.readApplicationRole)(.init(pid: 99_999, startTime: 0))
+        XCTAssertNotEqual(direct, .success)
+        XCTAssertEqual(live, direct)
     }
 
     // MARK: Speak Selection

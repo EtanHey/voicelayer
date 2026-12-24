@@ -34,6 +34,9 @@ The request is AXManualAccessibility for Electron. A Chromium browser refuses th
 the Swift recovery then reads the app's role, which turns the tree on (Helium, 24 Dec 2026). The
 model does not tell the two apart: `accepts` means the tree comes up within the bound after either.
 
+`secure` in the model is a known answer. When the read that would tell (AXSubrole, AXProtectedContent)
+fails, Swift asks up to three more times and then refuses with its own note, as for a secure field.
+
 New properties: `RelaunchedTargetRecovered` (a relaunched Chromium app that honours the flag still
 gets the transcript), `DeliveredOrVisiblyDeclined` (never a silent drop) and `NativeNeverTouched`
 (AXManualAccessibility only on Chromium-family apps). `DeliversToReadyTimeFocus` now applies to a
