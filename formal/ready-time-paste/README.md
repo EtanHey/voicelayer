@@ -30,6 +30,10 @@ earlier set was made for). New actors and steps:
 - `Ready` recovers once more when the focus is unreadable, then captures again. Still unreadable
   means no target, and `Deliver` turns that into the visible refusal with the words kept.
 
+The request is AXManualAccessibility for Electron. A Chromium browser refuses that attribute, and
+the Swift recovery then reads the app's role, which turns the tree on (Helium, 24 Dec 2026). The
+model does not tell the two apart: `accepts` means the tree comes up within the bound after either.
+
 New properties: `RelaunchedTargetRecovered` (a relaunched Chromium app that honours the flag still
 gets the transcript), `DeliveredOrVisiblyDeclined` (never a silent drop) and `NativeNeverTouched`
 (AXManualAccessibility only on Chromium-family apps). `DeliversToReadyTimeFocus` now applies to a

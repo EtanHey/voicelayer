@@ -33,6 +33,9 @@ struct SelectionFocusAX {
     var sleep: (TimeInterval) -> Void
     // Fake AX adapters have no host policy unless they explicitly supply one.
     var bundleIdentifier: ((AppIdentity) -> String?)? = nil
+    /// Reads the app element's AXRole and returns only the status. Chromium browsers turn their tree on for a
+    /// client that reads it; the answer itself is not used. Nil (a fake without it) keeps the refusal final.
+    var readApplicationRole: ((AppIdentity) -> AXError)? = nil
 
     static let live = SelectionFocusAX(
         secureInputEnabled: { IsSecureEventInputEnabled() },
@@ -74,28 +77,49 @@ struct SelectionFocusAX {
             return AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         },
         sleep: { Thread.sleep(forTimeInterval: $0) },
-        bundleIdentifier: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier })
+        bundleIdentifier: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier },
+        readApplicationRole: { app in
+            let element = AXUIElementCreateApplication(app.pid)
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        })
 
     /// A Chromium/Electron app whose AX tree is off answers the focus query with one of these.
     static func isUnreadable(_ status: AXError) -> Bool { status == .noValue || status == .cannotComplete }
 
-    /// The result of one AXManualAccessibility recovery.
+    /// The result of one recovery.
     struct ManualAccessibilityRecovery {
+        /// What the app answered to AXManualAccessibility. A refusal stays a refusal here, also when the
+        /// role read then worked.
         var enableStatus: AXError
+        /// Set only when the app's role was read because it refused the attribute.
+        var appRoleStatus: AXError?
         var retries = 0
         /// The status of each re-query, as logged (a malformed successful answer logs its query status).
         var retryStatuses: [String] = []
         var status: AXError
         var focus: Focus?
+        /// Extra log fields for the role read; empty when only AXManualAccessibility was asked.
+        var roleReadFields: [String: String] {
+            appRoleStatus.map { ["fallback_request": "app_role", "app_role_status": String($0.rawValue)] } ?? [:]
+        }
     }
 
     /// The one recovery for an unreadable focus, shared by Option+F5 selection and dictation paste:
-    /// set AXManualAccessibility on `app` once, then re-query the focus every `step` until it is readable
+    /// ask `app` for its tree once, then re-query the focus every `step` until it is readable
     /// or `retryLimit` re-queries have run. Never reads values; the caller owns every admission rule.
+    ///
+    /// AXManualAccessibility is Electron's own attribute. Chromium browsers refuse it as unsupported, and turn
+    /// their tree on when a client reads the application's role (Helium, 24 Dec 2026: text box readable 0.1 s
+    /// later). A failed role read still gets the re-queries: a busy browser can act on it after the timeout.
     func enableManualAccessibility(on app: AppIdentity, status: AXError, focus: Focus?,
                                    retryLimit: Int, step: TimeInterval) -> ManualAccessibilityRecovery {
         var result = ManualAccessibilityRecovery(enableStatus: setManualAccessibility(app), status: status, focus: focus)
-        guard result.enableStatus == .success else { return result }
+        if result.enableStatus == .attributeUnsupported, let readApplicationRole, isChromiumFamily(app) {
+            result.appRoleStatus = readApplicationRole(app)
+        }
+        guard result.enableStatus == .success || result.appRoleStatus != nil else { return result }
         while result.status != .success, result.retries < retryLimit {
             self.sleep(step)
             result.retries += 1
@@ -721,18 +745,21 @@ final class SpeakSelectionCapture {
             let recovery = ax.enableManualAccessibility(on: app, status: status, focus: focus,
                                                         retryLimit: focusRetryLimit, step: focusRetryStep)
             fields["manual_ax_status"] = String(recovery.enableStatus.rawValue)
-            guard recovery.enableStatus == .success else {
+            fields.merge(recovery.roleReadFields) { $1 }
+            result.retries = recovery.retries
+            if let last = recovery.retryStatuses.last {
+                fields["retry_statuses"] = recovery.retryStatuses.joined(separator: ",")
+                fields["final_ax_status"] = last
+            }
+            // An app that refused the attribute goes on only with a focus we can read and check. Every app
+            // answers a role read, so that answer never earns the unreadable-focus Copy exemption below.
+            guard recovery.enableStatus == .success || recovery.status == .success else {
                 result.axEnable = .failed
                 result.blockReason = .captureFailed
                 return done("focus_query_failed")
             }
             result.axEnable = .attempted
-            result.retries = recovery.retries
             (status, focus) = (recovery.status, recovery.focus)
-            if let last = recovery.retryStatuses.last {
-                fields["retry_statuses"] = recovery.retryStatuses.joined(separator: ",")
-                fields["final_ax_status"] = last
-            }
             if status == .success {
                 result.axEnable = .set
             } else if ax.isChromiumFamily(app), ax.frontmostApp() == app {

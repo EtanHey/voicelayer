@@ -11,7 +11,8 @@ import Foundation
 /// resource alone is not evidence of Chromium (PASTE2 R1).
 ///
 /// Being in this family does not mean the app accepts AXManualAccessibility. That attribute is
-/// Electron's: Chrome and Helium answer kAXErrorAttributeUnsupported (-25205).
+/// Electron's: Chrome and Helium answer kAXErrorAttributeUnsupported (-25205) and need the app-role
+/// read in `SelectionFocusAX.enableManualAccessibility` instead.
 public enum ChromiumFamilyApps {
     private static let copyPreferredBrowserBundleIDs = [
         "net.imput.helium", "com.google.Chrome", "company.thebrowser.Browser",
