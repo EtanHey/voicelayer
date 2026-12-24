@@ -13,6 +13,8 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().with_name("voicelayer-verify.sh")
 
+WRITERS = ("writer", "own-group", "orphan-group", "orphan-session")
+
 
 def await_file(path):
     deadline = time.monotonic() + 25
@@ -27,15 +29,33 @@ def runner():
     work = Path(os.environ["VOICELAYER_VERIFY_WORK_DIR"])
     (work / "staged.wav").write_bytes(b"RIFF" + bytes(40))
     (work / "daemon.log").write_text("synthetic")
-    if gate.name == "writer" and os.fork() == 0:
+    # The parent of an orphan exits before the runner does, so before any drain.
+    orphan = gate.name.startswith("orphan")
+    middle = os.fork() if orphan else None
+    if middle:
+        os.waitpid(middle, 0)
+    writer = gate.name in WRITERS
+    if writer and not middle and os.fork() == 0:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        if gate.name == "orphan-session":
+            os.setsid()
+        elif gate.name != "writer":
+            os.setpgid(0, 0)
+        (gate / "moved").touch()
+        while orphan and os.getppid() != 1:
+            time.sleep(.01)
         (gate / "pid").write_text(str(os.getpid()))
         await_file(gate / "write")
         (work / "control-layer").mkdir(parents=True, exist_ok=True)
         (work / "control-layer/fleet-journal.db").touch()
         (gate / "wrote").touch()
         os._exit(0)
-    if gate.name == "writer":
+    if middle == 0:
+        await_file(gate / "moved")
+        if gate.name == "orphan-session":
+            time.sleep(2)  # Only a scan that sees this parent can prove the child.
+        os._exit(0)
+    if writer:
         await_file(gate / "pid")
     (gate / "runner-pid").write_text(str(os.getpid()))
     (gate / "work").write_text(str(work))
@@ -83,21 +103,26 @@ class Cleanup(unittest.TestCase):
         (self.root / name / "exit").touch()
         self.assertEqual(proc.wait(timeout=20), 7)
 
-    def test_writer(self):
-        proc, work = self.start("writer")
-        self.finish(proc, "writer")
-        gate = self.root / "writer"
-        try:
-            os.kill(int((gate / "pid").read_text()), 0)
-        except ProcessLookupError:
-            pass
-        else:
-            (gate / "write").touch()
-            await_file(gate / "wrote")
-            self.fail("writer survived exit and recreated control-layer/fleet-journal.db")
-        self.assertFalse(work.exists())
+    def test_writers(self):
+        # Each one ignores TERM, so run their ten-second drains side by side.
+        started = {name: self.start(name) for name in WRITERS}
+        for name in WRITERS:
+            (self.root / name / "exit").touch()
+        for name, (proc, work) in started.items():
+            with self.subTest(name):
+                self.finish(proc, name)
+                gate = self.root / name
+                try:
+                    os.kill(int((gate / "pid").read_text()), 0)
+                except ProcessLookupError:
+                    pass
+                else:
+                    (gate / "write").touch()
+                    await_file(gate / "wrote")
+                    self.fail("writer survived exit and recreated control-layer/fleet-journal.db")
+                self.assertFalse(work.exists())
         logs = list(self.repo.glob(".verified/failed-corpus-*/daemon.log"))
-        self.assertEqual([p.read_text() for p in logs], ["synthetic"])
+        self.assertEqual([p.read_text() for p in logs], ["synthetic"] * len(WRITERS))
 
     def killed(self):
         proc, work = self.start("killed")
@@ -112,6 +137,51 @@ class Cleanup(unittest.TestCase):
         self.assertFalse(work.exists())
         with self.assertRaises(ProcessLookupError):
             os.kill(int((self.root / "killed/runner-pid").read_text()), 0)
+
+    def test_only_descendants(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        sleeper = ["/bin/sleep", "60"]
+        with subprocess.Popen(sleeper) as same_group, \
+                subprocess.Popen(sleeper, start_new_session=True) as stranger, \
+                subprocess.Popen(sleeper, start_new_session=True) as check:
+            try:
+                family = helper["Family"](check)
+                family.known = {stranger.pid: "Mon Jan  1 00:00:00 1990"}
+                self.assertEqual(family.scan(), {check.pid: check.pid}, "a reused pid passed as a descendant")
+                self.assertTrue(helper["drain"](check, family))
+                self.assertIsNotNone(check.poll())
+                self.assertIsNone(same_group.poll())
+                self.assertIsNone(stranger.poll())
+            finally:
+                for proc in (same_group, stranger, check):
+                    proc.kill()
+
+    def test_undrained(self):
+        helper = SCRIPT.parent / "lib/corpus-work.py"
+        create = [sys.executable, "-B", helper, "create", self.root, str(os.getpid())]
+        work = Path(subprocess.run(create, check=True, capture_output=True, text=True).stdout.strip())
+        (work / "staged.wav").write_bytes(b"RIFF" + bytes(40))
+        # Stand in for a process SIGKILL cannot end: the supervisor's signals do nothing.
+        stuck = """import os, runpy, sys
+helper = runpy.run_path(sys.argv[1])
+helper["drain"].__globals__["DRAIN"] = [(15, .3), (9, .3)]
+os.kill = os.killpg = lambda *_: None
+sys.exit(helper["run"](sys.argv[2], os.getppid(), ["/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $! > " + sys.argv[3]]))"""
+        pidfile = self.root / "stuck"
+        run = subprocess.run([sys.executable, "-B", "-c", stuck, helper, work, pidfile], capture_output=True, text=True)
+        pid = int(pidfile.read_text())
+        remove = [sys.executable, "-B", helper, "remove", work, str(os.getpid()), "discard"]
+        try:
+            self.assertEqual(run.returncode, 1, run.stderr)
+            subprocess.run(remove, check=True, capture_output=True)
+            self.assertTrue((work / ".voicelayer-corpus-owner-v1").is_file(), "undrained folder lost its marker")
+            self.assertFalse((work / "staged.wav").exists())
+        finally:
+            os.kill(pid, signal.SIGKILL)
+        deadline = time.monotonic() + 5
+        while work.exists() and time.monotonic() < deadline:
+            subprocess.run(remove, check=True, capture_output=True)
+        self.assertFalse(work.exists())
 
     def test_reaped_empty_group(self):
         helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
