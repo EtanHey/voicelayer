@@ -4,8 +4,10 @@ Unit evidence only (ratchet rule 6): these fixtures prove the check refuses bad 
 the row's number comes from the M1 bench. DICTATION_READY_MODULE points the suite at another
 copy of the checker (used to show these tests fail on an earlier revision).
 """
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -13,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 MODULE = Path(os.environ.get("DICTATION_READY_MODULE") or Path(__file__).with_name("dictation_ready.py"))
 spec = importlib.util.spec_from_file_location("dictation_ready", MODULE)
@@ -487,12 +490,107 @@ class DictationReadyTests(unittest.TestCase):
         self.assertFailure(self.judge(), "malformed: recorded value")
 
     # -- staleness and policy -----------------------------------------------------------------
-    def test_closure_change_makes_the_receipt_stale(self):
+    def touch_closure(self):
+        self.repo.write("src/stt-polish.ts", (self.repo.path / "src/stt-polish.ts").read_text() + "// slower\n")
+        return self.repo.commit("touch polish")
+
+    def test_closure_change_makes_a_sound_receipt_stale_not_red(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base))
         self.pinned()
-        self.repo.write("src/stt-polish.ts", (self.repo.path / "src/stt-polish.ts").read_text() + "// slower\n")
-        self.repo.commit("touch polish")
-        self.assertFailure(self.judge(), "stale")
+        self.touch_closure()
+        result = self.judge()
+        self.assertEqual(result["status"], "STALE", result)
+        self.assertEqual(dr.EXIT["STALE"], 0)
+        self.assertEqual(result["failures"], [])
+        # Never this commit's number: the value is the measured commit's, by name.
+        self.assertIsNone(result["value_ms"])
+        self.assertNotIn("groups", result)
+        self.assertEqual((result["receipt_value_ms"], result["receipt_measured_sha"]), (610.0, self.base))
+        self.assertEqual(result["stale_files"], ["src/stt-polish.ts"])
+
+    def test_require_current_turns_stale_into_a_failure(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned()
+        self.touch_closure()
+        result = dr.check(dr.Git(self.repo.path), "HEAD", require_current=True)
+        self.assertFailure(result, "stale: --require-current")
+        self.assertIn(self.base, result["failures"][-1])
+        # A current receipt still passes with the flag.
+        self.repo.receipt(receipt_for(self.repo.path, self.repo.git("rev-parse", "HEAD"), measured_at="2026-12-24"))
+        self.assertEqual(dr.check(dr.Git(self.repo.path), "HEAD", require_current=True)["status"], "PASS")
+
+    def test_stale_and_over_the_ceiling_fails(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned(ceiling=605)
+        self.touch_closure()
+        self.assertFailure(self.judge(), "over-ceiling")
+
+    def test_stale_and_unsound_fails(self):
+        data = receipt_for(self.repo.path, self.base)
+        data["passes"][0]["takes"][1]["stop_ack"] = "noop"
+        summary(data)
+        self.repo.receipt(data)
+        self.pinned()
+        self.touch_closure()
+        result = self.judge()
+        self.assertFailure(result, "capture: take synthetic-1 stop was not accepted")
+        self.assertTrue(any(f.startswith("stale: ") for f in result["failures"]), result["failures"])
+
+    def test_stale_and_forged_or_unverifiable_fails(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base, closure_sha256="f" * 64))
+        self.pinned()
+        self.assertFailure(self.judge(), "forged")
+        self.repo.receipt(receipt_for(self.repo.path, self.base, measured_sha="e" * 40, measured_at="2026-12-24"),
+                          name=f"{dr.RECEIPT_DIR}/{dr.ROW}-other.json")
+        self.assertFailure(self.judge(), "unverifiable")
+
+    def test_stale_and_wrong_model_fails(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base, runtime=dict(RUNTIME, mlx_lm_version="0.31.2")))
+        self.pinned()
+        self.touch_closure()
+        self.assertFailure(self.judge(), "wrong-model: runtime.mlx_lm_version")
+
+    def test_stale_receipt_on_a_loosening_pull_request_fails(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned(ceiling=700)
+        self.touch_closure()
+        self.repo.git("switch", "-q", "-c", "topic")
+        self.repo.config(ceiling_ms=800)
+        self.assertFailure(self.judge(base="main"), "loosened")
+
+    def test_policy_pull_request_may_carry_a_stale_receipt(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned()
+        self.touch_closure()
+        self.repo.git("switch", "-q", "-c", "topic")
+        self.repo.config(ceiling_ms=900)
+        result = self.judge(base="main")
+        self.assertEqual(result["status"], "STALE", result)
+        self.assertTrue(result["policy_changed"], result)
+
+    def test_stale_prints_a_workflow_warning_naming_commit_and_files(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned()
+        self.touch_closure()
+        out, real = io.StringIO(), dr.Git
+        with mock.patch.object(dr, "Git", lambda *_: real(self.repo.path)), contextlib.redirect_stdout(out):
+            code = dr.main(["check"])
+        lines = out.getvalue().splitlines()
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(lines[0])["status"], "STALE")
+        self.assertTrue(lines[1].startswith("::warning title=" + dr.ROW + " STALE::"), lines)
+        self.assertIn(self.base, lines[1])
+        self.assertIn("src/stt-polish.ts", lines[1])
+        self.assertIsNone(dr.warning(dict(status="PASS")))
+
+    def test_explicit_ceiling_is_the_ceiling_even_above_the_named_receipt(self):
+        data = receipt_for(self.repo.path, self.base)
+        self.repo.receipt(data)
+        name = self.repo.path / dr.RECEIPT_DIR / f"{dr.ROW}-{self.base[:12]}.json"
+        config = dr.set_ceiling(self.git, name, ceiling_ms=1000)
+        self.assertEqual(config["ceiling_ms"], 1000)
+        self.repo.commit("ceiling")
+        self.assertEqual(self.judge()["ceiling_ms"], 1000.0)
 
     def test_unrelated_and_speech_only_changes_keep_the_receipt(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base))
@@ -517,8 +615,9 @@ class DictationReadyTests(unittest.TestCase):
         self.repo.write("src/input.ts", 'import { z } from "./stt-polish";\nexport const y = 3;\n')
         measured = self.repo.commit("faster")
         result = self.judge(base="main")
-        self.assertFailure(result, "stale")
+        self.assertEqual(result["status"], "STALE", result)
         self.assertEqual(result["closure_changed"], ["src/input.ts"])
+        self.assertFailure(dr.check(dr.Git(self.repo.path), "HEAD", "main", require_current=True), "stale")
         self.repo.receipt(receipt_for(self.repo.path, measured, measured_at="2026-12-24"))
         self.assertEqual(self.judge(base="main")["status"], "PASS")
 

@@ -2,8 +2,10 @@ name: Dictation ready
 # dictation-ready-le20s is measured on the M1 only (scripts/bench-dictation-m1.ts <name> realtime).
 # This job never measures: it checks the committed receipt. A pull request that leaves both the
 # dictation closure and the row's policy files (ceiling, pins, checker, this workflow, receipts)
-# untouched is INHERITED and passes without an M1 run; any other one needs a receipt measured on
-# its own closure. Push-to-main is judged absolutely.
+# untouched is INHERITED and passes without an M1 run; any other one is judged at its head. A sound
+# receipt measured on another closure is STALE: the job passes with a warning naming the measured
+# commit and the changed files, and never reports that number as this commit's. Push-to-main is
+# judged absolutely. Releases and speed claims run the check with --require-current (ratchet/README.md).
 #
 # Trust: pull_request_target runs this file and the checker from the base branch. The PR head is
 # fetched as git objects and read as data only; none of its code is executed. Until the checker

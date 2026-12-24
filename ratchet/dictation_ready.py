@@ -8,11 +8,16 @@ a committed receipt that the M1 bench (`scripts/bench-dictation-m1.ts <name> rea
   imports (static relative imports from the bench entrypoints, plus the non-TS files it runs),
   hashed by git blob id, minus the speech-output files in EXCLUDED. A receipt measured on
   identical code stays valid on any commit; a change to any closure file makes it stale.
+* A stale receipt that is sound in every other way is judged STALE: exit 0 with a workflow
+  warning naming the measured commit and the changed closure files. STALE is never PASS, and its
+  number is reported as the measured commit's (receipt_value_ms), never as this commit's value.
+  `check --require-current` turns STALE into a failure: before a release, and on any PR that
+  claims a speed number. Over the ceiling, unsound, loosened, wrong model or missing still fail.
 * A pull request that changes neither the closure nor the row's policy (config, checker,
   receipts, workflow) is judged INHERITED: its delta cannot move the number, so it stays
   mergeable without an M1 run. Anything else is judged absolutely at the head, and a ceiling
   may only tighten against the current base.
-* Push-to-main (no base) is judged absolutely, so a stale main is red on main itself.
+* Push-to-main (no base) is judged absolutely: a stale main is STALE (a warning), not red.
 * The ceiling is never invented. Until the lead sets it (`set-ceiling`), the row reports its
   value with status NO-CEILING, which is not a pass.
 
@@ -373,16 +378,22 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             for key in sorted(pins[section]):
                 if receipt.get(section, {}).get(key) != pins[section][key]:
                     failures.append("wrong-model: " + section + "." + key + " differs from the pin")
-    if receipt["closure_sha256"] != closure_now["sha256"]:
-        failures.append("stale: receipt measured a different dictation closure")
-    elif git is not None:
+    stale = receipt["closure_sha256"] != closure_now["sha256"]
+    stale_files = None
+    if git is None:
+        if stale:
+            failures.append("stale: receipt measured a different dictation closure")
+    else:
+        # A stale receipt is still checked against its own measured commit, like a current one.
         measured = receipt["measured_sha"]
         if not re.fullmatch(r"[0-9a-f]{40}", measured) or not git.exists(measured):
-            failures.append("stale: measured commit is not in this repository")
+            failures.append("unverifiable: measured commit is not in this repository")
         elif closure(git, measured)["sha256"] != receipt["closure_sha256"]:
             failures.append("forged: closure digest does not match its own measured commit")
         elif len(closure(git, measured)["files"]) != receipt["closure_files"]:
             failures.append("malformed: recorded closure file count differs from its own measured commit")
+        elif stale:
+            stale_files = sorted(closure_files_diff(git, measured, closure_now))
     by_id = {clip["id"]: clip for clip in clips}
     passes = receipt["passes"]
     groups, words, loaded = {name: [] for name, _, _ in GROUPS}, dict(added=0, lost=0), False
@@ -461,6 +472,8 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
         failures.append("malformed: recorded memory differs from its own takes or is not a percentage")
     result = dict(value_ms=value, groups=info, plain_words=words, loaded=loaded, passes=len(passes),
                   measured_sha=receipt["measured_sha"], word_variants=variants, failures=failures)
+    if stale and (failures or stale_files is None) and not any(f.startswith("stale: ") for f in failures):
+        failures.append("stale: receipt measured a different dictation closure")
     if failures:
         return dict(result, status="FAIL")
     ceiling = config_ceiling(config)
@@ -469,6 +482,11 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
     result["ceiling_ms"] = ceiling
     if value > ceiling:
         return dict(result, status="FAIL", failures=["over-ceiling: p50 " + str(value) + " ms > " + str(ceiling) + " ms"])
+    if stale:
+        # Sound, under the ceiling, but measured on other code: the number belongs to that commit.
+        result = {k: v for k, v in result.items() if k not in ("value_ms", "groups")}
+        return dict(result, status="STALE", value_ms=None, receipt_value_ms=value, receipt_groups=info,
+                    receipt_measured_sha=receipt["measured_sha"], stale_files=stale_files)
     return dict(result, status="PASS")
 
 
@@ -476,13 +494,10 @@ def config_ceiling(config):
     """The lead's number, else the value of the receipt the lead named. Never a guess."""
     if not config.get("pins"):
         return None
-    values = []
     if finite(config.get("ceiling_ms")):
-        values.append(float(config["ceiling_ms"]))
+        return float(config["ceiling_ms"])
     named = config.get("_ceiling_receipt_data") or {}
-    if finite(named.get("value_ms")):
-        values.append(float(named["value_ms"]))
-    return min(values) if values else None
+    return float(named["value_ms"]) if finite(named.get("value_ms")) else None
 
 
 def validate_config(config, where):
@@ -567,7 +582,27 @@ def absolute(git, ref):
     return dict(base, receipt=path, **verdict)
 
 
-def check(git, ref, base=None):
+def check(git, ref, base=None, require_current=False):
+    result = judge(git, ref, base)
+    if require_current and result["status"] == "STALE":
+        result = dict(result, status="FAIL", failures=result.get("failures", []) + [
+            "stale: --require-current needs a receipt measured on this dictation closure; the receipt was "
+            "measured at " + result["receipt_measured_sha"]])
+    return result
+
+
+def warning(result):
+    """The workflow annotation for a STALE result: measured commit and the changed closure files."""
+    if result.get("status") != "STALE":
+        return None
+    files = result.get("stale_files") or []
+    shown = ", ".join(files[:20]) + (f" (+{len(files) - 20} more)" if len(files) > 20 else "")
+    return (f"::warning title={ROW} STALE::receipt measured at {result['receipt_measured_sha']} on another "
+            f"dictation closure; changed: {shown or 'none listed'}. Its number is that commit's, not this one's. "
+            f"Re-measure on the M1 before a release or a speed claim (check --require-current).")
+
+
+def judge(git, ref, base=None):
     load_config(git, ref)  # missing or broken config fails before anything can inherit
     if base is None:
         return absolute(git, ref)
@@ -604,7 +639,7 @@ def closure_files_diff(git, base, now):
     return [p for p in set(before) | set(now["files"]) if before.get(p) != now["files"].get(p)]
 
 
-EXIT = {"PASS": 0, "INHERITED": 0, "NO-CEILING": 3, "FAIL": 1}
+EXIT = {"PASS": 0, "INHERITED": 0, "STALE": 0, "NO-CEILING": 3, "FAIL": 1}
 
 
 def set_ceiling(git, receipt_path, ceiling_ms=None):
@@ -643,6 +678,8 @@ def main(argv=None):
     one.add_argument("--ref", default="HEAD")
     one.add_argument("--base")
     one.add_argument("--output", type=Path)
+    one.add_argument("--require-current", action="store_true",
+                     help="STALE fails: use before a release and on a PR that claims a speed number")
     digest = sub.add_parser("closure")
     digest.add_argument("--ref", default="HEAD")
     digest.add_argument("--files", action="store_true")
@@ -676,10 +713,13 @@ def main(argv=None):
         print(json.dumps(set_ceiling(git, args.receipt, args.ceiling_ms), indent=2))
         return 0
     try:
-        result = check(git, args.ref, args.base)
+        result = check(git, args.ref, args.base, require_current=args.require_current)
     except RuntimeError as error:
         result = dict(row=ROW, kind="measured", status="FAIL", value_ms=None, failures=[str(error)])
     print(json.dumps(result), flush=True)
+    note = warning(result)
+    if note:
+        print(note, flush=True)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(json.dumps(result, indent=2) + "\n")

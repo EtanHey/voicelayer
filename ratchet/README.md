@@ -169,17 +169,19 @@ It fails when:
 
 - the receipt is missing, malformed (an unnamed field or a wrong type at any level, a number
   written as a string, or a summary number that differs from the one recomputed from its takes),
-  incomplete (a smoke run), dirty, not from an M1, stale (the closure changed), or forged (the
-  digest does not reproduce at its own commit);
+  incomplete (a smoke run), dirty, not from an M1, forged (the digest does not reproduce at its
+  own commit), or unverifiable (its measured commit is not in the repository);
 - any committed receipt, not only the one that decides the row, breaks that numbers-only shape;
 - the passes are not exactly the plan (every clip in pass 0, then the <=20 s clips, each pass in
   its rotated order), a pass is repeated, or a loaded run does not have exactly 3 passes;
 - a take's clock did not start at key release, its clip was not played at real-time pace, its
-  stop was not accepted, or the capture took in a different number of bytes than the recorder sent;
+  stop was not accepted, or the capture missed a clip byte, took in more than the recorder sent,
+  or missed more than the one recorder frame in flight at Stop;
 - either path (timed or plain) used a recognizer other than resident Parakeet (any Whisper
   fallback fails the take), or a polish result other than `applied` (which includes the
   no-change reply);
-- any take lost or added a word against the plain path (each count checked separately, never netted);
+- any take lost or added a word against the plain path (each count checked separately, never
+  netted), apart from the one recognizer-variation case described above;
 - a take was measured under another model, runtime or switch identity than its receipt names;
 - the models, the runtime (Bun, both Python environments, mlx-lm) or the processing switches
   differ from the pins, or the value is above the ceiling.
@@ -190,7 +192,23 @@ leaves both the closure and the row's policy files untouched. Those files are
 and `receipts/m1/`. Any other change is judged absolutely. A ceiling may never loosen against the
 current base, and dropping a receipt-derived ceiling counts as loosening. A missing or broken
 config fails, and so does a pinned config without the full typed pin set that `set-ceiling`
-writes. On main the check is absolute, so a stale main is red on main, not on unrelated PRs.
+writes. On main the check is absolute.
+
+**Stale receipts:** a receipt measured on another closure, and sound in every other way, is
+`STALE`: exit 0, with a workflow warning naming the measured commit and the changed closure
+files. STALE is never PASS. Its number is reported as `receipt_value_ms` with
+`receipt_measured_sha`, never as this commit's `value_ms`. A stale receipt is still checked
+against its own measured commit (forged, unverifiable, file count), against the ceiling, the
+pins, the product's polish model and settings, and every take rule; any of those fails it as
+before. A change to the ceiling, pins, checker, workflow or receipts still needs what it needs
+otherwise, except that its receipt may be STALE. So main stays green after a dictation change
+merges, and says so loudly, until someone measures again on the M1.
+
+`check --require-current` makes STALE a failure. Use it:
+- before a release: `python3 ratchet/dictation_ready.py check --ref <release commit> --require-current`
+  must pass on the commit being tagged (the release scripts do not run it yet);
+- on any PR that claims a speed number for dictation: run it with `--base` against the PR's base,
+  so the claim rests on a receipt measured on that PR's own closure.
 
 **Trust model:** this row guards against mistakes, not against someone inventing a receipt. A
 receipt is a file that anyone with push access could write by hand. Nothing signs it, and no
@@ -200,7 +218,9 @@ wrong fail loudly; they do not prove that a run happened. The `Dictation ready` 
 fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
 Until the checker reaches the base branch, the job has nothing trusted to run, and says so.
 
-**Ceiling:** none until the lead sets one from a complete receipt
+**Ceiling:** 2,000 ms, set by the lead from the `w20-quiet-71c9c00b4` receipt (value 1,561 ms,
+pass medians 1,732 / 1,561 / 1,486 ms at 1-minute load 14 to 31). An explicit `ceiling_ms` is the
+ceiling. Without one, the named receipt's value is the ceiling
 (`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`). The first
 measurement may be made on the PR branch. That PR merges with a merge commit, so the measured
 commit stays in main's history and the receipt does not go stale on main. `set-ceiling` also
