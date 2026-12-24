@@ -8,7 +8,8 @@ import VoiceBarUI
 /// while its accessibility tree is off. Then the ready-time paste target cannot be verified, and the
 /// transcript stays in History (M4, 18 Nov: every auto-paste into a relaunched T3 Code). This asks the
 /// frontmost Chromium-family app for its tree with `SelectionFocusAX.enableManualAccessibility`, the
-/// one implementation both paths share. It never reads text, never pastes and never decides admission:
+/// one implementation both paths share: AXManualAccessibility for Electron, and for a browser that
+/// refuses it, a read of the app's role. It never reads text, never pastes and never decides admission:
 /// the ready-time capture runs again afterwards with every existing rule (same app, same element and
 /// window, writable text, never secure or protected).
 ///
@@ -44,7 +45,7 @@ struct DictationFocusRecovery {
                                              deliver: { DispatchQueue.main.async(execute: $0) })
 
     /// One attempt: readable focus is left alone; an unreadable focus in a Chromium-family app gets
-    /// AXManualAccessibility and bounded re-queries; any other app is never touched.
+    /// one request for its tree and bounded re-queries; any other app is never touched.
     func recover(phase: String) -> Outcome {
         var fields = ["phase": phase, "manual_ax_attempted": "false"]
         func done(_ outcome: Outcome) -> Outcome {
@@ -66,7 +67,8 @@ struct DictationFocusRecovery {
         fields["manual_ax_status"] = String(recovery.enableStatus.rawValue)
         fields["retries"] = String(recovery.retries)
         fields["retry_statuses"] = recovery.retryStatuses.joined(separator: ",")
-        guard recovery.enableStatus == .success else { return done(.enableFailed) }
+        fields.merge(recovery.roleReadFields) { $1 }
+        guard recovery.enableStatus == .success || recovery.appRoleStatus != nil else { return done(.enableFailed) }
         return done(recovery.status == .success ? .recovered : .stillUnreadable)
     }
 
