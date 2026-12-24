@@ -591,7 +591,7 @@ function handleSocketCommandAdmitted(
       const timeoutMs = (command.timeout_seconds ?? 30) * 1000;
       const silenceMode = command.silence_mode ?? "standard";
       const ptt = command.press_to_talk ?? false;
-      const record = (onCaptureStart: () => void) => waitForInput(timeoutMs, silenceMode, ptt, { archiveSource: "voicebar", onCaptureStart });
+      const record = (onCaptureStart: () => void) => waitForInput(timeoutMs, silenceMode, ptt, { archiveSource: "voicebar", onCaptureStart, recorder: command.recorder });
       let capture: Promise<string | null>;
       try {
         capture = runBarCaptureWithPausedRead(command.take_id ?? randomUUID(), record,
@@ -854,7 +854,7 @@ function handleSocketCommandAdmitted(
       }
     case "set_recording_pause": {
       if (recordingState !== "recording") return buildAck(command, "noop", "not recording");
-      const result = setRecordingPaused(command.paused, command.capture_id);
+      const result = setRecordingPaused(command.paused, command.capture_id, command.recorder_samples);
       return buildAck(command, result.outcome, result.reason);
     }
     case "input_device_lost":

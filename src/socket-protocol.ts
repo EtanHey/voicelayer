@@ -14,6 +14,7 @@ import { PROCESSING_KEYS } from "./processing-settings";
 import type { WhisperPerformanceEffort } from "./whisper-performance";
 import type { WhisperModelResidency, WhisperModelStatus } from "./model-status";
 import type { DictationReceiptMetadata } from "./dictation-receipt";
+import { parseRecorderSource, type RecorderSource } from "./voicebar-recorder";
 import type { STTDictionaryDisplayEntry } from "./stt-vocabulary-store";
 import { DEVICE_LOSS_REASONS, type DeviceLossReason, type MicLossReason } from "./mic-disconnect";
 import {
@@ -635,6 +636,8 @@ export interface RecordCommand extends SocketCommandBase {
   silence_mode?: "quick" | "standard" | "thoughtful";
   /** Push-to-talk mode — no VAD, stop via signal (default: false). */
   press_to_talk?: boolean;
+  // VoiceBar's own recorder already holds this take's sound (press-to-talk only). Without it sox records.
+  recorder?: RecorderSource;
 }
 
 export interface HealthCommand extends SocketCommandBase {
@@ -726,6 +729,8 @@ export interface SetRecordingPauseCommand extends SocketCommandBase {
   cmd: "set_recording_pause";
   paused: boolean;
   capture_id?: number;
+  // Samples VoiceBar's own recorder had captured at the click, over all channels.
+  recorder_samples?: number;
 }
 
 export interface SeekCommand extends SocketCommandBase {
@@ -1288,7 +1293,8 @@ export function parseCommand(line: string): SocketCommand | null {
         if (typeof parsed.paused !== "boolean" ||
             (parsed.capture_id !== undefined && (!Number.isSafeInteger(parsed.capture_id) || parsed.capture_id < 1))) return null;
         return withCommandId<SetRecordingPauseCommand>({ cmd: "set_recording_pause", paused: parsed.paused,
-          ...(parsed.capture_id !== undefined ? { capture_id: parsed.capture_id } : {}) }, id);
+          ...(parsed.capture_id !== undefined ? { capture_id: parsed.capture_id } : {}),
+          ...(Number.isSafeInteger(parsed.recorder_samples) && parsed.recorder_samples >= 0 ? { recorder_samples: parsed.recorder_samples } : {}) }, id);
       case "input_device_lost":
         if (!(DEVICE_LOSS_REASONS as readonly unknown[]).includes(parsed.reason) ||
             !Number.isSafeInteger(parsed.capture_id) || parsed.capture_id < 1 ||
@@ -1343,6 +1349,9 @@ export function parseCommand(line: string): SocketCommand | null {
         if (playbackElapsedMs !== undefined) command.playback_elapsed_ms = playbackElapsedMs;
         if (parsed.press_to_talk === true) {
           command.press_to_talk = true;
+          // Unusable details never cost him the take: sox records it.
+          const recorder = parseRecorderSource(parsed.recorder);
+          if (recorder) command.recorder = recorder;
         }
         return command;
       }
