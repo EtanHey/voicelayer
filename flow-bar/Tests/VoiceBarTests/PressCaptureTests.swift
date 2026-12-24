@@ -141,6 +141,7 @@ import XCTest
         Thread.sleep(forTimeInterval: 0.5)
         runMain { !self.records.isEmpty }
         let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames { $0.samples.count > 8000 }
+        XCTAssertEqual(reader.ready?["from"] as? String, "key")
         XCTAssertLessThan(try XCTUnwrap(reader.firstSampleMs), 150)
         XCTAssertEqual(reader.samples.first, 0)
     }
