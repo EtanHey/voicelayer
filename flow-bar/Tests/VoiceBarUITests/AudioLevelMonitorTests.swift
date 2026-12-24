@@ -166,14 +166,63 @@ final class AudioLevelMonitorTests: XCTestCase {
         monitor.shutdown()
     }
 
+    /// The open is held until shutdown has queued its close behind it: a shutdown that gives up waiting proves both.
     func testShutdownDuringAnOpenLeavesNoMicrophoneOpen() {
-        let engine = AudioLevelMonitorEngineSpy(), opening = expectation(description: "opening")
-        engine.onStart = { opening.fulfill(); usleep(150_000) }
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let savedWait = AudioLevelMonitor.shutdownWait
+        defer { AudioLevelMonitor.shutdownWait = savedWait }
+        AudioLevelMonitor.shutdownWait = 0.05
+        let engine = AudioLevelMonitorEngineSpy(), queue = AudioLevelMonitor.makeQueue()
+        let opening = expectation(description: "opening"), mayOpen = DispatchSemaphore(value: 0)
+        engine.onStart = { opening.fulfill(); _ = mayOpen.wait(timeout: .now() + 10) }
+        let monitor = AudioLevelMonitor(engine: engine, queue: queue) { _ in }
         monitor.start()
-        wait(for: [opening], timeout: 2)
-        monitor.shutdown()
+        wait(for: [opening], timeout: 5)
+
+        XCTAssertFalse(monitor.shutdown(), "an open still in flight is not a confirmed close")
+        XCTAssertEqual(engine.stopCallCount, 0, "the open still blocks the close")
+        mayOpen.signal()
+        queue.sync {}
         XCTAssertEqual(engine.lastCall, "stop")
+    }
+
+    /// w98: the press starts the meter and the daemon's acknowledgement starts it again.
+    func testASecondStartKeepsTheRunningTapAndOnlyAStopRetiresIt() throws {
+        let engine = AudioLevelMonitorEngineSpy(), queue = AudioLevelMonitor.makeQueue()
+        var levels: [Double?] = []
+        let monitor = AudioLevelMonitor(engine: engine, queue: queue) { levels.append($0) }
+        let buffer = try XCTUnwrap(loudBuffer())
+        func settle() { queue.sync {}; let main = expectation(description: "main"); DispatchQueue.main.async { main.fulfill() }; wait(for: [main], timeout: 5) }
+
+        monitor.start()
+        queue.sync {}
+        let firstTap = try XCTUnwrap(engine.inputNode.tap)
+        monitor.start()
+        queue.sync {}
+        XCTAssertEqual(engine.inputNode.installTapCallCount, 1, "the running tap is the only one")
+        firstTap(buffer, AVAudioTime(hostTime: 1))
+        settle()
+        XCTAssertEqual(levels.compactMap { $0 }.count, 1, "the acknowledgement silenced the waveform")
+
+        monitor.stop()
+        monitor.start()
+        settle()
+        XCTAssertEqual(engine.inputNode.installTapCallCount, 2)
+        levels = []
+        firstTap(buffer, AVAudioTime(hostTime: 2))
+        settle()
+        XCTAssertEqual(levels.count, 0, "a retired tap must not draw into the next take")
+        try XCTUnwrap(engine.inputNode.tap)(buffer, AVAudioTime(hostTime: 3))
+        settle()
+        XCTAssertEqual(levels.compactMap { $0 }.count, 1)
+        monitor.shutdown()
+    }
+
+    private func loudBuffer() -> AVAudioPCMBuffer? {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64) else { return nil }
+        buffer.frameLength = 64
+        for index in 0 ..< 64 { buffer.floatChannelData?[0][index] = 0.5 }
+        return buffer
     }
 
     func testNormalizePowerClampsAndMapsIntoWaveformRange() {
@@ -220,6 +269,7 @@ private final class AudioLevelMonitorEngineSpy: AudioLevelMonitoringEngine {
 private final class AudioLevelMonitorInputNodeSpy: AudioLevelMonitoringInputNode {
     private(set) var installTapCallCount = 0
     private(set) var removeTapCallCount = 0
+    private(set) var tap: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?
 
     func inputFormat() -> AVAudioFormat? {
         nil
@@ -228,9 +278,10 @@ private final class AudioLevelMonitorInputNodeSpy: AudioLevelMonitoringInputNode
     func installTap(
         bufferSize _: AVAudioFrameCount,
         format _: AVAudioFormat?,
-        block _: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
+        block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
     ) {
         installTapCallCount += 1
+        tap = block
     }
 
     func removeTap() {
