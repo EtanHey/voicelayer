@@ -832,7 +832,7 @@ class WorkflowTests(unittest.TestCase):
         self.repo.write(path, text)
         return self.repo.commit("edit " + path)
 
-    def run_workflow(self):
+    def run_workflow(self, event_head=None):
         """(exit code, result or None, output) for topic merged into main, base first."""
         head = self.repo.git("rev-parse", "topic")
         self.repo.git("switch", "-q", "--detach", "main")
@@ -852,13 +852,14 @@ class WorkflowTests(unittest.TestCase):
                 lines.append(line[10:])
             steps.append("\n".join(lines))
         self.assertEqual(len(steps), 2)
-        env = dict(self.repo.env, GITHUB_EVENT_NAME="pull_request", GITHUB_SHA=merge, HEAD_SHA=head)
+        env = dict(self.repo.env, GITHUB_EVENT_NAME="pull_request", GITHUB_SHA=merge, HEAD_SHA=event_head or head)
         for step in steps:
             done = subprocess.run(["bash", "-e", "-c", step], cwd=clone, env=env, capture_output=True, text=True)
             if done.returncode:
                 break
         saved = clone / ".verified/dictation-ready/result.json"
-        self.assertEqual(self.repo.git("-C", str(clone), "rev-parse", "HEAD"), self.repo.git("rev-parse", "main"))
+        if not event_head:
+            self.assertEqual(self.repo.git("-C", str(clone), "rev-parse", "HEAD"), self.repo.git("rev-parse", "main"))
         return done.returncode, json.loads(saved.read_text()) if saved.exists() else None, done.stdout + done.stderr
 
     def assertRun(self, code, status):
@@ -919,6 +920,12 @@ class WorkflowTests(unittest.TestCase):
                 result, output = self.assertRun(0, "PASS")
                 self.assertEqual(result["policy_review"], [path])
                 self.assertIn("POLICY CHANGED::", output)
+
+    def test_a_merge_of_another_head_fails_before_it_is_judged(self):
+        self.topic()
+        self.edit("src/unrelated.ts", "export const unrelated = 3;\n")
+        code, result, output = self.run_workflow(event_head=self.old)
+        self.assertEqual((code, result), (1, None), output)
 
     def test_a_base_without_the_checker_passes_and_says_so(self):
         self.topic()
