@@ -103,7 +103,7 @@ import XCTest
         runMain { !self.stops.isEmpty }
         XCTAssertEqual(records.count, 1)
         XCTAssertEqual(stops.count, 1)
-        XCTAssertEqual(stops.first?["physical_press"] as? Bool, true)
+        XCTAssertEqual(stops.first?["take_id"] as? String, records.first?["take_id"] as? String)
         let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames()
         XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 4 / 10, "what he said while the key was down")
         XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
@@ -146,14 +146,21 @@ import XCTest
     }
 
     func testEscapeDuringAnUndecidedPressClosesTheMicrophone() throws {
-        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
-        play([(20, .down), (120, .escape), (400, .up)], context)
-        Thread.sleep(forTimeInterval: 0.3)
-        XCTAssertEqual(microphone.opens, 1)
-        XCTAssertFalse(microphone.isOpen)
-        runMain(0.5)
-        XCTAssertFalse(microphone.isOpen)
-        XCTAssertTrue(records.isEmpty)
+        for mainIsStalled in [true, false] {
+            sent = []
+            let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+            play([(20, .down), (100, .escape), (400, .up)], context)
+            mainIsStalled ? Thread.sleep(forTimeInterval: 0.3) : runMain(0.3)
+            XCTAssertEqual(microphone.opens, 1)
+            XCTAssertFalse(microphone.isOpen)
+            runMain(0.6)
+            XCTAssertEqual(microphone.opens, 1, "not again at the threshold or the release")
+            XCTAssertTrue(records.isEmpty)
+            play([(0, .down), (400, .up)], context) // The next press is a normal one.
+            runMain { !self.stops.isEmpty }
+            XCTAssertEqual(records.count, 1)
+            XCTAssertEqual(stops.count, 1)
+        }
     }
 
     func testSleepClosesAnUndecidedPress() throws {

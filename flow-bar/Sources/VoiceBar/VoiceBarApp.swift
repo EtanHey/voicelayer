@@ -2034,8 +2034,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             self?.handleHotkeyMouseUp(from: .native)
         }
         manager.onCancel = { [weak self] in
-            self?.noteHotkeyActivity(from: .native)
-            self?.commandRouter.handleEscape()
+            guard let self else { return }
+            noteHotkeyActivity(from: .native)
+            // Escape during an undecided press: it must not become a dictation at its threshold or release. A started
+            // take keeps its gesture here, because its release still has to stop it.
+            if [.pressing, .waitingForDoubleTap].contains(gestureStateMachine.state) { resetHotkeyTracking() }
+            commandRouter.handleEscape()
         }
         manager.onPasteLastTranscript = { [weak self] in
             self?.voiceState.repasteLastTranscript(source: "shift_f5")

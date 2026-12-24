@@ -200,6 +200,7 @@ final class PressRecorderTests: XCTestCase {
     func testTheDaemonsOwnClientReadsTheWholeTake() throws {
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
         let source = try XCTUnwrap(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true))
+        XCTAssertTrue(wait { (recorder.capturedSamples(takeID: "a") ?? 0) > 0 })
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         let json = String(decoding: try JSONSerialization.data(withJSONObject: source), as: UTF8.self)
