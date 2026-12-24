@@ -261,13 +261,16 @@ test("the daemon wires polish to presence, and another owed step cannot repeat i
   expect(start).toHaveBeenCalledTimes(1);
 });
 
-const admissionsHeld = () => {
+const admissionRows = () => {
   const ledger = updateGateFilePath() + ".admissions";
-  return existsSync(ledger) ? readdirSync(ledger).length : 0;
+  return existsSync(ledger) ? readdirSync(ledger) : [];
 };
 
 test("w45 N1: the presence launch checks the update gate but holds no admission while it loads", async () => {
   const f = fixture();
+  // One gate folder serves the whole test process: other suites may still hold rows in it.
+  const before = new Set(admissionRows());
+  const admissionsHeld = () => admissionRows().filter(row => !before.has(row)).length;
   const caps = Promise.withResolvers<boolean>();
   f.options.probeCacheCaps = () => caps.promise;
   const b = boot(f);
