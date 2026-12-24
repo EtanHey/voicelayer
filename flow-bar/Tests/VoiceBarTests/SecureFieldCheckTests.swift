@@ -18,7 +18,7 @@ final class SecureFieldCheckTests: XCTestCase {
     func testAFieldThatLacksTheAttributesIsAnOrdinaryFieldAtTheFirstRead() {
         for reply in Self.absent {
             var reads = 0
-            let evidence = SecureFieldEvidence.read(attribute: { _ in reads += 1; return reply },
+            let evidence = SecureFieldEvidence.read(attribute: { _, _ in reads += 1; return reply },
                                                     sleep: { _ in XCTFail("an answer needs no wait") })
             XCTAssertNil(evidence.unresolvedError)
             XCTAssertFalse(evidence.isSecure)
@@ -30,8 +30,8 @@ final class SecureFieldCheckTests: XCTestCase {
         for name in [kAXSubroleAttribute as String, SecureFieldEvidence.protectedAttribute] {
             for reply in Self.unanswered {
                 var failed = 0, answered = 0, sleeps: [TimeInterval] = []
-                let evidence = SecureFieldEvidence.read(attribute: {
-                    if $0 == name { failed += 1; return reply }
+                let evidence = SecureFieldEvidence.read(attribute: { asked, _ in
+                    if asked == name { failed += 1; return reply }
                     answered += 1
                     return (.noValue, nil)
                 }, sleep: { sleeps.append($0) })
@@ -47,8 +47,8 @@ final class SecureFieldCheckTests: XCTestCase {
     func testAnAnswerOnALaterReadSettlesIt() {
         for (late, secure) in [((.success, "AXSecureTextField" as CFString), true), ((.noValue, nil), false)] as [(Reply, Bool)] {
             var reads = 0
-            let evidence = SecureFieldEvidence.read(attribute: {
-                guard $0 == kAXSubroleAttribute as String else { return (.attributeUnsupported, nil) }
+            let evidence = SecureFieldEvidence.read(attribute: { asked, _ in
+                guard asked == kAXSubroleAttribute as String else { return (.attributeUnsupported, nil) }
                 reads += 1
                 return reads < 4 ? (.cannotComplete, nil) : late
             }, sleep: { _ in })
@@ -57,11 +57,30 @@ final class SecureFieldCheckTests: XCTestCase {
         }
     }
 
+    /// A busy but healthy app: every answer takes `delay`, and a read with a shorter limit times out.
+    func testAnAppThatIsOnlySlowIsAcceptedOnTheLastLongerRead() {
+        func evidence(delay: Float) -> (SecureFieldEvidence, limits: [Float]) {
+            var limits: [Float] = []
+            let result = SecureFieldEvidence.read(attribute: { _, timeout in
+                limits.append(timeout)
+                return timeout < delay ? (.cannotComplete, nil) : (.noValue, nil)
+            }, sleep: { _ in })
+            return (result, limits)
+        }
+        let slow = evidence(delay: 0.9)
+        XCTAssertNil(slow.0.unresolvedError)
+        XCTAssertFalse(slow.0.isSecure)
+        XCTAssertEqual(slow.limits, [0.25, 0.25, 0.25, 1, 1], "three timeouts, then both answers in the last round")
+        let hung = evidence(delay: .infinity)
+        XCTAssertEqual(hung.0.unresolvedError, .cannotComplete)
+        XCTAssertEqual(hung.limits, [0.25, 0.25, 0.25, 1], "the bound on the main-thread wait")
+    }
+
     // MARK: dictation
 
     private func eligibility(_ subrole: Reply, _ protected: Reply, lost: @escaping () -> Bool = { false },
                              matches: @escaping () -> Bool = { true }) -> DictationFocusedTargetEligibility {
-        let evidence = SecureFieldEvidence.read(attribute: { $0 == kAXSubroleAttribute as String ? subrole : protected },
+        let evidence = SecureFieldEvidence.read(attribute: { name, _ in name == kAXSubroleAttribute as String ? subrole : protected },
                                                 sleep: { _ in })
         return CommandModeAXHelper.typingEligibility(
             processIdentifier: 51515, role: "AXTextField", subrole: evidence.subrole, enabled: true, editable: true,
@@ -137,12 +156,22 @@ final class SecureFieldCheckTests: XCTestCase {
         static let relaunched = SelectionFocusAX.AppIdentity(pid: 4242, startTime: 2)
         static let textEdit = SelectionFocusAX.AppIdentity(pid: 5353, startTime: 1)
         var front = Desk.browser
+        /// Who owns the focused element, which can differ from the app in front for a moment.
+        var focusOwner = Desk.browser.pid
+        /// Uses the production selection read on an element of `readOwner` instead of the canned `selection`.
+        var readOwner: pid_t?
+        /// Answers only a patient query, like an app that is slow but healthy.
+        var slow = false
+        var asked: [String] = []
         var unreadable = 0
         var manual = AXError.attributeUnsupported
         var subrole: (Int) -> Reply = { _ in (.noValue, nil) }
         var protected: (Int) -> Reply = { _ in (.noValue, nil) }
         var onSleep: (Int) -> Void = { _ in }
         var onQuery: (Int) -> Void = { _ in }
+        /// Runs before each question about the app in front.
+        var onFront: (Int) -> Void = { _ in }
+        var fronts = 0
         var onRead: () -> Void = {}
         var onSnapshot: () -> Void = {}
         /// What the AX selection read returns; nil sends the capture on to Copy.
@@ -150,26 +179,45 @@ final class SecureFieldCheckTests: XCTestCase {
         var queries = 0, sleeps = 0, reads = 0, copies = 0
 
         var ax: SelectionFocusAX {
-            var ax = SelectionFocusAX(
-                secureInputEnabled: { false }, trusted: { true },
-                queryFocus: { [unowned self] in
+            func query(patient: Bool) -> (AXError, SelectionFocusAX.Focus?) {
                     queries += 1
                     onQuery(queries)
                     guard queries > unreadable else { return (.noValue, nil) }
                     let query = queries - unreadable
-                    return SelectionFocusAX.decodeFocus(AXUIElementCreateApplication(0)) { key in
+                    return SelectionFocusAX.decodeFocus(AXUIElementCreateApplication(focusOwner)) { key in
                         switch key {
                         case kAXRoleAttribute as String: return (.success, "AXTextField" as CFString)
-                        case kAXSubroleAttribute as String: return self.subrole(query)
+                        case kAXSubroleAttribute as String:
+                            return self.slow && !patient ? (.cannotComplete, nil) : self.subrole(query)
                         default: return self.protected(query)
                         }
                     }
-                },
-                frontmostApp: { [unowned self] in front }, isChromiumFamily: { _ in true },
+            }
+            var ax = SelectionFocusAX(
+                secureInputEnabled: { false }, trusted: { true }, queryFocus: { query(patient: false) },
+                frontmostApp: { [unowned self] in fronts += 1; onFront(fronts); return front }, isChromiumFamily: { _ in true },
                 setManualAccessibility: { [unowned self] _ in manual },
                 sleep: { [unowned self] _ in sleeps += 1; onSleep(sleeps) })
             ax.readApplicationRole = { _ in .success }
+            ax.queryFocusPatiently = { query(patient: true) }
             return ax
+        }
+
+        func read(_ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionRead {
+            reads += 1
+            onRead()
+            guard let readOwner else { return .text(selection) }
+            return SpeakSelectionCapture.readFocusedSelectedText(
+                pinnedApp: pinnedApp, trusted: { true }, secureInputEnabled: { false },
+                focusedElement: { AXUIElementCreateApplication(readOwner) },
+                attribute: { [self] _, name in
+                    asked.append(name)
+                    switch name {
+                    case kAXRoleAttribute as String: return (.success, "AXTextField" as CFString)
+                    case kAXSelectedTextAttribute as String: return (.success, "words of \(readOwner)" as CFString)
+                    default: return (.noValue, nil)
+                    }
+                })
         }
     }
 
@@ -180,7 +228,7 @@ final class SecureFieldCheckTests: XCTestCase {
         board.setString("clipboard", forType: .string)
         let capture = SpeakSelectionCapture(
             focusAX: desk.ax, snapshotReader: { desk.onSnapshot(); return [[(.string, Data("clipboard".utf8))]] },
-            readAXSelection: { desk.reads += 1; desk.onRead(); return desk.selection }, pasteboard: board,
+            readSelection: desk.read, pasteboard: board,
             postCopy: {
                 desk.copies += 1
                 board.clearContents()
@@ -231,6 +279,13 @@ final class SecureFieldCheckTests: XCTestCase {
             XCTAssertEqual(capture(desk).text, "selected words")
             XCTAssertEqual(desk.sleeps, 1)
         }
+    }
+
+    func testSelectionInASlowAppIsReadAfterTheLastLongerQuery() {
+        let desk = Desk()
+        desk.slow = true
+        XCTAssertEqual(capture(desk).text, "selected words")
+        XCTAssertEqual([desk.queries, desk.sleeps], [4, 3])
     }
 
     func testPasswordFieldIsSecureHoweverItSaysSo() {
@@ -284,20 +339,79 @@ final class SecureFieldCheckTests: XCTestCase {
         }
     }
 
+    /// Review w97: no recovery at all. The first query already succeeds, with a field of the app switched to,
+    /// and the browser may be in front again by the time anyone looks.
+    func testFirstQueryAnsweredByAnotherAppsFieldIsNotReadOrCopied() {
+        for switchedBack in [true, false] {
+            for selection in ["selected words", nil] {
+                let desk = Desk()
+                desk.selection = selection
+                desk.focusOwner = Desk.textEdit.pid
+                desk.onQuery = { if $0 == 1, !switchedBack { desk.front = Desk.textEdit } }
+                let result = capture(desk)
+                XCTAssertEqual(result.outcome, .captureFailed)
+                XCTAssertEqual(result.diagnosticDetails["preflight_initial_reason"], "app_changed")
+                XCTAssertEqual([desk.reads, desk.copies], [0, 0])
+            }
+        }
+    }
+
+    /// Review w97: a switch to another app and back while the selection is read. The browser is in front before
+    /// and after, so only the element's own owner gives the other app away. Nothing may be asked of it.
+    func testSwitchToAnotherAppAndBackDuringTheReadReturnsNothingFromIt() {
+        for unreadable in [0, 1] {
+            let desk = Desk()
+            desk.unreadable = unreadable
+            desk.readOwner = Desk.textEdit.pid
+            let result = capture(desk)
+            XCTAssertEqual(result.outcome, .captureFailed)
+            XCTAssertNil(result.text)
+            XCTAssertEqual(result.diagnosticDetails["app_changed_at"], "selection")
+            XCTAssertEqual(desk.asked, [], "not even its role")
+            XCTAssertEqual(desk.copies, 0)
+        }
+        let own = Desk()
+        own.readOwner = Desk.browser.pid
+        XCTAssertEqual(capture(own).text, "words of 4242", "control: the pinned app's own field is read")
+    }
+
+    /// The Copy recheck finds another app's field, with the browser back in front at Cmd+C.
+    func testFieldOfAnotherAppAtTheCopyRecheckIsNotCopied() {
+        let desk = Desk()
+        desk.selection = nil
+        desk.onSnapshot = { desk.focusOwner = Desk.textEdit.pid }
+        let result = capture(desk)
+        XCTAssertEqual(result.outcome, .captureFailed)
+        XCTAssertEqual(result.diagnosticDetails["preflight_recheck_reason"], "app_changed")
+        XCTAssertEqual(desk.copies, 0)
+    }
+
     func testThePinHoldsThroughTheSelectionReadAndTheCopy() {
-        for stage in ["selection", "copy"] {
+        for (stage, unreadable) in [("selection", 0), ("selection", 1), ("copy", 0), ("copy", 1)] {
             for other in [Desk.textEdit, Desk.relaunched] {
                 let desk = Desk()
-                desk.unreadable = 1
+                desk.unreadable = unreadable
                 if stage == "selection" { desk.onRead = { desk.front = other } }
                 else { desk.selection = nil; desk.onSnapshot = { desk.front = other } }
                 let result = capture(desk)
                 XCTAssertEqual(result.outcome, .captureFailed)
                 XCTAssertNil(result.text, "the other app's words are not spoken")
-                XCTAssertEqual(result.diagnosticDetails["app_changed_at"], stage)
+                XCTAssertEqual(stage == "copy" ? result.diagnosticDetails["preflight_recheck_reason"]
+                    : result.diagnosticDetails["app_changed_at"], stage == "copy" ? "app_changed" : stage)
                 XCTAssertEqual(desk.copies, 0)
             }
         }
+        // The very last question, right before Cmd+C.
+        let control = Desk()
+        control.selection = nil
+        XCTAssertEqual(capture(control).text, "copied words")
+        let last = Desk()
+        last.selection = nil
+        last.onFront = { if $0 == control.fronts { last.front = Desk.textEdit } }
+        let refused = capture(last)
+        XCTAssertEqual(refused.outcome, .captureFailed)
+        XCTAssertEqual(refused.diagnosticDetails["app_changed_at"], "copy")
+        XCTAssertEqual(last.copies, 0)
         // Control: with no switch, the same woken browser is read, and copied from when AX has nothing.
         let desk = Desk()
         desk.unreadable = 1

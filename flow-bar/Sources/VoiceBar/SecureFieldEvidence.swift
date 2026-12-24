@@ -13,6 +13,8 @@ struct SecureFieldEvidence: Equatable {
     static let retryStep: TimeInterval = 0.1
     /// The message timeout of the synchronous read below, which runs on the main thread.
     static let messageTimeout: Float = 0.25
+    /// The last round waits longer, so an app that is only slow is not refused.
+    static let lastMessageTimeout: Float = 1
 
     var subrole: String?
     var protectedContent = false
@@ -44,32 +46,34 @@ struct SecureFieldEvidence: Equatable {
         protectedError = Self.failure(status: status, value: value) { $0 as? Bool != nil }
     }
 
-    /// Reads both, and reads a failed one again up to `retryLimit` times. Each round stops at its first
-    /// failure, so at most four reads fail: with `messageTimeout` that is 4 × 0.25 s, plus 3 × 0.1 s of waiting
-    /// and one slow success, about 1.6 s at worst. A field that answers costs two reads and no wait.
-    static func read(attribute: (String) -> (AXError, CFTypeRef?),
+    /// Reads both, and reads a failed one again up to `retryLimit` times. Each round stops at its first failure.
+    /// A field that answers costs two reads and no wait. An app that never answers costs 3 × 0.25 s, 3 × 0.1 s
+    /// of waiting and the last 1 s: about 2.1 s. The worst case is an app that needs almost all of the last
+    /// second for the first attribute and then as long for the second: about 3.1 s.
+    static func read(attribute: (_ name: String, _ timeout: Float) -> (AXError, CFTypeRef?),
                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) -> SecureFieldEvidence {
         var evidence = SecureFieldEvidence()
         var needsSubrole = true
         for round in 0...retryLimit {
             if round > 0 { sleep(retryStep) }
+            let timeout = round == retryLimit ? lastMessageTimeout : messageTimeout
             if needsSubrole {
-                evidence.readSubrole(attribute)
+                evidence.readSubrole { attribute($0, timeout) }
                 if evidence.isSecure { return evidence }
                 if evidence.subroleError != nil { continue }
                 needsSubrole = false
             }
-            evidence.readProtectedContent(attribute)
+            evidence.readProtectedContent { attribute($0, timeout) }
             if evidence.protectedError == nil { return evidence }
         }
         return evidence
     }
 
     static func read(_ element: AXUIElement) -> SecureFieldEvidence {
-        AXUIElementSetMessagingTimeout(element, messageTimeout)
         // Zero returns this element to the default timeout for the reads that follow.
         defer { AXUIElementSetMessagingTimeout(element, 0) }
-        return read(attribute: { name in
+        return read(attribute: { name, timeout in
+            AXUIElementSetMessagingTimeout(element, timeout)
             var value: CFTypeRef?
             let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
             return (status, value)
