@@ -153,6 +153,70 @@ describe("what stays", () => {
   }
 });
 
+describe("the gap is rebuilt from his (review round 1)", () => {
+  const cases: Array<[string, string, string, string]> = [
+    ["a decimal inside new brackets", "not .5", "Not (.5)", "Not (.5)"],
+    ["a decimal inside new brackets after a stop", "not .5 today", "Not. (.5) today.", "Not (.5) today."],
+    ["a decimal the reply moved", "we do not .5 people", "We do not.5 people", "We do not .5 people"],
+    ["a number the reply glued to a stop", "we do not 5 people", "We do not.5 people", "We do not 5 people"],
+    ["braces", "not now", "Not. {Now}.", "Not {now}."],
+    ["emphasis opening a new line", "not now", "Not.\n*Now*.", "Not *now*."],
+    ["bold opening a new line", "not now", "Not.\n**Now**.", "Not **now**."],
+    ["his comma before a new quote", "not, now", "Not. “Now.”", "Not, “now.”"],
+    ["his comma after a new quote", "we do not, want it", "We do “not.” Want it.", "We do “not”, want it."],
+    ["quotes closing and opening", "not now", "“Not.” “Now.”", "“Not” “now.”"],
+    ["quotes the reply dropped", 'we do "not" want it', "We do not. Want it.", "We do not want it."],
+    ["a number in brackets on a new line is no list", "we do not 5 today", "We do not\n(5) today.", "We do not (5) today."],
+    ["line separator", "not now", "Not\u2028Now.", "Not now."],
+    ["paragraph separator", "not now", "Not\u2029Now.", "Not now."],
+    ["next line", "not now", "Not\u0085Now.", "Not now."],
+    ["full-width full stop", "not now", "Not． Now.", "Not now."],
+    ["Arabic question mark", "not now", "Not؟ Now.", "Not now."],
+  ];
+  for (const [label, cleaned, reply, wanted] of cases) {
+    test(label, async () => {
+      const result = await polish(cleaned, reply);
+      expect(result.status).toBe("applied");
+      expect(result.text).toBe(wanted);
+    });
+  }
+
+  test("generated gaps: words, digits, pairs and his marks hold, no new sentence end", async () => {
+    const pairs = ["()", "[]", "{}", "<>", "“”", "„“", "«»", "‹›", "「」", "（）", '""', "``", "**", "__", "~~", "||", "$$", "＂＂"].map(pair => [...pair]);
+    const stops = [". ", ".", "! ", "? ", "; ", ": ", "。", "． ", "\n", "\n\n", ".\n- ", ".\n* ", "\u2028", ".\u0085"];
+    const digits = (text: string) => (text.match(/\.?\d+/gu) ?? []).join(" ");
+    const plain = (text: string) => (text.toLowerCase().match(/[a-z]+/gu) ?? []).join(" ");
+    let applied = 0;
+    for (const [open, close] of pairs) for (const his of [" ", ", ", "… "]) for (const next of ["want", "5", ".5"]) for (const stop of stops) {
+      const cleaned = `we do not${his}${next} today`;
+      const mark = his === "… " ? "…" : "", word = next === "want" ? "Want" : next;
+      const replies = [
+        `We do ${open}not${mark}${stop.replace(/[\n\u0085].*$/su, "").trimEnd() || "."}${close} ${word} today.`,
+        `We do ${open}not${close}${mark}${stop}${word} today.`,
+        `We do not${mark}${stop}${open}${word}${close} today.`,
+        `We ${open}do not${mark}${stop}${word}${close} today.`,
+      ];
+      for (const reply of replies) {
+        // restoreSourceEllipsisMarkers eats a point glued to a cutoff before this rule runs.
+        if (/…\.+\d/u.test(reply)) continue;
+        const result = await polish(cleaned, reply);
+        const at = JSON.stringify([cleaned, reply, result.text]);
+        if (result.status === "applied") applied++;
+        expect(plain(result.text), at).toBe(plain(cleaned));
+        expect(digits(result.text), at).toBe(digits(cleaned));
+        // The gap holds his mark, spaces and pair marks: nothing that ends a sentence.
+        const gap = /not([^a-z\d]*?)(?:want|\.?5)/iu.exec(result.text)![1];
+        expect(gap.replaceAll(open, "").replaceAll(close, "").trim(), at).toBe(his.trim());
+        expect(gap, at).not.toMatch(/[\n\u0085\u2028]/u);
+        const of = (mark: string) => result.text.split(mark).length - 1;
+        if (open === close) expect(of(open) % 2, at).toBe(0);
+        else expect(of(open), at).toBe(of(close));
+      }
+    }
+    expect(applied).toBeGreaterThan(5_000);
+  }, 60_000);
+});
+
 test("300 generated takes: no new stop after a negation, every other stop and every word stays", async () => {
   const vocab = "alpha bravo delta echo hotel lima mike not never don't can't without no לא".split(" ");
   const negation = /^(?:not|never|don't|can't|without|no|לא)$/u;

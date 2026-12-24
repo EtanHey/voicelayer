@@ -517,25 +517,26 @@ const NEGATION_TOKENS = new Set([
 ]);
 
 const NEGATION_GAP_WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
-// Quotes, brackets, code and emphasis come in pairs; a "*" opening a line is a bullet.
-const NEGATION_GAP_PAIRED = /["'“”‘’«»()[\]`_]|(?<![\r\n][ \t]*)\*/gu;
+const PAIRED_MARK = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'＂＇`*_~]/gu;
+// What a gap holds besides letters, spaces, dashes, commas and sentence ends.
+const GAP_MARK = /[^\p{L}\p{M}\p{N}\p{Z}\p{C}\p{Pd}\p{Term}…‥]/gu;
+const LINE_BULLET = /(?<=[\n\v\f\r\u0085\u2028\u2029][ \t]*)[*>+#•◦▪‣·]+(?=[ \t])/gu;
 
-/**
- * A mark that ends a sentence, or a line break. A cutoff (… or ...) is neither.
- * In his own text the mark needs a space after it: ".env" and "./run" end nothing.
- */
-function gapEndsSentence(gap: string, spaced: boolean): boolean {
-  return (spaced ? /[.!?;:]["'”’»)\]`*_]*\s|[。！？；：؟\r\n]/u : /[.!?;:。！？；：؟\r\n]/u)
-    .test(gap.replace(/\.{2,}|…/gu, ""));
+/** A sentence end of any script, or any line break. A cutoff (… or ...) is neither. */
+function gapEndsSentence(gap: string): boolean {
+  return /[\p{STerm};:؛\n\v\f\r\u0085\u2028\u2029]/u
+    .test(gap.replace(/\.{3,}|…/gu, "").normalize("NFKC"));
 }
 
 /**
  * "do not delete it" must never come back as "do not. Delete it": the words
  * match, so no other guard objects, but the meaning flips. Where polish or the
  * punctuation floor put a sentence end right after a negation and the cleaned
- * text has none there, the cleaned gap returns, with the next word's cleaned
- * first letter. Everything else stays. A negation that ends the text may gain
- * its mark. Same negation list as the guards; words never change.
+ * text has none there, the gap is rebuilt from the cleaned one, never from the
+ * reply: his marks and spaces, plus only the quotes, brackets and emphasis the
+ * reply added, so no pair loses its partner. The next word gets its cleaned
+ * first letter back. A negation that ends the text may gain its mark. Same
+ * negation list as the guards; words never change.
  */
 export function restoreNegationGaps(cleanedText: string, text: string): string {
   if (text === cleanedText) return text;
@@ -554,19 +555,31 @@ export function restoreNegationGaps(cleanedText: string, text: string): string {
   let result = text;
   for (let index = delivered.length - 1; index >= 0; index--) {
     const { end, next, gap } = delivered[index], source = his[index];
-    if (!next || !source.next || gap === source.gap ||
-        !gapEndsSentence(gap, false) || gapEndsSentence(source.gap, true)) continue;
-    const withoutStops = gap.replace(/(?<!\.)\.(?!\.)|[!?;:。！？；：؟]/gu, "");
-    // Numbered items pass the guards only when he spoke them as a list, so they
-    // keep their lines; only the stop before them goes. A bullet is no such proof.
-    if (/^[^\p{L}\p{N}]*[\r\n]\s*\d{1,2}[.)]\s/u.test(text.slice(end))) {
-      result = result.slice(0, end) + (/:\s*$/u.test(gap) ? gap : withoutStops) + result.slice(next.index);
-      continue;
+    if (!next || !source.next || gap === source.gap || !gapEndsSentence(gap)) continue;
+    const bare = source.gap.replace(PAIRED_MARK, "");
+    // Glued to his next word (".5", ".env", "-x"): part of that word, never a stop.
+    const glued = (/(?<=\s)\S+$/u.exec(bare) ?? (/^\p{N}/u.test(source.next[0]) ? /\.$/u.exec(bare) : null))?.[0] ?? "";
+    let own = bare.slice(0, bare.length - glued.length);
+    if (gapEndsSentence(own)) continue;
+    // An added "1." opening a line passes the guards only when he spoke a list,
+    // so the items keep their lines and a leading colon. A bullet is no such proof.
+    const list = next[0] === source.next[0] ? null
+      : /^[^\p{L}\p{N}]*?([\n\v\f\r\u0085\u2028\u2029]\s*)\d{1,2}\.\s/u.exec(text.slice(end));
+    if (list) own = own.trimEnd() + (!own.trim() && /:\s*$/u.test(gap) ? ":" : "") + list[1];
+    const reply = gap.replace(LINE_BULLET, bullet => " ".repeat(bullet.length));
+    let restored = source.gap;
+    if (list || String(reply.match(GAP_MARK)) !== String(source.gap.match(GAP_MARK))) {
+      // Closing marks stay on the negation, opening ones on the next word.
+      const closed = reply.search(/[\p{Pe}\p{Pf}][^\p{Pe}\p{Pf}]*$/u) + 1;
+      const split = closed || ([/\s/u, /[\p{Ps}\p{Pi}]/u].map(mark => reply.search(mark)).find(at => at >= 0) ?? reply.length);
+      const left = [...bare];
+      const added = (part: string) => (part.match(GAP_MARK) ?? []).filter(mark => {
+        const at = left.indexOf(mark);
+        if (at >= 0) left.splice(at, 1);
+        return at < 0;
+      }).join("");
+      restored = added(reply.slice(0, split)) + own + added(reply.slice(split)) + glued;
     }
-    // A quote or bracket polish opened or closed here must not lose its partner.
-    const paired = (value: string) => (value.match(NEGATION_GAP_PAIRED) ?? []).join("");
-    const restored = paired(gap) === paired(source.gap)
-      ? source.gap : withoutStops.replace(/\s*[\r\n]\s*/gu, " ");
     const first = source.next[0].charAt(0);
     const stopCapital = /\p{Ll}/u.test(first) && !/^i(?:['’]|$)/u.test(source.next[0]) &&
       next[0] === first.toUpperCase() + source.next[0].slice(1);
