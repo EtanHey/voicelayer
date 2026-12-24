@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from graph_retention import graph_run
+import sys
+from graph_retention import READER_ENV, child_fds, done_with, graph_run
 from tlc_support import tlc_jar
 from receipt_support import tracked_files
 
@@ -20,7 +21,10 @@ parser = argparse.ArgumentParser()
 parser.add_argument("directory", type=Path)
 parser.add_argument("--record", action="store_true", help="Refresh normalized committed evidence")
 parser.add_argument("--only", help="Debug one config; never produces an acceptance receipt")
+parser.add_argument("--reader", type=Path, action="append", default=[],
+                    help="Script to run while this check's graphs still exist; they are deleted afterwards")
 args = parser.parse_args()
+if args.reader and args.only: parser.error("--only never feeds a reader")
 directory = args.directory.resolve()
 root = directory.parents[1]
 cache = root / ".build.noindex" / directory.name
@@ -70,7 +74,7 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
         command += [f'{manifest["module"]}.tla']
         timeout = TLC_CASE_SECONDS.get((directory.name, name), TLC_DIRECTORY_CASE_SECONDS.get(directory.name, 180))
         result = subprocess.run(command, cwd=directory, env=os.environ, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, timeout=timeout)
+                                stderr=subprocess.STDOUT, text=True, timeout=timeout, pass_fds=child_fds(run))
         output = result.stdout
         (cache / f"{name}.log").write_text(output)
         if kind == "invariant":
@@ -98,9 +102,11 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
                 if node: nodes[node[1]] = json.loads('"' + node[2] + '"')
                 if edge: edges.append(edge.groups())
             assert len(nodes) == distinct, "Incomplete TLC graph"
-            (cache / f"{name.lower()}-states.json").write_text(json.dumps(list(nodes.values())))
-            (cache / f"{name.lower()}-graph.json").write_text(json.dumps(dict(nodes=nodes, edges=edges)))
-            graph_hashes[name] = digest(cache / f"{name.lower()}-graph.json")
+            done_with(run, name)
+            graph = json.dumps(dict(nodes=nodes, edges=edges)).encode()
+            graph_hashes[name] = hashlib.sha256(graph).hexdigest()
+            if args.reader: (run / f"{name.lower()}-graph.json").write_bytes(graph)
+            del nodes, edges, graph
     assert all(digest(root / path) == sha for path, sha in hashes.items()), "Files changed during checking"
     receipt = dict(complete=not bool(args.only), tlcJarSHA256=digest(jar), hashes=hashes,
                    mutants=mutants, graphHashes=graph_hashes, checks={key: {k: v for k, v in row.items() if k != "trace"} for key, row in results.items()})
@@ -114,3 +120,9 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
         table = ["| Property | Exact-property failing mutant configs |", "| --- | --- |"]
         table += [f"| {target} | {', '.join(names)} |" for target, names in sorted(mutants.items())]
         (evidence / "MUTANTS.md").write_text("\n".join(table) + "\n")
+    # Readers take this run's own receipt, not the shared one a second run may be replacing.
+    if args.reader: (run / "run.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    for reader in args.reader:
+        code = subprocess.run([sys.executable, "-B", str(reader.resolve()), *(["--record"] if args.record else [])],
+                              cwd=root, env={**os.environ, READER_ENV: str(run)}, pass_fds=child_fds(run)).returncode
+        if code: raise SystemExit(f"{reader}: reader failed ({code})")

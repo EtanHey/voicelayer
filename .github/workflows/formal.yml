@@ -23,6 +23,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Test receipt freshness guard
         run: python3 -B formal/test_verify_receipts.py
+      - name: Test graph cleanup with a fake TLC
+        run: python3 -B formal/test_graph_cleanup.py
       - name: Verify local TLC receipts
         run: python3 -B formal/verify-receipts.py
   runners:

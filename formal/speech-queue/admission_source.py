@@ -4,6 +4,9 @@ import sys
 import re
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from graph_retention import done_with
+
 
 def check_admission(run, runner):
     timeout = "/opt/homebrew/bin/gtimeout" if sys.platform == "darwin" else "timeout"
@@ -25,6 +28,7 @@ def check_admission(run, runner):
                           selected=int(re.search(r"\bselected = (\d+)", label)[1]),
                           event=re.search(r'\bevent = "(\w+)"', label)[1],
                           decision=re.search(r'\bdecision = "(\w+)"', label)[1]))
+    done_with(run, "QueueAdmissionFixed")
     assert any(row["preempted"] and len(row["pending"]) == 2 for row in cases)
     assert cases and {row["event"] for row in cases} == {"selection", "stop", "f5"}
     # Lane B (Etan 2026-11-08): the same selection as the read is a hint now, never Next; read_next stays the button's.

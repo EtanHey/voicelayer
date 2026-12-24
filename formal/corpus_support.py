@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 from collections import deque
 
+from graph_retention import reader_graph
+
 TOKEN = re.compile(r'"(?:\\.|[^"\\])*"|\|->|<<|>>|/\\|[\[\]{}=,]|-?\d+|[A-Za-z_]\w*')
 
 def state(label):
@@ -41,15 +43,14 @@ def state(label):
 
 def graphs(directory):
     root = directory.parents[1]
-    cache = root / '.build.noindex' / directory.name
-    receipt = json.loads((cache / 'run.json').read_text())
+    receipt = json.loads(reader_graph('Fixed').with_name('run.json').read_text())
     assert receipt['complete'], 'A partial/debug TLC run cannot supply a corpus'
     manifest = json.loads((directory / 'checks.json').read_text())
     spec = directory / (manifest['module'] + '.tla')
     assert receipt['hashes'][str(spec.relative_to(root))] == hashlib.sha256(spec.read_bytes()).hexdigest(), 'Spec/corpus drift'
     output = {}
     for policy in ['Current', 'Fixed']:
-        graph_file = cache / f'{policy.lower()}-graph.json'
+        graph_file = reader_graph(policy)
         assert hashlib.sha256(graph_file.read_bytes()).hexdigest() == receipt['graphHashes'][policy], 'TLC graph checksum mismatch'
         graph = json.loads(graph_file.read_text())
         nodes = {key: state(label) for key, label in graph['nodes'].items()}
