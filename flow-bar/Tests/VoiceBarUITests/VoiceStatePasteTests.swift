@@ -622,6 +622,31 @@ final class VoiceStatePasteTests: XCTestCase {
         XCTAssertFalse(ChromiumFamilyApps.contains(bundleURL: nil))
     }
 
+    // Helium, 24 Dec 2026: a browser has no app.asar, so its renamed framework must be recognised by itself.
+    func testChromiumFamilyDetectorRecognisesABrowserWithARenamedFramework() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("w90-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let resources = "Contents/Frameworks/Helium Framework.framework/Resources/"
+        let data = [resources + "icudtl.dat", resources + "resources.pak"]
+        for snapshot in ["v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin", "v8_context_snapshot.bin"] {
+            XCTAssertTrue(ChromiumFamilyApps.contains(bundleURL: try ChromiumBundleFixture.make(
+                root: root, name: "Helium-" + snapshot, directories: [], files: data + [resources + snapshot])), snapshot)
+        }
+        let other = "Contents/Frameworks/Other Framework.framework/Resources/"
+        let rejected: [(String, [String], [String])] = [
+            ("SnapshotDirectory", [resources + "v8_context_snapshot.arm64.bin"], data),
+            ("SnapshotOnly", [], [resources + "v8_context_snapshot.arm64.bin"]),
+            ("SnapshotWithoutPak", [], [data[0], resources + "v8_context_snapshot.arm64.bin"]),
+            ("SplitAcrossFrameworks", [], data + [other + "v8_context_snapshot.arm64.bin"]),
+            ("OutsideAFramework", [], ["icudtl.dat", "resources.pak", "v8_context_snapshot.arm64.bin"]
+                .map { "Contents/Resources/" + $0 }),
+        ]
+        for (name, directories, files) in rejected {
+            XCTAssertFalse(ChromiumFamilyApps.contains(bundleURL: try ChromiumBundleFixture.make(
+                root: root, name: name, directories: directories, files: files)), name)
+        }
+    }
+
     // PASTE2 R1 (Sol P2): an archive resource is not evidence of Chromium.
     func testChromiumFamilyDetectorRejectsUncorroboratedAsar() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("pa2-" + UUID().uuidString)
