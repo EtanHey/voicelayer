@@ -32,6 +32,7 @@ import { withCaptureVoiceAdmission, withAsyncVoiceAdmission, withVoiceAdmission,
 import { applyPauseParagraphs, MIN_PARAGRAPH_CHARS, pauseParagraphsEnabled } from "./stt-paragraphs";
 import { applyCoherentParagraphFallback, coherentParagraphsEnabled, hasParagraphCodeBlock, preservesInlineCode } from "./stt-coherent-paragraphs";
 import { processingEnv } from "./processing-settings";
+import { wakeRecognizerAtRecordingStart } from "./recognizer-wake";
 import { physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
 import { createHash, randomBytes } from "crypto";
 import {
@@ -3269,6 +3270,7 @@ export async function waitForInput(
   const chunkedSession = isChunkedSTTEnabled()
     ? new ChunkedRecordingSession(SAMPLE_RATE, silenceMode)
     : undefined;
+  const recognizerWake = wakeRecognizerAtRecordingStart();
   try {
     try {
       pcmData = await recordToBuffer(
@@ -3280,7 +3282,7 @@ export async function waitForInput(
         options.archiveSource !== undefined,
         captureState,
       );
-    } finally { pausedSpans = captureState.pausedSpans; }
+    } finally { recognizerWake.captureEnded(); pausedSpans = captureState.pausedSpans; }
     timings.captureEnded();
     captureState.inputDevice = await captureState.inputDeviceSnapshot;
   } catch (err) {

@@ -42,6 +42,7 @@ export interface ParakeetServerOptions {
   startupMs?: number;
   requestMs?: number;
   stopMs?: number;
+  wakeMs?: number;
   idleSeconds?: () => number;
   unloadWhenIdle?: () => boolean;
   isBusy?: () => boolean;
@@ -63,7 +64,14 @@ interface Child {
   fault: ParakeetServiceError | null;
   stopping: boolean;
   unexpectedNotified: boolean;
+  /** Wall clock of its last finished decode (sleep counts as idle); unset until it has decoded once. */
+  lastDecodeAt?: number;
 }
+
+/** `yielded`: a real decode was waiting, or the take had ended. `loaded`: loaded the model, then yielded. */
+export type WakeOutcome = "woken" | "loaded-and-woken" | "loaded" | "yielded";
+/** Past this the queue moves on; the silent reply still belongs to the child and is dropped when it comes. */
+const WAKE_REPLY_MS = 15_000;
 
 /** Same multilingual v3 checkpoint as the measured SPEED lane. No download. */
 export const DEFAULT_PARAKEET_CHECKPOINT = "mlx-community/parakeet-tdt-0.6b-v3";
@@ -280,7 +288,40 @@ export class ParakeetServer {
     });
   }
 
+  /** Real decodes called and not yet finished, queued ones included. */
+  private decodes = 0;
+
+  /** Milliseconds since the loaded model last decoded; null when it is not loaded or has never decoded. */
+  decodeIdleMs(): number | null {
+    const at = this.pid === null ? undefined : this.child?.lastDecodeAt;
+    return at === undefined ? null : Math.max(0, Date.now() - at);
+  }
+
+  /**
+   * One silent decode so the next real one finds the model warm, loading it first if needed.
+   * It never starts ahead of a waiting decode or once `wanted` is false, and a failed or late one
+   * keeps the child: the decode behind it runs as if this had not been asked for.
+   */
+  async wake(silentPath: string, wanted: () => boolean): Promise<WakeOutcome> {
+    const yields = () => this.decodes > 0 || !wanted();
+    if (yields()) return "yielded";
+    return this.residency.use(() => this.serial(async (): Promise<WakeOutcome> => {
+      if (yields()) return "yielded";
+      const load = this.pid === null;
+      const child = await this.ensure();
+      if (yields() || child.lateFileReply !== undefined) return load ? "loaded" : "yielded";
+      await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true);
+      child.lastDecodeAt = Date.now();
+      return load ? "loaded-and-woken" : "woken";
+    }));
+  }
+
   async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
+    this.decodes++;
+    try { return await this.transcribeQueued(audioPath, background); } finally { this.decodes--; }
+  }
+
+  private async transcribeQueued(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
       const child = background ? this.child : await this.ensure();
@@ -295,6 +336,7 @@ export class ParakeetServer {
           op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
         }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);
         if (child.fault) throw child.fault;
+        child.lastDecodeAt = Date.now();
         if (typeof result.text !== "string" || result.complete !== true || result.sample_rate !== 16000 ||
             !Number.isSafeInteger(result.input_frames) || (result.input_frames as number) <= 0 ||
             !Number.isSafeInteger(result.covered_frames) || (result.covered_frames as number) < 0 ||
