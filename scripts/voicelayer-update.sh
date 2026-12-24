@@ -1036,7 +1036,7 @@ updater_resolve_cask_target() {
 updater_installed_app_commit() {
     local info_plist="$VOICEBAR_CANONICAL_APP/Contents/Info.plist" commit
     [[ -f "$info_plist" ]] || return 0
-    commit="$(/usr/bin/plutil -extract GitCommit raw -o - "$info_plist" 2>/dev/null)" || return 0
+    commit="$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb")).get("GitCommit", ""))' "$info_plist" 2>/dev/null)" || return 0
     [[ "$commit" =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$commit"
     return 0
 }

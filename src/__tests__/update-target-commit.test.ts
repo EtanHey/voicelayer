@@ -367,7 +367,7 @@ test("premise: the real gate refuses a lease with no target, before REQUEST and 
   Object.assign(process.env, { VOICELAYER_UPDATE_GATE_PATH: gate, VOICELAYER_TEST_INSTALL_PROOF: proof });
   let r: ReturnType<typeof Bun.spawnSync>;
   try {
-    r = Bun.spawnSync(["/opt/homebrew/bin/bun", join(import.meta.dir, "../update-gate-installer.ts"), "/usr/bin/touch", ran], {
+    r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../update-gate-installer.ts"), "/usr/bin/touch", ran], {
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BREW_CASK_SYNC_BREW_BIN: brew, CALLS: join(root, "calls"),
         VOICELAYER_UPDATE_TARGET_SHA: "", VOICELAYER_INSTALL_OPERATION: "", VOICELAYER_SUPERVISED_BOOTSTRAP: "" },
       stdout: "pipe", stderr: "pipe", timeout: 15000 });
