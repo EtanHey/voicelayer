@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from graph_retention import READER_ENV, child_fds, done_with, graph_run
+from graph_retention import READER_ENV, done_with, graph_run, held_fds, refuse_links
 from tlc_support import tlc_jar
 from receipt_support import tracked_files
 
@@ -28,6 +28,7 @@ if args.reader and args.only: parser.error("--only never feeds a reader")
 directory = args.directory.resolve()
 root = directory.parents[1]
 cache = root / ".build.noindex" / directory.name
+refuse_links(cache)
 cache.mkdir(parents=True, exist_ok=True)
 manifest = json.loads((directory / "checks.json").read_text())
 if manifest.get("receiptRunner"):
@@ -74,7 +75,7 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
         command += [f'{manifest["module"]}.tla']
         timeout = TLC_CASE_SECONDS.get((directory.name, name), TLC_DIRECTORY_CASE_SECONDS.get(directory.name, 180))
         result = subprocess.run(command, cwd=directory, env=os.environ, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, timeout=timeout, pass_fds=child_fds(run))
+                                stderr=subprocess.STDOUT, text=True, timeout=timeout, pass_fds=held_fds())
         output = result.stdout
         (cache / f"{name}.log").write_text(output)
         if kind == "invariant":
@@ -124,5 +125,5 @@ with graph_run(cache, prefix="tlc-", keep_runs=0) as run:
     if args.reader: (run / "run.json").write_text(json.dumps(receipt, indent=2) + "\n")
     for reader in args.reader:
         code = subprocess.run([sys.executable, "-B", str(reader.resolve()), *(["--record"] if args.record else [])],
-                              cwd=root, env={**os.environ, READER_ENV: str(run)}, pass_fds=child_fds(run)).returncode
+                              cwd=root, env={**os.environ, READER_ENV: str(run)}, pass_fds=held_fds()).returncode
         if code: raise SystemExit(f"{reader}: reader failed ({code})")

@@ -153,7 +153,7 @@ class GraphRetentionTests(unittest.TestCase):
             run = self.root / name
             run.mkdir()
             self.graph(run)
-            (run / retention.OWNER).touch()  # Nobody holds it: the owner is dead.
+            os.close(retention.claim(run))  # Nobody holds it any more: the owner is dead.
             if stamp is not None:
                 marker = run / retention.MARKER
                 marker.write_text("failed")

@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "formal/speech-queue"
 sys.path.insert(0, str(ROOT / "formal"))
 from tlc_support import tlc_jar
-from graph_retention import child_fds, done_with, graph_run
+from graph_retention import done_with, graph_run
 
 
 def check(runner, f5_only=False, receipt=False):
@@ -92,7 +92,7 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
             cmd += ["-dump", "dot,actionlabels", str(RUN / f"{name}.dot")]
         module = "F5Pause" if name.startswith("F5Pause") else "QueueAdmission" if name.startswith("QueueAdmission") else "Admission" if name.startswith("Admission") else "History" if name in {"History", "MutableTerminal"} else "SpeechQueue"
         status = runner.run([*cmd, str(SPEC / f"{module}.tla")], RUN / f"{name}.log", ISOLATED_CASE_SECONDS, cwd=ROOT,
-                            env=os.environ, pass_fds=child_fds(RUN))
+                            env=os.environ)
         # TLC writes this next to the graph; no reader opens it.
         (RUN / f"{name}_liveness.dot").unlink(missing_ok=True)
         output = (RUN / f"{name}.log").read_text()

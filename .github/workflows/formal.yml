@@ -35,6 +35,8 @@ jobs:
       matrix: ${{ steps.runners.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
+      - name: Test graph cleanup with a fake TLC
+        run: python3 -B formal/test_graph_cleanup.py
       - id: runners
         run: |
           python3 - <<'PYTHON'

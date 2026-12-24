@@ -1,8 +1,9 @@
 """Delete generated TLC state graphs as soon as nobody needs them; keep logs and receipts.
 
-A graph lives in one run directory, owned by one live process. That process (and any TLC or
-reader child it hands `child_fds` to) holds a lock on the directory. The kernel drops the lock
-when the last holder dies, even by SIGKILL, so a later run can tell leftovers from live work.
+A graph lives in one run directory, owned by one live process. That process and every child
+using the run's files hold a lock on its ownership file. The kernel drops the lock when the
+last holder dies, even by SIGKILL, so a later run can tell leftovers from live work.
+Only folders carrying that ownership file are ever cleaned; older or foreign ones are left alone.
 """
 from contextlib import contextmanager
 import fcntl
@@ -10,16 +11,14 @@ import os
 from pathlib import Path
 import shutil
 import signal
+import sys
 import tempfile
 import threading
-import time
 
 MARKER = "FAILED-RUN"
 OWNER = ".owner.lock"
 READER_ENV = "VOICELAYER_FORMAL_GRAPHS"
 STOPS = (signal.SIGTERM, signal.SIGINT)
-# Runs made before owner locks existed cannot prove they are dead; wait until they go quiet.
-UNOWNED_QUIET_SECONDS = 3600
 _owned = {}
 
 
@@ -45,22 +44,46 @@ def reader_graph(policy):
     return path
 
 
-def child_fds(run):
-    """Pass to children that write or read graphs: the run stays live while any of them does."""
-    return (_owned[run],) if run in _owned else ()
+def held_fds():
+    """Pass to every child that uses a run's files: the run stays live while any of them does."""
+    return tuple(_owned.values())
 
 
-def is_live(run):
-    try:
-        fd = os.open(run / OWNER, os.O_RDWR)
-    except FileNotFoundError:
-        newest = max(path.lstat().st_mtime for path in (run, *run.rglob("*")))
-        return newest > time.time() - UNOWNED_QUIET_SECONDS
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+def refuse_links(root):
+    """Stop before touching a build or model folder that is a link into someone else's tree."""
+    for folder in (root.parent, root):
+        if folder.is_symlink():
+            raise SystemExit(f"{folder} is a link, so this check could write or delete outside its worktree. "
+                             "Nothing was changed. Remove the link and run again.")
+
+
+def ownership(name):
+    return f"voicelayer formal check run v1: {name}\n".encode()
+
+
+def claim(run):
+    """Mark a folder this process just created, and hold it until the last holder exits."""
+    fd = os.open(run / OWNER, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    os.write(fd, ownership(run.name))
+    return fd
+
+
+def is_dead_run(run):
+    """True only for a folder `claim` marked and nobody holds. Any doubt keeps the folder."""
+    if run.is_symlink() or not run.is_dir():
         return False
-    except BlockingIOError:
+    try:
+        fd = os.open(run / OWNER, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if os.read(fd, 4096) != ownership(run.name):
+            return False
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return True
+    except OSError:
+        return False
     finally:
         os.close(fd)
 
@@ -68,9 +91,7 @@ def is_live(run):
 def dead_runs(root):
     if root.is_symlink() or not root.is_dir():
         return []
-    return [path for path in root.iterdir()
-            if path.is_dir() and not path.is_symlink()
-            and path.name.startswith(("run-", "tlc-")) and not is_live(path)]
+    return [path for path in root.iterdir() if path.name.startswith(("run-", "tlc-")) and is_dead_run(path)]
 
 
 def sweep(root, keep_runs, keep=None):
@@ -93,7 +114,7 @@ def sweep(root, keep_runs, keep=None):
 @contextmanager
 def sweep_lock(folder):
     """Serialize sweeping with run creation, so a run is never seen before it is owned."""
-    fd = os.open(folder / ".graph-sweep.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(folder / ".graph-sweep.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -101,24 +122,28 @@ def sweep_lock(folder):
         os.close(fd)
 
 
+def skip_link(folder):
+    if folder.is_symlink():
+        # stderr, because tlc.sh reads the jar path from stdout.
+        print(f"Not cleaning {folder}: it is a link", file=sys.stderr, flush=True)
+        return True
+    return False
+
+
 def sweep_models(worktree):
     """Clear dead runs' graphs for every model of this worktree. Caller holds the sweep lock."""
     base = worktree / ".build.noindex"
     models = [path.name for path in (worktree / "formal").iterdir() if path.is_dir()]
     for root in (base / name for name in ("formal-speech-queue", *models)):
+        if skip_link(root):
+            continue
         for run in dead_runs(root):
             delete_graphs(run)
-        # Older checkers left these beside the logs instead of inside a run.
-        for policy in ("current", "fixed"):
-            for kind in ("graph", "states"):
-                old = root / f"{policy}-{kind}.json"
-                if old.is_file() and old.stat().st_mtime < time.time() - UNOWNED_QUIET_SECONDS:
-                    old.unlink(missing_ok=True)
 
 
 def sweep_worktree(worktree):
     base = worktree / ".build.noindex"
-    if base.is_dir():
+    if not skip_link(base) and base.is_dir():
         with sweep_lock(base):
             sweep_models(worktree)
 
@@ -154,7 +179,8 @@ def stops_deferred():
 
 @contextmanager
 def graph_run(root, prefix="run-", keep_runs=3):
-    root = Path(root).resolve()
+    root = Path(root).absolute()
+    refuse_links(root)
     root.mkdir(parents=True, exist_ok=True)
     base = root.parent
     in_worktree = base.name == ".build.noindex" and (base.parent / "formal").is_dir()
@@ -165,9 +191,7 @@ def graph_run(root, prefix="run-", keep_runs=3):
             if in_worktree:
                 sweep_models(base.parent)
             run = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
-            owner = os.open(run / OWNER, os.O_RDWR | os.O_CREAT, 0o600)
-            fcntl.flock(owner, fcntl.LOCK_EX)
-        _owned[run] = owner
+            _owned[run] = claim(run)
         succeeded = False
         try:
             yield run

@@ -19,7 +19,8 @@ import unittest
 FORMAL = Path(__file__).resolve().parent
 SCRATCH = FORMAL.parent / ".build.noindex/graph-tests"
 RUNNERS = ("check-model.py", "graph_retention.py", "tlc_support.py", "receipt_support.py",
-           "legacy_receipts.py", "corpus_support.py")
+           "legacy_receipts.py", "corpus_support.py",
+           "speech-queue/supervision.py", "speech-queue/cross_tlc.py", "speech-queue/f5_checks.py")
 MUTANT = None
 
 FAKE_TLC = '''#!PYTHON
@@ -64,10 +65,38 @@ LEGACY = '''import subprocess, sys
 from pathlib import Path
 root = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(root / "formal"))
-from graph_retention import child_fds, graph_run
+from graph_retention import graph_run, held_fds
 with graph_run(root / ".build.noindex/formal-speech-queue") as run:
     print(f"Evidence: {run}", flush=True)
-    subprocess.run(["java", "-config", "Fixed.cfg", "-dump", "dot", str(run / "Fixed.dot")], pass_fds=child_fds(run))
+    subprocess.run(["java", "-config", "Fixed.cfg", "-dump", "dot", str(run / "Fixed.dot")], pass_fds=held_fds())
+'''
+
+# The speech-queue shape: a supervised child reads its input late, as a Bun replay may.
+SPEECH = '''import os, sys
+from pathlib import Path
+formal = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(formal), str(formal / "speech-queue")]
+from graph_retention import graph_run
+from supervision import Supervisor
+kind = sys.argv[1]
+with Supervisor(60) as runner, graph_run(formal.parent / ".build.noindex/formal-speech-queue") as run:
+    (run / "cases.json").write_text("cases")
+    if kind != "quick":
+        child = [sys.executable, str(formal / "toy/late.py"), str(run / "cases.json")]
+        wrapper = [sys.executable, "-B", str(formal / "speech-queue/cross_tlc.py")] if kind == "wrapped" else []
+        runner.run([*wrapper, *child], run / "child.log", 60, env=os.environ)
+'''
+
+LATE = '''import os, sys, time
+from pathlib import Path
+control = Path(os.environ["CONTROL"])
+(control / "late.pid").write_text(str(os.getpid()))
+(control / "wrapper.pid").write_text(str(os.getppid()))
+(control / "late-started").touch()
+while not (control / "late-release").exists():
+    time.sleep(0.02)
+found = Path(sys.argv[1])
+(control / "late-read").write_text(found.read_text() if found.exists() else "gone")
 '''
 
 # name: (file, text, replacement, the test it must break)
@@ -81,18 +110,28 @@ MUTANTS = {
                      "test_handled_stop_deletes_graphs"),
     "no-sweep-of-other-models": ("graph_retention.py", "        for run in dead_runs(root):\n            delete_graphs(run)\n", "",
                                  "test_next_run_of_any_model_sweeps_a_killed_run"),
-    "orphan-tlc-looks-dead": ("graph_retention.py", "return (_owned[run],) if run in _owned else ()", "return ()",
+    "orphan-tlc-looks-dead": ("graph_retention.py", "return tuple(_owned.values())", "return ()",
                               "test_killed_checker_with_tlc_still_writing_is_live"),
-    "every-run-looks-dead": ("graph_retention.py", "    except BlockingIOError:\n        return True\n",
-                             "    except BlockingIOError:\n        return False\n",
+    "every-run-looks-dead": ("graph_retention.py", "        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n", "",
                              "test_two_runs_at_once_leave_each_other_alone"),
     "delete-before-reader": ("check-model.py", "    for reader in args.reader:\n",
                              "    for graph in run.glob('*-graph.json'): graph.unlink()\n    for reader in args.reader:\n",
                              "test_late_reader_still_finds_its_graph"),
     "legacy-stop-abandons-runner": ("legacy_receipts.py", "            child.terminate()\n",
                                     "            raise\n", "test_stop_reaches_a_preserved_runner"),
-    "old-leftovers-stay": ("graph_retention.py", "old.unlink(missing_ok=True)", "pass",
-                           "test_leftovers_of_older_checkers_go_once_quiet"),
+    "follow-model-link": ("graph_retention.py", "    for folder in (root.parent, root):\n", "    for folder in ():\n",
+                          "test_linked_model_folder_is_untouched_by_its_own_check"),
+    "clean-through-model-link": ("graph_retention.py", "        if skip_link(root):\n            continue\n",
+                                 "        root = root.resolve()\n",
+                                 "test_linked_model_folder_is_untouched_by_another_check"),
+    "clean-through-build-link": ("graph_retention.py", "if not skip_link(base) and base.is_dir()", "if base.is_dir()",
+                                 "test_linked_build_folder_is_untouched"),
+    "name-is-proof-enough": ("graph_retention.py", "if os.read(fd, 4096) != ownership(run.name):", "if False:",
+                             "test_folders_without_proof_survive"),
+    "supervised-children-hold-nothing": ("speech-queue/supervision.py", 'kwargs.setdefault("pass_fds", held_fds())', "pass",
+                                         "test_child_keeps_its_input_after_the_checker_is_killed"),
+    "wrapper-drops-the-lock": ("speech-queue/cross_tlc.py", "close_fds=False", "close_fds=True",
+                               "test_wrapped_child_keeps_its_input_after_checker_and_wrapper_are_killed"),
 }
 
 
@@ -108,6 +147,7 @@ class GraphCleanupTests(unittest.TestCase):
         formal = self.root / "formal"
         formal.mkdir(parents=True)
         for name in RUNNERS:
+            (formal / name).parent.mkdir(exist_ok=True)
             shutil.copyfile(FORMAL / name, formal / name)
         if MUTANT:
             file, before, after, _ = MUTANTS[MUTANT]
@@ -279,19 +319,113 @@ class GraphCleanupTests(unittest.TestCase):
         self.assertEqual(self.finish(child), 128 + signal.SIGTERM)
         self.assertEqual(self.graphs(), [])
 
-    def test_leftovers_of_older_checkers_go_once_quiet(self):
-        """Mutant: old-leftovers-stay."""
-        run = self.build / "toy/tlc-old"
+    def link(self, folder, inside="."):
+        """Link `folder` to a second worktree that holds old files and a dead run with real proof."""
+        second = self.root.parent / "second"
+        cache = second / inside
+        run = cache / "tlc-theirs"
         run.mkdir(parents=True)
-        files = [run / "Fixed.dot", self.build / "toy/fixed-graph.json", self.build / "toy/fixed-states.json"]
-        for file in files:
-            file.write_text("old")
-        self.assertEqual(self.finish(self.start("other")), 0)
-        self.assertEqual(len(self.graphs()), 3)  # Fresh: an older checker may still be running.
-        for path in (*files, run):
+        (run / ".owner.lock").write_text("voicelayer formal check run v1: tlc-theirs\n")
+        for file in (run / "Fixed.dot", run / "marker.txt", cache / "run.json", cache / "fixed-graph.json"):
+            file.write_text("theirs")
+        for path in (*second.rglob("*"), second):
             os.utime(path, (1, 1))
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        folder.symlink_to(second, target_is_directory=True)
+        return lambda: {str(path.relative_to(second)): (path.stat().st_mtime, path.is_file() and path.read_text())
+                        for path in second.rglob("*")}
+
+    def test_linked_model_folder_is_untouched_by_its_own_check(self):
+        """Mutant: follow-model-link."""
+        contents = self.link(self.build / "toy")
+        before = contents()
+        code = self.finish(self.start("toy"))
+        self.assertEqual(contents(), before)
+        self.assertEqual(code, 1)
+
+    def test_linked_model_folder_is_untouched_by_another_check(self):
+        """Mutant: clean-through-model-link."""
+        contents = self.link(self.build / "toy")
+        before = contents()
         self.assertEqual(self.finish(self.start("other")), 0)
-        self.assertEqual(self.graphs(), [])
+        self.assertEqual(contents(), before)
+
+    def test_linked_build_folder_is_untouched(self):
+        """Mutant: clean-through-build-link."""
+        contents = self.link(self.build, "toy")
+        before = contents()
+        code = self.finish(self.start("toy"))
+        self.assertEqual(contents(), before)
+        self.assertEqual(code, 1)
+        # Models with their own runner only ask for the jar. That works, without cleaning.
+        jar = subprocess.run([sys.executable, "-B", "formal/tlc_support.py"], cwd=self.root, env=self.env,
+                             capture_output=True, text=True)
+        self.assertEqual((jar.returncode, len(jar.stdout.splitlines())), (0, 1))
+        self.assertEqual(contents(), before)
+        self.assertIn("it is a link", jar.stderr)
+
+    def test_folders_without_proof_survive(self):
+        """Mutant: name-is-proof-enough."""
+        locks = {"run-notes": None, "run-empty-lock": "", "tlc-other-format": "4711\n",
+                 "run-copied": "voicelayer formal check run v1: run-original\n"}
+        for name, lock in locks.items():
+            folder = self.build / "toy" / name
+            folder.mkdir(parents=True)
+            for file in ("notes.txt", "Fixed.dot"):
+                (folder / file).write_text("mine")
+            if lock is not None:
+                (folder / ".owner.lock").write_text(lock)
+            for path in (*folder.iterdir(), folder):
+                os.utime(path, (1, 1))
+        for model in ("toy", "other"):
+            self.assertEqual(self.finish(self.start(model)), 0)
+        for name in locks:
+            for file in ("notes.txt", "Fixed.dot"):
+                self.assertTrue((self.build / "toy" / name / file).is_file(), f"{name}/{file} was deleted")
+
+    def speech(self, kind):
+        (self.root / "formal/toy/speech.py").write_text(SPEECH)
+        (self.root / "formal/toy/late.py").write_text(LATE)
+        child = subprocess.Popen([sys.executable, "-B", "formal/toy/speech.py", kind], cwd=self.root, env=self.env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(self.kill_group, child)
+        return child
+
+    @staticmethod
+    def kill_pid(pid):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+    def outlive(self, kind):
+        checker = self.speech(kind)
+        self.wait_file("late-started")
+        late = int((self.control / "late.pid").read_text())
+        self.addCleanup(self.kill_pid, late)
+        checker.kill()
+        checker.wait()
+        if kind == "wrapped":
+            wrapper = int((self.control / "wrapper.pid").read_text())
+            self.kill_pid(wrapper)
+            self.wait_for(lambda: not self.alive(wrapper), "wrapper exit")
+        run, = (path for path in (self.build / "formal-speech-queue").iterdir() if path.is_dir())
+        for _ in range(3):
+            self.assertEqual(self.finish(self.speech("quick")), 0)
+        self.assertTrue(run.is_dir(), "the child's input folder was deleted")
+        (self.control / "late-release").touch()
+        self.wait_for(lambda: not self.alive(late), "late child exit")
+        self.assertEqual((self.control / "late-read").read_text(), "cases")
+        self.assertEqual(self.finish(self.speech("quick")), 0)
+        self.assertFalse(run.exists())
+
+    def test_child_keeps_its_input_after_the_checker_is_killed(self):
+        """Mutant: supervised-children-hold-nothing."""
+        self.outlive("direct")
+
+    def test_wrapped_child_keeps_its_input_after_checker_and_wrapper_are_killed(self):
+        """Mutant: wrapper-drops-the-lock."""
+        self.outlive("wrapped")
 
 
 def run(names=None):
