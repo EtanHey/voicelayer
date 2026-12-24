@@ -126,6 +126,9 @@ final class GestureStateMachine {
     var onPreviewPhaseChange: (HotkeyPhase) -> Void = { _ in }
     /// W44: every reset (sleep, cancel, listener rebuild, any caller) ends what the gesture owned.
     var onReset: () -> Void = {}
+    /// This down edge starts or completes a gesture of its own. Every other one (a second button, a repeat, a stop)
+    /// is not a new dictation.
+    var onPressAccepted: () -> Void = {}
 
     func handleKeyDown() {
         // A new press also resolves a previous release dropped by modifier filtering.
@@ -151,6 +154,7 @@ final class GestureStateMachine {
             doubleTapExpiryBehavior = nil
             keyDownTime = nil
             state = .locked
+            onPressAccepted()
             publishPhase(.holding)
             onHoldStart()
             onDoubleTap()
@@ -179,15 +183,7 @@ final class GestureStateMachine {
         }
         switch state {
         case .pressing where (heldMs ?? 0) >= holdThreshold:
-            clearHoldTimer()
-            keyDownTime = nil
-            state = .holding
-            publishPhase(.holding)
-            onHoldStart()
-            guard state == .holding else { return }
-            state = .idle
-            publishPhase(.idle)
-            onHoldEnd()
+            finishWholeHold()
         case .pressing:
             clearHoldTimer()
             keyDownTime = nil
@@ -206,6 +202,19 @@ final class GestureStateMachine {
         }
     }
 
+    /// Main was stalled for the whole press: its start and end arrive together.
+    private func finishWholeHold() {
+        clearHoldTimer()
+        keyDownTime = nil
+        state = .holding
+        publishPhase(.holding)
+        onHoldStart()
+        guard state == .holding else { return }
+        state = .idle
+        publishPhase(.idle)
+        onHoldEnd()
+    }
+
     func handleMouseButtonDown() {
         let now = clock()
         switch state {
@@ -220,8 +229,11 @@ final class GestureStateMachine {
         }
     }
 
-    func handleMouseButtonUp() {
+    /// `heldMs` as for the key: a hold main only hears of at its end is still a hold, not a click.
+    func handleMouseButtonUp(heldMs: Int? = nil) {
         switch state {
+        case .pressing where (heldMs ?? 0) >= holdThreshold:
+            finishWholeHold()
         case .pressing:
             clearHoldTimer()
             keyDownTime = nil
@@ -271,6 +283,7 @@ final class GestureStateMachine {
         let generation = holdTimerGeneration
         keyDownTime = now
         state = .pressing
+        onPressAccepted()
         publishPhase(.pressing, graceMs: Self.pressingPreviewDelayMs, windowMs: holdThreshold)
         let timer = DispatchWorkItem { [weak self] in
             guard let self, state == .pressing, holdTimerGeneration == generation else { return }
@@ -1051,7 +1064,12 @@ func hotkeyCallback(
         onCancel: ctx.onCancel,
         onPasteLastTranscript: ctx.onPasteLastTranscript,
         onSpeakSelection: ctx.onSpeakSelection,
-        isCurrent: { ctx.isActive },
+        isCurrent: {
+            if ctx.isActive { return true }
+            // The listener was replaced before main heard of this press: nobody else would end it.
+            if let press { ctx.pressCapture?.recorder?.discard(press) }
+            return false
+        },
         onComplete: ctx.trackGestureDelivery(action)
     )
 

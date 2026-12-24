@@ -149,6 +149,7 @@ final class PressRecorderConnection: @unchecked Sendable {
     private func nextMessage() -> [String: Any]? {
         while true {
             if let newline = pending.firstIndex(of: 0x0A) {
+                guard newline - pending.startIndex <= 4096 else { return nil }
                 let line = pending[pending.startIndex ..< newline]
                 pending = Data(pending[pending.index(after: newline)...])
                 return (try? JSONSerialization.jsonObject(with: line)) as? [String: Any]

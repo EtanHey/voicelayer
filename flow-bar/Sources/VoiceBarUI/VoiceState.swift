@@ -1807,6 +1807,8 @@ public final class VoiceState {
     /// While VoiceBar itself holds the sound nothing is lost yet, so a slow daemon gets as long as the sound is kept.
     public var recordStartHeldSoundTimeout: Duration = .seconds(10)
     public weak var pressRecording: PressRecording?
+    /// The connected daemon said it can take VoiceBar's own sound. An older one records with sox, so nothing opens here.
+    public internal(set) var readsPressRecorder = false
     /// The take whose `record` was sent with VoiceBar's own sound and is not acknowledged yet.
     private var heldSoundTakeID: String?
     public var recordStartLateRecoveryWindow: Duration = .seconds(10)
@@ -2418,7 +2420,7 @@ public final class VoiceState {
         }
         if case let .queued(request) = deferredBarRecording {
             deferredBarRecording = nil
-            pressRecording?.drop(takeID: request.takeID)
+            pressRecording?.keep(takeID: request.takeID, cancelled: true)
             locallyStartedDictationTakes.remove(request.takeID)
             activeBarTakeID = nil
             barInitiatedRecording = false
@@ -3554,7 +3556,7 @@ public final class VoiceState {
         let takeID = UUID().uuidString
         activeBarTakeID = takeID
         locallyStartedDictationTakes.insert(takeID)
-        let recorder = pressToTalk && isConnected
+        let recorder = pressToTalk && isConnected && readsPressRecorder
             ? pressRecording?.claim(takeID: takeID, keepsEarlySound: !wasSpeaking) : nil
         if queuesBehindDrain {
             deferredBarRecording = .queued(DeferredBarRecording(takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt, recorder: recorder))
@@ -4579,7 +4581,8 @@ public final class VoiceState {
         dismissProcessingCancellationGuard()
     }
 
-    public func prepareForCommandOwner() {
+    public func prepareForCommandOwner(readsPressRecorder: Bool = false) {
+        self.readsPressRecorder = readsPressRecorder
         let hadOwnedWork = microphoneTakeID != nil || !processingJobIDs.isEmpty
         resetRecordingJobConnectionState()
         if hadOwnedWork { enterIdleState(clearQueue: false) }
@@ -4589,6 +4592,7 @@ public final class VoiceState {
         quitAwaitingLegacyArchive = false
         let previous = isConnected
         if !connected || !previous { resetRecordingJobConnectionState() }
+        if !connected { readsPressRecorder = false }
         isConnected = connected
         guard previous != connected else { return }
         recognizerSnapshot = nil
@@ -6517,7 +6521,7 @@ public final class VoiceState {
         recordStartAckTimeoutTask?.cancel()
         pendingIntent = nil
         if ack.command == .record {
-            if ack.outcome != .accept, let heldSoundTakeID { pressRecording?.drop(takeID: heldSoundTakeID) }
+            if ack.outcome != .accept, let heldSoundTakeID { pressRecording?.keep(takeID: heldSoundTakeID, cancelled: false) }
             heldSoundTakeID = nil
         }
 

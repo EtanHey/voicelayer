@@ -518,7 +518,8 @@ final class SocketServer {
         let pid = payload["pid"] as? Int ?? (payload["pid"] as? NSNumber)?.intValue
 
         if acceptsCommands {
-            DispatchQueue.main.async { [weak self] in self?.state.prepareForCommandOwner() }
+            let readsPressRecorder = payload["press_recorder"] as? Int == 1
+            DispatchQueue.main.async { [weak self] in self?.state.prepareForCommandOwner(readsPressRecorder: readsPressRecorder) }
             for otherFD in clients.keys where otherFD != fd {
                 clients[otherFD]?.acceptsCommands = false
             }

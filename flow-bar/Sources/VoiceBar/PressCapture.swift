@@ -15,12 +15,13 @@ final class PressCapture: PressRecording {
     private var keyPress: PressRecorder.PressID?
     private var keyIsSecondTap = false
     private var lastTapReleasedAt: UInt64?
+    private var buttonDownAt: UInt64?
 
     /// The microphone starts here, before anything reaches main. A mouse button always starts a dictation, so its
     /// press is never thrown away for being short.
     func down(at nanos: UInt64, isKey: Bool) -> PressRecorder.PressID? {
         let press = recorder?.pressDown(at: nanos)
-        guard isKey else { return press }
+        guard isKey else { buttonDownAt = nanos; return press }
         let window = UInt64(GestureStateMachine.doubleTapWindowMs) * 1_000_000
         keyIsSecondTap = lastTapReleasedAt.map { nanos >= $0 && nanos - $0 <= window } ?? false
         keyDownAt = nanos
@@ -28,12 +29,13 @@ final class PressCapture: PressRecording {
         return press
     }
 
-    /// How long the key was really down, in milliseconds. A tap is not a dictation: its sound goes now, even if main
-    /// is stalled. The second tap of a double-tap is one, so main decides about that.
+    /// How long the key or button was really down, in milliseconds. A tap of the key is not a dictation: its sound goes
+    /// now, even if main is stalled. The second tap of a double-tap is one, so main decides about that.
     func up(at nanos: UInt64, isKey: Bool) -> Int? {
-        guard isKey, let downAt = keyDownAt else { return nil }
-        keyDownAt = nil
+        guard let downAt = isKey ? keyDownAt : buttonDownAt else { return nil }
         let held = nanos > downAt ? Int((nanos - downAt) / 1_000_000) : 0
+        guard isKey else { buttonDownAt = nil; return held }
+        keyDownAt = nil
         let isTap = held < GestureStateMachine.holdThresholdMs
         lastTapReleasedAt = isTap && !keyIsSecondTap ? nanos : nil
         if isTap, !keyIsSecondTap, let keyPress { recorder?.discard(keyPress) }
@@ -76,6 +78,6 @@ final class PressCapture: PressRecording {
     }
 
     func finish(takeID: String, keepsTail: Bool) { recorder?.stop(takeID: takeID, keepTail: keepsTail) }
-    func drop(takeID: String) { recorder?.drop(takeID: takeID) }
+    func keep(takeID: String, cancelled: Bool) { recorder?.keep(takeID: takeID, cancelled: cancelled) }
     func capturedSamples(takeID: String) -> Int? { recorder?.capturedSamples(takeID: takeID) }
 }

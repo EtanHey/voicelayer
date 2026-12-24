@@ -26,6 +26,13 @@ final class PressRecorderTests: XCTestCase {
         return true
     }
 
+    private func kept(_ recorder: PressRecorder) -> [KeptFile] { KeptFile.all(beside: recorder.socketPath) }
+
+    /// Waits until the take has heard this much, instead of sleeping for as long.
+    private func hear(_ milliseconds: Int, _ recorder: PressRecorder, _ takeID: String) -> Bool {
+        wait { (recorder.capturedSamples(takeID: takeID) ?? 0) >= PacedMicrophone.rate * milliseconds / 1000 }
+    }
+
     private func press(_ recorder: PressRecorder) throws -> PressRecorder.PressID { try XCTUnwrap(recorder.pressDown(at: PressRecorder.now())) }
 
     func testASlowDaemonGetsEverySampleSinceThePressAndTheMicrophoneIsClosedBeforeTheEnd() throws {
@@ -55,19 +62,25 @@ final class PressRecorderTests: XCTestCase {
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone, limits: limits)
         _ = try press(recorder)
         XCTAssertTrue(wait { microphone.isOpen })
-        Thread.sleep(forTimeInterval: 0.6) // Main does nothing at all.
-        XCTAssertFalse(microphone.isOpen)
+        XCTAssertTrue(wait { !microphone.isOpen }) // Main does nothing at all.
         XCTAssertFalse(recorder.hasUnclaimedPress)
+        XCTAssertTrue(kept(recorder).isEmpty, "a press nobody made a dictation is not a recording")
     }
 
-    func testATakeTheDaemonNeverFetchesIsClosedByTheLimitAndLogged() throws {
+    func testATakeTheDaemonNeverFetchesIsClosedByTheLimitAndKept() throws {
         var limits = PressRecorder.Limits()
         limits.ownerless = 0.3
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone, limits: limits)
         let source = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
-        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(wait { !kept(recorder).isEmpty }, "a dictation is never thrown away")
         XCTAssertFalse(microphone.isOpen)
-        XCTAssertNil(RecorderReader(source), "its sound is gone too")
+        XCTAssertNil(RecorderReader(source), "nobody gets it twice")
+        let file = try XCTUnwrap(kept(recorder).first)
+        XCTAssertTrue(file.name.hasSuffix("-captured-a.wav"), file.name)
+        XCTAssertEqual([file.permissions, file.channels, file.rate], [0o600, 1, PacedMicrophone.rate])
+        XCTAssertEqual(file.samples.first, 0)
+        XCTAssertNil(PacedMicrophone.gap(in: file.samples))
+        XCTAssertGreaterThan(file.samples.count, PacedMicrophone.rate / 10)
         XCTAssertEqual(logged.count, 1)
         XCTAssertTrue(logged.first?.contains("outcome=never-fetched") == true, "\(logged)")
     }
@@ -81,8 +94,13 @@ final class PressRecorderTests: XCTestCase {
         reader?.readFrames { $0.samples.count > PacedMicrophone.rate * 8 / 10 }
         XCTAssertTrue(microphone.isOpen, "a dictation has no time limit here")
         XCTAssertNil(PacedMicrophone.gap(in: reader?.samples ?? []))
+        // More than the socket itself can hold, so some of it is surely still here.
+        let read = reader?.samples.count ?? 0
+        XCTAssertTrue(wait { (recorder.capturedSamples(takeID: "a") ?? 0) > read + PacedMicrophone.rate })
         reader = nil // The daemon restarted.
-        XCTAssertTrue(wait { !microphone.isOpen }, "nobody owns this sound any more")
+        XCTAssertTrue(wait { !microphone.isOpen }, "nobody listens any more")
+        XCTAssertTrue(wait { !kept(recorder).isEmpty }, "what the daemon did not get is kept")
+        XCTAssertNil(PacedMicrophone.gap(in: kept(recorder).first?.samples ?? []))
     }
 
     func testALostDeviceEndsTheTakeWithWhatItHeard() throws {
@@ -109,9 +127,9 @@ final class PressRecorderTests: XCTestCase {
     func testCancelClosesAtOnceAndTheDaemonStillGetsTheSound() throws {
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
         let source = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
-        usleep(300_000)
+        XCTAssertTrue(hear(250, recorder, "a"))
         recorder.stop(takeID: "a", keepTail: false)
-        XCTAssertTrue(wait(0.2) { !microphone.isOpen })
+        XCTAssertTrue(wait { !microphone.isOpen })
         let reader = try XCTUnwrap(RecorderReader(source)).readFrames()
         XCTAssertEqual(reader.reason, "stopped")
         XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 2 / 10, "a cancelled recording is archived too")
@@ -120,18 +138,18 @@ final class PressRecorderTests: XCTestCase {
     func testAPressDuringTheTailOfTheLastTakeSharesTheMicrophoneAndHasItsOwnSound() throws {
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
         let first = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
-        usleep(300_000)
+        XCTAssertTrue(hear(300, recorder, "a"))
         recorder.stop(takeID: "a")
         usleep(100_000)
         let second = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "b", keepEarlySound: true)))
         XCTAssertEqual(first.readFrames().reason, "stopped")
         XCTAssertEqual(microphone.opens, 1, "already open: the second press starts at once")
-        usleep(200_000)
+        XCTAssertTrue(hear(200, recorder, "b"))
         recorder.stop(takeID: "b")
         second.readFrames()
         XCTAssertNil(PacedMicrophone.gap(in: first.samples))
         XCTAssertNil(PacedMicrophone.gap(in: second.samples))
-        XCTAssertGreaterThan(second.samples.first ?? 0, PacedMicrophone.value(PacedMicrophone.rate * 3 / 10), "none of the first take's words")
+        XCTAssertEqual(second.samples.first, (first.samples.last ?? 0) + 1, "the second take begins where the first one ends")
         XCTAssertFalse(microphone.isOpen)
     }
 
@@ -161,6 +179,117 @@ final class PressRecorderTests: XCTestCase {
         let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
         XCTAssertTrue(wait(5) { !microphone.isOpen })
         XCTAssertEqual(reader.readFrames().reason, "reader-stalled")
+    }
+
+    func testATapDuringTheTailGivesTheTailBack() throws {
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+        XCTAssertTrue(hear(200, recorder, "a"))
+        recorder.stop(takeID: "a")
+        let heard = recorder.capturedSamples(takeID: "a") ?? 0
+        let tap = try press(recorder)
+        usleep(100_000)
+        recorder.discard(tap)
+        reader.readFrames()
+        XCTAssertEqual(reader.reason, "stopped")
+        XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
+        XCTAssertGreaterThan(reader.samples.count, heard + PacedMicrophone.rate * 2 / 10, "the whole tail")
+        XCTAssertTrue(kept(recorder).isEmpty)
+    }
+
+    func testATakeNobodyWillAskForIsKeptWithItsReasonAndTheOneBeforeItIsUntouched() throws {
+        for cancelled in [true, false] {
+            let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+            let first = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+            XCTAssertTrue(hear(100, recorder, "a"))
+            recorder.stop(takeID: "a")
+            _ = recorder.claim(press: try press(recorder), takeID: "b", keepEarlySound: true)
+            XCTAssertTrue(hear(200, recorder, "b"))
+            var announced = 0
+            let lock = NSLock()
+            recorder.onKept = { lock.withLock { announced += 1 } }
+            recorder.keep(takeID: "b", cancelled: cancelled)
+            XCTAssertTrue(wait { lock.withLock { announced } == 1 })
+            XCTAssertEqual(first.readFrames().reason, "stopped")
+            let file = try XCTUnwrap(kept(recorder).first)
+            XCTAssertTrue(file.name.hasSuffix(cancelled ? "-cancelled-b.wav" : "-captured-b.wav"), file.name)
+            XCTAssertGreaterThanOrEqual(file.samples.count, PacedMicrophone.rate * 2 / 10)
+            XCTAssertNil(PacedMicrophone.gap(in: first.samples + file.samples), "every sample is in one of the two, once")
+            XCTAssertFalse(microphone.isOpen)
+        }
+    }
+
+    /// The daemon asks at the very moment the limit finds the take ownerless.
+    func testAFetchAtTheLimitGetsTheWholeTakeOrTheFileHasIt() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 0.3
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone, limits: limits)
+        let source = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
+        let asked = DispatchSemaphore(value: 0)
+        var reader: RecorderReader?
+        recorder.log = { _ in
+            let answered = DispatchSemaphore(value: 0)
+            Thread.detachNewThread { reader = RecorderReader(source); answered.signal(); asked.signal() }
+            _ = answered.wait(timeout: .now() + 0.3)
+        }
+        XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
+        reader?.readFrames()
+        XCTAssertTrue(wait(1) { !kept(recorder).isEmpty } || reader?.samples.first == 0, "his words are in neither place")
+        XCTAssertTrue(reader == nil || kept(recorder).isEmpty, "never in both")
+    }
+
+    func testAMicrophoneThatOpensSlowlyStillGivesItsTake() throws {
+        let microphone = PacedMicrophone(openDelay: 2), recorder = try makeRecorder(microphone)
+        let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+        reader.readFrames { $0.samples.count > 1600 }
+        XCTAssertEqual(reader.samples.first, 0)
+        XCTAssertEqual(microphone.opens, 1)
+    }
+
+    /// The end of the connection is the daemon's leave to open sox.
+    func testTheConnectionOfALateDaemonEndsOnlyOnceTheMicrophoneIsClosed() throws {
+        let microphone = PacedMicrophone(openDelay: 0.6), recorder = try makeRecorder(microphone)
+        let source = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
+        XCTAssertTrue(wait { microphone.isOpen })
+        recorder.keep(takeID: "a", cancelled: false)
+        XCTAssertNil(RecorderReader(source))
+        XCTAssertFalse(microphone.isOpen)
+    }
+
+    func testALateReportAboutAnEarlierOpeningDoesNotEndThisTake() throws {
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        let tap = try press(recorder)
+        XCTAssertTrue(wait { microphone.isOpen })
+        recorder.discard(tap)
+        XCTAssertTrue(wait { !microphone.isOpen })
+        let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+        microphone.lossReports[0]("device-lost")
+        reader.readFrames { $0.samples.count > 3200 }
+        XCTAssertNil(reader.reason)
+        XCTAssertTrue(microphone.isOpen)
+    }
+
+    func testADictationThatCannotBeWrittenIsTriedAgain() throws {
+        var limits = PressRecorder.Limits()
+        limits.keepRetry = 0.1
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone, limits: limits)
+        let directory = KeptTake.directory(in: (recorder.socketPath as NSString).deletingLastPathComponent)
+        XCTAssertTrue(FileManager.default.createFile(atPath: directory, contents: nil))
+        _ = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
+        XCTAssertTrue(hear(100, recorder, "a"))
+        recorder.keep(takeID: "a", cancelled: false)
+        XCTAssertTrue(wait { !logged.isEmpty })
+        try FileManager.default.removeItem(atPath: directory)
+        XCTAssertTrue(wait { kept(recorder).first?.samples.first == 0 })
+    }
+
+    func testShutdownKeepsADictationNoDaemonHas() throws {
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        _ = recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)
+        XCTAssertTrue(hear(100, recorder, "a"))
+        recorder.shutdown()
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertGreaterThanOrEqual(kept(recorder).first?.samples.count ?? 0, PacedMicrophone.rate / 10)
     }
 
     func testShutdownClosesTheMicrophoneAndRemovesTheSocket() throws {

@@ -13,6 +13,8 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     private let lock = NSLock()
     private var opened = 0, open = false, refuse = false
     private var onLost: ((String) -> Void)?
+    /// One per opening, so a test can deliver a report that comes late.
+    private(set) var lossReports: [(String) -> Void] = []
     private var running: DispatchSemaphore?
     private var stopping = false
 
@@ -26,7 +28,7 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
 
     func start(onAudio: @escaping ([Int16], UInt64) -> Void, onLost: @escaping (String) -> Void) throws -> PressRecorderFormat {
         let done = DispatchSemaphore(value: 0)
-        lock.withLock { opened += 1; open = true; stopping = false; self.onLost = onLost; running = done }
+        lock.withLock { opened += 1; open = true; stopping = false; self.onLost = onLost; lossReports.append(onLost); running = done }
         Thread.sleep(forTimeInterval: openDelay)
         let began = DispatchTime.now().uptimeNanoseconds, count = Self.rate / 100
         let thread = Thread { [self] in
@@ -60,6 +62,24 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
         guard let anchor = samples.firstIndex(where: { $0 != markerValue }) else { return nil }
         let offset = Int(samples[anchor]) - anchor % 16000 + 16000
         return samples.indices.first { samples[$0] != markerValue && samples[$0] != value(offset + $0) }
+    }
+}
+
+/// A dictation VoiceBar wrote for the archive.
+struct KeptFile {
+    let name: String, samples: [Int16], permissions: Int
+    var channels = 0, rate = 0
+
+    static func all(beside socketPath: String) -> [KeptFile] {
+        let directory = KeptTake.directory(in: (socketPath as NSString).deletingLastPathComponent)
+        return ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).sorted().compactMap { name in
+            guard name.hasSuffix(".wav"), let data = FileManager.default.contents(atPath: "\(directory)/\(name)"), data.count >= 44 else { return nil }
+            func number(_ at: Int, _ size: Int) -> Int { (0 ..< size).reduce(0) { $0 | Int(data[at + $1]) << (8 * $1) } }
+            guard number(40, 4) == data.count - 44 else { return nil }
+            let mode = (try? FileManager.default.attributesOfItem(atPath: "\(directory)/\(name)"))?[.posixPermissions] as? Int
+            let samples = data.dropFirst(44).withUnsafeBytes { bytes in (0 ..< bytes.count / 2).map { bytes.loadUnaligned(fromByteOffset: $0 * 2, as: Int16.self) } }
+            return KeptFile(name: name, samples: samples, permissions: mode ?? 0, channels: number(22, 2), rate: number(24, 4))
+        }
     }
 }
 

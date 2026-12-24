@@ -2116,6 +2116,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func configureHotkeyCallbacks() {
+        gestureStateMachine.onPressAccepted = { [weak self] in self?.takeArrivingPress() }
         gestureStateMachine.onReset = { [weak self] in
             self?.commandRouter.cancelWaitingPress()
             self?.settlePress()
@@ -4099,9 +4100,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         voiceState.setHotkeyPhase(.idle)
     }
 
-    /// After any reset the new press could trigger, so an old gesture never throws the new press's sound away.
-    private func takeArrivingPress(from source: HotkeyInputSource) {
-        guard source == .native else { return }
+    /// Only a press its gesture accepted: a second button during a press must not replace the first one's sound.
+    /// `arrivingPress` is set by native edges alone.
+    private func takeArrivingPress() {
         pressCapture.deliver(arrivingPress)
         arrivingPress = nil
     }
@@ -4123,7 +4124,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Key presses start the recorder only while one would start a dictation: never over a read or an Ask.
     private func trackPressRecorderArming(_ recorder: PressRecorder) {
         withObservationTracking {
-            recorder.armed = voiceState.isConnected && !voiceState.isHidden && commandRouter.canStartRecording
+            recorder.armed = voiceState.isConnected && voiceState.readsPressRecorder && !voiceState.isHidden
+                && commandRouter.canStartRecording
         } onChange: { [weak self, weak recorder] in
             DispatchQueue.main.async {
                 guard let self, let recorder else { return }
@@ -4145,6 +4147,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         PressRecorderServer.sweepStale(in: directory)
         let path = PressRecorderServer.path(in: directory)
         let recorder = PressRecorder(device: device, socketPath: path, limits: limits, mayOpen: mayOpen)
+        recorder.onKept = { [weak self] in
+            DispatchQueue.main.async { self?.voiceState.sendCommand?(["cmd": "archive_kept_takes", "id": UUID().uuidString]) }
+        }
         guard recorder.start() else {
             NSLog("[VoiceBar] Press recorder socket unavailable; recording with sox")
             return
@@ -4176,7 +4181,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if gestureStateMachine.state == .idle {
             activeHotkeySource = source
         }
-        takeArrivingPress(from: source)
         stoppingFromPhysicalPress = source == .native && gestureStateMachine.state == .locked
         defer { stoppingFromPhysicalPress = false }
         gestureStateMachine.handleKeyDown()
@@ -4211,7 +4215,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if gestureStateMachine.state == .idle {
             activeHotkeySource = source
         }
-        takeArrivingPress(from: source)
         stoppingFromPhysicalPress = source == .native && gestureStateMachine.state == .locked
         defer { stoppingFromPhysicalPress = false }
         gestureStateMachine.handleMouseButtonDown()
@@ -4227,7 +4230,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         noteHotkeyActivity(from: source)
-        gestureStateMachine.handleMouseButtonUp()
+        gestureStateMachine.handleMouseButtonUp(heldMs: source == .native ? arrivingHeldMs : nil)
+        arrivingHeldMs = nil
         settlePress()
         if gestureStateMachine.state == .idle {
             activeHotkeySource = nil
