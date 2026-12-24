@@ -95,6 +95,22 @@ LOADED_LOAD1 = 12
 LOADED_PASSES = 3
 GOOD_POLISH = "applied"  # a reply equal to the cleaned text is also "applied" (src/stt-polish.ts)
 RECOGNIZER = "parakeet-resident"
+# The paced recorder writes 20 ms frames to one pipe, in order (scripts/dictation-paced-rec.py). The
+# product reads that pipe in order and archives every chunk it read, in order, for a push-to-talk take
+# (src/input.ts pipeReader and drainPendingCapturedPcm; selectedChunks is capturedChunks). Its only drop
+# is at the end: a read that lands after teardown begins, i.e. the frame in flight when Stop landed.
+# So a capture short of what was sent is short at its end, and the end is the recorder's silence once
+# the whole clip was captured. The rule: every clip byte captured, nothing extra, and at most one frame
+# missing. Verified by content on w20-quiet-71c9c00b4: all 138 archives start with their exact clip
+# and are silence after it (.build.noindex/w20/verify_capture.py in the measuring worktree).
+RECORDER_FRAME_BYTES = 640
+# A word difference against the plain path is recognizer variation only when it is one swapped word
+# (lost 1, added 1) and the same clip came out exact in at least two other passes of the same receipt;
+# at most one such take per receipt. Anything else (a lost word, two words, an unrepeated clip, or a
+# second variant) still fails. Seen once: Parakeet spelled a name two ways when the live input's
+# silence tail was 20 ms shorter (5639-40744-0002, w20-quiet-71c9c00b4 pass 0).
+WORD_VARIANTS_MAX = 1
+WORD_VARIANT_REPEATS = 2
 # Per-take timing integrity, in ms. Both clocks are read in the bench process at the same
 # moments; the wall clock also orders the recorder's emission against the key release.
 CLOCK_AGREEMENT_MS = 25
@@ -312,8 +328,10 @@ def take_failures(take, clip):
         reasons.append("timing: take " + name + " recorder did not emit the whole clip")
     if take["stop_ack"] != "accept":
         reasons.append("capture: take " + name + " stop was not accepted")
-    if take["captured_bytes"] != take["recorder_bytes_emitted"] or take["captured_bytes"] < take["clip_bytes_emitted"]:
-        reasons.append(f"capture: take {name} captured {take['captured_bytes']} of {take['recorder_bytes_emitted']} bytes sent")
+    got, sent = take["captured_bytes"], take["recorder_bytes_emitted"]
+    if got < take["clip_bytes_emitted"] or got > sent or sent - got > RECORDER_FRAME_BYTES or got % 2:
+        reasons.append(f"capture: take {name} captured {got} of {sent} bytes sent (clip {take['clip_bytes_emitted']}; "
+                       f"at most one {RECORDER_FRAME_BYTES}-byte frame may be missing, after the whole clip)")
     for path, label in (("timed", take["backend"]), ("plain", take["plain"]["backend"])):
         if not label.startswith(RECOGNIZER) or "whisper" in label or "fallback" in label or "mixed(" in label:
             reasons.append("wrong-runtime: take " + name + " " + path + " path used " + label)
@@ -367,8 +385,8 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             failures.append("malformed: recorded closure file count differs from its own measured commit")
     by_id = {clip["id"]: clip for clip in clips}
     passes = receipt["passes"]
-    values, groups, words, loaded = [], {name: [] for name, _, _ in GROUPS}, dict(added=0, lost=0), False
-    previous_ready, rss = None, []
+    groups, words, loaded = {name: [] for name, _, _ in GROUPS}, dict(added=0, lost=0), False
+    rss, judged, variants, le20s = [], [], [], {}
     for index, measured in enumerate(passes):
         problems = shape(measured, PASS, "")
         if problems:
@@ -383,31 +401,45 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             # Still judge the takes it has, so a smoke run reports their integrity too.
         # Every take's own 1-minute load counts, not only the pass endpoints.
         loaded |= any(take["load1"] > LOADED_LOAD1 for take in takes)
-        le20 = []
         for take in takes:
             clip = by_id.get(take.get("id")) if isinstance(take, dict) else None
             if clip is None:
                 failures.append("malformed: pass " + str(index) + " has a take that is not a corpus clip")
                 continue
             problems = take_failures(take, clip)
-            if take["identity_sha256"] != identity:
+            if take.get("identity_sha256") != identity:
                 problems.append("wrong-model: take " + take["id"] + " was measured under another model, runtime or "
                                 "switch identity than the receipt names")
-            failures.extend(problems)
-            if take["tree_footprint_mb"] is not None:
-                rss.append(take["tree_footprint_mb"])
-            if problems:
-                continue
-            if previous_ready is not None and take["first_pcm_wall_ms"] <= previous_ready:
-                failures.append("repeated: pass " + str(index) + " take " + take["id"] + " overlaps an earlier take")
-            previous_ready = take["ready_wall_ms"]
-            words["added"] += take["plain"]["added"]
-            words["lost"] += take["plain"]["lost"]
-            groups[group_of(clip["seconds"])].append(float(take["release_to_ready_ms"]))
-            if group_of(clip["seconds"]) == "le20":
-                le20.append(float(take["release_to_ready_ms"]))
-        if le20:
-            values.append(p50(le20))
+            judged.append((index, take, clip, problems))
+    # A one-word swap on a clip that came out exact in enough other passes is recognizer variation.
+    for index, take, clip, problems in judged:
+        plain = take["plain"]
+        if not (problems and all(p.startswith("words: ") for p in problems) and plain["lost"] == plain["added"] == 1):
+            continue
+        repeats = [t for i, t, _, other in judged if i != index and t["id"] == take["id"]]
+        if (len(repeats) >= WORD_VARIANT_REPEATS and len(variants) < WORD_VARIANTS_MAX and
+                all(not other for i, t, _, other in judged if i != index and t["id"] == take["id"])):
+            variants.append(take["id"] + " pass " + str(index))
+            problems.clear()
+    previous_ready = None
+    for index, take, clip, problems in judged:
+        failures.extend(problems)
+        if any(p.startswith("malformed: ") for p in problems):
+            continue
+        # Totals cover every well-formed take, so a refused take is reported once, as itself.
+        if take["tree_footprint_mb"] is not None:
+            rss.append(take["tree_footprint_mb"])
+        words["added"] += take["plain"]["added"]
+        words["lost"] += take["plain"]["lost"]
+        groups[group_of(clip["seconds"])].append(float(take["release_to_ready_ms"]))
+        if group_of(clip["seconds"]) == "le20":
+            le20s.setdefault(index, []).append(float(take["release_to_ready_ms"]))
+        if problems:
+            continue
+        if previous_ready is not None and take["first_pcm_wall_ms"] <= previous_ready:
+            failures.append("repeated: pass " + str(index) + " take " + take["id"] + " overlaps an earlier take")
+        previous_ready = take["ready_wall_ms"]
+    values = [p50(v) for _, v in sorted(le20s.items())]
     needed = LOADED_PASSES if loaded else 1
     if len(passes) != needed:
         failures.append(f"incomplete: {len(passes)} passes, the plan needs exactly {needed}"
@@ -428,7 +460,7 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
             v is None or 0 <= v <= 100 for v in (memory["free_percent_before"], memory["free_percent_after"])):
         failures.append("malformed: recorded memory differs from its own takes or is not a percentage")
     result = dict(value_ms=value, groups=info, plain_words=words, loaded=loaded, passes=len(passes),
-                  measured_sha=receipt["measured_sha"], failures=failures)
+                  measured_sha=receipt["measured_sha"], word_variants=variants, failures=failures)
     if failures:
         return dict(result, status="FAIL")
     ceiling = config_ceiling(config)

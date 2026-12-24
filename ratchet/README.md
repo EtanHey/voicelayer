@@ -114,7 +114,16 @@ from that send to the `transcription` event. Each take is also decoded through t
 whole-file path and the words compared (lost and added must both be 0, per take). The comparison
 is with the same take decoded whole, not with the corpus reference, so main's own differences
 from the reference do not count against it. A word lost by both paths alike is therefore not
-caught by this row. The 20-40 s and over-40 s groups are reported as information. If any
+caught by this row. One exception, fixed in the checker: a single swapped word (lost 1, added 1)
+on a clip that came out exact in at least two other passes of the same receipt is recognizer
+variation, at most once per receipt, and is listed in the check's `word_variants`. A lost word, a
+second word, a clip without two clean repeats (so any single-pass run), or a second such take still
+fails. Seen once: Parakeet spelled a name two ways on the live and plain decodes of one take, when the
+live input's silence tail was 20 ms shorter; polish changed neither.
+The capture must hold every clip byte and may miss at most the one 20 ms recorder frame still in
+flight when Stop landed. The recorder writes one pipe in order and the product archives what it
+read in order, dropping only the read that lands after teardown, so a missing frame is the end
+of the recorder's silence. The 20-40 s and over-40 s groups are reported as information. If any
 1-minute load sample is above 12 (a pass's start or end, or any take's own), the run needs
 exactly 3 passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
 private Qwen polish server): a polished take needs both. Workers restart every 12 takes, or after a

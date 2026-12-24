@@ -341,10 +341,77 @@ class DictationReadyTests(unittest.TestCase):
     def test_unaccepted_stop_or_short_capture_fails(self):
         def short(d):
             d["passes"][0]["takes"][0]["stop_ack"] = "noop"
-            d["passes"][0]["takes"][1]["captured_bytes"] -= 640
+            d["passes"][0]["takes"][1]["captured_bytes"] -= 2 * 640
         result = self.edited(short)
         self.assertFailure(result, "capture: take synthetic-0 stop was not accepted")
         self.assertTrue(any(f.startswith("capture: take synthetic-1 captured") for f in result["failures"]))
+
+    # -- w20d: the capture rule, word variation, and totals over refused takes ---------------------
+    def capture_failures(self, edit):
+        data = receipt_for(self.repo.path, self.base)
+        edit(data["passes"][0]["takes"][1])
+        summary(data)
+        self.repo.receipt(data)
+        return [f for f in self.judge()["failures"] if f.startswith("capture: ")]
+
+    def test_w20d_one_trailing_frame_short_is_a_sound_capture(self):
+        def one(t):
+            t["captured_bytes"] -= 640
+        self.assertEqual(self.capture_failures(one), [])
+
+    def test_w20d_capture_that_misses_clip_bytes_fails_even_one_frame_short(self):
+        def into_clip(t):
+            t["recorder_bytes_emitted"] = t["clip_bytes_emitted"]
+            t["captured_bytes"] = t["clip_bytes_emitted"] - 640
+        self.assertEqual(len(self.capture_failures(into_clip)), 1)
+
+    def test_w20d_capture_more_than_sent_or_a_partial_sample_fails(self):
+        def extra(t):
+            t["captured_bytes"] += 640
+        def odd(t):
+            t["captured_bytes"] -= 1
+        self.assertEqual(len(self.capture_failures(extra)), 1)
+        self.assertEqual(len(self.capture_failures(odd)), 1)
+
+    def test_w20d_refused_take_is_reported_once_never_as_malformed_totals(self):
+        def refused(d):
+            d["passes"][0]["takes"][1]["captured_bytes"] -= 2 * 640
+        result = self.edited(refused)
+        self.assertFailure(result, "capture: take synthetic-1 captured")
+        self.assertEqual([f for f in result["failures"] if f.startswith("malformed")], [], result["failures"])
+
+    def swap(self, d, lost=1, added=1, pass_index=0, clip=None):
+        clip = clip or d["passes"][1]["takes"][0]["id"]
+        take = next(t for t in d["passes"][pass_index]["takes"] if t["id"] == clip)
+        take["plain"].update(lost=lost, added=added)
+        return clip
+
+    def test_w20d_one_word_swap_on_a_clip_exact_in_two_other_passes_is_variation(self):
+        result = self.edited(lambda d: self.swap(d), passes=3, load=13.0)
+        self.assertEqual(result["status"], "PASS", result["failures"])
+        self.assertEqual(len(result["word_variants"]), 1)
+        self.assertEqual(result["plain_words"], dict(added=1, lost=1))
+
+    def test_w20d_word_loss_without_a_matching_gain_still_fails(self):
+        self.assertFailure(self.edited(lambda d: self.swap(d, lost=1, added=0), passes=3, load=13.0), "words: ")
+        self.assertFailure(self.edited(lambda d: self.swap(d, lost=2, added=2), passes=3, load=13.0), "words: ")
+
+    def test_w20d_swap_without_two_clean_repeats_still_fails(self):
+        # One pass only: nothing repeats the clip.
+        self.assertFailure(self.edited(lambda d: self.swap(d, clip=d["passes"][0]["takes"][0]["id"])), "words: ")
+        # Three passes, but a repeat of the same clip is itself unsound.
+        def repeat_unsound(d):
+            clip = self.swap(d)
+            next(t for t in d["passes"][2]["takes"] if t["id"] == clip)["stop_ack"] = "noop"
+        self.assertFailure(self.edited(repeat_unsound, passes=3, load=13.0), "words: ")
+
+    def test_w20d_a_second_word_variant_fails(self):
+        def two(d):
+            self.swap(d, clip=d["passes"][1]["takes"][0]["id"])
+            self.swap(d, clip=d["passes"][1]["takes"][1]["id"])
+        result = self.edited(two, passes=3, load=13.0)
+        self.assertFailure(result, "words: ")
+        self.assertEqual(len(result["word_variants"]), 1)
 
     def test_wrong_models_runtime_or_settings_fail(self):
         self.pinned()
