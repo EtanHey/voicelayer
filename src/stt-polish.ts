@@ -1722,7 +1722,7 @@ function keepsProseOne(reply: string, spans: ReturnType<typeof numberSpans>, i: 
   if (/\b(?:number|step|version|tier|level|line|row|column|page|chapter|section|item|option|port|code|route)[ \t]+$/iu
     .test(reply.slice(0, spans[i].start))) return false;
   const joined = (a: number) => spans[a] && spans[a + 1] &&
-    /^[ \t]+(?:or|and|to|through|in|of|out of|plus|minus|by|times)[ \t]+$/iu.test(reply.slice(spans[a].end, spans[a + 1].start));
+    /^(?:,|,?[ \t]+(?:or|and|to|through|in|of|out of|plus|minus|by|times))[ \t]+$/iu.test(reply.slice(spans[a].end, spans[a + 1].start));
   return !joined(i - 1) && !joined(i);
 }
 

@@ -2031,6 +2031,7 @@ describe("stt-polish", () => {
     ["we need 6 and the first 1 failed", "We need six, and the first one failed.", "We need 6, and the first one failed."],
     ["open step 1 now", "Open step one now.", "Open step 1 now."],
     ["1 of 3 failed", "One of three failed.", "1 of 3 failed."],
+    ["1, 2, and 3 failed", "One, two, and three failed.", "1, 2, and 3 failed."],
     ["it takes 1 or 2 days", "It takes one or two days.", "It takes 1 or 2 days."],
     ["use the third option", "Use the 3rd option.", "Use the third option."],
     ["take the 21st train", "Take the twenty-first train.", "Take the 21st train."],
