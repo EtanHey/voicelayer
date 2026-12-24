@@ -119,18 +119,36 @@ private final class AVAudioLevelMonitoringInputNode: AudioLevelMonitoringInputNo
     }
 }
 
+/// The waveform's own microphone client. Opening one takes 100 ms and more (w94: up to 212 ms on an M1), so by default
+/// every engine call runs on this monitor's serial queue: a press must reach the recorder without waiting for its
+/// waveform. Calls keep their order, and a start that a later stop overtook never opens the microphone.
 public final class AudioLevelMonitor {
     private let engine: AudioLevelMonitoringEngine
     private let onLevel: (Double?) -> Void
+    /// Nil runs every engine call on the caller's thread (tests that count calls).
+    private let queue: DispatchQueue?
+    private let lock = NSLock()
+    /// Counts starts and stops as they are asked for. Guarded by `lock`.
+    private var latestRequest = 0
+    // Touched only by engine work, which `queue` serialises.
     private var inputNode: AudioLevelMonitoringInputNode?
     private var isPrepared = false
     private var isRunning = false
 
+    /// How long the final teardown waits for an engine call that is still inside CoreAudio.
+    static let shutdownWait: TimeInterval = 2
+
+    public static func makeQueue() -> DispatchQueue {
+        DispatchQueue(label: "com.voicelayer.voicebar.level-meter", qos: .userInitiated)
+    }
+
     public init(
         engine: AudioLevelMonitoringEngine,
+        queue: DispatchQueue? = AudioLevelMonitor.makeQueue(),
         onLevel: @escaping (Double?) -> Void
     ) {
         self.engine = engine
+        self.queue = queue
         self.onLevel = onLevel
     }
 
@@ -138,7 +156,35 @@ public final class AudioLevelMonitor {
         self.init(engine: AVAudioLevelMonitoringEngine(), onLevel: onLevel)
     }
 
+    /// The pending work holds the monitor, so `deinit` never runs beside an engine call.
+    private func perform(_ work: @escaping () -> Void) {
+        if let queue { queue.async(execute: work) } else { work() }
+    }
+
+    private func newRequest() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        latestRequest += 1
+        return latestRequest
+    }
+
+    private func isLatest(_ request: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return request == latestRequest
+    }
+
+    /// A level from an overtaken request is dropped: it belongs to a take that already ended.
+    private func report(_ level: Double?, for request: Int) {
+        DispatchQueue.main.async {
+            guard self.isLatest(request) else { return }
+            self.onLevel(level)
+        }
+    }
+
     public func prepare() {
+        perform { self.prepareEngine() }
+    }
+
+    private func prepareEngine() {
         guard !isPrepared else { return }
         inputNode = engine.monitoringInputNode
         _ = inputNode?.inputFormat()
@@ -147,19 +193,23 @@ public final class AudioLevelMonitor {
     }
 
     public func start() {
+        let request = newRequest()
+        perform {
+            guard self.isLatest(request) else { return }
+            self.startEngine(request)
+        }
+    }
+
+    private func startEngine(_ request: Int) {
         guard !isRunning else { return }
-        prepare()
+        prepareEngine()
 
         guard let inputNode else { return }
         let format = inputNode.inputFormat()
 
         inputNode.removeTap()
         inputNode.installTap(bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            let level = Self.level(from: buffer)
-            DispatchQueue.main.async {
-                self.onLevel(level)
-            }
+            self?.report(Self.level(from: buffer), for: request)
         }
 
         do {
@@ -168,38 +218,43 @@ public final class AudioLevelMonitor {
         } catch {
             inputNode.removeTap()
             engine.stop()
-            DispatchQueue.main.async {
-                self.onLevel(nil)
-            }
+            report(nil, for: request)
             NSLog("[VoiceBar] AudioLevelMonitor failed to start: %@", String(describing: error))
         }
     }
 
-    public func stop() {
-        guard isRunning else {
-            DispatchQueue.main.async {
-                self.onLevel(nil)
+    /// `closed` runs once the microphone client is really closed: on the main queue, or before this returns when the
+    /// monitor has no queue.
+    public func stop(closed: (() -> Void)? = nil) {
+        let request = newRequest()
+        perform {
+            if self.isRunning {
+                self.inputNode?.removeTap()
+                self.engine.stop()
+                self.isRunning = false
             }
-            return
-        }
-
-        inputNode?.removeTap()
-        engine.stop()
-        isRunning = false
-        DispatchQueue.main.async {
-            self.onLevel(nil)
+            self.report(nil, for: request)
+            guard let closed else { return }
+            if self.queue == nil { closed() } else { DispatchQueue.main.async(execute: closed) }
         }
     }
 
-    /// Final teardown releases even a prepared-but-not-running input node.
+    /// Final teardown releases even a prepared-but-not-running input node, before it returns. An engine call stuck in
+    /// CoreAudio cannot hold up a quit for longer than `shutdownWait`; the process exit closes the client then.
     public func shutdown() {
-        inputNode?.removeTap()
-        engine.stop()
-        inputNode = nil
-        isRunning = false
-        isPrepared = false
-        DispatchQueue.main.async {
-            self.onLevel(nil)
+        let request = newRequest()
+        let done = DispatchSemaphore(value: 0)
+        perform {
+            self.inputNode?.removeTap()
+            self.engine.stop()
+            self.inputNode = nil
+            self.isRunning = false
+            self.isPrepared = false
+            self.report(nil, for: request)
+            done.signal()
+        }
+        if done.wait(timeout: .now() + Self.shutdownWait) == .timedOut {
+            NSLog("[VoiceBar] AudioLevelMonitor was still busy at shutdown")
         }
     }
 

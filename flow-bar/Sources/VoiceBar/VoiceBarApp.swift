@@ -139,9 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func stopAudioLevelMonitoring() {
-        audioLevelMonitor.stop()
-        releaseLevelAdmission?()
+        // The admission outlives the microphone client it covers, which closes on the monitor's own queue.
+        let release = releaseLevelAdmission
         releaseLevelAdmission = nil
+        audioLevelMonitor.stop(closed: release)
     }
 
     #if VOICEBAR_QA
@@ -156,9 +157,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Install before panel observation; the QA fixture supplies a device-free engine.
-    /// `gate` replaces the shared (live) update gate for mode-change admissions.
-    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil) {
-        audioLevelMonitor = AudioLevelMonitor(engine: engine) { [weak self] level in
+    /// `gate` replaces the shared (live) update gate for mode-change admissions. The engine runs on the caller's
+    /// thread unless `queue` is given; the product uses `AudioLevelMonitor.makeQueue()`.
+    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil,
+                                                 queue: DispatchQueue? = nil) {
+        audioLevelMonitor = AudioLevelMonitor(engine: engine, queue: queue) { [weak self] level in
             self?.voiceState.setLocalRecordingLevel(level)
         }
         levelAdmissionGateForTesting = gate
