@@ -43,6 +43,9 @@ export interface ParakeetServerOptions {
   requestMs?: number;
   stopMs?: number;
   wakeMs?: number;
+  wakeAbandonMs?: number;
+  /** How long a foreground request waits for a silent decode already running. */
+  earlyYieldMs?: number;
   idleSeconds?: () => number;
   unloadWhenIdle?: () => boolean;
   isBusy?: () => boolean;
@@ -70,8 +73,12 @@ interface Child {
 
 /** `yielded`: a real decode was waiting, or the take had ended. `loaded`: loaded the model, then yielded. */
 export type WakeOutcome = "woken" | "loaded-and-woken" | "loaded" | "yielded";
-/** Past this the queue moves on; the silent reply still belongs to the child and is dropped when it comes. */
+/** A silent decode this late is stuck: the worker is retired. */
 const WAKE_REPLY_MS = 15_000;
+/** How long a wake-up's load goes on after the last recording or decode that wanted it. */
+const WAKE_ABANDON_MS = 10_000;
+/** The longest a foreground request waits for a silent decode already running; then a fresh worker takes it. */
+export const EARLY_YIELD_MS = 3_000;
 
 /** Same multilingual v3 checkpoint as the measured SPEED lane. No download. */
 export const DEFAULT_PARAKEET_CHECKPOINT = "mlx-community/parakeet-tdt-0.6b-v3";
@@ -203,17 +210,20 @@ export class ParakeetServer {
     }
   }
 
-  private async command(child: Child, value: Reply, timeoutMs: number, allowLateFileReply = false): Promise<Reply> {
+  private async command(child: Child, value: Reply, timeoutMs: number, allowLateFileReply = false,
+    onSent?: (expire: () => void) => void): Promise<Reply> {
     if (child.fault) throw child.fault;
     if (child.proc.exitCode !== null) throw new ParakeetServiceError("ERROR", { process_exit: child.proc.exitCode }, "Parakeet child already exited");
     const id = ++this.sequence;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = new Promise<Reply>((resolve, reject) => {
       child.pending.set(id, { resolve, reject });
-      timer = setTimeout(() => {
+      const expire = () => {
         if (allowLateFileReply) child.lateFileReply = id;
         child.pending.delete(id); reject(new ParakeetServiceError("TIMEOUT", { partial_stdout: child.partial, raw_stdout_base64: child.raw.toString("base64") }, "Parakeet request timeout"));
-      }, timeoutMs);
+      };
+      timer = setTimeout(expire, timeoutMs);
+      onSent?.(expire);
     });
     // A stream error can arrive while flush is pending. Keep its original
     // rejection handled and let the same command deadline bound both phases.
@@ -225,7 +235,7 @@ export class ParakeetServer {
     } finally { child.pending.delete(id); clearTimeout(timer); }
   }
 
-  private async ensure(loadOnly = false): Promise<Child> {
+  private async ensure(loadOnly = false, wake?: { onSent(expire: () => void): void; abandoned(): boolean }): Promise<Child> {
     assertRecognizerNotDownloading("parakeet");
     if (this.closed) throw new Error("Parakeet owner is shut down");
     if (!this.options.command && !this.options.canLaunch?.()) throw new Error("Parakeet must be owned by the VoiceBar MCP daemon");
@@ -253,12 +263,12 @@ export class ParakeetServer {
       this.fail(child, error); this.unexpected(child, error);
     });
     try {
-      const health = await this.command(child, { op: "health" }, this.options.startupMs ?? 300_000);
+      const health = await this.command(child, { op: "health" }, this.options.startupMs ?? 300_000, false, wake?.onSent);
       if (child.fault) throw child.fault;
       if (health.ready !== true || health.protocol !== 1 || health.pid !== proc.pid) throw new ParakeetServiceError("INVALID", health, "Parakeet health identity mismatch");
       this.notify("ready");
       return child;
-    } catch (error) { await this.stopPreserving(error); this.notify("error", "parakeet-startup-failed"); throw error; }
+    } catch (error) { await this.stopPreserving(error); if (!wake?.abandoned()) this.notify("error", "parakeet-startup-failed"); throw error; }
   }
 
   async start(): Promise<void> {
@@ -268,6 +278,7 @@ export class ParakeetServer {
   async prepareFile(signal?: AbortSignal): Promise<void> {
     await this.residency.use(() => this.serial(async () => {
       signal?.throwIfAborted();
+      this.throwSharedLoadFailure();
       await this.ensure(true);
       signal?.throwIfAborted();
     }));
@@ -288,8 +299,26 @@ export class ParakeetServer {
     });
   }
 
-  /** Real decodes called and not yet finished, queued ones included. */
-  private decodes = 0;
+  /** Foreground decodes not yet finished. */
+  private foregroundHolds = 0;
+
+  /** Ends the silent decode the worker is on, and only that one; null when there is none. */
+  private expireEarly: (() => void) | null = null;
+
+  /**
+   * A foreground decode (dictation, Ask, file, re-transcribe): no silent decode starts until it ends, and one already
+   * running gets EARLY_YIELD_MS from now. The timer looks up what to end when it fires, so it never ends a
+   * foreground request that followed.
+   */
+  async foreground<T>(work: () => Promise<T>): Promise<T> {
+    this.foregroundHolds++;
+    const yieldTimer = setTimeout(() => this.expireEarly?.(), this.options.earlyYieldMs ?? EARLY_YIELD_MS);
+    try { return await work(); }
+    finally {
+      clearTimeout(yieldTimer);
+      if (--this.foregroundHolds === 0) this.sharedLoadFailure = null;
+    }
+  }
 
   /** Milliseconds since the loaded model last decoded; null when it is not loaded or has never decoded. */
   decodeIdleMs(): number | null {
@@ -297,33 +326,69 @@ export class ParakeetServer {
     return at === undefined ? null : Math.max(0, Date.now() - at);
   }
 
+  /** `wanted` of every wake-up called and not yet finished. */
+  private readonly wakes = new Set<() => boolean>();
+  /** A wake-up's load that failed while a foreground decode waited for it: that decode's own outcome too. */
+  private sharedLoadFailure: { error: unknown } | null = null;
+
+  /** One load serves both: the waiting decode goes to its fallback now, never through a second load. */
+  private throwSharedLoadFailure(): void {
+    const failure = this.sharedLoadFailure;
+    this.sharedLoadFailure = null;
+    if (failure) throw failure.error;
+  }
+
+  /** The load a wake-up starts. Given up once no recording and no foreground decode has wanted it for a while. */
+  private async loadForWake(): Promise<Child> {
+    let expire: (() => void) | undefined, abandoned = false, unwantedMs = 0;
+    const abandonMs = this.options.wakeAbandonMs ?? WAKE_ABANDON_MS, stepMs = Math.min(1000, abandonMs / 4);
+    const watch = setInterval(() => {
+      const needed = this.foregroundHolds > 0 || [...this.wakes].some(wanted => wanted());
+      unwantedMs = needed ? 0 : unwantedMs + stepMs;
+      if (unwantedMs >= abandonMs && expire && !abandoned) { abandoned = true; expire(); }
+    }, stepMs);
+    try { return await this.ensure(false, { onSent: value => { expire = value; }, abandoned: () => abandoned }); }
+    catch (error) {
+      // Giving up is not a failed load: a decode that arrives after it starts its own.
+      if (abandoned) throw new Error("Load abandoned: no recording wants it");
+      if (this.foregroundHolds > 0) this.sharedLoadFailure = { error };
+      throw error;
+    } finally { clearInterval(watch); }
+  }
+
   /**
    * One silent decode so the next real one finds the model warm, loading it first if needed.
-   * It never starts ahead of a waiting decode or once `wanted` is false, and a failed or late one
-   * keeps the child: the decode behind it runs as if this had not been asked for.
+   * It never starts ahead of a waiting decode or once `wanted` is false. One that outlives its limit, or a waiting
+   * decode's patience, still owes its reply: whole or partial, those bytes would land in the next request's saved
+   * evidence, so the worker is retired before any other request uses it, and that request starts a fresh one.
    */
   async wake(silentPath: string, wanted: () => boolean): Promise<WakeOutcome> {
-    const yields = () => this.decodes > 0 || !wanted();
+    const yields = () => this.foregroundHolds > 0 || !wanted();
     if (yields()) return "yielded";
-    return this.residency.use(() => this.serial(async (): Promise<WakeOutcome> => {
-      if (yields()) return "yielded";
-      const load = this.pid === null;
-      const child = await this.ensure();
-      if (yields() || child.lateFileReply !== undefined) return load ? "loaded" : "yielded";
-      await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true);
-      child.lastDecodeAt = Date.now();
-      return load ? "loaded-and-woken" : "woken";
-    }));
+    this.wakes.add(wanted);
+    try {
+      return await this.residency.use(() => this.serial(async (): Promise<WakeOutcome> => {
+        if (yields()) return "yielded";
+        const load = this.pid === null;
+        const child = await this.loadForWake();
+        if (yields() || child.lateFileReply !== undefined) return load ? "loaded" : "yielded";
+        try {
+          await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true,
+            expire => { this.expireEarly = expire; });
+        } catch (error) {
+          if (child.lateFileReply !== undefined && this.child === child) await this.stopPreserving(error);
+          throw error;
+        } finally { this.expireEarly = null; }
+        child.lastDecodeAt = Date.now();
+        return load ? "loaded-and-woken" : "woken";
+      }));
+    } finally { this.wakes.delete(wanted); }
   }
 
   async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
-    this.decodes++;
-    try { return await this.transcribeQueued(audioPath, background); } finally { this.decodes--; }
-  }
-
-  private async transcribeQueued(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
+      this.throwSharedLoadFailure();
       const child = background ? this.child : await this.ensure();
       if (!child || (background && (child.stopping || child.fault || child.lateFileReply !== undefined ||
           child.proc.exitCode !== null || (!this.options.command && !this.options.canLaunch?.())))) {

@@ -32,7 +32,7 @@ import { withCaptureVoiceAdmission, withAsyncVoiceAdmission, withVoiceAdmission,
 import { applyPauseParagraphs, MIN_PARAGRAPH_CHARS, pauseParagraphsEnabled } from "./stt-paragraphs";
 import { applyCoherentParagraphFallback, coherentParagraphsEnabled, hasParagraphCodeBlock, preservesInlineCode } from "./stt-coherent-paragraphs";
 import { processingEnv } from "./processing-settings";
-import { wakeRecognizerAtRecordingStart } from "./recognizer-wake";
+import { wakeRecognizerAtRecordingStart, type RecognizerWake } from "./recognizer-wake";
 import { physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
 import { createHash, randomBytes } from "crypto";
 import {
@@ -703,6 +703,8 @@ export interface RecordingCaptureState {
   noAnswerExpired?: "silence" | "unclassified";
   noAnswerStartedAtMs?: number;
   onCaptureStart?: () => void;
+  /** Once, after the take's first captured chunk is kept: work that must not delay the microphone. */
+  onFirstAudio?: () => void;
   onSpeechStart?: () => void;
   onRecordingHoldChange?: (engaged: boolean) => void;
   /** MICDROP2/3: a labelled loss. EOF evidence, or a CoreAudio report confirmed by a flat tail. */
@@ -837,7 +839,7 @@ function readReceiptMonotonicNow(clock?: () => number): number | undefined {
 }
 
 function invokeCaptureObserver(
-  observerName: "capture_start" | "speech_start" | "recording_hold" | "no_speech" | "no_answer" | "phase_change",
+  observerName: "capture_start" | "first_audio" | "speech_start" | "recording_hold" | "no_speech" | "no_answer" | "phase_change",
   observer: (() => void) | undefined,
 ): void {
   if (!observer) return;
@@ -3075,6 +3077,7 @@ export async function recordToBuffer(
           processedPcmBytes += chunk.byteLength;
           totalChunksProcessed++;
           recoveryWriter.appendCapturedChunk(chunk, pcmChunks);
+          if (totalChunksProcessed === 1) invokeCaptureObserver("first_audio", captureState?.onFirstAudio);
 
           // Broadcast audio level every ~100ms (3 chunks × 32ms)
           if (totalChunksProcessed % 3 === 0) {
@@ -3270,7 +3273,8 @@ export async function waitForInput(
   const chunkedSession = isChunkedSTTEnabled()
     ? new ChunkedRecordingSession(SAMPLE_RATE, silenceMode)
     : undefined;
-  const recognizerWake = wakeRecognizerAtRecordingStart();
+  let recognizerWake: RecognizerWake | undefined;
+  captureState.onFirstAudio = () => { recognizerWake = wakeRecognizerAtRecordingStart(); };
   try {
     try {
       pcmData = await recordToBuffer(
@@ -3282,7 +3286,7 @@ export async function waitForInput(
         options.archiveSource !== undefined,
         captureState,
       );
-    } finally { recognizerWake.captureEnded(); pausedSpans = captureState.pausedSpans; }
+    } finally { recognizerWake?.captureEnded(); pausedSpans = captureState.pausedSpans; }
     timings.captureEnded();
     captureState.inputDevice = await captureState.inputDeviceSnapshot;
   } catch (err) {

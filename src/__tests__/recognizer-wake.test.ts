@@ -1,13 +1,12 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
-import * as input from "../input";
 import { anyModelInUse, lastModelUseMs } from "../model-residency";
-import { ParakeetServer } from "../parakeet-server";
+import { ParakeetBackend } from "../parakeet-backend";
+import { parakeetServer, ParakeetServer } from "../parakeet-server";
 import { getStateDir } from "../paths";
 import { beginRecognizerMaintenance, configureRecognizerBusyProbe, finishRecognizerTransition, recognizerSwitchRefusal } from "../recognizer-state";
 import * as recognizerWake from "../recognizer-wake";
-import * as socket from "../socket-client";
 import { testTmp } from "./setup/test-tmp";
 
 const { wakeRecognizerAtRecordingStart, WAKE_AFTER_IDLE_MS } = recognizerWake;
@@ -18,16 +17,24 @@ let rows: Record<string, unknown>[] = [];
 beforeAll(() => {
   mkdirSync(testTmp("recognizer-wake"), { recursive: true });
   // Protocol-only child. Each real reply says how many silent decodes this process had served before it.
+  // The cut-wake modes never answer his take, so its saved evidence shows what was left on the pipe.
   writeFileSync(fixture, `import { createInterface } from 'node:readline';
-let silent=0; const mode=process.argv[2];
+let silent=0; const mode=process.argv[2]; const never=()=>new Promise(()=>{});
 for await (const line of createInterface({input:process.stdin})) {
  const r=JSON.parse(line); let out={id:r.id,ok:true};
- if(r.op==='health'){ if(mode==='slow-load')await Bun.sleep(150); out={...out,ready:true,protocol:1,pid:process.pid}; }
- else {
-  const wake=r.audio_path.endsWith('recognizer-wake.wav');
+ if(r.op==='health'){
+  if(mode==='slow-load'||mode==='failed-load')await Bun.sleep(150);
+  if(mode==='hung-load')await never();
+  out=mode==='failed-load'?{id:r.id,ok:false,code:'RuntimeError'}:{...out,ready:true,protocol:1,pid:process.pid};
+ } else {
+  const wake=r.audio_path.endsWith('recognizer-wake.wav'), cut=mode==='cut-wake'||mode==='late-cut-wake';
   if(wake){ silent++;
    if(mode==='slow-wake')await Bun.sleep(150);
+   if(mode==='stuck-wake')await never();
+   if(mode==='late-cut-wake')await Bun.sleep(120);
+   if(cut){process.stdout.write('{"id":'+r.id+',"ok":true,"text":"SILENT');continue;}
    if(mode==='wake-error'){process.stdout.write(JSON.stringify({id:r.id,ok:false,code:'RuntimeError'})+'\\n');continue;} }
+  else if(cut)continue;
   out={...out,text:wake?'':'His words after '+silent+' wakes.',complete:true,input_frames:16000,covered_frames:16000,sample_rate:16000,last_token_end_s:wake?null:1,inference_s:0.01,language:null};
  }
  process.stdout.write(JSON.stringify(out)+'\\n');
@@ -48,23 +55,25 @@ function make(mode = "", options: ConstructorParameters<typeof ParakeetServer>[0
 }
 const press = (parakeet: ParakeetServer, overrides: Partial<recognizerWake.RecognizerWakeDeps> = {}) =>
   wakeRecognizerAtRecordingStart({ engine: () => "parakeet", parakeet, log: row => { rows.push(row); }, ...overrides });
+/** His decode, held the way ParakeetBackend holds it. */
+const decode = (server: ParakeetServer) => server.foreground(() => server.transcribe("take"));
 const later = (ms: number) => setSystemTime(new Date(Date.now() + ms));
 const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5); expect(done()).toBe(true); };
 
-describe("wake the recognizer at the press", () => {
-  test("a press after a break wakes it once; the next press leaves the warm recognizer alone", async () => {
+describe("wake the recognizer at recording start", () => {
+  test("a recording after a break wakes it once; the next one leaves the warm recognizer alone", async () => {
     const server = make();
-    expect((await server.transcribe("take")).text).toBe("His words after 0 wakes.");
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
     later(WAKE_AFTER_IDLE_MS + 1000);
     const wake = press(server);
     await wake.settled;
     wake.captureEnded();
     expect(rows).toEqual([{ engine: "parakeet", status: "woken", idle_s: 121, wake_ms: expect.any(Number), before_capture_end: true, error: null }]);
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
+    expect((await decode(server)).text).toBe("His words after 1 wakes.");
     later(WAKE_AFTER_IDLE_MS - 1000);
     await press(server).settled;
     expect(rows).toHaveLength(1);
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
+    expect((await decode(server)).text).toBe("His words after 1 wakes.");
   });
 
   test("a model that was loaded but never used is cold: it is woken", async () => {
@@ -98,7 +107,7 @@ describe("wake the recognizer at the press", () => {
     await until(anyModelInUse);
     await Bun.sleep(30); // the silent decode is on the pipe
     wake.captureEnded();
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
+    expect((await decode(server)).text).toBe("His words after 1 wakes.");
     await wake.settled;
     expect(server.pid).toBe(pid);
     expect(rows).toMatchObject([{ status: "woken", before_capture_end: false }]);
@@ -109,7 +118,7 @@ describe("wake the recognizer at the press", () => {
     const wake = press(server);
     await until(() => server.pid !== null);
     wake.captureEnded();
-    expect((await server.transcribe("take")).text).toBe("His words after 0 wakes.");
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
     await wake.settled;
     expect(rows).toMatchObject([{ status: "loaded", before_capture_end: false }]);
   });
@@ -119,7 +128,7 @@ describe("wake the recognizer at the press", () => {
     const load = server.start(); // the previous take's decode queues behind the same load
     const wake = press(server);
     await until(() => server.pid !== null);
-    const words = server.transcribe("take");
+    const words = decode(server);
     expect((await words).text).toBe("His words after 0 wakes.");
     await Promise.all([load, wake.settled]);
     expect(rows).toMatchObject([{ status: "yielded" }]);
@@ -155,20 +164,101 @@ describe("wake the recognizer at the press", () => {
     await press(server).settled;
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ status: "failed", error: "Parakeet provider failure" });
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
+    expect((await decode(server)).text).toBe("His words after 1 wakes.");
     expect(server.pid).toBe(pid);
     expect(recognizerSwitchRefusal()).toBeNull();
   });
 
-  test("a wake-up that outlives its limit frees the queue and its late reply harms nothing", async () => {
+  test("a wake-up that outlives its limit retires its worker; his words come from a fresh one", async () => {
     const server = make("slow-wake", { wakeMs: 40 });
     await server.start();
     const pid = server.pid;
     await press(server).settled;
     expect(rows).toMatchObject([{ status: "failed", error: "Parakeet request timeout" }]);
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
-    expect((await server.transcribe("take")).text).toBe("His words after 1 wakes.");
-    expect(server.pid).toBe(pid);
+    expect(server.pid).toBeNull();
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
+    expect(server.pid).not.toBe(pid);
+  });
+
+  test("a silent decode that never answers holds his words only for the yield limit", async () => {
+    const server = make("stuck-wake", { earlyYieldMs: 100 });
+    await server.start();
+    const pid = server.pid, wake = press(server);
+    await until(anyModelInUse);
+    await Bun.sleep(30); // the silent decode is on the pipe
+    wake.captureEnded();
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
+    expect(server.pid).not.toBe(pid);
+    await wake.settled;
+    expect(rows).toMatchObject([{ status: "failed", error: "Parakeet request timeout" }]);
+  });
+
+  test("the yield limit never ends a load or his own decode", async () => {
+    const phases: string[] = [];
+    const server = make("slow-load", { earlyYieldMs: 20, onState: phase => { phases.push(phase); } });
+    const wake = press(server);
+    await until(() => server.pid !== null);
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
+    await wake.settled;
+    expect(phases).toEqual(["loading", "ready"]);
+  });
+
+  test.each(["cut-wake", "late-cut-wake"])("%s: no byte of the silent reply reaches the evidence of his decode", async mode => {
+    const server = make(mode, { wakeMs: 60, requestMs: 400 });
+    await server.start();
+    await press(server).settled;
+    const error = await decode(server).then(() => null, cause => cause);
+    expect(error).toMatchObject({ status: "TIMEOUT", attempt: { partial_stdout: "", raw_stdout_base64: "" } });
+  });
+
+  test.each(["failed-load", "hung-load"])("%s: his waiting decode goes to the fallback without a second load", async mode => {
+    const phases: string[] = [];
+    const server = make(mode, { startupMs: 600, onState: phase => { phases.push(phase); } });
+    const held = spyOn(parakeetServer, "foreground").mockImplementation(work => server.foreground(work));
+    const take = testTmp("recognizer-wake", "take.wav");
+    await press(make()).settled; // writes the silent file, whose header the take borrows
+    const wav = Buffer.from(readFileSync(join(getStateDir(), "recognizer-wake.wav")));
+    for (let at = 44; at < wav.length; at += 2) wav.writeInt16LE(1000, at);
+    writeFileSync(take, wav);
+    const backend = new ParakeetBackend({ transcribe: path => server.transcribe(path), unload: () => server.unload(),
+      env: () => ({ QA_VOICE_WHISPER_LANG: "en" }), speechProbe: async () => ({ status: "UNKNOWN" }) as never,
+      fallbackBackend: { name: "whisper-test", isAvailable: async () => true,
+        transcribe: async () => ({ text: "Whisper kept the whole recording.", backend: "whisper-test", durationMs: 1 }) } });
+    try {
+      const wake = press(server);
+      await until(() => server.pid !== null);
+      wake.captureEnded();
+      expect((await backend.transcribe(take)).text).toBe("Whisper kept the whole recording.");
+      expect(phases.filter(phase => phase === "loading")).toHaveLength(1);
+      await wake.settled;
+    } finally { held.mockRestore(); }
+  });
+
+  test("a load no take wants any more is given up, and the recognizer can be switched", async () => {
+    const phases: string[] = [];
+    const server = make("hung-load", { startupMs: 60_000, wakeAbandonMs: 100, onState: phase => { phases.push(phase); } });
+    const wake = press(server);
+    await until(() => server.pid !== null);
+    await Bun.sleep(250);
+    expect(server.pid).not.toBeNull(); // he is still talking: the load goes on
+    expect(recognizerSwitchRefusal()).toBe("request-active");
+    wake.captureEnded();
+    await until(() => recognizerSwitchRefusal() === null);
+    await wake.settled;
+    expect(server.pid).toBeNull();
+    expect(phases).not.toContain("error");
+  });
+
+  test("a decode that waits for the load keeps it going after the take", async () => {
+    const phases: string[] = [];
+    const server = make("slow-load", { wakeAbandonMs: 20, onState: phase => { phases.push(phase); } });
+    const wake = press(server);
+    await until(() => server.pid !== null);
+    const words = decode(server);
+    wake.captureEnded();
+    expect((await words).text).toBe("His words after 0 wakes.");
+    expect(phases).toEqual(["loading", "ready"]);
+    await wake.settled;
   });
 
   test("it counts as in use for unload decisions and never as voice use for the away clock", async () => {
@@ -196,24 +286,9 @@ describe("wake the recognizer at the press", () => {
   });
 
   test("a row that cannot be written stays out of the take", async () => {
-    await press(make(), { log: () => { throw new Error("journal locked"); } }).settled;
+    let calls = 0;
+    const { settled } = press(make(), { log: () => { calls++; throw new Error("journal locked"); } });
+    expect(await settled).toBeUndefined();
+    expect(calls).toBe(1);
   });
-});
-
-test("waitForInput wakes once per recording, without waiting, and ends it with the capture", async () => {
-  const order: string[] = [];
-  const spies = [
-    spyOn(socket, "broadcast").mockImplementation(() => {}),
-    spyOn(recognizerWake, "wakeRecognizerAtRecordingStart").mockImplementation(() => {
-      order.push("wake");
-      return { captureEnded: () => { order.push("ended"); }, settled: new Promise<void>(() => {}) };
-    }),
-    spyOn(input, "recordToBuffer").mockImplementation(async () => { order.push("record"); return null; }),
-  ];
-  try {
-    expect(await input.waitForInput(30, "standard", true)).toBeNull();
-    spies[2]!.mockImplementation((async () => { order.push("record"); throw new Error("Synthetic recorder failure"); }) as never);
-    await expect(input.waitForInput(30, "standard", true)).rejects.toThrow("Synthetic recorder failure");
-    expect(order).toEqual(["wake", "record", "ended", "wake", "record", "ended"]);
-  } finally { for (const spy of spies) spy.mockRestore(); }
 });

@@ -1,12 +1,13 @@
 /**
  * Wake the recognizer while he speaks. After a break the first decode is slow (M4, takes of 5-30 s:
  * median 0.4 s within 2 minutes of the last take, 3.6 s after 10 minutes or first of the day), and a
- * model that was only loaded has never decoded. One silent decode at the press hides that cost.
+ * model that was only loaded has never decoded. One silent decode as he begins hides that cost.
  *
  * It may never cost him anything:
- *  - fire and forget: nothing at the press waits for it, and no error leaves this module;
+ *  - it is called after the first captured audio, so not even its settings read precedes the microphone;
+ *  - fire and forget: nothing waits for it, and no error leaves this module;
  *  - a wake-up that has not begun when the recording ends, or when a real decode is waiting, never begins;
- *  - one that has begun is work the real decode would have paid itself, plus one warm silent decode;
+ *  - a real decode waits at most EARLY_YIELD_MS for a silent one, and shares the outcome of a load;
  *  - it is maintenance: in use for the busy and unload guards, never voice use for the away clock.
  */
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
@@ -77,12 +78,12 @@ export interface RecognizerWake {
   readonly settled: Promise<void>;
 }
 
-/** Once per recording, at its start. A warm recognizer is left alone and logs nothing. */
+/** Once per recording, when its first audio is in. A warm recognizer is left alone and logs nothing. */
 export function wakeRecognizerAtRecordingStart(overrides: Partial<RecognizerWakeDeps> = {}): RecognizerWake {
   const deps = { ...defaults(), ...overrides };
   const ended = new AbortController();
   const run = async (): Promise<void> => {
-    await null; // The caller goes on to open the microphone first.
+    await null; // The capture loop goes on first.
     const started = deps.now();
     let engine: Recognizer | null = null, idleMs: number | null = null;
     let status: WakeOutcome | "failed" = "failed", error: string | null = null;
