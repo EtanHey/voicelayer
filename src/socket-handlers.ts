@@ -110,6 +110,7 @@ import {
   setWhisperPerformanceEffort,
 } from "./whisper-performance";
 import { setRecordingHold } from "./recording-hold";
+import { archiveKeptTakes } from "./kept-takes";
 import { readWhisperModelStatus } from "./model-status";
 import {
   ensureServer,
@@ -761,6 +762,9 @@ function handleSocketCommandAdmitted(
       return withRecognizerMaintenance(command, () => handleResidencyCommand(command));
     case "set_recognizer_residency":
       return setRecognizerResidency(command.engine, command.action).then(result => ({ ...buildAck(command, result.outcome, result.reason), recognizer_status: result.recognizer_status }));
+    case "archive_kept_takes":
+      archiveKeptTakes();
+      return buildAck(command, "accept");
     case "memory_pressure":
       // c8-M2: polish server first; Parakeet only when critical or persisting (src/memory-pressure.ts).
       return respondToMemoryPressure(command.level).then(result => ({ ...buildAck(command, result.outcome, result.reason), recognizer_status: readRecognizerStatus() }));

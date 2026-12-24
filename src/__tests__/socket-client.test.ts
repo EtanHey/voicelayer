@@ -496,6 +496,8 @@ describe("socket-client", () => {
     )!;
     expect(hello.role).toBe("mcp-daemon");
     expect(hello.accepts_commands).toBe(true);
+    // VoiceBar opens the microphone at the key press only for a daemon that says it can read that sound.
+    expect(hello.press_recorder).toBe(1);
   });
 
   it("notifies the daemon after each VoiceBar connection so persistent status can replay", async () => {

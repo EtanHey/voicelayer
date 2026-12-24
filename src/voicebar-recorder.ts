@@ -7,10 +7,15 @@ import { connect, type Socket } from "node:net";
 
 export interface RecorderSource { path: string; token: string }
 
-/** A header needs no microphone, only a running VoiceBar. Slower than this and sox takes over. */
-export const RECORDER_HEADER_TIMEOUT_MS = 1500;
-/** After a stop, or after VoiceBar ended the take by itself: how long the missing other half may take. */
+// Which recorder protocol this daemon speaks. VoiceBar records from the key press only for a daemon that says so.
+export const VOICEBAR_RECORDER_VERSION = 1;
+// The header needs an open microphone, and a sleeping Bluetooth device can take seconds. VoiceBar holds the sound
+// meanwhile, so waiting loses nothing, while a sox started too early is a second open microphone.
+export const RECORDER_HEADER_TIMEOUT_MS = 8000;
+// After a stop, or after VoiceBar ended the take by itself: how long nothing at all may arrive.
 export const RECORDER_END_LIMIT_MS = 5000;
+const MAX_HEADER_BYTES = 4096;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
 const FRAME_HEAD_BYTES = 5;
 const SOUND = 0x41, READY = 0x52, END = 0x45;
 
@@ -26,10 +31,18 @@ export interface VoiceBarRecorder {
   endReason(): string | null;
   /** Ask for the end: VoiceBar keeps its tail, closes the microphone, sends the rest. A repeat does nothing. */
   stop(): void;
-  /** Nothing more is wanted. */
+  /** Nothing more is wanted: VoiceBar may forget what it still holds. */
   kill(): void;
   /** Settles only on VoiceBar's word that the microphone is closed, or when its end of the socket is gone. */
   readonly exited: Promise<number>;
+}
+
+// VoiceBar did not answer in time and has not let go either, so its microphone may be open: no sox. It was told to
+// stop. `late` is the take if it still comes, or null once VoiceBar has closed without one.
+export class VoiceBarRecorderStuckError extends Error {
+  constructor(readonly exited: Promise<number>, readonly late: Promise<VoiceBarRecorder | null>) {
+    super("VoiceBar's recorder did not answer in time");
+  }
 }
 
 export function parseRecorderSource(value: unknown): RecorderSource | null {
@@ -40,7 +53,8 @@ export function parseRecorderSource(value: unknown): RecorderSource | null {
   return { path, token };
 }
 
-/** Rejects when there is no usable header in time; the caller then records with sox. */
+// Rejects with VoiceBarRecorderStuckError, or with another error once the connection is gone. VoiceBar closes it only
+// after its microphone, so after any other error the caller may record with sox.
 export function openVoiceBarRecorder(
   source: RecorderSource,
   onReady: (stages: Record<string, unknown>) => void = () => {},
@@ -49,14 +63,21 @@ export function openVoiceBarRecorder(
   return new Promise((resolve, reject) => {
     const socket: Socket = connect({ path: source.path });
     const { promise: exited, resolve: exit } = Promise.withResolvers<number>();
+    const { promise: lateTake, resolve: arrivedLate } = Promise.withResolvers<VoiceBarRecorder | null>();
     let pending: Buffer = Buffer.alloc(0);
-    let opened = false, ended = false, stopped = false;
+    let opened = false, ended = false, stopped = false, late = false;
     let reason: string | null = null;
+    let failure = new Error("VoiceBar refused this take");
     let sound!: ReadableStreamDefaultController<Uint8Array>;
     const stdout = new ReadableStream<Uint8Array>({ start: (controller) => { sound = controller; } });
 
-    const fail = (error: Error) => { clearTimeout(timer); socket.destroy(); reject(error); };
-    const timer = setTimeout(() => fail(new Error("no header in time")), timeoutMs);
+    const send = (message: object) => { if (!ended && socket.writable) socket.write(JSON.stringify(message) + "\n"); };
+    const stop = () => { if (!stopped) { stopped = true; send({ cmd: "stop" }); } };
+    const timer = setTimeout(() => {
+      late = true;
+      stop();
+      reject(new VoiceBarRecorderStuckError(exited, lateTake));
+    }, timeoutMs);
     const finish = () => {
       if (ended) return;
       ended = true;
@@ -64,36 +85,37 @@ export function openVoiceBarRecorder(
       exit(0);
       socket.end();
     };
-    const send = (message: object) => { if (!ended && !socket.destroyed) socket.write(JSON.stringify(message) + "\n"); };
 
     const readHeader = (): boolean => {
       const newline = pending.indexOf(0x0a);
+      if ((newline < 0 ? pending.length : newline) > MAX_HEADER_BYTES) throw new Error("header too long");
       if (newline < 0) return false;
       const header = JSON.parse(pending.subarray(0, newline).toString("utf8"));
-      if (header.v !== 1 || !Number.isInteger(header.rate) || header.rate < 8000 || header.rate > 384_000 ||
+      if (header.v !== VOICEBAR_RECORDER_VERSION ||
+          !Number.isInteger(header.rate) || header.rate < 8000 || header.rate > 384_000 ||
           !Number.isInteger(header.channels) || header.channels < 1 || header.channels > 64) {
         throw new Error("unsupported header");
       }
       pending = pending.subarray(newline + 1);
       opened = true;
       clearTimeout(timer);
-      resolve({
-        stderr: null, stdout, exited,
+      const recorder: VoiceBarRecorder = {
+        stderr: null, stdout, exited, stop,
         sampleRate: header.rate, channels: header.channels, heldBytes: Number(header.held_bytes) || 0,
         endReason: () => reason,
-        stop: () => { if (!stopped) { stopped = true; send({ cmd: "stop" }); } },
         kill: () => send({ cmd: "close" }),
-      });
+      };
+      if (late) arrivedLate(recorder); else resolve(recorder);
       return true;
     };
 
-    socket.on("connect", () => send({ token: source.token }));
-    socket.on("data", (data: Buffer) => {
+    const onData = (data: Buffer) => {
       pending = pending.length === 0 ? Buffer.from(data) : Buffer.concat([pending, data]);
       try {
         if (!opened && !readHeader()) return;
         while (!ended && pending.length >= FRAME_HEAD_BYTES) {
           const end = FRAME_HEAD_BYTES + pending.readUInt32LE(1);
+          if (end > MAX_FRAME_BYTES) throw new Error("frame too long");
           if (pending.length < end) break;
           const type = pending[0], body = pending.subarray(FRAME_HEAD_BYTES, end);
           pending = pending.subarray(end);
@@ -102,14 +124,24 @@ export function openVoiceBarRecorder(
           else if (type === END) { reason = String(JSON.parse(body.toString("utf8")).reason); finish(); }
         }
       } catch (error) {
-        const failure = error instanceof Error ? error : new Error(String(error));
-        if (!opened) return fail(failure);
+        failure = error instanceof Error ? error : new Error(String(error));
         console.error(`[voicelayer] VoiceBar's recorder sent something unreadable: ${failure.message}`);
-        socket.destroy();
+        // Hang up and wait: VoiceBar closes its microphone, keeps what it had not sent, then closes the connection.
+        pending = Buffer.alloc(0);
+        socket.off("data", onData);
+        socket.resume();
+        socket.end();
       }
-    });
-    socket.on("error", (error) => { if (!opened) fail(error); });
+    };
+    socket.on("connect", () => send({ token: source.token }));
+    socket.on("data", onData);
+    socket.on("error", (error) => { if (!opened) failure = error; });
     // The other end is gone, so its microphone client is too: macOS closes a dead process's device.
-    socket.on("close", () => { if (opened) finish(); else fail(new Error("VoiceBar refused this take")); });
+    socket.on("close", () => {
+      clearTimeout(timer);
+      finish();
+      arrivedLate(null);
+      if (!opened && !late) reject(failure);
+    });
   });
 }

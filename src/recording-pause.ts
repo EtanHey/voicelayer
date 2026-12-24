@@ -25,6 +25,9 @@ export interface RecordingPauseSpan {
   dropped_ms: number;
 }
 
+// Resume names a moment VoiceBar has captured and the daemon may already have read past, by a scheduling delay.
+const RECLAIM_BYTES = 30 * SAMPLE_RATE * BYTES_PER_SAMPLE;
+
 const toMs = (bytes: number) => Math.round(bytes / BYTES_PER_MS);
 
 interface Cut {
@@ -37,6 +40,8 @@ interface Cut {
   droppedBytes: number;
 }
 
+interface Dropped { chunk: Uint8Array; at: number; sourceBytes: number }
+
 // Cuts where he clicked, in the recorder's own bytes. VoiceBar says how much it had captured at the click, because
 // the daemon may be seconds behind and must not drop words from before it. sox says nothing: then the click is where
 // the daemon has read to.
@@ -46,6 +51,8 @@ export class RecordingPauseGate {
   private pausedAtMs: number | null = null;
   private pausedTotalMs = 0;
   private readonly cuts: Cut[] = [];
+  // The last seconds an open pause dropped, in memory only.
+  private recent: Dropped[] = [];
 
   constructor(
     private readonly startedAtMs: number,
@@ -74,21 +81,41 @@ export class RecordingPauseGate {
     return true;
   }
 
-  // Whether a normalized PCM chunk joins the take. Called in capture order, once per chunk.
-  // `sourceBytes` is the same stretch before resampling.
-  admit(bytes: number, sourceBytes = bytes): boolean {
+  // Once, right after resume: sound from after the click that was already dropped. It belongs to the take.
+  reclaim(): Uint8Array[] {
+    const cut = this.cuts.at(-1);
+    const parts = this.recent.splice(0).flatMap(({ chunk, at, sourceBytes }) => {
+      const part = chunk.slice(offsetIn(chunk, at, sourceBytes, cut!.to));
+      return part.byteLength > 0 ? [part] : [];
+    });
+    for (const part of parts) {
+      cut!.droppedBytes -= part.byteLength;
+      this.admittedBytes += part.byteLength;
+    }
+    return parts;
+  }
+
+  // The part of a normalized PCM chunk that joins the take, or null. Called in capture order, once per chunk.
+  // `sourceBytes` is the same stretch before resampling. The click tail ends on a whole chunk; a resume may fall
+  // inside one, and every sample after it stays.
+  admit(chunk: Uint8Array, sourceBytes = chunk.byteLength): Uint8Array | null {
     const at = this.seenBytes;
     this.seenBytes += sourceBytes;
+    let from = at;
     for (const cut of this.cuts) {
-      if (at < cut.from && at < cut.to) continue;
+      if (from < cut.from && at < cut.to) continue;
       cut.keptAtBytes ??= this.admittedBytes;
-      if (at < cut.to) {
-        cut.droppedBytes += bytes;
-        return false;
-      }
+      const before = offsetIn(chunk, at, sourceBytes, from);
+      from = Math.max(from, Math.min(cut.to, this.seenBytes));
+      cut.droppedBytes += offsetIn(chunk, at, sourceBytes, from) - before;
     }
-    this.admittedBytes += bytes;
-    return true;
+    const part = chunk.slice(offsetIn(chunk, at, sourceBytes, from));
+    if (part.byteLength === 0 && this.isPaused()) {
+      this.recent.push({ chunk, at, sourceBytes });
+      while (this.recent.length * chunk.byteLength > RECLAIM_BYTES) this.recent.shift();
+    }
+    this.admittedBytes += part.byteLength;
+    return part.byteLength > 0 ? part : null;
   }
 
   // Wall time minus time spent paused; it stands still during a pause. Silence deadlines use this clock.
@@ -116,4 +143,11 @@ export class RecordingPauseGate {
     cut.to = atBytes;
     if (this.seenBytes >= cut.to) cut.keptAtBytes ??= this.admittedBytes;
   }
+}
+
+// Where a moment, counted in the recorder's own bytes, falls inside a normalized chunk: whole samples.
+function offsetIn(chunk: Uint8Array, at: number, sourceBytes: number, moment: number): number {
+  if (moment <= at) return 0;
+  if (moment >= at + sourceBytes) return chunk.byteLength;
+  return Math.floor(((chunk.byteLength / BYTES_PER_SAMPLE) * (moment - at)) / sourceBytes) * BYTES_PER_SAMPLE;
 }
