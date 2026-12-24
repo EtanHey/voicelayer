@@ -1,0 +1,2572 @@
+{
+  "row": "dictation-ready-le20s",
+  "schema": 5,
+  "measured_sha": "71c9c00b437956979bc99f52170b43748b2008a3",
+  "closure_sha256": "f298cfa64c9f585091efe9c815459df24f72dab951a8392886429f3324e8c95c",
+  "closure_files": 136,
+  "dirty": false,
+  "host": {
+    "cpu": "Apple M1 Pro",
+    "memory_bytes": 34359738368
+  },
+  "models": {
+    "recognizer": "parakeet",
+    "parakeet_weights_sha256": "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592",
+    "parakeet_config_sha256": "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c",
+    "parakeet_tokenizer_sha256": "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e",
+    "qwen_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "qwen_sha256": "633764c902cd7ab9fddd26b6a312d83892fc42ce215c144d0a734fc891893884",
+    "polish_model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+    "stop": "physical"
+  },
+  "runtime": {
+    "bun_version": "1.4.5",
+    "parakeet_python_sha256": "057b82b84cef12a5c87f8cb306a776eb960126a732b670914b09dc9685770666",
+    "mlx_python_sha256": "dae6c8967e43c1f267296ca42c4a5b5bbb43eeb8334915369f0c3f8fdc6728cb",
+    "mlx_lm_version": "0.31.3"
+  },
+  "measured_at": "2026-12-24T01:32:11.637Z",
+  "settings": {
+    "polish": true,
+    "warm_prefix": true,
+    "smart_chunks": false,
+    "outro_gate": true,
+    "coherent_paragraphs": false,
+    "pause_paragraphs": true,
+    "chunked_stt": false
+  },
+  "polish": "on",
+  "complete": true,
+  "loaded": true,
+  "passes": [
+    {
+      "load1_before": 20.66845703125,
+      "load1_after": 17.13818359375,
+      "takes": [
+        {
+          "id": "synthetic-0",
+          "release_to_ready_ms": 1118.7821660000009,
+          "release_wall_ms": 1798073272155,
+          "ready_wall_ms": 1798073273274,
+          "first_pcm_wall_ms": 1798073269071.765,
+          "clip_end_wall_ms": 1798073272152.722,
+          "clip_bytes_emitted": 98020,
+          "recorder_bytes_emitted": 108160,
+          "captured_bytes": 108160,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.0576171875,
+          "tree_footprint_mb": 6048,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-1",
+          "release_to_ready_ms": 1630.931666999997,
+          "release_wall_ms": 1798073279651,
+          "ready_wall_ms": 1798073281282,
+          "first_pcm_wall_ms": 1798073273846.9639,
+          "clip_end_wall_ms": 1798073279648.119,
+          "clip_bytes_emitted": 185008,
+          "recorder_bytes_emitted": 195200,
+          "captured_bytes": 195200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 20.65234375,
+          "tree_footprint_mb": 6513,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-2",
+          "release_to_ready_ms": 2396.897833999996,
+          "release_wall_ms": 1798073296272,
+          "ready_wall_ms": 1798073298669,
+          "first_pcm_wall_ms": 1798073282545.268,
+          "clip_end_wall_ms": 1798073296270.078,
+          "clip_bytes_emitted": 438528,
+          "recorder_bytes_emitted": 448640,
+          "captured_bytes": 448640,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 20.43994140625,
+          "tree_footprint_mb": 7192,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-3",
+          "release_to_ready_ms": 3695.9349169999914,
+          "release_wall_ms": 1798073324142,
+          "ready_wall_ms": 1798073327838,
+          "first_pcm_wall_ms": 1798073300160.549,
+          "clip_end_wall_ms": 1798073324128.551,
+          "clip_bytes_emitted": 766464,
+          "recorder_bytes_emitted": 776320,
+          "captured_bytes": 776320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 21.71875,
+          "tree_footprint_mb": 8695,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-4",
+          "release_to_ready_ms": 5028.041166999996,
+          "release_wall_ms": 1798073398191,
+          "ready_wall_ms": 1798073403219,
+          "first_pcm_wall_ms": 1798073370216.115,
+          "clip_end_wall_ms": 1798073398183.445,
+          "clip_bytes_emitted": 894170,
+          "recorder_bytes_emitted": 903680,
+          "captured_bytes": 903680,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 17.1015625,
+          "tree_footprint_mb": 7963,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-5",
+          "release_to_ready_ms": 9038.094375,
+          "release_wall_ms": 1798073458587,
+          "ready_wall_ms": 1798073467625,
+          "first_pcm_wall_ms": 1798073406678.6711,
+          "clip_end_wall_ms": 1798073458586.0889,
+          "clip_bytes_emitted": 1660466,
+          "recorder_bytes_emitted": 1670400,
+          "captured_bytes": 1670400,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 15.0791015625,
+          "tree_footprint_mb": 10002,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-6",
+          "release_to_ready_ms": 1047.8394579999986,
+          "release_wall_ms": 1798073506939,
+          "ready_wall_ms": 1798073507987,
+          "first_pcm_wall_ms": 1798073502958.3052,
+          "clip_end_wall_ms": 1798073506921.1929,
+          "clip_bytes_emitted": 126720,
+          "recorder_bytes_emitted": 136320,
+          "captured_bytes": 136320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 20.10888671875,
+          "tree_footprint_mb": 6048,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-7",
+          "release_to_ready_ms": 1594.7878749999945,
+          "release_wall_ms": 1798073515331,
+          "ready_wall_ms": 1798073516926,
+          "first_pcm_wall_ms": 1798073508549.7588,
+          "clip_end_wall_ms": 1798073515330.6328,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 225920,
+          "captured_bytes": 225920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 20.02001953125,
+          "tree_footprint_mb": 6563,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-8",
+          "release_to_ready_ms": 2489.5250000000015,
+          "release_wall_ms": 1798073529379,
+          "ready_wall_ms": 1798073531869,
+          "first_pcm_wall_ms": 1798073517871.641,
+          "clip_end_wall_ms": 1798073529377.967,
+          "clip_bytes_emitted": 367742,
+          "recorder_bytes_emitted": 377600,
+          "captured_bytes": 377600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.10205078125,
+          "tree_footprint_mb": 7191,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-9",
+          "release_to_ready_ms": 3959.285957999993,
+          "release_wall_ms": 1798073554533,
+          "ready_wall_ms": 1798073558492,
+          "first_pcm_wall_ms": 1798073534006.644,
+          "clip_end_wall_ms": 1798073554532.321,
+          "clip_bytes_emitted": 656192,
+          "recorder_bytes_emitted": 666240,
+          "captured_bytes": 666240,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.6826171875,
+          "tree_footprint_mb": 8748,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-10",
+          "release_to_ready_ms": 5295.038583000001,
+          "release_wall_ms": 1798073641165,
+          "ready_wall_ms": 1798073646460,
+          "first_pcm_wall_ms": 1798073606318.4841,
+          "clip_end_wall_ms": 1798073641164.212,
+          "clip_bytes_emitted": 1114368,
+          "recorder_bytes_emitted": 1123200,
+          "captured_bytes": 1123200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 27.2666015625,
+          "tree_footprint_mb": 6150,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-11",
+          "release_to_ready_ms": 8514.050208999979,
+          "release_wall_ms": 1798073711232,
+          "ready_wall_ms": 1798073719746,
+          "first_pcm_wall_ms": 1798073650105.064,
+          "clip_end_wall_ms": 1798073711229.829,
+          "clip_bytes_emitted": 1955328,
+          "recorder_bytes_emitted": 1964800,
+          "captured_bytes": 1964800,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 24.43798828125,
+          "tree_footprint_mb": 8020,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-12",
+          "release_to_ready_ms": 1229.0805419999997,
+          "release_wall_ms": 1798073771225,
+          "ready_wall_ms": 1798073772454,
+          "first_pcm_wall_ms": 1798073768578.03,
+          "clip_end_wall_ms": 1798073771224.4028,
+          "clip_bytes_emitted": 84074,
+          "recorder_bytes_emitted": 93440,
+          "captured_bytes": 93440,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.06005859375,
+          "tree_footprint_mb": 5941,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-13",
+          "release_to_ready_ms": 1567.786791999999,
+          "release_wall_ms": 1798073778935,
+          "ready_wall_ms": 1798073780502,
+          "first_pcm_wall_ms": 1798073773049.3381,
+          "clip_end_wall_ms": 1798073778933.582,
+          "clip_bytes_emitted": 187566,
+          "recorder_bytes_emitted": 197120,
+          "captured_bytes": 197120,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.37548828125,
+          "tree_footprint_mb": 6404,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-14",
+          "release_to_ready_ms": 2593.3740000000034,
+          "release_wall_ms": 1798073796407,
+          "ready_wall_ms": 1798073799000,
+          "first_pcm_wall_ms": 1798073781819.315,
+          "clip_end_wall_ms": 1798073796406.535,
+          "clip_bytes_emitted": 466176,
+          "recorder_bytes_emitted": 475520,
+          "captured_bytes": 475520,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.26513671875,
+          "tree_footprint_mb": 7067,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-15",
+          "release_to_ready_ms": 3994.3078749999986,
+          "release_wall_ms": 1798073825069,
+          "ready_wall_ms": 1798073829064,
+          "first_pcm_wall_ms": 1798073800656.623,
+          "clip_end_wall_ms": 1798073825060.095,
+          "clip_bytes_emitted": 780288,
+          "recorder_bytes_emitted": 791040,
+          "captured_bytes": 791040,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.8701171875,
+          "tree_footprint_mb": 8649,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-16",
+          "release_to_ready_ms": 5095.177124999995,
+          "release_wall_ms": 1798073902510,
+          "ready_wall_ms": 1798073907606,
+          "first_pcm_wall_ms": 1798073875147.776,
+          "clip_end_wall_ms": 1798073902508.437,
+          "clip_bytes_emitted": 875074,
+          "recorder_bytes_emitted": 884480,
+          "captured_bytes": 883840,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 30.84765625,
+          "tree_footprint_mb": 8112,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-17",
+          "release_to_ready_ms": 8525.468584000002,
+          "release_wall_ms": 1798073996951,
+          "ready_wall_ms": 1798074005476,
+          "first_pcm_wall_ms": 1798073947668.473,
+          "clip_end_wall_ms": 1798073996949.2158,
+          "clip_bytes_emitted": 1576952,
+          "recorder_bytes_emitted": 1585280,
+          "captured_bytes": 1585280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 25.72021484375,
+          "tree_footprint_mb": 7810,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-18",
+          "release_to_ready_ms": 1131.9189579999947,
+          "release_wall_ms": 1798074015069,
+          "ready_wall_ms": 1798074016201,
+          "first_pcm_wall_ms": 1798074011539.403,
+          "clip_end_wall_ms": 1798074015067.7969,
+          "clip_bytes_emitted": 112128,
+          "recorder_bytes_emitted": 121600,
+          "captured_bytes": 121600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.52587890625,
+          "tree_footprint_mb": 5938,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-19",
+          "release_to_ready_ms": 1701.7237909999967,
+          "release_wall_ms": 1798074023562,
+          "ready_wall_ms": 1798074025264,
+          "first_pcm_wall_ms": 1798074016774.5017,
+          "clip_end_wall_ms": 1798074023561.52,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 226560,
+          "captured_bytes": 226560,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.3232421875,
+          "tree_footprint_mb": 6287,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-20",
+          "release_to_ready_ms": 2642.0703749999957,
+          "release_wall_ms": 1798074037228,
+          "ready_wall_ms": 1798074039870,
+          "first_pcm_wall_ms": 1798074026401.9512,
+          "clip_end_wall_ms": 1798074037225.399,
+          "clip_bytes_emitted": 345900,
+          "recorder_bytes_emitted": 355840,
+          "captured_bytes": 355840,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.75341796875,
+          "tree_footprint_mb": 6933,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-21",
+          "release_to_ready_ms": 3569.160917000001,
+          "release_wall_ms": 1798074060635,
+          "ready_wall_ms": 1798074064205,
+          "first_pcm_wall_ms": 1798074041625.356,
+          "clip_end_wall_ms": 1798074060633.646,
+          "clip_bytes_emitted": 607364,
+          "recorder_bytes_emitted": 616320,
+          "captured_bytes": 616320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 23.3935546875,
+          "tree_footprint_mb": 8206,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-22",
+          "release_to_ready_ms": 5072.354625,
+          "release_wall_ms": 1798074140786,
+          "ready_wall_ms": 1798074145858,
+          "first_pcm_wall_ms": 1798074108782.208,
+          "clip_end_wall_ms": 1798074140783.844,
+          "clip_bytes_emitted": 1023744,
+          "recorder_bytes_emitted": 1032960,
+          "captured_bytes": 1032960,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 19.91748046875,
+          "tree_footprint_mb": 6137,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-23",
+          "release_to_ready_ms": 8814.406208999993,
+          "release_wall_ms": 1798074210535,
+          "ready_wall_ms": 1798074219349,
+          "first_pcm_wall_ms": 1798074149471.185,
+          "clip_end_wall_ms": 1798074210533.822,
+          "clip_bytes_emitted": 1953792,
+          "recorder_bytes_emitted": 1962240,
+          "captured_bytes": 1962240,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 2,
+            "missing": 2
+          },
+          "load1": 19.6611328125,
+          "tree_footprint_mb": 8015,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-24",
+          "release_to_ready_ms": 963.6576669999995,
+          "release_wall_ms": 1798074274557,
+          "ready_wall_ms": 1798074275521,
+          "first_pcm_wall_ms": 1798074272331.605,
+          "clip_end_wall_ms": 1798074274553.1409,
+          "clip_bytes_emitted": 70838,
+          "recorder_bytes_emitted": 79360,
+          "captured_bytes": 79360,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 23.49267578125,
+          "tree_footprint_mb": 5941,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-25",
+          "release_to_ready_ms": 1522.1865409999955,
+          "release_wall_ms": 1798074281843,
+          "ready_wall_ms": 1798074283365,
+          "first_pcm_wall_ms": 1798074276076.3408,
+          "clip_end_wall_ms": 1798074281841.48,
+          "clip_bytes_emitted": 183894,
+          "recorder_bytes_emitted": 193920,
+          "captured_bytes": 193920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 22.65234375,
+          "tree_footprint_mb": 6206,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-26",
+          "release_to_ready_ms": 2561.568833999998,
+          "release_wall_ms": 1798074297490,
+          "ready_wall_ms": 1798074300052,
+          "first_pcm_wall_ms": 1798074284229.048,
+          "clip_end_wall_ms": 1798074297489.1501,
+          "clip_bytes_emitted": 423936,
+          "recorder_bytes_emitted": 433280,
+          "captured_bytes": 433280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.85693359375,
+          "tree_footprint_mb": 7065,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-27",
+          "release_to_ready_ms": 3886.4825839999976,
+          "release_wall_ms": 1798074325819,
+          "ready_wall_ms": 1798074329706,
+          "first_pcm_wall_ms": 1798074301709.739,
+          "clip_end_wall_ms": 1798074325817.454,
+          "clip_bytes_emitted": 771072,
+          "recorder_bytes_emitted": 780160,
+          "captured_bytes": 780160,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 23.36474609375,
+          "tree_footprint_mb": 8664,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-28",
+          "release_to_ready_ms": 4927.919792000001,
+          "release_wall_ms": 1798074402281,
+          "ready_wall_ms": 1798074407209,
+          "first_pcm_wall_ms": 1798074374596.745,
+          "clip_end_wall_ms": 1798074402280.8718,
+          "clip_bytes_emitted": 885512,
+          "recorder_bytes_emitted": 895360,
+          "captured_bytes": 895360,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 22.04150390625,
+          "tree_footprint_mb": 8129,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-29",
+          "release_to_ready_ms": 8704.177582999997,
+          "release_wall_ms": 1798074498156,
+          "ready_wall_ms": 1798074506860,
+          "first_pcm_wall_ms": 1798074446954.846,
+          "clip_end_wall_ms": 1798074498155.552,
+          "clip_bytes_emitted": 1638026,
+          "recorder_bytes_emitted": 1648000,
+          "captured_bytes": 1648000,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 23.4755859375,
+          "tree_footprint_mb": 7061,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "6930-75918-0004",
+          "release_to_ready_ms": 2308.737583999995,
+          "release_wall_ms": 1798074810629,
+          "ready_wall_ms": 1798074812938,
+          "first_pcm_wall_ms": 1798074799538.919,
+          "clip_end_wall_ms": 1798074810627.785,
+          "clip_bytes_emitted": 354080,
+          "recorder_bytes_emitted": 364800,
+          "captured_bytes": 364800,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 22.009765625,
+          "tree_footprint_mb": 6639,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "1320-122617-0000",
+          "release_to_ready_ms": 1731.6284579999992,
+          "release_wall_ms": 1798074822147,
+          "ready_wall_ms": 1798074823878,
+          "first_pcm_wall_ms": 1798074814302.0378,
+          "clip_end_wall_ms": 1798074822145.011,
+          "clip_bytes_emitted": 250720,
+          "recorder_bytes_emitted": 260480,
+          "captured_bytes": 260480,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 21.7001953125,
+          "tree_footprint_mb": 7116,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "5639-40744-0002",
+          "release_to_ready_ms": 2081.835290999996,
+          "release_wall_ms": 1798074833890,
+          "ready_wall_ms": 1798074835972,
+          "first_pcm_wall_ms": 1798074824963.289,
+          "clip_end_wall_ms": 1798074833889.218,
+          "clip_bytes_emitted": 285120,
+          "recorder_bytes_emitted": 294400,
+          "captured_bytes": 294400,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 1,
+            "lost": 1
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 20.97705078125,
+          "tree_footprint_mb": 7653,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "260-123440-0010",
+          "release_to_ready_ms": 1667.2985830000107,
+          "release_wall_ms": 1798074846059,
+          "ready_wall_ms": 1798074847727,
+          "first_pcm_wall_ms": 1798074837735.0889,
+          "clip_end_wall_ms": 1798074846058.0808,
+          "clip_bytes_emitted": 266080,
+          "recorder_bytes_emitted": 275200,
+          "captured_bytes": 275200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 20.31689453125,
+          "tree_footprint_mb": 8056,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7729-102255-0002",
+          "release_to_ready_ms": 1828.1129169999986,
+          "release_wall_ms": 1798074911325,
+          "ready_wall_ms": 1798074913153,
+          "first_pcm_wall_ms": 1798074903018.6711,
+          "clip_end_wall_ms": 1798074911323.4292,
+          "clip_bytes_emitted": 265600,
+          "recorder_bytes_emitted": 275840,
+          "captured_bytes": 275840,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 2,
+            "missing": 2
+          },
+          "load1": 17.08203125,
+          "tree_footprint_mb": 6409,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2094-142345-0001",
+          "release_to_ready_ms": 1916.8940829999992,
+          "release_wall_ms": 1798074922300,
+          "ready_wall_ms": 1798074924217,
+          "first_pcm_wall_ms": 1798074914252.658,
+          "clip_end_wall_ms": 1798074922298.773,
+          "clip_bytes_emitted": 256960,
+          "recorder_bytes_emitted": 265600,
+          "captured_bytes": 265600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.58740234375,
+          "tree_footprint_mb": 6594,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "3575-170457-0000",
+          "release_to_ready_ms": 1974.6638750000056,
+          "release_wall_ms": 1798074933764,
+          "ready_wall_ms": 1798074935739,
+          "first_pcm_wall_ms": 1798074925520.3618,
+          "clip_end_wall_ms": 1798074933763.9539,
+          "clip_bytes_emitted": 263360,
+          "recorder_bytes_emitted": 272640,
+          "captured_bytes": 272640,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.626953125,
+          "tree_footprint_mb": 6793,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7127-75947-0003",
+          "release_to_ready_ms": 1524.2255829999922,
+          "release_wall_ms": 1798074942895,
+          "ready_wall_ms": 1798074944420,
+          "first_pcm_wall_ms": 1798074936913.4631,
+          "clip_end_wall_ms": 1798074942894.377,
+          "clip_bytes_emitted": 191360,
+          "recorder_bytes_emitted": 200320,
+          "captured_bytes": 200320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.90234375,
+          "tree_footprint_mb": 6956,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2961-960-0001",
+          "release_to_ready_ms": 3333.2358749999985,
+          "release_wall_ms": 1798074953542,
+          "ready_wall_ms": 1798074956875,
+          "first_pcm_wall_ms": 1798074945271.77,
+          "clip_end_wall_ms": 1798074953541.3662,
+          "clip_bytes_emitted": 264002,
+          "recorder_bytes_emitted": 273920,
+          "captured_bytes": 273920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 17.228515625,
+          "tree_footprint_mb": 7286,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "8463-287645-0000",
+          "release_to_ready_ms": 3210.192167000001,
+          "release_wall_ms": 1798074964530,
+          "ready_wall_ms": 1798074967740,
+          "first_pcm_wall_ms": 1798074959787.071,
+          "clip_end_wall_ms": 1798074964528.527,
+          "clip_bytes_emitted": 151360,
+          "recorder_bytes_emitted": 161280,
+          "captured_bytes": 161280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.7392578125,
+          "tree_footprint_mb": 7239,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        }
+      ]
+    },
+    {
+      "load1_before": 17.13818359375,
+      "load1_after": 16.755859375,
+      "takes": [
+        {
+          "id": "synthetic-13",
+          "release_to_ready_ms": 1636.3320419999982,
+          "release_wall_ms": 1798075010418,
+          "ready_wall_ms": 1798075012055,
+          "first_pcm_wall_ms": 1798075004535.679,
+          "clip_end_wall_ms": 1798075010418.1252,
+          "clip_bytes_emitted": 187566,
+          "recorder_bytes_emitted": 197120,
+          "captured_bytes": 197120,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.974609375,
+          "tree_footprint_mb": 6393,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-14",
+          "release_to_ready_ms": 2647.8048749999944,
+          "release_wall_ms": 1798075027994,
+          "ready_wall_ms": 1798075030642,
+          "first_pcm_wall_ms": 1798075013407.848,
+          "clip_end_wall_ms": 1798075027993.303,
+          "clip_bytes_emitted": 466176,
+          "recorder_bytes_emitted": 476160,
+          "captured_bytes": 476160,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.64453125,
+          "tree_footprint_mb": 7195,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-18",
+          "release_to_ready_ms": 1109.336666999996,
+          "release_wall_ms": 1798075035860,
+          "ready_wall_ms": 1798075036969,
+          "first_pcm_wall_ms": 1798075032338.42,
+          "clip_end_wall_ms": 1798075035859.614,
+          "clip_bytes_emitted": 112128,
+          "recorder_bytes_emitted": 121600,
+          "captured_bytes": 121600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.90869140625,
+          "tree_footprint_mb": 7384,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-19",
+          "release_to_ready_ms": 1561.2616249999992,
+          "release_wall_ms": 1798075044366,
+          "ready_wall_ms": 1798075045928,
+          "first_pcm_wall_ms": 1798075037574.702,
+          "clip_end_wall_ms": 1798075044364.5288,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 225920,
+          "captured_bytes": 225920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.31591796875,
+          "tree_footprint_mb": 7656,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-20",
+          "release_to_ready_ms": 2398.2700840000034,
+          "release_wall_ms": 1798075057736,
+          "ready_wall_ms": 1798075060134,
+          "first_pcm_wall_ms": 1798075046909.3918,
+          "clip_end_wall_ms": 1798075057735.5818,
+          "clip_bytes_emitted": 345900,
+          "recorder_bytes_emitted": 355200,
+          "captured_bytes": 355200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.8974609375,
+          "tree_footprint_mb": 8242,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-21",
+          "release_to_ready_ms": 3017.298333999999,
+          "release_wall_ms": 1798075123885,
+          "ready_wall_ms": 1798075126902,
+          "first_pcm_wall_ms": 1798075104881.207,
+          "clip_end_wall_ms": 1798075123882.6602,
+          "clip_bytes_emitted": 607364,
+          "recorder_bytes_emitted": 616320,
+          "captured_bytes": 616320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.29345703125,
+          "tree_footprint_mb": 7243,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-24",
+          "release_to_ready_ms": 926.2753749999974,
+          "release_wall_ms": 1798075131162,
+          "ready_wall_ms": 1798075132088,
+          "first_pcm_wall_ms": 1798075128935.711,
+          "clip_end_wall_ms": 1798075131161.4849,
+          "clip_bytes_emitted": 70838,
+          "recorder_bytes_emitted": 80000,
+          "captured_bytes": 80000,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.67626953125,
+          "tree_footprint_mb": 7255,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-25",
+          "release_to_ready_ms": 1381.570209000005,
+          "release_wall_ms": 1798075138328,
+          "ready_wall_ms": 1798075139709,
+          "first_pcm_wall_ms": 1798075132564.1228,
+          "clip_end_wall_ms": 1798075138325.93,
+          "clip_bytes_emitted": 183894,
+          "recorder_bytes_emitted": 193920,
+          "captured_bytes": 193920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.67626953125,
+          "tree_footprint_mb": 7417,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-26",
+          "release_to_ready_ms": 2185.316042000006,
+          "release_wall_ms": 1798075153749,
+          "ready_wall_ms": 1798075155935,
+          "first_pcm_wall_ms": 1798075140486.513,
+          "clip_end_wall_ms": 1798075153747.7861,
+          "clip_bytes_emitted": 423936,
+          "recorder_bytes_emitted": 433920,
+          "captured_bytes": 433920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.1962890625,
+          "tree_footprint_mb": 8354,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "6930-75918-0004",
+          "release_to_ready_ms": 1880.4046670000025,
+          "release_wall_ms": 1798075216988,
+          "ready_wall_ms": 1798075218869,
+          "first_pcm_wall_ms": 1798075205902.899,
+          "clip_end_wall_ms": 1798075216986.7231,
+          "clip_bytes_emitted": 354080,
+          "recorder_bytes_emitted": 364800,
+          "captured_bytes": 364800,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 15.1484375,
+          "tree_footprint_mb": 6636,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "1320-122617-0000",
+          "release_to_ready_ms": 1455.7669170000008,
+          "release_wall_ms": 1798075228016,
+          "ready_wall_ms": 1798075229472,
+          "first_pcm_wall_ms": 1798075220168.206,
+          "clip_end_wall_ms": 1798075228015.727,
+          "clip_bytes_emitted": 250720,
+          "recorder_bytes_emitted": 260480,
+          "captured_bytes": 260480,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.7548828125,
+          "tree_footprint_mb": 7112,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "5639-40744-0002",
+          "release_to_ready_ms": 1898.8235419999983,
+          "release_wall_ms": 1798075239263,
+          "ready_wall_ms": 1798075241162,
+          "first_pcm_wall_ms": 1798075230337.2568,
+          "clip_end_wall_ms": 1798075239261.576,
+          "clip_bytes_emitted": 285120,
+          "recorder_bytes_emitted": 295040,
+          "captured_bytes": 295040,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.62158203125,
+          "tree_footprint_mb": 7645,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "260-123440-0010",
+          "release_to_ready_ms": 1435.8920839999919,
+          "release_wall_ms": 1798075250731,
+          "ready_wall_ms": 1798075252167,
+          "first_pcm_wall_ms": 1798075242408.9128,
+          "clip_end_wall_ms": 1798075250729.133,
+          "clip_bytes_emitted": 266080,
+          "recorder_bytes_emitted": 275200,
+          "captured_bytes": 274560,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.283203125,
+          "tree_footprint_mb": 8050,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7729-102255-0002",
+          "release_to_ready_ms": 1470.7612499999996,
+          "release_wall_ms": 1798075285203,
+          "ready_wall_ms": 1798075286674,
+          "first_pcm_wall_ms": 1798075276895.9219,
+          "clip_end_wall_ms": 1798075285201.637,
+          "clip_bytes_emitted": 265600,
+          "recorder_bytes_emitted": 275200,
+          "captured_bytes": 274560,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 2,
+            "missing": 2
+          },
+          "load1": 16.03369140625,
+          "tree_footprint_mb": 6408,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2094-142345-0001",
+          "release_to_ready_ms": 1705.2692919999972,
+          "release_wall_ms": 1798075295646,
+          "ready_wall_ms": 1798075297352,
+          "first_pcm_wall_ms": 1798075287596.227,
+          "clip_end_wall_ms": 1798075295644.557,
+          "clip_bytes_emitted": 256960,
+          "recorder_bytes_emitted": 266880,
+          "captured_bytes": 266880,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.8935546875,
+          "tree_footprint_mb": 6706,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "3575-170457-0000",
+          "release_to_ready_ms": 1703.7051250000004,
+          "release_wall_ms": 1798075306619,
+          "ready_wall_ms": 1798075308323,
+          "first_pcm_wall_ms": 1798075298374.042,
+          "clip_end_wall_ms": 1798075306616.699,
+          "clip_bytes_emitted": 263360,
+          "recorder_bytes_emitted": 273280,
+          "captured_bytes": 273280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.81640625,
+          "tree_footprint_mb": 6895,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7127-75947-0003",
+          "release_to_ready_ms": 1246.2651659999974,
+          "release_wall_ms": 1798075315348,
+          "ready_wall_ms": 1798075316594,
+          "first_pcm_wall_ms": 1798075309360.7947,
+          "clip_end_wall_ms": 1798075315346.4739,
+          "clip_bytes_emitted": 191360,
+          "recorder_bytes_emitted": 200320,
+          "captured_bytes": 200320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.50830078125,
+          "tree_footprint_mb": 6920,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2961-960-0001",
+          "release_to_ready_ms": 2779.289957999994,
+          "release_wall_ms": 1798075325551,
+          "ready_wall_ms": 1798075328331,
+          "first_pcm_wall_ms": 1798075317284.7942,
+          "clip_end_wall_ms": 1798075325549.978,
+          "clip_bytes_emitted": 264002,
+          "recorder_bytes_emitted": 273280,
+          "captured_bytes": 273280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 16.14697265625,
+          "tree_footprint_mb": 7308,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "8463-287645-0000",
+          "release_to_ready_ms": 2539.6421249999985,
+          "release_wall_ms": 1798075335622,
+          "ready_wall_ms": 1798075338161,
+          "first_pcm_wall_ms": 1798075330872.4602,
+          "clip_end_wall_ms": 1798075335619.864,
+          "clip_bytes_emitted": 151360,
+          "recorder_bytes_emitted": 161280,
+          "captured_bytes": 161280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.91943359375,
+          "tree_footprint_mb": 7301,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-0",
+          "release_to_ready_ms": 939.1006670000061,
+          "release_wall_ms": 1798075343465,
+          "ready_wall_ms": 1798075344404,
+          "first_pcm_wall_ms": 1798075340377.147,
+          "clip_end_wall_ms": 1798075343463.757,
+          "clip_bytes_emitted": 98020,
+          "recorder_bytes_emitted": 107520,
+          "captured_bytes": 106880,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.896484375,
+          "tree_footprint_mb": 7387,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-1",
+          "release_to_ready_ms": 1374.7698749999981,
+          "release_wall_ms": 1798075350694,
+          "ready_wall_ms": 1798075352069,
+          "first_pcm_wall_ms": 1798075344886.409,
+          "clip_end_wall_ms": 1798075350692.195,
+          "clip_bytes_emitted": 185008,
+          "recorder_bytes_emitted": 195200,
+          "captured_bytes": 195200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.583984375,
+          "tree_footprint_mb": 7557,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-2",
+          "release_to_ready_ms": 1967.1703330000018,
+          "release_wall_ms": 1798075366884,
+          "ready_wall_ms": 1798075368851,
+          "first_pcm_wall_ms": 1798075353152.894,
+          "clip_end_wall_ms": 1798075366882.7388,
+          "clip_bytes_emitted": 438528,
+          "recorder_bytes_emitted": 448000,
+          "captured_bytes": 448000,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.697265625,
+          "tree_footprint_mb": 8383,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-6",
+          "release_to_ready_ms": 1037.3388750000013,
+          "release_wall_ms": 1798075412716,
+          "ready_wall_ms": 1798075413754,
+          "first_pcm_wall_ms": 1798075408730.356,
+          "clip_end_wall_ms": 1798075412692.1038,
+          "clip_bytes_emitted": 126720,
+          "recorder_bytes_emitted": 136320,
+          "captured_bytes": 136320,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.77490234375,
+          "tree_footprint_mb": 6047,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-7",
+          "release_to_ready_ms": 1437.474792000001,
+          "release_wall_ms": 1798075421148,
+          "ready_wall_ms": 1798075422586,
+          "first_pcm_wall_ms": 1798075414360.383,
+          "clip_end_wall_ms": 1798075421147.344,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 226560,
+          "captured_bytes": 226560,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 17.15380859375,
+          "tree_footprint_mb": 6379,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-8",
+          "release_to_ready_ms": 2171.653250000003,
+          "release_wall_ms": 1798075434858,
+          "ready_wall_ms": 1798075437030,
+          "first_pcm_wall_ms": 1798075423351.336,
+          "clip_end_wall_ms": 1798075434858.0378,
+          "clip_bytes_emitted": 367742,
+          "recorder_bytes_emitted": 376960,
+          "captured_bytes": 376960,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.34033203125,
+          "tree_footprint_mb": 7201,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-12",
+          "release_to_ready_ms": 1147.2427499999976,
+          "release_wall_ms": 1798075441523,
+          "ready_wall_ms": 1798075442670,
+          "first_pcm_wall_ms": 1798075438878.144,
+          "clip_end_wall_ms": 1798075441521.7878,
+          "clip_bytes_emitted": 84074,
+          "recorder_bytes_emitted": 93440,
+          "captured_bytes": 93440,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.625,
+          "tree_footprint_mb": 7211,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        }
+      ]
+    },
+    {
+      "load1_before": 16.755859375,
+      "load1_after": 14.8232421875,
+      "takes": [
+        {
+          "id": "synthetic-25",
+          "release_to_ready_ms": 1326.6575830000002,
+          "release_wall_ms": 1798075484900,
+          "ready_wall_ms": 1798075486226,
+          "first_pcm_wall_ms": 1798075479134.779,
+          "clip_end_wall_ms": 1798075484897.821,
+          "clip_bytes_emitted": 183894,
+          "recorder_bytes_emitted": 193280,
+          "captured_bytes": 193280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.61279296875,
+          "tree_footprint_mb": 6107,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-26",
+          "release_to_ready_ms": 2153.692833000001,
+          "release_wall_ms": 1798075500237,
+          "ready_wall_ms": 1798075502391,
+          "first_pcm_wall_ms": 1798075486975.378,
+          "clip_end_wall_ms": 1798075500235.5718,
+          "clip_bytes_emitted": 423936,
+          "recorder_bytes_emitted": 433280,
+          "captured_bytes": 433280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.7236328125,
+          "tree_footprint_mb": 7064,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "6930-75918-0004",
+          "release_to_ready_ms": 1851.3913330000069,
+          "release_wall_ms": 1798075514824,
+          "ready_wall_ms": 1798075516676,
+          "first_pcm_wall_ms": 1798075503740.659,
+          "clip_end_wall_ms": 1798075514822.525,
+          "clip_bytes_emitted": 354080,
+          "recorder_bytes_emitted": 362880,
+          "captured_bytes": 362880,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 15.4638671875,
+          "tree_footprint_mb": 7612,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "1320-122617-0000",
+          "release_to_ready_ms": 1495.433416999993,
+          "release_wall_ms": 1798075525733,
+          "ready_wall_ms": 1798075527228,
+          "first_pcm_wall_ms": 1798075517889.925,
+          "clip_end_wall_ms": 1798075525732.5872,
+          "clip_bytes_emitted": 250720,
+          "recorder_bytes_emitted": 259840,
+          "captured_bytes": 259200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.3212890625,
+          "tree_footprint_mb": 8050,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "5639-40744-0002",
+          "release_to_ready_ms": 1929.3867089999985,
+          "release_wall_ms": 1798075589064,
+          "ready_wall_ms": 1798075590994,
+          "first_pcm_wall_ms": 1798075580142.375,
+          "clip_end_wall_ms": 1798075589062.6619,
+          "clip_bytes_emitted": 285120,
+          "recorder_bytes_emitted": 295040,
+          "captured_bytes": 295040,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 14.30615234375,
+          "tree_footprint_mb": 6466,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "260-123440-0010",
+          "release_to_ready_ms": 1418.6032919999998,
+          "release_wall_ms": 1798075600593,
+          "ready_wall_ms": 1798075602012,
+          "first_pcm_wall_ms": 1798075592255.038,
+          "clip_end_wall_ms": 1798075600584.4988,
+          "clip_bytes_emitted": 266080,
+          "recorder_bytes_emitted": 275200,
+          "captured_bytes": 275200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.11376953125,
+          "tree_footprint_mb": 6899,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7729-102255-0002",
+          "release_to_ready_ms": 1486.4267089999994,
+          "release_wall_ms": 1798075611165,
+          "ready_wall_ms": 1798075612651,
+          "first_pcm_wall_ms": 1798075602864.094,
+          "clip_end_wall_ms": 1798075611164.587,
+          "clip_bytes_emitted": 265600,
+          "recorder_bytes_emitted": 274560,
+          "captured_bytes": 274560,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 2,
+            "missing": 2
+          },
+          "load1": 15.39697265625,
+          "tree_footprint_mb": 7124,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2094-142345-0001",
+          "release_to_ready_ms": 1618.305042,
+          "release_wall_ms": 1798075621570,
+          "ready_wall_ms": 1798075623188,
+          "first_pcm_wall_ms": 1798075613527.189,
+          "clip_end_wall_ms": 1798075621568.48,
+          "clip_bytes_emitted": 256960,
+          "recorder_bytes_emitted": 266880,
+          "captured_bytes": 266880,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.58740234375,
+          "tree_footprint_mb": 7224,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "3575-170457-0000",
+          "release_to_ready_ms": 1643.4674579999992,
+          "release_wall_ms": 1798075632338,
+          "ready_wall_ms": 1798075633982,
+          "first_pcm_wall_ms": 1798075624090.677,
+          "clip_end_wall_ms": 1798075632338.202,
+          "clip_bytes_emitted": 263360,
+          "recorder_bytes_emitted": 272640,
+          "captured_bytes": 272640,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.82470703125,
+          "tree_footprint_mb": 7431,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "7127-75947-0003",
+          "release_to_ready_ms": 1268.0219999999972,
+          "release_wall_ms": 1798075640950,
+          "ready_wall_ms": 1798075642218,
+          "first_pcm_wall_ms": 1798075634962.023,
+          "clip_end_wall_ms": 1798075640948.279,
+          "clip_bytes_emitted": 191360,
+          "recorder_bytes_emitted": 199680,
+          "captured_bytes": 199680,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.1455078125,
+          "tree_footprint_mb": 7457,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "2961-960-0001",
+          "release_to_ready_ms": 2796.9586249999993,
+          "release_wall_ms": 1798075651173,
+          "ready_wall_ms": 1798075653970,
+          "first_pcm_wall_ms": 1798075642905.26,
+          "clip_end_wall_ms": 1798075651172.469,
+          "clip_bytes_emitted": 264002,
+          "recorder_bytes_emitted": 273920,
+          "captured_bytes": 273920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 19.0947265625,
+          "tree_footprint_mb": 7877,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "8463-287645-0000",
+          "release_to_ready_ms": 2528.375250000012,
+          "release_wall_ms": 1798075661262,
+          "ready_wall_ms": 1798075663791,
+          "first_pcm_wall_ms": 1798075656517.0933,
+          "clip_end_wall_ms": 1798075661260.712,
+          "clip_bytes_emitted": 151360,
+          "recorder_bytes_emitted": 161280,
+          "captured_bytes": 161280,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.06494140625,
+          "tree_footprint_mb": 7865,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-0",
+          "release_to_ready_ms": 981.9567090000055,
+          "release_wall_ms": 1798075669179,
+          "ready_wall_ms": 1798075670161,
+          "first_pcm_wall_ms": 1798075666096.4219,
+          "clip_end_wall_ms": 1798075669176.975,
+          "clip_bytes_emitted": 98020,
+          "recorder_bytes_emitted": 106880,
+          "captured_bytes": 106880,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.08642578125,
+          "tree_footprint_mb": 7950,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-1",
+          "release_to_ready_ms": 1377.310832999996,
+          "release_wall_ms": 1798075676488,
+          "ready_wall_ms": 1798075677865,
+          "first_pcm_wall_ms": 1798075670686.871,
+          "clip_end_wall_ms": 1798075676487.114,
+          "clip_bytes_emitted": 185008,
+          "recorder_bytes_emitted": 195200,
+          "captured_bytes": 195200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.5185546875,
+          "tree_footprint_mb": 8116,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-2",
+          "release_to_ready_ms": 2001.9082080000007,
+          "release_wall_ms": 1798075724685,
+          "ready_wall_ms": 1798075726687,
+          "first_pcm_wall_ms": 1798075710961.087,
+          "clip_end_wall_ms": 1798075724683.389,
+          "clip_bytes_emitted": 438528,
+          "recorder_bytes_emitted": 448640,
+          "captured_bytes": 448640,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.17724609375,
+          "tree_footprint_mb": 6764,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-6",
+          "release_to_ready_ms": 929.6192909999954,
+          "release_wall_ms": 1798075731992,
+          "ready_wall_ms": 1798075732922,
+          "first_pcm_wall_ms": 1798075728020.6567,
+          "clip_end_wall_ms": 1798075731990.398,
+          "clip_bytes_emitted": 126720,
+          "recorder_bytes_emitted": 135680,
+          "captured_bytes": 135680,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.3251953125,
+          "tree_footprint_mb": 6989,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-7",
+          "release_to_ready_ms": 1359.6336250000022,
+          "release_wall_ms": 1798075740199,
+          "ready_wall_ms": 1798075741558,
+          "first_pcm_wall_ms": 1798075733412.0178,
+          "clip_end_wall_ms": 1798075740196.552,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 225920,
+          "captured_bytes": 225920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 1,
+            "missing": 1
+          },
+          "load1": 17.779296875,
+          "tree_footprint_mb": 7210,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-8",
+          "release_to_ready_ms": 2131.248915999997,
+          "release_wall_ms": 1798075753816,
+          "ready_wall_ms": 1798075755947,
+          "first_pcm_wall_ms": 1798075742310.792,
+          "clip_end_wall_ms": 1798075753813.998,
+          "clip_bytes_emitted": 367742,
+          "recorder_bytes_emitted": 377600,
+          "captured_bytes": 377600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.66552734375,
+          "tree_footprint_mb": 8075,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-12",
+          "release_to_ready_ms": 1135.1427079999994,
+          "release_wall_ms": 1798075783965,
+          "ready_wall_ms": 1798075785100,
+          "first_pcm_wall_ms": 1798075781316.7678,
+          "clip_end_wall_ms": 1798075783963.372,
+          "clip_bytes_emitted": 84074,
+          "recorder_bytes_emitted": 94080,
+          "captured_bytes": 94080,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.32568359375,
+          "tree_footprint_mb": 5935,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-13",
+          "release_to_ready_ms": 1385.1838749999988,
+          "release_wall_ms": 1798075791545,
+          "ready_wall_ms": 1798075792931,
+          "first_pcm_wall_ms": 1798075785659.2861,
+          "clip_end_wall_ms": 1798075791545.3381,
+          "clip_bytes_emitted": 187566,
+          "recorder_bytes_emitted": 197120,
+          "captured_bytes": 197120,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.89892578125,
+          "tree_footprint_mb": 6239,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-14",
+          "release_to_ready_ms": 2159.217083000003,
+          "release_wall_ms": 1798075808626,
+          "ready_wall_ms": 1798075810785,
+          "first_pcm_wall_ms": 1798075794044.218,
+          "clip_end_wall_ms": 1798075808624.351,
+          "clip_bytes_emitted": 466176,
+          "recorder_bytes_emitted": 475520,
+          "captured_bytes": 475520,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.58642578125,
+          "tree_footprint_mb": 7056,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-18",
+          "release_to_ready_ms": 942.0308330000043,
+          "release_wall_ms": 1798075815690,
+          "ready_wall_ms": 1798075816632,
+          "first_pcm_wall_ms": 1798075812165.349,
+          "clip_end_wall_ms": 1798075815688.579,
+          "clip_bytes_emitted": 112128,
+          "recorder_bytes_emitted": 121600,
+          "captured_bytes": 121600,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 18.00244140625,
+          "tree_footprint_mb": 7168,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-19",
+          "release_to_ready_ms": 1369.541333000001,
+          "release_wall_ms": 1798075823916,
+          "ready_wall_ms": 1798075825285,
+          "first_pcm_wall_ms": 1798075817133.0813,
+          "clip_end_wall_ms": 1798075823914.066,
+          "clip_bytes_emitted": 216576,
+          "recorder_bytes_emitted": 225920,
+          "captured_bytes": 225920,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 17.681640625,
+          "tree_footprint_mb": 7396,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-20",
+          "release_to_ready_ms": 2073.3297500000044,
+          "release_wall_ms": 1798075836888,
+          "ready_wall_ms": 1798075838961,
+          "first_pcm_wall_ms": 1798075826064.738,
+          "clip_end_wall_ms": 1798075836887.815,
+          "clip_bytes_emitted": 345900,
+          "recorder_bytes_emitted": 355200,
+          "captured_bytes": 355200,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.8623046875,
+          "tree_footprint_mb": 8088,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-21",
+          "release_to_ready_ms": 3178.6387500000055,
+          "release_wall_ms": 1798075901748,
+          "ready_wall_ms": 1798075904926,
+          "first_pcm_wall_ms": 1798075882741.3672,
+          "clip_end_wall_ms": 1798075901742.053,
+          "clip_bytes_emitted": 607364,
+          "recorder_bytes_emitted": 616960,
+          "captured_bytes": 616960,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 16.10595703125,
+          "tree_footprint_mb": 7248,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        },
+        {
+          "id": "synthetic-24",
+          "release_to_ready_ms": 927.4783330000064,
+          "release_wall_ms": 1798075909179,
+          "ready_wall_ms": 1798075910106,
+          "first_pcm_wall_ms": 1798075906953.634,
+          "clip_end_wall_ms": 1798075909178.45,
+          "clip_bytes_emitted": 70838,
+          "recorder_bytes_emitted": 79360,
+          "captured_bytes": 79360,
+          "stop_ack": "accept",
+          "backend": "parakeet-resident",
+          "polish_status": "applied",
+          "plain": {
+            "backend": "parakeet-resident",
+            "polish_status": "applied",
+            "added": 0,
+            "lost": 0
+          },
+          "reference": {
+            "added": 0,
+            "missing": 0
+          },
+          "load1": 15.794921875,
+          "tree_footprint_mb": 7255,
+          "identity_sha256": "f68356385cdb6c20cddd8c5aa0b9bc689ac92cfcf55497892dd8313168966496"
+        }
+      ]
+    }
+  ],
+  "value_ms": 1561.2616249999992,
+  "groups": {
+    "le20": {
+      "n": 78,
+      "p50": 1636.3320419999982,
+      "p90": 2647.8048749999944
+    },
+    "20to40": {
+      "n": 9,
+      "p50": 4927.919792000001,
+      "p90": 5295.038583000001
+    },
+    "gt40": {
+      "n": 5,
+      "p50": 8704.177582999997,
+      "p90": 9038.094375
+    }
+  },
+  "plain_words": {
+    "added": 1,
+    "lost": 1
+  },
+  "memory": {
+    "free_percent_before": 80,
+    "free_percent_after": 81,
+    "max_tree_footprint_mb": 10002
+  }
+}
