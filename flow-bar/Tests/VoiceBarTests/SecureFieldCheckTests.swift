@@ -257,6 +257,7 @@ final class SecureFieldCheckTests: XCTestCase {
             }
         }
         let state = VoiceState()
+        state.isConnected = true
         state.selectionTextCaptureHandler = { $0(.fieldUnchecked) }
         state.speakSelection()
         XCTAssertEqual(state.confirmationText, "Couldn't check the field, try again")
