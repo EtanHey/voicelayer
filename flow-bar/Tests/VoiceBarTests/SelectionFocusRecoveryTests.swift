@@ -344,6 +344,36 @@ final class SelectionFocusRecoveryTests: XCTestCase {
         XCTAssertEqual(fake.sets, [FakeAX.appA.pid])
     }
 
+    /// A single clipboard change after Cmd+C can be the user's own copy in the app they switched to.
+    func testACopyInAnotherAppRightAfterOursIsNeitherReadNorOverwritten() {
+        // Readable focus, and the unreadable focus that earned a Copy: both reach the same poll.
+        for status in [AXError.success, .noValue] {
+            for switched in [true, false] {
+                let name = "\(status.rawValue), switched: \(switched)"
+                let board = NSPasteboard.withUniqueName()
+                defer { board.releaseGlobally() }
+                board.clearContents()
+                board.setString("original", forType: .string)
+                let start = board.changeCount
+                let fake = FakeAX([status])
+                let report = run(makeCapture(fake, readAXSelection: { nil }, pasteboard: board, postCopy: {
+                    if switched { fake.front = FakeAX.appB }
+                    board.clearContents()
+                    board.setString(switched ? "copied in app B" : "the selection", forType: .string)
+                    XCTAssertEqual(board.changeCount, start + 1, "\(name): one change, not a burst")
+                    return true
+                }))
+                XCTAssertEqual(report.details["copy_attempted"], "true", name)
+                XCTAssertEqual(report.details["outcome"], switched ? "clipboard_changed" : "completed", name)
+                XCTAssertEqual(report.details["clipboard_changed_at"], switched ? "poll_focus_changed" : nil, name)
+                XCTAssertNil(switched ? report.details["clipboard_read_count"] : nil, "\(name): never read")
+                XCTAssertEqual(report.spoken, switched ? [] : ["the selection"], name)
+                XCTAssertEqual(board.string(forType: .string), switched ? "copied in app B" : "original", name)
+                if switched { XCTAssertEqual(report.message, "Clipboard\nReselect", name) }
+            }
+        }
+    }
+
     func testNonChromiumAppAcceptingTheFlagShowsReadErrorWithoutCopy() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }

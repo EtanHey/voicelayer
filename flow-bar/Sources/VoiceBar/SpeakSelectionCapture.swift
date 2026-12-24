@@ -601,18 +601,20 @@ final class SpeakSelectionCapture {
                     return
                 }
                 // A separate pin: intendedCopyApp also decides which clipboard bursts are accepted.
-                if let pinnedApp = pinnedApp ?? recheck.pinnedApp, self.frontmostApp() != pinnedApp {
+                let copyApp = pinnedApp ?? recheck.pinnedApp
+                if let copyApp, self.frontmostApp() != copyApp {
                     complete(.captureFailed.withPreflightDetails(["app_changed_at": "copy"]))
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
-                                 intendedCopyApp: intendedCopyApp, axSelection: axSelection,
+                                 pinnedApp: copyApp, intendedCopyApp: intendedCopyApp, axSelection: axSelection,
                                  completion: complete)
             }
         }
     }
 
     private func copyAndPoll(snapshot: Snapshot, changeCount: Int, copyExemptApp: SelectionFocusAX.AppIdentity?,
+                             pinnedApp: SelectionFocusAX.AppIdentity?,
                              intendedCopyApp: SelectionFocusAX.AppIdentity?, axSelection: String?,
                              completion: @escaping (SelectionCaptureResult) -> Void) {
         let deadline = now() + 0.4
@@ -712,6 +714,12 @@ final class SpeakSelectionCapture {
                 if observedChangeCount != changeCount {
                     guard isBurst || observedChangeCount == changeCount + 1 else {
                         refuseClipboardChange(at: "poll_delta")
+                        return
+                    }
+                    // One change can also be the user's own copy in an app they just switched to: neither
+                    // read it aloud nor restore over it. A burst has checked its app above.
+                    if !isBurst, let pinnedApp, frontmostApp() != pinnedApp {
+                        refuseClipboardChange(at: "poll_focus_changed")
                         return
                     }
                     clipboardDetails["clipboard_read_count"] = String(observedChangeCount)

@@ -171,7 +171,7 @@ final class SecureFieldCheckTests: XCTestCase {
         var onQuery: (Int) -> Void = { _ in }
         /// Runs before each question about the app in front.
         var onFront: (Int) -> Void = { _ in }
-        var fronts = 0
+        var fronts = 0, frontsBeforeCopy = 0
         var onRead: () -> Void = {}
         var onSnapshot: () -> Void = {}
         /// What the AX selection read returns; nil sends the capture on to Copy.
@@ -231,6 +231,7 @@ final class SecureFieldCheckTests: XCTestCase {
             readSelection: desk.read, pasteboard: board,
             postCopy: {
                 desk.copies += 1
+                desk.frontsBeforeCopy = desk.fronts
                 board.clearContents()
                 board.setString("copied words", forType: .string)
                 return true
@@ -409,7 +410,7 @@ final class SecureFieldCheckTests: XCTestCase {
         XCTAssertEqual(capture(control).text, "copied words")
         let last = Desk()
         last.selection = nil
-        last.onFront = { if $0 == control.fronts { last.front = Desk.textEdit } }
+        last.onFront = { if $0 == control.frontsBeforeCopy { last.front = Desk.textEdit } }
         let refused = capture(last)
         XCTAssertEqual(refused.outcome, .captureFailed)
         XCTAssertEqual(refused.diagnosticDetails["app_changed_at"], "copy")
