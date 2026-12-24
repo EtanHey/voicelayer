@@ -371,7 +371,7 @@ final class SelectionFocusRecoveryTests: XCTestCase {
         XCTAssertEqual(report.spoken, [])
     }
 
-    func testNonElectronAppRefusingTheFlagShowsTheExistingReadError() {
+    func testNonElectronAppRefusingTheFlagSaysWhatWorksInstead() {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let fake = FakeAX([.noValue])
@@ -381,8 +381,86 @@ final class SelectionFocusRecoveryTests: XCTestCase {
         let report = run(capture)
         XCTAssertEqual(report.details["outcome"], "capture_failed")
         XCTAssertEqual(report.details["preflight_ax_enable"], "failed")
-        XCTAssertEqual(report.message, "Couldn't read the selection, try again")
+        XCTAssertEqual(report.message, Self.copyElsewhere)
         XCTAssertEqual(report.spoken, [])
+    }
+
+    private static let tryAgain = "Couldn't read the selection, try again"
+    private static let copyElsewhere = "Can't read this app's text\nCopy it to another app"
+    private static let accessibilityOff = "Accessibility is off\nTurn it on in Settings"
+
+    /// "Try again" is advice only where pressing again can work. Every row is refused in the same way, with the
+    /// same log fields; only the words differ.
+    func testAFailedReadSaysTryAgainOnlyWhenThatCanWork() {
+        typealias Focus = SelectionFocusAX.Focus
+        struct Row {
+            let name: String, message: String, reason: String
+            let setUp: (FakeAX) -> Void
+            init(_ name: String, _ message: String, _ reason: String, _ setUp: @escaping (FakeAX) -> Void) {
+                (self.name, self.message, self.reason, self.setUp) = (name, message, reason, setUp)
+            }
+        }
+        func role(_ failure: SelectionFocusAX.Failure, _ status: AXError) -> (FakeAX) -> Void {
+            { fake in
+                fake.statuses = [.success]
+                fake.focus = Focus(role: nil, subrole: nil, failure: failure, roleStatus: status)
+            }
+        }
+        let rows = [
+            // The app answered, and it will answer the same next time.
+            Row("refuses the flag", Self.copyElsewhere, "focus_query_failed") { $0.setResult = .attributeUnsupported },
+            Row("does not know the flag", Self.copyElsewhere, "focus_query_failed") { $0.setResult = .notImplemented },
+            Row("has no focus query", Self.copyElsewhere, "focus_query_failed") { $0.statuses = [.notImplemented] },
+            Row("names no role", Self.copyElsewhere, "role_absent", role(.roleAbsent, .success)),
+            Row("refuses the role", Self.copyElsewhere, "role_query_failed", role(.roleQueryFailed, .attributeUnsupported)),
+            Row("no permission", Self.accessibilityOff, "ax_untrusted") { $0.trusted = false },
+            // These can pass.
+            Row("times out on the flag", Self.tryAgain, "focus_query_failed") { $0.setResult = .cannotComplete },
+            Row("fails on the flag", Self.tryAgain, "focus_query_failed") { $0.setResult = .failure },
+            Row("quits under the flag", Self.tryAgain, "focus_query_failed") { $0.setResult = .invalidUIElement },
+            Row("times out, then refuses the flag", Self.tryAgain, "focus_query_failed") {
+                $0.statuses = [.cannotComplete]
+                $0.setResult = .attributeUnsupported
+            },
+            Row("accepts the flag, still building", Self.tryAgain, "focus_query_failed") { $0.chromium = [] },
+            Row("fails the focus query", Self.tryAgain, "focus_query_failed") { $0.statuses = [.failure] },
+            Row("says the API is off", Self.tryAgain, "focus_query_failed") { $0.statuses = [.apiDisabled] },
+            Row("times out on the role", Self.tryAgain, "role_query_failed", role(.roleQueryFailed, .cannotComplete)),
+            // "This app" would name the wrong one.
+            Row("refuses, then another app is in front", Self.tryAgain, "focus_query_failed") { fake in
+                fake.setResult = .attributeUnsupported
+                fake.onFrontmostQuery = { if $0 == 2 { fake.front = FakeAX.appB } }
+            },
+            Row("no other app in front", Self.tryAgain, "focus_query_failed") { $0.front = nil },
+        ]
+        for row in rows {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            let fake = FakeAX([.noValue])
+            row.setUp(fake)
+            let report = run(makeCapture(fake, readAXSelection: { XCTFail("\(row.name): blocked"); return nil },
+                                         pasteboard: board,
+                                         postCopy: { XCTFail("\(row.name): no copy"); return false }))
+            XCTAssertEqual(report.message, row.message, row.name)
+            XCTAssertEqual(report.details["outcome"], "capture_failed", row.name)
+            XCTAssertEqual(report.details["preflight_initial_reason"], row.reason, row.name)
+            XCTAssertEqual(report.details["copy_attempted"], "false", row.name)
+            XCTAssertEqual(report.spoken, [], row.name)
+        }
+    }
+
+    /// The app was readable a moment ago, so losing its focus before Copy can pass.
+    func testAFocusLostAfterAReadableCheckStillSaysTryAgain() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("original", forType: .string)
+        let fake = FakeAX([.success, .noValue])
+        let report = run(makeCapture(fake, readAXSelection: { nil }, pasteboard: board,
+                                     postCopy: { XCTFail("no copy without a readable focus"); return false }))
+        XCTAssertEqual(report.details["preflight_initial_reason"], "allowed")
+        XCTAssertEqual(report.details["preflight_recheck_reason"], "focus_query_failed")
+        XCTAssertEqual(report.details["outcome"], "capture_failed")
+        XCTAssertEqual(report.message, Self.tryAgain)
     }
 
     func testReadableAppDiagnosticsDoNotClaimRecovery() {

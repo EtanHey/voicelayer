@@ -15,7 +15,8 @@ removed view stays visible for `Exit` only if it had already appeared.
 | MutantNoEntry (the entering view never shows) | `NewestShows` fails | 3,093 states, violated |
 
 The implementation realises "an entrance starts after `Delay`" with `TeleprompterPreparingHandoffGate`: the
-arriving side is not mounted until the leaving side's exit plus one frame has passed. SwiftUI's delayed
+arriving side is not mounted until the leaving side's exit plus one frame has passed. The gate lives as long as
+the mounted body: a panel that opens anew has nothing leaving, so it starts with a new gate. SwiftUI's delayed
 insertion transitions alone did not do it (review round 2: 30 ms into preparing -> text the status was at
 0.65 and the text already at 1.00; a returning status was drawn at full opacity over the fading text).
 

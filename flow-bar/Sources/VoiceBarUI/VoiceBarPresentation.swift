@@ -24,10 +24,16 @@ enum SelectionErrorFeedback {
     static let copyTimedOut = "Timed out\nReselect"
     static let copyEmpty = "No text\nReselect"
     static let copyFailed = "Can't copy\nCheck A11y"
+    /// Pressing again gives the same answer, so these two say what works instead. They are read, not
+    /// recognised, so they stay up longer than a one-glance note.
+    static let appTextUnreadable = "Can't read this app's text\nCopy it to another app"
+    static let accessibilityOff = "Accessibility is off\nTurn it on in Settings"
+    static let instructionSeconds: TimeInterval = 3
 
     static func contains(_ text: String?) -> Bool {
         guard let text else { return false }
-        return [clipboardChanged, nothingSelected, copyTimedOut, copyEmpty, copyFailed].contains(text)
+        return [clipboardChanged, nothingSelected, copyTimedOut, copyEmpty, copyFailed,
+                appTextUnreadable, accessibilityOff].contains(text)
     }
 }
 

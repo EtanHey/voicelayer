@@ -113,6 +113,12 @@ struct SelectionFocusAX {
     /// A Chromium/Electron app whose AX tree is off answers the focus query with one of these.
     static func isUnreadable(_ status: AXError) -> Bool { status == .noValue || status == .cannotComplete }
 
+    /// An answer the app will give again. A timeout, a vanished element or a plain failure may pass; -25211 can
+    /// also mean VoiceBar's own permission, so it is not blamed on the app.
+    static func isLastingRefusal(_ status: AXError) -> Bool {
+        [.noValue, .attributeUnsupported, .notImplemented].contains(status)
+    }
+
     /// The result of one recovery.
     struct ManualAccessibilityRecovery {
         /// What the app answered to AXManualAccessibility. A refusal stays a refusal here, also when the
@@ -804,8 +810,17 @@ final class SpeakSelectionCapture {
             result.blockReason = result.blockReason?.withPreflightDetails(result.details)
             return result
         }
+        /// The refusal is the same either way; `lasting` only chooses its words, and only for the first check
+        /// of an app that is still in front.
+        func captureFailure(lasting: Bool) -> SelectionCaptureResult {
+            guard lasting, recover, let app = result.pinnedApp, ax.frontmostApp() == app else { return .captureFailed }
+            return .lastingCaptureFailure(.appTextUnreadable)
+        }
         if ax.secureInputEnabled() { result.blockReason = .secureField; return done("secure_input") }
-        guard ax.trusted() else { result.blockReason = .captureFailed; return done("ax_untrusted") }
+        guard ax.trusted() else {
+            result.blockReason = .lastingCaptureFailure(.accessibilityOff)
+            return done("ax_untrusted")
+        }
         // Named before the first query: a query that times out leaves time to switch apps.
         if recover { result.pinnedApp = ax.frontmostApp() }
         var (status, focus) = ax.queryFocus()
@@ -827,7 +842,8 @@ final class SpeakSelectionCapture {
             // answers a role read, so that answer never earns the unreadable-focus Copy exemption below.
             guard recovery.enableStatus == .success || recovery.status == .success else {
                 result.axEnable = .failed
-                result.blockReason = .captureFailed
+                result.blockReason = captureFailure(lasting: SelectionFocusAX.isLastingRefusal(recovery.enableStatus)
+                    && SelectionFocusAX.isLastingRefusal(recovery.status))
                 return done("focus_query_failed")
             }
             result.axEnable = .attempted
@@ -851,7 +867,8 @@ final class SpeakSelectionCapture {
         guard status == .success, var focus else {
             if result.unreadableFocusAllowsCopy, !ax.secureInputEnabled() { return done("focus_query_failed") }
             result.copyExemptApp = nil
-            result.blockReason = .captureFailed
+            // An app that accepted AXManualAccessibility may still be building its tree: that can pass.
+            result.blockReason = captureFailure(lasting: result.axEnable == nil && SelectionFocusAX.isLastingRefusal(status))
             return done(focus?.failure?.rawValue ?? (status == .success ? "focus_absent" : "focus_query_failed"))
         }
         if focus.secureReadError != nil {
@@ -885,7 +902,8 @@ final class SpeakSelectionCapture {
             result.blockReason = .fieldUnchecked
             return done("secure_state_unknown")
         } else if focus.role == nil {
-            result.blockReason = .captureFailed
+            result.blockReason = captureFailure(
+                lasting: focus.roleStatus == .success || SelectionFocusAX.isLastingRefusal(focus.roleStatus))
             return done(focus.failure?.rawValue ?? "role_absent")
         } else if let app = result.pinnedApp, let owner = focus.ownerPID, owner != app.pid {
             // Another app's field answered, though the pinned app is in front again.
