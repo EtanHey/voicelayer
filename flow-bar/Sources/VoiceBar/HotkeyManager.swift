@@ -165,7 +165,9 @@ final class GestureStateMachine {
         }
     }
 
-    func handleKeyUp() {
+    /// `heldMs` is how long the key was really down. When main was stalled for a whole press it sees both edges at
+    /// once; what he held and said is then still a hold, never a tap.
+    func handleKeyUp(heldMs: Int? = nil) {
         if ignoringStopBounce {
             ignoringStopBounce = false
             return
@@ -176,6 +178,16 @@ final class GestureStateMachine {
             return
         }
         switch state {
+        case .pressing where (heldMs ?? 0) >= holdThreshold:
+            clearHoldTimer()
+            keyDownTime = nil
+            state = .holding
+            publishPhase(.holding)
+            onHoldStart()
+            guard state == .holding else { return }
+            state = .idle
+            publishPhase(.idle)
+            onHoldEnd()
         case .pressing:
             clearHoldTimer()
             keyDownTime = nil
@@ -853,6 +865,10 @@ final class TapContext {
     let onSpeakSelection: () -> Void
     let onObservedSelectedKey: (VoiceBarHotkeyBindings.Key) -> Void
     let returnPoster: HotkeyReturnKeyPoster
+    let pressCapture: PressCapture?
+    /// On main, right before the matching gesture callback.
+    let onPress: (PressRecorder.PressID?) -> Void
+    let onRelease: (Int?) -> Void
     var pressedKeycodes: Set<Int64> = []
     var mouseDictationPresses: MouseDictationPresses
     var hasPendingPress: Bool { !pressedKeycodes.isEmpty || mouseDictationPresses.owner != nil }
@@ -886,6 +902,9 @@ final class TapContext {
         onObservedSelectedKey: @escaping (VoiceBarHotkeyBindings.Key) -> Void = { _ in },
         shouldHandleEscape: @escaping () -> Bool,
         returnPoster: HotkeyReturnKeyPoster = .live,
+        pressCapture: PressCapture? = nil,
+        onPress: @escaping (PressRecorder.PressID?) -> Void = { _ in },
+        onRelease: @escaping (Int?) -> Void = { _ in },
         suppressedMousePresses: SuppressedDictationMousePresses = SuppressedDictationMousePresses()
     ) {
         activity = gesture.activity
@@ -905,6 +924,9 @@ final class TapContext {
         self.onSpeakSelection = onSpeakSelection
         self.onObservedSelectedKey = onObservedSelectedKey
         self.returnPoster = returnPoster
+        self.pressCapture = pressCapture
+        self.onPress = onPress
+        self.onRelease = onRelease
         mouseDictationPresses = MouseDictationPresses(suppressed: suppressedMousePresses)
     }
 }
@@ -978,7 +1000,7 @@ func hotkeyCallback(
             useModifierMode: ctx.useModifierMode,
             currentModifierFlags: modifierFlags,
             gestureIsActive: gestureIsActive,
-            cancellationIsActive: gestureIsActive || activity & 2 != 0,
+            cancellationIsActive: gestureIsActive || activity & 2 != 0 || ctx.pressCapture?.hasUndecidedPress == true,
             sequenceState: &ctx.hotkeySequenceState
         )
     }
@@ -1009,13 +1031,23 @@ func hotkeyCallback(
     } else {
         observedKey = nil
     }
+    // The microphone starts here, on the key thread. Main and the daemon only decide what the sound is for (w99).
+    let press = action == .keyDown
+        ? ctx.pressCapture?.down(at: PressCapture.nanos(of: event), isKey: !isMouseHotkeyEvent) : nil
+    let heldMs = action == .keyUp
+        ? ctx.pressCapture?.up(at: PressCapture.nanos(of: event), isKey: !isMouseHotkeyEvent) : nil
+    if action == .cancel { ctx.pressCapture?.escape() }
     dispatchHotkeyAction(
         action,
         onKeyDown: {
             if let observedKey { ctx.onObservedSelectedKey(observedKey) }
+            ctx.onPress(press)
             isMouseHotkeyEvent ? ctx.onMouseDown() : ctx.onKeyDown()
         },
-        onKeyUp: { isMouseHotkeyEvent ? ctx.onMouseUp() : ctx.onKeyUp() },
+        onKeyUp: {
+            ctx.onRelease(heldMs)
+            isMouseHotkeyEvent ? ctx.onMouseUp() : ctx.onKeyUp()
+        },
         onCancel: ctx.onCancel,
         onPasteLastTranscript: ctx.onPasteLastTranscript,
         onSpeakSelection: ctx.onSpeakSelection,
@@ -1077,6 +1109,9 @@ final class HotkeyManager {
     var onCancel: () -> Void
     var onPasteLastTranscript: () -> Void = {}
     var onSpeakSelection: () -> Void = {}
+    var pressCapture: PressCapture?
+    var onPress: (PressRecorder.PressID?) -> Void = { _ in }
+    var onRelease: (Int?) -> Void = { _ in }
     var onObservedSelectedKey: (VoiceBarHotkeyBindings.Key) -> Void = { _ in }
     var shouldHandleEscape: () -> Bool = { false }
     private(set) var permissionStatus = HotkeyPermissionStatus(
@@ -1273,6 +1308,9 @@ final class HotkeyManager {
             onSpeakSelection: onSpeakSelection,
             onObservedSelectedKey: onObservedSelectedKey,
             shouldHandleEscape: shouldHandleEscape,
+            pressCapture: pressCapture,
+            onPress: onPress,
+            onRelease: onRelease,
             suppressedMousePresses: suppressedMousePresses
         )
     }

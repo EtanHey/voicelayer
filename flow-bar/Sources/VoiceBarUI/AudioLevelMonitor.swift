@@ -22,7 +22,7 @@ public protocol AudioLevelMonitoringEngine {
 /// must inject a fake (`AudioLevelMonitor(engine:)`, `configureAudioLevelMonitoringForTesting`). Until 2026-11-13 a
 /// test that forgot to opened the microphone on every suite run (#906). The refusal is loud: the default reporter
 /// raises, which XCTest records as that test's failure.
-enum RealMicrophoneMeterGuard {
+public enum RealMicrophoneMeterGuard {
     /// True only where XCTest itself is loaded or the process is a test runner (`xctest`, or SwiftPM's
     /// `swiftpm-testing-helper`, which runs Swift Testing suites and need not load XCTest). Deliberately NOT the
     /// `XCTestConfigurationFilePath` environment variable: a child process can inherit it, and an app launched
@@ -35,7 +35,7 @@ enum RealMicrophoneMeterGuard {
         "AudioLevelMonitor: the real AVAudioEngine meter refuses to start inside a test process. Inject a fake engine."
 
     /// Test seam: what "inside a test process" means, and how a refusal is reported.
-    static var isTestProcess: () -> Bool = { runsInsideTests }
+    public static var isTestProcess: () -> Bool = { runsInsideTests }
     static var report: (String) -> Void = { reason in
         NSException(name: .internalInconsistencyException, reason: reason).raise()
     }

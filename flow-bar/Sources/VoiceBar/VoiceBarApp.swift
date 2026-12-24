@@ -126,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private lazy var audioLevelMonitor = AudioLevelMonitor { [weak self] level in
         self?.voiceState.setLocalRecordingLevel(level)
     }
+    /// w99: VoiceBar's own recorder and the presses that may still belong to it.
+    private(set) var pressCapture = PressCapture(recorder: nil)
+    private var arrivingPress: PressRecorder.PressID?
+    private var arrivingHeldMs: Int?
     private var releaseLevelAdmission: (() -> Void)?
     /// Admissions of stopped clients whose close is not confirmed yet. Each release is a no-op the second time.
     private var closingLevelAdmissions: [UUID: () -> Void] = [:]
@@ -919,6 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
         // Socket control uses the same gestures even when QA skips the native event tap.
         configureHotkeyCallbacks()
+        startPressRecorder()
         if VoiceBarDefaults.shouldStartHotkey() {
             setupHotkey()
         }
@@ -1106,6 +1111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         tearDownLevelMonitor()
         cloneEngineController?.quit()
         daemonController.stop()
+        pressCapture.recorder?.shutdown() // After the daemon, which may still be reading the end of a take.
         socketServer?.stop()
         if let monitor = mouseMonitor {
             NSEvent.removeMonitor(monitor)
@@ -1501,6 +1507,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func snoozeForOneHour() {
         guard voiceState.hideDisabledReason == nil else { return }
         commandRouter.cancelWaitingPress() // Hide ends a waiting press, as it cancels a capture.
+        pressCapture.recorder?.armed = false
+        pressCapture.escape()
         snoozeTask?.cancel()
         isSnoozed = true
         snoozedUntil = Date().addingTimeInterval(3600)
@@ -2008,14 +2016,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         manager.onObservedSelectedKey = { [weak self] key in
             self?.observeHotkey(key)
         }
+        manager.pressCapture = pressCapture
+        manager.onPress = { [weak self] in self?.arrivingPress = $0 }
+        manager.onRelease = { [weak self] in self?.arrivingHeldMs = $0 }
         manager.onKeyDown = { [weak self] in
             self?.handleHotkeyKeyDown(from: .native)
+            self?.dropIgnoredPress()
         }
         manager.onKeyUp = { [weak self] in
             self?.handleHotkeyKeyUp(from: .native)
         }
         manager.onMouseDown = { [weak self] in
             self?.handleHotkeyMouseDown(from: .native)
+            self?.dropIgnoredPress()
         }
         manager.onMouseUp = { [weak self] in
             self?.handleHotkeyMouseUp(from: .native)
@@ -2065,7 +2078,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func handleVoiceModeChangeForTesting(_ mode: VoiceMode) { handleVoiceModeChange(mode) }
 
-    func handleWillSleepForTesting() { wakeRecoveryCoordinator.handleWillSleep() }
+    func handleWillSleepForTesting() { handleWillSleep() }
+
+    private func handleWillSleep() {
+        pressCapture.escape() // An undecided press does not sleep with the microphone open.
+        wakeRecoveryCoordinator.handleWillSleep()
+    }
 
     func configureHotkeyCallbacksForTesting() {
         configureHotkeyCallbacks()
@@ -2094,7 +2112,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func configureHotkeyCallbacks() {
-        gestureStateMachine.onReset = { [weak self] in self?.commandRouter.cancelWaitingPress() }
+        gestureStateMachine.onReset = { [weak self] in
+            self?.commandRouter.cancelWaitingPress()
+            self?.settlePress()
+        }
         voiceState.onHotkeyCancellationChange = { [weak self] active in
             self?.gestureStateMachine.activity.setCancellationActive(active)
         }
@@ -2121,7 +2142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         // Hold end → stop the active PTT recording and transcribe whatever was captured.
         gestureStateMachine.onHoldEnd = { [weak self] in
             guard let self else { return }
-            let holdDuration = Date().timeIntervalSince(holdStartTime ?? Date())
+            // Both edges can arrive together after a stall; a hold is never zero long.
+            let holdDuration = max(0.001, Date().timeIntervalSince(holdStartTime ?? Date()))
             NSLog("[VoiceBar] Hotkey hold end (%.1fs) — stopping recording", holdDuration)
             handleHotkeyHoldEnd(holdDuration: holdDuration)
         }
@@ -2831,6 +2853,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     func handleHotkeyHoldStart() {
         // W44: his own key or button press is never suppressed at launch. Only it waits for the daemon.
         commandRouter.handleHotkeyHoldStart(physical: activeHotkeySource == .native)
+        settlePress()
     }
 
     func handleHotkeyHoldEnd(holdDuration: TimeInterval) {
@@ -2896,7 +2919,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            self?.wakeRecoveryCoordinator.handleWillSleep()
+            self?.handleWillSleep()
         }
         let didWakeObserver = center.addObserver(
             forName: NSWorkspace.didWakeNotification,
@@ -4072,6 +4095,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         voiceState.setHotkeyPhase(.idle)
     }
 
+    /// After any reset the new press could trigger, so an old gesture never throws the new press's sound away.
+    private func takeArrivingPress(from source: HotkeyInputSource) {
+        guard source == .native else { return }
+        pressCapture.deliver(arrivingPress)
+        arrivingPress = nil
+    }
+
+    /// A press the gesture ignored as a duplicate must not keep the microphone open until its limit.
+    private func dropIgnoredPress() {
+        guard let press = arrivingPress else { return }
+        arrivingPress = nil
+        pressCapture.recorder?.discard(press)
+    }
+
+    /// Sound nobody claimed is dropped as soon as the gesture is decided. A press still waiting for the daemon (w44)
+    /// keeps its sound: it may become a dictation yet.
+    private func settlePress() {
+        guard !commandRouter.hasWaitingPress else { return }
+        pressCapture.settle()
+    }
+
+    /// Key presses start the recorder only while one would start a dictation: never over a read or an Ask.
+    private func trackPressRecorderArming(_ recorder: PressRecorder) {
+        withObservationTracking {
+            recorder.armed = voiceState.isConnected && !voiceState.isHidden && commandRouter.canStartRecording
+        } onChange: { [weak self, weak recorder] in
+            DispatchQueue.main.async {
+                guard let self, let recorder else { return }
+                self.trackPressRecorderArming(recorder)
+            }
+        }
+    }
+
+    /// `VOICELAYER_RECORDER=sox` keeps the old path; so does a private socket that cannot be opened.
+    func startPressRecorder(
+        device: PressRecorderDevice = CoreAudioPressRecorderDevice(),
+        directory: String = VoiceLayerPaths.stateDirectory,
+        limits: PressRecorder.Limits = PressRecorder.Limits(),
+        mayOpen: @escaping () -> Bool = {
+            !VoiceLayerPaths.isMicrophoneDisabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        }
+    ) {
+        guard !VoiceLayerPaths.recordsWithSox else { return }
+        PressRecorderServer.sweepStale(in: directory)
+        let path = PressRecorderServer.path(in: directory)
+        let recorder = PressRecorder(device: device, socketPath: path, limits: limits, mayOpen: mayOpen)
+        guard recorder.start() else {
+            NSLog("[VoiceBar] Press recorder socket unavailable; recording with sox")
+            return
+        }
+        pressCapture = PressCapture(recorder: recorder)
+        voiceState.pressRecording = pressCapture
+        trackPressRecorderArming(recorder)
+    }
+
     private func noteHotkeyActivity(from source: HotkeyInputSource) {
         lastHotkeyActivityAt = CFAbsoluteTimeGetCurrent()
         lastHotkeyActivitySource = source
@@ -4094,6 +4172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if gestureStateMachine.state == .idle {
             activeHotkeySource = source
         }
+        takeArrivingPress(from: source)
         stoppingFromPhysicalPress = source == .native && gestureStateMachine.state == .locked
         defer { stoppingFromPhysicalPress = false }
         gestureStateMachine.handleKeyDown()
@@ -4109,7 +4188,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return
         }
         noteHotkeyActivity(from: source)
-        gestureStateMachine.handleKeyUp()
+        gestureStateMachine.handleKeyUp(heldMs: source == .native ? arrivingHeldMs : nil)
+        arrivingHeldMs = nil
+        settlePress()
         if gestureStateMachine.state == .idle {
             activeHotkeySource = nil
         }
@@ -4126,6 +4207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         if gestureStateMachine.state == .idle {
             activeHotkeySource = source
         }
+        takeArrivingPress(from: source)
         stoppingFromPhysicalPress = source == .native && gestureStateMachine.state == .locked
         defer { stoppingFromPhysicalPress = false }
         gestureStateMachine.handleMouseButtonDown()
@@ -4142,6 +4224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         noteHotkeyActivity(from: source)
         gestureStateMachine.handleMouseButtonUp()
+        settlePress()
         if gestureStateMachine.state == .idle {
             activeHotkeySource = nil
         }

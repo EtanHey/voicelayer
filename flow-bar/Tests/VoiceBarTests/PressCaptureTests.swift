@@ -1,0 +1,205 @@
+import AppKit
+@testable import VoiceBar
+@testable import VoiceBarUI
+import XCTest
+
+/// w99 through the real path: the event tap's callback on its own thread, the app's gestures and router, the recorder
+/// and its socket. Only the microphone is a paced fake.
+@MainActor final class PressCaptureTests: XCTestCase {
+    private var sent: [[String: Any]] = []
+    private var runner = HotkeyTapRunLoop()
+
+    private func makeApp(microphone: PacedMicrophone, connected: Bool = true,
+                         mayOpen: @escaping () -> Bool = { true }) throws -> (AppDelegate, TapContext) {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let app = AppDelegate()
+        app.externalStartCommandGraceDeadline = nil
+        app.hotkeyEnabled = true
+        app.voiceState.isConnected = connected
+        app.voiceState.frontmostAppProvider = { nil }
+        app.voiceState.sendCommand = { [weak self] in self?.sent.append($0) }
+        app.configureHotkeyCallbacksForTesting()
+        app.startPressRecorder(device: microphone, directory: root.path, mayOpen: mayOpen)
+        XCTAssertNotNil(app.pressCapture.recorder)
+        runner = HotkeyTapRunLoop()
+        XCTAssertTrue(runner.start(install: { _ in }, cleanup: { _ in }))
+        addTeardownBlock { [runner] in
+            await MainActor.run { app.pressCapture.recorder?.shutdown(); runner.stop() }
+            try? FileManager.default.removeItem(at: root)
+        }
+        return (app, app.makeHotkeyManager().makeTapContext())
+    }
+
+    private enum Edge { case down, up, escape, mouseDown, mouseUp }
+
+    /// Plays edges on the tap's thread, `at` milliseconds from now, whatever main is doing.
+    private func play(_ edges: [(at: Int, Edge)], _ context: TapContext) {
+        let start = DispatchTime.now()
+        runner.perform {
+            for (at, edge) in edges {
+                let wait = Double(at) / 1000 - Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+                if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+                let event: CGEvent, type: CGEventType
+                switch edge {
+                case .down, .up:
+                    type = edge == .down ? .keyDown : .keyUp
+                    event = CGEvent(keyboardEventSource: nil, virtualKey: 96, keyDown: edge == .down)!
+                    event.flags = []
+                case .escape:
+                    type = .keyDown
+                    event = CGEvent(keyboardEventSource: nil, virtualKey: 53, keyDown: true)!
+                case .mouseDown, .mouseUp:
+                    type = edge == .mouseDown ? .otherMouseDown : .otherMouseUp
+                    event = CGEvent(source: nil)!
+                    event.type = type
+                    event.setIntegerValueField(.mouseEventButtonNumber, value: 4)
+                }
+                let pointer = Unmanaged.passUnretained(context).toOpaque()
+                _ = hotkeyCallback(OpaquePointer(pointer), type: type, event: event, userInfo: pointer)
+            }
+        }
+    }
+
+    private func runMain(_ seconds: TimeInterval = 5, until condition: () -> Bool = { false }) {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.005)) }
+    }
+
+    private var records: [[String: Any]] { sent.filter { $0["cmd"] as? String == "record" } }
+    private var stops: [[String: Any]] { sent.filter { $0["cmd"] as? String == "stop" } }
+
+    func testMainAndTheDaemonStallAndHisFirstWordIsStillThere() throws {
+        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+        microphone.marker = PressRecorder.now() + 20_000_000 + 100_000_000
+        play([(20, .down), (1500, .up)], context)
+        Thread.sleep(forTimeInterval: 0.8) // Main is stalled; the M4's log has stalls up to 0.9 s at a record start.
+        XCTAssertTrue(sent.isEmpty)
+        XCTAssertTrue(microphone.isOpen)
+        runMain { !self.records.isEmpty }
+        let record = try XCTUnwrap(records.first)
+        XCTAssertEqual(record["press_to_talk"] as? Bool, true)
+        Thread.sleep(forTimeInterval: 0.6) // Then the daemon is.
+        let reader = try XCTUnwrap(RecorderReader(record["recorder"]))
+        runMain { !self.stops.isEmpty }
+        XCTAssertEqual(stops.first?["take_id"] as? String, record["take_id"] as? String)
+        reader.readFrames()
+        XCTAssertEqual(reader.reason, "stopped")
+        let first = try XCTUnwrap(reader.firstSampleMs)
+        print("w99 press_to_first_sample mainStalledMs=800 daemonStalledMs=600 firstSampleMs=\(first)")
+        XCTAssertLessThan(first, 150)
+        XCTAssertTrue(reader.samples.contains(PacedMicrophone.markerValue), "a sound 100 ms after the key went down")
+        XCTAssertEqual(reader.samples.first, 0)
+        XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
+        XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 15 / 10)
+        XCTAssertFalse(microphone.isOpen)
+    }
+
+    func testAWholePressWhileMainIsStalledIsADictation() throws {
+        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+        play([(20, .down), (520, .up)], context)
+        Thread.sleep(forTimeInterval: 0.9)
+        runMain { !self.stops.isEmpty }
+        XCTAssertEqual(records.count, 1)
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?["physical_press"] as? Bool, true)
+        let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames()
+        XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 4 / 10, "what he said while the key was down")
+        XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
+    }
+
+    func testATapClosesTheMicrophoneEvenWhileMainIsStalled() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(20, .down), (90, .up)], context)
+        Thread.sleep(forTimeInterval: 0.4)
+        XCTAssertEqual(microphone.opens, 1)
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertEqual(app.pressCapture.recorder?.hasUnclaimedPress, false)
+        runMain(0.6)
+        XCTAssertTrue(records.isEmpty)
+        XCTAssertFalse(microphone.isOpen)
+    }
+
+    func testTheSecondTapOfADoubleTapKeepsItsSound() throws {
+        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+        play([(20, .down), (90, .up), (200, .down), (260, .up)], context)
+        Thread.sleep(forTimeInterval: 0.7)
+        runMain { !self.records.isEmpty }
+        let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"]))
+        reader.readFrames { $0.samples.count > PacedMicrophone.rate / 2 }
+        XCTAssertEqual(reader.samples.first, 0)
+        XCTAssertEqual(reader.ready?["from"] as? String, "key")
+        XCTAssertLessThan(try XCTUnwrap(reader.firstSampleMs), 150)
+        XCTAssertTrue(microphone.isOpen, "locked")
+        XCTAssertTrue(stops.isEmpty)
+    }
+
+    func testAMouseClickKeepsTheSoundFromItsPress() throws {
+        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+        play([(20, .mouseDown), (90, .mouseUp)], context)
+        Thread.sleep(forTimeInterval: 0.5)
+        runMain { !self.records.isEmpty }
+        let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames { $0.samples.count > 8000 }
+        XCTAssertLessThan(try XCTUnwrap(reader.firstSampleMs), 150)
+        XCTAssertEqual(reader.samples.first, 0)
+    }
+
+    func testEscapeDuringAnUndecidedPressClosesTheMicrophone() throws {
+        let microphone = PacedMicrophone(), (_, context) = try makeApp(microphone: microphone)
+        play([(20, .down), (120, .escape), (400, .up)], context)
+        Thread.sleep(forTimeInterval: 0.3)
+        XCTAssertEqual(microphone.opens, 1)
+        XCTAssertFalse(microphone.isOpen)
+        runMain(0.5)
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertTrue(records.isEmpty)
+    }
+
+    func testSleepClosesAnUndecidedPress() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down)], context)
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertTrue(microphone.isOpen)
+        app.handleWillSleepForTesting()
+        Thread.sleep(forTimeInterval: 0.1)
+        XCTAssertFalse(microphone.isOpen)
+    }
+
+    func testNothingOpensWhenAPressIsNotADictation() throws {
+        for (name, change) in [
+            ("hidden", { (app: AppDelegate) in app.voiceState.snooze(until: Date().addingTimeInterval(60)) }),
+            ("not connected", { $0.voiceState.isConnected = false }),
+            ("speaking", { $0.voiceState.mode = .speaking }),
+            ("recording", { $0.voiceState.mode = .recording }),
+        ] {
+            let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+            change(app)
+            runMain(0.05)
+            play([(0, .down), (60, .up)], context)
+            runMain(0.2)
+            XCTAssertEqual(microphone.opens, 0, name)
+        }
+    }
+
+    func testAPressTheGestureIgnoresDoesNotHoldTheMicrophone() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        app.handleHotkeyKeyDown(from: .legacySocket) // The same press, already seen through the other source.
+        play([(0, .down)], context)
+        runMain(0.1)
+        XCTAssertFalse(microphone.isOpen)
+        app.handleHotkeyKeyUp(from: .legacySocket)
+    }
+
+    func testEventTimesAreReadAsNanosecondsOrTicks() throws {
+        let event = try XCTUnwrap(CGEvent(source: nil)), now: UInt64 = 900_000_000_000_000
+        event.timestamp = now - 3_000_000
+        XCTAssertEqual(PressCapture.nanos(of: event, now: now), now - 3_000_000)
+        var timebase = mach_timebase_info_data_t()
+        mach_timebase_info(&timebase)
+        event.timestamp = (now - 3_000_000) / UInt64(timebase.numer) * UInt64(timebase.denom)
+        XCTAssertLessThan(now - PressCapture.nanos(of: event, now: now), 3_001_000)
+        event.timestamp = 5
+        XCTAssertEqual(PressCapture.nanos(of: event, now: now), now)
+    }
+}

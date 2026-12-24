@@ -79,7 +79,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
     }
 
     /// P16: a parked read is silent, so it routes like idle: F5 records and the read stays parked.
-    private var canStartRecording: Bool {
+    var canStartRecording: Bool {
         (voiceState.isRecordingDrainPending && voiceState.queuedRecordingTakeID == nil) || voiceState.mode == .idle || voiceState.mode == .error || voiceState.isPlaybackPaused ||
             (voiceState.mode == .transcribing && voiceState.canRecordDuringProcessing)
     }
