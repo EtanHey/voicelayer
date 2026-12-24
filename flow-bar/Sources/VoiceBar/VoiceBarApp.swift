@@ -116,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     lazy var commandRouter = VoiceBarCommandRouter(
         voiceState: voiceState,
         resetHotkeyState: { [weak self] in self?.resetHotkeyTracking() },
+        physicalGestureOwnsPress: { [weak self] in
+            guard let self, activeHotkeySource == .native else { return false }
+            return gestureStateMachine.state == .holding || gestureStateMachine.state == .locked
+        },
         showVoiceBar: { [weak self] in self?.unsnoozeNow() },
         openSettings: { [weak self] in self?.openSettingsWindow(tab: $0) }
     )
@@ -1474,6 +1478,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func snoozeForOneHour() {
         guard voiceState.hideDisabledReason == nil else { return }
+        commandRouter.cancelWaitingPress() // Hide ends a waiting press, as it cancels a capture.
         snoozeTask?.cancel()
         isSnoozed = true
         snoozedUntil = Date().addingTimeInterval(3600)
@@ -2038,6 +2043,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func handleVoiceModeChangeForTesting(_ mode: VoiceMode) { handleVoiceModeChange(mode) }
 
+    func handleWillSleepForTesting() { wakeRecoveryCoordinator.handleWillSleep() }
+
     func configureHotkeyCallbacksForTesting() {
         configureHotkeyCallbacks()
     }
@@ -2065,6 +2072,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func configureHotkeyCallbacks() {
+        gestureStateMachine.onReset = { [weak self] in self?.commandRouter.cancelWaitingPress() }
         voiceState.onHotkeyCancellationChange = { [weak self] active in
             self?.gestureStateMachine.activity.setCancellationActive(active)
         }

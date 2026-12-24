@@ -1,3 +1,5 @@
+import AppKit
+import OffscreenTestSupport
 @testable import VoiceBar
 @testable import VoiceBarUI
 import XCTest
@@ -17,6 +19,7 @@ final class F5AtLaunchTests: XCTestCase {
     /// The production AppDelegate with hotkey callbacks, a device-free meter observed through mode changes,
     /// and no daemon connected (launch).
     private func makeApp(graceWindow: Bool = true) -> (AppDelegate, UIE2ENoDeviceLevelEngine) {
+        _ = NSApplication.shared // As production does before AppDelegate; mode-change diagnostics read NSApp.
         let app = AppDelegate()
         let meter = UIE2ENoDeviceLevelEngine()
         let gatePath = FileManager.default.temporaryDirectory
@@ -95,6 +98,83 @@ final class F5AtLaunchTests: XCTestCase {
         assertStartingShown(app.voiceState)
         app.voiceState.setConnectionStatus(true)
         XCTAssertTrue(takeCommands().isEmpty)
+        XCTAssertEqual(meter.starts, 0)
+    }
+
+    // MARK: - A gesture reset or Hide ends the wait (round 2)
+
+    private enum Reset: CaseIterable { case sleep, cancelURL }
+
+    private func reset(_ app: AppDelegate, _ kind: Reset) throws {
+        switch kind {
+        case .sleep: app.handleWillSleepForTesting()
+        case .cancelURL: app.application(NSApplication.shared, open: [try XCTUnwrap(URL(string: "voicebar://cancel"))])
+        }
+    }
+
+    /// The fresh press after a reset, with the daemon connected, records once more.
+    private func assertFreshPressRecords(_ app: AppDelegate, file: StaticString = #filePath, line: UInt = #line) {
+        let before = records().count
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { self.records().count > before })
+        app.handleHotkeyKeyUp(from: .native)
+        XCTAssertEqual(records().count, before + 1, "a fresh press works", file: file, line: line)
+    }
+
+    func testResetThenReleaseThenConnectOpensNothing() throws {
+        for kind in Reset.allCases {
+            commands.removeAll()
+            let (app, meter) = makeApp()
+            app.handleHotkeyKeyDown(from: .native)
+            runMainLoop(until: { app.commandRouter.hasWaitingPress })
+
+            try reset(app, kind)
+            XCTAssertFalse(app.commandRouter.hasWaitingPress, "\(kind): the reset ends the wait in the same turn")
+            app.handleHotkeyKeyUp(from: .native)
+            app.voiceState.setConnectionStatus(true)
+
+            XCTAssertTrue(records().isEmpty, "\(kind)")
+            XCTAssertEqual(meter.starts, 0, "\(kind)")
+            assertFreshPressRecords(app)
+        }
+    }
+
+    func testResetThenConnectThenReleaseOpensNothing() throws {
+        for kind in Reset.allCases {
+            commands.removeAll()
+            let (app, meter) = makeApp()
+            app.handleHotkeyKeyDown(from: .native)
+            runMainLoop(until: { app.commandRouter.hasWaitingPress })
+
+            try reset(app, kind)
+            app.voiceState.setConnectionStatus(true)
+            XCTAssertTrue(records().isEmpty, "\(kind): no microphone after the gesture was reset")
+            XCTAssertEqual(meter.starts, 0, "\(kind)")
+            app.handleHotkeyKeyUp(from: .native)
+
+            XCTAssertTrue(records().isEmpty, "\(kind)")
+            XCTAssertFalse(commands.contains { $0["cmd"] as? String == "stop" }, "\(kind): nothing to stop")
+            assertFreshPressRecords(app)
+        }
+    }
+
+    func testHideThenShowEndsALockedWait() throws {
+        let (app, meter) = makeApp()
+        let panel = FloatingPillPanel(content: NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 100)))
+        app.configurePanelVisibilityForTesting(panel)
+        VLOrderTestWindow(panel)
+        defer { panel.orderOut(nil) }
+        app.handleHotkeyMouseDown(from: .native)
+        app.handleHotkeyMouseUp(from: .native)
+        XCTAssertTrue(app.commandRouter.hasWaitingPress)
+
+        try XCTUnwrap(app.quickMenuActions().first { $0.title == "Hide for 1 hour" }).perform()
+        XCTAssertTrue(app.voiceState.isHidden)
+        XCTAssertFalse(app.commandRouter.hasWaitingPress, "Hide ends the wait")
+        app.unsnoozeNow()
+        app.voiceState.setConnectionStatus(true)
+
+        XCTAssertTrue(records().isEmpty)
         XCTAssertEqual(meter.starts, 0)
     }
 

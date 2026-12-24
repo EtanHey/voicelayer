@@ -13,17 +13,21 @@ class VoiceBarCommandRouter: BarCommandRouting {
     var hasWaitingPress: Bool { waitingPressGeneration != nil }
     private let voiceState: VoiceState
     private let resetHotkeyState: () -> Void
+    /// W44: whether his own press still owns the gesture right now (held or locked, native source).
+    private let physicalGestureOwnsPress: () -> Bool
     private let showVoiceBar: () -> Void
     private let openSettings: (SettingsTab?) -> Void
 
     init(
         voiceState: VoiceState,
         resetHotkeyState: @escaping () -> Void = {},
+        physicalGestureOwnsPress: @escaping () -> Bool = { true },
         showVoiceBar: @escaping () -> Void = {},
         openSettings: @escaping (SettingsTab?) -> Void = { _ in }
     ) {
         self.voiceState = voiceState
         self.resetHotkeyState = resetHotkeyState
+        self.physicalGestureOwnsPress = physicalGestureOwnsPress
         self.showVoiceBar = showVoiceBar
         self.openSettings = openSettings
     }
@@ -158,8 +162,19 @@ class VoiceBarCommandRouter: BarCommandRouting {
     /// The daemon's command client connected: a still-active waiting press starts now, exactly once.
     func handleDaemonConnected() {
         guard hasWaitingPress else { return }
+        guard physicalGestureOwnsPress() else {
+            NSLog("[VoiceBar] Waiting press no longer owns the gesture at connect; not starting")
+            abandonWaitingPress(reportUnavailable: true)
+            return
+        }
         waitingPressGeneration = nil
         startPressToTalk()
+    }
+
+    /// A gesture reset or Hide ends the wait in the same turn; nothing can open after he let go.
+    func cancelWaitingPress() {
+        guard hasWaitingPress else { return }
+        abandonWaitingPress(reportUnavailable: false)
     }
 
     private func beginWaitingPress() {
