@@ -12,7 +12,10 @@ from contextlib import contextmanager
 
 PREFIX = "voicelayer-corpus-verify."
 MARKER = ".voicelayer-corpus-owner-v1"
-SURVIVORS = ".survivors"
+# Present from before the runner starts until every descendant is known to be gone.
+# Only its existence and age count, so nothing in it can be misread.
+UNDRAINED = ".undrained"
+UNDRAINED_SECONDS = 24 * 60 * 60
 # Match terminateVerifyDaemon's grace so daemon exit hooks can reap generators.
 DRAIN = [(signal.SIGTERM, 10), (signal.SIGKILL, 2)]
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -91,13 +94,12 @@ def owned(path, owner):
             yield directory, record
 
 
-def surviving(directory):
+def undrained(directory):
     try:
-        with opened(SURVIVORS, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, directory) as record:
-            rows = os.read(record, 1 << 20).decode("ascii").splitlines()
+        info = os.stat(UNDRAINED, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return False
-    return any(started(int(pid)) == birth for pid, _, birth in (row.partition(" ") for row in rows))
+    return abs(time.time() - info.st_mtime) < UNDRAINED_SECONDS
 
 
 def remove(path, owner=None, retain_log=False):
@@ -108,11 +110,13 @@ def remove(path, owner=None, retain_log=False):
         keep = [MARKER]
         if retain_log and stat.S_ISREG(os.stat("daemon.log", dir_fd=directory, follow_symlinks=False).st_mode):
             keep.append("daemon.log")
-        if surviving(directory):
-            # It could recreate a removed folder without a marker. Drop the staged
-            # audio now and leave the folder for a check that runs after it exits.
-            empty(directory, keep + [SURVIVORS])
-            print("corpus process still running; keeping its marked directory", file=sys.stderr)
+        if undrained(directory):
+            # A process we lost could recreate a removed folder without a marker.
+            # Drop the audio now. A check a day after the run removes the rest.
+            if owner is None:
+                keep.append("daemon.log")  # Its owner may have failed to archive it.
+            empty(directory, keep + [UNDRAINED])
+            print("corpus processes may still be running; keeping the marked directory", file=sys.stderr)
             return
         empty(directory, keep)
         if not os.path.samestat(os.fstat(directory), os.lstat(path)):
@@ -138,7 +142,7 @@ def create(root, owner):
             if re.fullmatch(re.escape(PREFIX) + r"[a-zA-Z0-9_-]{6}", name):
                 try:
                     remove(os.path.join(root, name))
-                except (FileNotFoundError, NotADirectoryError, ValueError):
+                except (FileNotFoundError, NotADirectoryError, RuntimeError, ValueError):
                     continue
                 except OSError as error:
                     print(f"Skipping corpus directory ({error.strerror})", file=sys.stderr)
@@ -154,19 +158,30 @@ def create(root, owner):
     print(path)
 
 
-class Family:
-    """Live descendants of proc, which must have been started in a new session.
+def exited(pid):
+    """Whether our child has exited, without reaping it."""
+    if hasattr(os, "waitid"):
+        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    try:
+        os.getsid(pid)  # Older macOS Pythons lack waitid. Darwin finds no zombie here.
+        return False
+    except ProcessLookupError:
+        return True
 
-    Only fork adds a process to an existing session, so whatever shares one with a
-    proven descendant is a descendant too, even in its own group and after its
-    parent died. A descendant that starts its own session is proven by its parent,
-    so a scan has to see it while that parent is alive.
+
+class Family:
+    """Live descendants of proc, which must lead its own session and stay unreaped.
+
+    Unreaped, it keeps its number, so no other group or session can take it. Only
+    fork adds a process to an existing session, so whatever shares one with a proven
+    descendant is a descendant too, even in its own group and after its parent died.
+    A descendant that starts its own session is proven by its parent, so a scan has
+    to see it while that parent is alive.
     """
 
     def __init__(self, proc):
         self.proc = proc
         self.known = {}  # pid -> start time, so a reused pid never matches
-        self.rooted = True
 
     def scan(self):
         """Return {pid: pgid}, or None if the process table could not be read."""
@@ -184,12 +199,9 @@ class Family:
                     rows[int(pid)] = int(ppid), int(pgid), session, birth.strip()
         except (OSError, ValueError, subprocess.SubprocessError):
             return None
-        # A reaped leader's pid can be reused once its session is empty.
-        if self.proc.returncode is not None and all(row[2] != self.proc.pid for row in rows.values()):
-            self.rooted = False
         live = {pid for pid, row in rows.items() if self.known.get(pid) == row[3]}
         while True:
-            sessions = {rows[pid][2] for pid in live} | ({self.proc.pid} if self.rooted else set())
+            sessions = {self.proc.pid} | {rows[pid][2] for pid in live}
             grown = live | {pid for pid, row in rows.items() if row[0] in live or row[2] in sessions}
             if grown == live:
                 break
@@ -199,30 +211,23 @@ class Family:
 
 
 def drain(proc, family=None):
+    """Stop every descendant. Only a scan that finds none proves it."""
     family = family or Family(proc)
-    group = True
     for sig, seconds in DRAIN:
         deadline = time.monotonic() + seconds
         sent = False
         signalled = set()
         while time.monotonic() < deadline:
-            proc.poll()
             # Scan before signalling, while parents still prove their children.
             live = family.scan()
-            if not group and live == {}:
-                proc.wait(timeout=1)
+            if live == {}:
                 return True
-            if group:
-                try:
-                    os.killpg(proc.pid, 0)
-                    if not sent:
-                        os.killpg(proc.pid, sig)
-                        sent = True
-                except ProcessLookupError:
-                    group = False  # Its id can be reused now. Never probe it again.
-                except PermissionError:
-                    # Darwin also returns EPERM for zombies. Only ESRCH proves absence.
-                    pass
+            try:
+                if not sent:
+                    os.killpg(proc.pid, sig)
+                    sent = True
+            except (ProcessLookupError, PermissionError):
+                pass  # Darwin returns EPERM when only zombies are left in the group.
             for pid, pgid in (live or {}).items():
                 # The group signal covers its members. A second TERM could cut
                 # short a daemon's exit hooks.
@@ -239,28 +244,32 @@ def drain(proc, family=None):
 
 def run(path, owner, command):
     os.setsid()  # Terminal signals go to Bash, which requests a bounded drain.
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)  # If ignored, the kernel would reap proc.
     with owned(path, owner):
         if os.getppid() != owner:
             return 1
-        proc = subprocess.Popen(command, start_new_session=True,
-                                env=dict(os.environ, VOICELAYER_VERIFY_GROUP=str(os.getpid())))
-        family = Family(proc)
-        status = 1
+        flag = os.path.join(path, UNDRAINED)
+        os.mkdir(flag)
         try:
-            while os.getppid() == owner and not os.path.lexists(os.path.join(path, ".cancel")):
+            proc = subprocess.Popen(command, start_new_session=True,
+                                    env=dict(os.environ, VOICELAYER_VERIFY_GROUP=str(os.getpid())))
+        except OSError:
+            os.rmdir(flag)
+            raise
+        family = Family(proc)
+        finished = False
+        try:
+            while not finished and os.getppid() == owner and not os.path.lexists(os.path.join(path, ".cancel")):
                 family.scan()
-                try:
-                    code = proc.wait(timeout=.25)
-                    status = code if code >= 0 else 128 - code
-                    break
-                except subprocess.TimeoutExpired:
-                    pass
+                finished = exited(proc.pid)
+                if not finished:
+                    time.sleep(.2)
         finally:
             drained = drain(proc, family)
-            if not drained:
-                with opened(os.path.join(path, SURVIVORS),
-                            os.O_CREAT | os.O_TRUNC | os.O_WRONLY | os.O_NOFOLLOW) as record:
-                    os.write(record, "".join(f"{pid} {birth}\n" for pid, birth in family.known.items()).encode("ascii"))
+        if drained:
+            os.rmdir(flag)
+        code = proc.wait() if finished else 1
+        status = code if code >= 0 else 128 - code
         return status if drained or status else 1
 
 

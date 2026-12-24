@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().with_name("voicelayer-verify.sh")
 
-WRITERS = ("writer", "own-group", "orphan-group", "orphan-session")
+WRITERS = ("writer", "own-group", "orphan-group")
 
 
 def await_file(path):
@@ -30,16 +30,14 @@ def runner():
     (work / "staged.wav").write_bytes(b"RIFF" + bytes(40))
     (work / "daemon.log").write_text("synthetic")
     # The parent of an orphan exits before the runner does, so before any drain.
-    orphan = gate.name.startswith("orphan")
+    orphan = gate.name == "orphan-group"
     middle = os.fork() if orphan else None
     if middle:
         os.waitpid(middle, 0)
     writer = gate.name in WRITERS
     if writer and not middle and os.fork() == 0:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        if gate.name == "orphan-session":
-            os.setsid()
-        elif gate.name != "writer":
+        if gate.name != "writer":
             os.setpgid(0, 0)
         (gate / "moved").touch()
         while orphan and os.getppid() != 1:
@@ -52,8 +50,6 @@ def runner():
         os._exit(0)
     if middle == 0:
         await_file(gate / "moved")
-        if gate.name == "orphan-session":
-            time.sleep(2)  # Only a scan that sees this parent can prove the child.
         os._exit(0)
     if writer:
         await_file(gate / "pid")
@@ -156,73 +152,140 @@ class Cleanup(unittest.TestCase):
                 for proc in (same_group, stranger, check):
                     proc.kill()
 
-    def test_undrained(self):
+    def test_orphan_session(self):
+        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
+        # The child leaves the session. Its parent exits only once a scan has seen it.
+        code = """import os, sys, time
+if os.fork() == 0:
+    os.setsid()
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+sys.stdin.read()"""
+        with subprocess.Popen([sys.executable, "-B", "-c", code], start_new_session=True,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE) as check:
+            child = int(check.stdout.readline())
+            family = helper["Family"](check)
+            self.assertIn(child, family.scan())
+            check.stdin.close()
+            deadline = time.monotonic() + 5
+            while check.pid in family.scan() and time.monotonic() < deadline:
+                time.sleep(.01)
+            self.assertEqual(set(family.scan()), {child})
+            self.assertTrue(helper["drain"](check, family))
+            self.assertEqual(family.scan(), {})
+
+    def supervise(self, patch, command):
+        """Run the real supervisor on a new folder, with patch applied to its module."""
         helper = SCRIPT.parent / "lib/corpus-work.py"
         create = [sys.executable, "-B", helper, "create", self.root, str(os.getpid())]
         work = Path(subprocess.run(create, check=True, capture_output=True, text=True).stdout.strip())
         (work / "staged.wav").write_bytes(b"RIFF" + bytes(40))
-        # Stand in for a process SIGKILL cannot end: the supervisor's signals do nothing.
-        stuck = """import os, runpy, sys
+        code = f"""import os, runpy, subprocess, sys
 helper = runpy.run_path(sys.argv[1])
 helper["drain"].__globals__["DRAIN"] = [(15, .3), (9, .3)]
-os.kill = os.killpg = lambda *_: None
-sys.exit(helper["run"](sys.argv[2], os.getppid(), ["/bin/sh", "-c", "sleep 60 >/dev/null 2>&1 & echo $! > " + sys.argv[3]]))"""
-        pidfile = self.root / "stuck"
-        run = subprocess.run([sys.executable, "-B", "-c", stuck, helper, work, pidfile], capture_output=True, text=True)
-        pid = int(pidfile.read_text())
+{patch}
+sys.exit(helper["run"](sys.argv[2], os.getppid(), sys.argv[3:]))"""
+        run = subprocess.run([sys.executable, "-B", "-c", code, helper, work, *command],
+                             capture_output=True, text=True, timeout=20)
         remove = [sys.executable, "-B", helper, "remove", work, str(os.getpid()), "discard"]
+        return work, run, lambda: subprocess.run(remove, check=True, capture_output=True)
+
+    def test_leader_keeps_its_number(self):
+        # While the leader is an unreaped zombie, the kernel cannot give its number
+        # to a stranger's process, group or session.
+        held = """
+scan, killpg = helper["Family"].scan, os.killpg
+def check(call):
+    def checked(*args):
+        try:
+            os.kill(args[0].proc.pid if call is scan else args[0], 0)
+        except ProcessLookupError:
+            print("leader reaped before the drain ended", file=sys.stderr, flush=True)
+            os._exit(99)
+        return call(*args)
+    return checked
+helper["Family"].scan, os.killpg = check(scan), check(killpg)"""
+        orphan = "sleep 60 >/dev/null 2>&1 & exit 7"
+        work, run, remove = self.supervise(held, ["/bin/sh", "-c", orphan])
+        self.assertEqual(run.returncode, 7, run.stderr)
+        remove()
+        self.assertFalse(work.exists())
+
+    def test_undrained(self):
+        blind = """
+real = subprocess.run
+def no_table(args, **kwargs):
+    if "-axo" in args:
+        raise OSError("no process table")
+    return real(args, **kwargs)
+subprocess.run = no_table"""
+        # The writer leaves the group, so without a scan nothing can find or stop it.
+        code = """import os, sys, time
+if os.fork() == 0:
+    os.setpgid(0, 0)
+    os.closerange(0, 3)
+    with open(sys.argv[1] + ".new", "w") as record:
+        record.write(str(os.getpid()))
+    os.rename(sys.argv[1] + ".new", sys.argv[1])
+    time.sleep(60)
+while not os.path.exists(sys.argv[1]):
+    time.sleep(.01)"""
+        pidfile = self.root / "writer-pid"
+        work, run, remove = self.supervise(blind, [sys.executable, "-B", "-c", code, pidfile])
         try:
             self.assertEqual(run.returncode, 1, run.stderr)
-            subprocess.run(remove, check=True, capture_output=True)
+            remove()
             self.assertTrue((work / ".voicelayer-corpus-owner-v1").is_file(), "undrained folder lost its marker")
             self.assertFalse((work / "staged.wav").exists())
         finally:
-            os.kill(pid, signal.SIGKILL)
-        deadline = time.monotonic() + 5
-        while work.exists() and time.monotonic() < deadline:
-            subprocess.run(remove, check=True, capture_output=True)
+            os.kill(int(pidfile.read_text()), signal.SIGKILL)
+        os.utime(work / ".undrained", (0, 0))
+        remove()
         self.assertFalse(work.exists())
 
-    def test_reaped_empty_group(self):
-        helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
-        proc = subprocess.Popen([sys.executable, "-B", "-c", "pass"], start_new_session=True)
-        self.assertEqual(proc.wait(timeout=5), 0)
-        with patch.object(os, "killpg", side_effect=ProcessLookupError) as probe:
-            helper["drain"](proc)
-        probe.assert_called_once_with(proc.pid, 0)
+    def test_bad_records(self):
+        helper = SCRIPT.parent / "lib/corpus-work.py"
+        flag = runpy.run_path(str(helper))["UNDRAINED"]
+        make = {
+            "text": lambda path: path.write_text("not a pid\n"),
+            "oversized": lambda path: path.write_text("9" * 30 + " x\n"),
+            "empty": lambda path: path.touch(),
+            "symlink": lambda path: path.symlink_to(self.root / "absent"),
+            "fifo": os.mkfifo,
+            "none": lambda path: None,
+        }
+        folders = {}
+        for index, (name, record) in enumerate(make.items()):
+            work = folders[name] = self.root / f"voicelayer-corpus-verify.00000{index}"
+            work.mkdir(mode=0o700)
+            # A live PID with another birth time stands in for an owner that died.
+            (work / ".voicelayer-corpus-owner-v1").write_text(
+                f"{os.getpid()}\nMon Jan  1 00:00:00 1990\n{work.stat().st_ino}")
+            (work / "staged.wav").touch()
+            (work / "daemon.log").touch()
+            record(work / flag)
+        create = [sys.executable, "-B", helper, "create", self.root, str(os.getpid())]
+        sweep = subprocess.run(create, capture_output=True, text=True, timeout=20)
+        self.assertEqual(sweep.returncode, 0, sweep.stderr)
+        self.assertFalse(folders.pop("none").exists(), "a bad record stopped the sweep of a dead folder")
+        for name, work in folders.items():
+            with self.subTest(name):
+                self.assertEqual({p.name for p in work.iterdir()},
+                                 {".voicelayer-corpus-owner-v1", flag, "daemon.log"})
+            os.utime(work / flag, (0, 0), follow_symlinks=False)
+        subprocess.run(create, check=True, capture_output=True, timeout=20)
+        self.assertEqual([name for name, work in folders.items() if work.exists()], [])
 
     @unittest.skipUnless(sys.platform == "darwin", "Darwin zombie group semantics")
     def test_unreaped_group(self):
         helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
-        # Hold the leader until a sibling has joined its group. Only the sibling
-        # remains unreaped when drain probes the group.
-        with subprocess.Popen(["/bin/cat"], stdin=subprocess.PIPE, preexec_fn=os.setpgrp) as leader:
-            with subprocess.Popen(["/usr/bin/true"], preexec_fn=lambda: os.setpgid(0, leader.pid)) as sibling:
-                leader.stdin.close()
-                self.assertEqual(leader.wait(timeout=5), 0)
-                deadline = time.monotonic() + 5
-                while True:
-                    try:
-                        os.killpg(leader.pid, 0)
-                    except PermissionError as error:
-                        self.assertEqual(error.errno, errno.EPERM)
-                        break
-                    if time.monotonic() >= deadline:
-                        self.fail("expected Darwin EPERM for the unreaped group")
-                    time.sleep(.01)
-
-                killpg = os.killpg
-
-                def reap_after_denial(pid, sig):
-                    try:
-                        killpg(pid, sig)
-                    except PermissionError:
-                        sibling.wait(timeout=5)
-                        raise
-
-                with patch.object(os, "killpg", side_effect=reap_after_denial) as probes:
-                    self.assertTrue(helper["drain"](leader))
-                self.assertGreaterEqual(probes.call_count, 2)
+        with subprocess.Popen(["/usr/bin/true"], start_new_session=True) as leader:
+            deadline = time.monotonic() + 5
+            while not helper["exited"](leader.pid) and time.monotonic() < deadline:
+                time.sleep(.01)
+            with self.assertRaises(PermissionError):
+                os.killpg(leader.pid, 0)
+            self.assertTrue(helper["drain"](leader), "a zombie group counted as running")
 
     def test_late_write(self):
         helper = runpy.run_path(str(SCRIPT.parent / "lib/corpus-work.py"))
