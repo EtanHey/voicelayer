@@ -11,12 +11,17 @@ a committed receipt that the M1 bench (`scripts/bench-dictation-m1.ts <name> rea
 * A stale receipt that is sound in every other way is judged STALE: exit 0 with a workflow
   warning naming the measured commit and the changed closure files. STALE is never PASS, and its
   number is reported as the measured commit's (receipt_value_ms), never as this commit's value.
-  `check --require-current` turns STALE into a failure: before a release, and on any PR that
-  claims a speed number. Over the ceiling, unsound, loosened, wrong model or missing still fail.
+  `check --require-current` accepts only PASS (never inherited, STALE or NO-CEILING): before a
+  release, and on any PR that claims a speed number. Over the ceiling, unsound, loosened, wrong
+  model or missing still fail. A receipt counts only on the history it was measured on: its
+  measured commit must be an ancestor of the judged commit.
 * A pull request that changes neither the closure nor the row's policy (config, checker,
   receipts, workflow) is judged INHERITED: its delta cannot move the number, so it stays
   mergeable without an M1 run. Anything else is judged absolutely at the head, and a ceiling
-  may only tighten against the current base.
+  may only tighten against the current base. A PR that changes the pins or the ceiling needs PASS
+  on its own head; one that changes the checker, its tests or its workflow is judged as usual and
+  flagged POLICY CHANGED for a reviewer.
+* Word differences against the plain path fail unless the take is an AUDITED_WORD_VARIANTS entry.
 * Push-to-main (no base) is judged absolutely: a stale main is STALE (a warning), not red.
 * The ceiling is never invented. Until the lead sets it (`set-ceiling`), the row reports its
   value with status NO-CEILING, which is not a pass.
@@ -41,6 +46,7 @@ CONFIG = "ratchet/dictation-ready.json"
 RECEIPT_DIR = "ratchet/receipts/m1"
 WORKFLOW = ".github/workflows/dictation-ready.yml"
 CHECKER = "ratchet/dictation_ready.py"
+TESTS = "ratchet/test_dictation_ready.py"
 SCHEMA = 5
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
@@ -95,6 +101,10 @@ EXCLUDED = {
     "src/tts/history-timings.ts": "read history timings; " + SPEECH,
 }
 POLICY_PATHS = (CONFIG, CHECKER, WORKFLOW, RECEIPT_DIR + "/")
+# Changes to how the row is judged: the base checker judges them as usual and the result says the
+# policy itself changed, for a reviewer. Pins and the ceiling are stricter (judge()).
+REVIEWED_PATHS = (CHECKER, TESTS, WORKFLOW)
+LIMIT_KEYS = ("pins", "ceiling_ms", "ceiling_receipt")
 GROUPS = (("le20", 0, 20), ("20to40", 20, 40), ("gt40", 40, float("inf")))
 LOADED_LOAD1 = 12
 LOADED_PASSES = 3
@@ -109,13 +119,18 @@ RECOGNIZER = "parakeet-resident"
 # missing. Verified by content on w20-quiet-71c9c00b4: all 138 archives start with their exact clip
 # and are silence after it (.build.noindex/w20/verify_capture.py in the measuring worktree).
 RECORDER_FRAME_BYTES = 640
-# A word difference against the plain path is recognizer variation only when it is one swapped word
-# (lost 1, added 1) and the same clip came out exact in at least two other passes of the same receipt;
-# at most one such take per receipt. Anything else (a lost word, two words, an unrepeated clip, or a
-# second variant) still fails. Seen once: Parakeet spelled a name two ways when the live input's
-# silence tail was 20 ms shorter (5639-40744-0002, w20-quiet-71c9c00b4 pass 0).
-WORD_VARIANTS_MAX = 1
-WORD_VARIANT_REPEATS = 2
+# Any word difference against the plain path fails, in any receipt, unless it is listed here: one take
+# of one receipt, named by the SHA-256 of the receipt file's exact bytes (one changed byte and the entry
+# stops matching), its pass, its clip and its exact counts. There is no general rule; bag counts cannot
+# tell a swapped word from a lost word plus an unrelated gain. A new entry needs stage evidence (the raw
+# recognizer text of both decodes, polish unchanged, the archive complete) and a reviewer (README).
+AUDITED_WORD_VARIANTS = (
+    dict(receipt_sha256="e0bc9be1a8a10f9f378a4598c72a73c137bac00ee0a5f7d3acc04a96d4088e40", pass_index=0,
+         clip="5639-40744-0002", lost=1, added=1,
+         evidence="w20-quiet-71c9c00b4: Parakeet's raw text spelled one public LibriSpeech name two ways on the "
+                  "live and plain decodes; polish left both unchanged; the archive held the exact clip; the live "
+                  "input's silence tail was 20 ms shorter (collab 03:46, rechecked by w69 04:05)"),
+)
 # Per-take timing integrity, in ms. Both clocks are read in the bench process at the same
 # moments; the wall clock also orders the recorder's emission against the key release.
 CLOCK_AGREEMENT_MS = 25
@@ -147,6 +162,12 @@ class Git:
 
     def exists(self, sha):
         return self.run("cat-file", "-e", sha + "^{commit}", check=False).returncode == 0
+
+    def is_ancestor(self, older, newer):
+        code = self.run("merge-base", "--is-ancestor", older, newer, check=False).returncode
+        if code not in (0, 1):
+            raise RuntimeError("git merge-base --is-ancestor failed for " + older + " and " + newer)
+        return code == 0
 
     def tree(self, ref):
         sha = self.sha(ref)
@@ -207,13 +228,16 @@ def read_json(git, ref, path):
 
 
 def receipts(git, ref):
+    """(path, parsed receipt or None, SHA-256 of the file's exact bytes) for every committed receipt."""
     found = []
     for path, (_, blob) in sorted(git.tree(ref).items()):
         if path.startswith(RECEIPT_DIR + "/" + ROW + "-") and path.endswith(".json"):
+            raw = git.blob(blob)
             try:
-                found.append((path, json.loads(git.blob(blob))))
+                data = json.loads(raw)
             except ValueError:
-                found.append((path, None))
+                data = None
+            found.append((path, data, hashlib.sha256(raw).hexdigest()))
     return found
 
 
@@ -349,8 +373,10 @@ def take_failures(take, clip):
     return reasons
 
 
-def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
-    """Judge one receipt against the head's corpus, pins, closure and ceiling."""
+def evaluate(receipt, clips, config, closure_now, polish_model, git=None, ref=None, receipt_sha256=None):
+    """Judge one receipt against the head's corpus, pins, closure and ceiling. With `git`, `ref` is the
+    judged commit: the receipt's measured commit must be in its history. `receipt_sha256` is the
+    digest of the receipt file's bytes, the only key an audited word variant matches on."""
     if not isinstance(receipt, dict) or receipt.get("row") != ROW or receipt.get("schema") != SCHEMA:
         return dict(status="FAIL", failures=["malformed: not a " + ROW + " schema " + str(SCHEMA) + " receipt"])
     failures = ["malformed: receipt " + r for r in public_shape(receipt)]
@@ -386,8 +412,14 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
     else:
         # A stale receipt is still checked against its own measured commit, like a current one.
         measured = receipt["measured_sha"]
-        if not re.fullmatch(r"[0-9a-f]{40}", measured) or not git.exists(measured):
-            failures.append("unverifiable: measured commit is not in this repository")
+        if not re.fullmatch(r"[0-9a-f]{40}", measured):
+            failures.append("unverifiable: measured_sha is not a full commit id")
+        elif not git.exists(measured):
+            failures.append("unverifiable: measured commit " + measured + " is not in this clone; the check "
+                            "needs full history (the workflow fetches with fetch-depth 0)")
+        elif ref is None or not git.is_ancestor(measured, ref):
+            failures.append("unrelated: measured commit " + measured + " is not an ancestor of the judged commit "
+                            + str(ref) + "; a receipt counts only on the history it was measured on")
         elif closure(git, measured)["sha256"] != receipt["closure_sha256"]:
             failures.append("forged: closure digest does not match its own measured commit")
         elif len(closure(git, measured)["files"]) != receipt["closure_files"]:
@@ -422,16 +454,17 @@ def evaluate(receipt, clips, config, closure_now, polish_model, git=None):
                 problems.append("wrong-model: take " + take["id"] + " was measured under another model, runtime or "
                                 "switch identity than the receipt names")
             judged.append((index, take, clip, problems))
-    # A one-word swap on a clip that came out exact in enough other passes is recognizer variation.
+    # A word difference is excused only by an audited entry for exactly this receipt, pass and take.
     for index, take, clip, problems in judged:
-        plain = take["plain"]
-        if not (problems and all(p.startswith("words: ") for p in problems) and plain["lost"] == plain["added"] == 1):
+        if not (problems and all(p.startswith("words: ") for p in problems)):
             continue
-        repeats = [t for i, t, _, other in judged if i != index and t["id"] == take["id"]]
-        if (len(repeats) >= WORD_VARIANT_REPEATS and len(variants) < WORD_VARIANTS_MAX and
-                all(not other for i, t, _, other in judged if i != index and t["id"] == take["id"])):
-            variants.append(take["id"] + " pass " + str(index))
-            problems.clear()
+        for entry in AUDITED_WORD_VARIANTS:
+            if (receipt_sha256 is not None and entry["receipt_sha256"] == receipt_sha256 and
+                    entry["pass_index"] == index and entry["clip"] == take["id"] and
+                    entry["lost"] == take["plain"]["lost"] and entry["added"] == take["plain"]["added"]):
+                variants.append(take["id"] + " pass " + str(index) + " (audited)")
+                problems.clear()
+                break
     previous_ready = None
     for index, take, clip, problems in judged:
         failures.extend(problems)
@@ -567,13 +600,15 @@ def absolute(git, ref):
                 closure_files=len(now["files"]))
     if not found:
         return dict(base, status="FAIL", value_ms=None, failures=["missing: no committed " + ROW + " receipt"])
-    judged = [(path, receipt, evaluate(receipt, clips, config, now, model, git)) for path, receipt in found]
+    head = git.sha(ref)
+    judged = [(path, receipt, evaluate(receipt, clips, config, now, model, git, head, digest))
+              for path, receipt, digest in found]
     current = [item for item in judged if isinstance(item[1], dict) and item[1].get("closure_sha256") == now["sha256"]]
     pool = current or judged
     # Newest measurement on this closure decides; older ones are history.
     path, receipt, verdict = max(pool, key=lambda item: str((item[1] if isinstance(item[1], dict) else {}).get("measured_at", "")))
     # Every committed receipt keeps the numbers-only contract, whichever one decides the row.
-    broken = [f"malformed: {other} {reason}" for other, data in found
+    broken = [f"malformed: {other} {reason}" for other, data, _ in found
               for reason in (["is not a schema " + str(SCHEMA) + " " + ROW + " receipt"]
                              if not (isinstance(data, dict) and data.get("row") == ROW and data.get("schema") == SCHEMA)
                              else public_shape(data))]
@@ -583,26 +618,43 @@ def absolute(git, ref):
 
 
 def check(git, ref, base=None, require_current=False):
-    result = judge(git, ref, base)
-    if require_current and result["status"] == "STALE":
-        result = dict(result, status="FAIL", failures=result.get("failures", []) + [
-            "stale: --require-current needs a receipt measured on this dictation closure; the receipt was "
-            "measured at " + result["receipt_measured_sha"]])
+    """Judge `ref`. With `require_current` (a release, a speed claim) only PASS passes: the head is judged
+    absolutely, never inherited, the ceiling is still compared with the base, and STALE, NO-CEILING
+    or anything else is a failure."""
+    result = judge(git, ref, base, inherit=not require_current)
+    if require_current and result["status"] != "PASS":
+        reason = ("--require-current accepts only PASS, measured on this dictation closure; got " + result["status"]
+                  + (" (receipt measured at " + result["receipt_measured_sha"] + ")" if result.get("receipt_measured_sha") else ""))
+        result = dict(result, status="FAIL", failures=result.get("failures", []) + ["strict: " + reason])
     return result
 
 
-def warning(result):
-    """The workflow annotation for a STALE result: measured commit and the changed closure files."""
-    if result.get("status") != "STALE":
-        return None
-    files = result.get("stale_files") or []
-    shown = ", ".join(files[:20]) + (f" (+{len(files) - 20} more)" if len(files) > 20 else "")
-    return (f"::warning title={ROW} STALE::receipt measured at {result['receipt_measured_sha']} on another "
-            f"dictation closure; changed: {shown or 'none listed'}. Its number is that commit's, not this one's. "
-            f"Re-measure on the M1 before a release or a speed claim (check --require-current).")
+def warnings(result):
+    """Workflow annotations: a STALE result (measured commit and changed closure files), and a pull
+    request that changes how the row itself is judged (checker, its tests, its workflow)."""
+    lines = []
+    if result.get("status") == "STALE":
+        files = result.get("stale_files") or []
+        shown = ", ".join(files[:20]) + (f" (+{len(files) - 20} more)" if len(files) > 20 else "")
+        lines.append(f"::warning title={ROW} STALE::receipt measured at {result['receipt_measured_sha']} on another "
+                     f"dictation closure; changed: {shown or 'none listed'}. Its number is that commit's, not this one's. "
+                     f"Re-measure on the M1 before a release or a speed claim (check --require-current).")
+    if result.get("policy_review"):
+        lines.append(f"::warning title={ROW} POLICY CHANGED::this pull request changes how the row is judged "
+                     f"({', '.join(result['policy_review'])}). It was judged by the base checker; the change itself "
+                     f"needs a reviewer's eyes before merge.")
+    return lines
 
 
-def judge(git, ref, base=None):
+def limits_changed(git, older, newer):
+    """Which of the row's limits (pins, ceiling, ceiling receipt) differ; a base without the row counts."""
+    before = read_json(git, older, CONFIG) if CONFIG in git.tree(older) else {}
+    after = read_json(git, newer, CONFIG)
+    before, after = (value if isinstance(value, dict) else {} for value in (before, after))
+    return [key for key in LIMIT_KEYS if before.get(key) != after.get(key)]
+
+
+def judge(git, ref, base=None, inherit=True):
     load_config(git, ref)  # missing or broken config fails before anything can inherit
     if base is None:
         return absolute(git, ref)
@@ -614,19 +666,26 @@ def judge(git, ref, base=None):
         before = None
     policy = policy_changes(git, merge, ref)
     problem = loosened(git, base, ref)
-    if before == now["sha256"] and not policy and problem is None:
+    review = [p for p in REVIEWED_PATHS if git.tree(merge).get(p) != git.tree(ref).get(p)]
+    if inherit and before == now["sha256"] and not policy and problem is None:
         try:
             main = absolute(git, merge)
         except RuntimeError as error:
             main = dict(status="FAIL", failures=[str(error)])
         return dict(row=ROW, kind="measured", status="INHERITED", measured_ref=git.sha(ref), base_ref=merge,
                     closure_sha256=now["sha256"], value_ms=main.get("value_ms"),
-                    base_status=main.get("status"), failures=main.get("failures", []),
+                    base_status=main.get("status"), failures=main.get("failures", []), policy_review=review,
                     note="this change touches neither the dictation closure nor the row's policy; base status is shown, not judged")
     result = absolute(git, ref)
     if problem:
         result = dict(result, status="FAIL", failures=result.get("failures", []) + [problem])
-    result.update(base_ref=merge, policy_changed=policy,
+    limits = limits_changed(git, merge, ref)
+    if limits and result["status"] != "PASS":
+        # A new pin or ceiling must rest on a measurement of this head, not an older commit's.
+        result = dict(result, status="FAIL", failures=result.get("failures", []) + [
+            "policy: this pull request changes " + ", ".join(limits) + "; that needs a receipt measured on its own "
+            "dictation closure that passes, got " + result["status"]])
+    result.update(base_ref=merge, policy_changed=policy, limits_changed=limits, policy_review=review,
                   closure_changed=sorted(closure_files_diff(git, merge, now)))
     return result
 
@@ -649,12 +708,13 @@ def set_ceiling(git, receipt_path, ceiling_ms=None):
     relative = path.relative_to(git.repo.resolve()).as_posix()
     if not relative.startswith(RECEIPT_DIR + "/" + ROW + "-"):
         raise RuntimeError("ceiling receipts live under " + RECEIPT_DIR)
-    receipt = json.loads(path.read_text())
+    raw = path.read_bytes()
+    receipt = json.loads(raw)
     config_path = git.repo / CONFIG
     config = validate_config(json.loads(config_path.read_text()), "working tree")
     measured = receipt["measured_sha"]
     verdict = evaluate(receipt, corpus(git, measured), dict(config, pins=None), closure(git, measured),
-                       head_polish_model(git, measured), git)
+                       head_polish_model(git, measured), git, git.sha("HEAD"), hashlib.sha256(raw).hexdigest())
     if verdict["status"] == "FAIL":
         raise RuntimeError("receipt cannot set a ceiling: " + "; ".join(verdict["failures"]))
     current = dict(config)
@@ -679,7 +739,8 @@ def main(argv=None):
     one.add_argument("--base")
     one.add_argument("--output", type=Path)
     one.add_argument("--require-current", action="store_true",
-                     help="STALE fails: use before a release and on a PR that claims a speed number")
+                     help="only PASS passes (never inherited, STALE or NO-CEILING): before a release and on a "
+                          "PR that claims a speed number")
     digest = sub.add_parser("closure")
     digest.add_argument("--ref", default="HEAD")
     digest.add_argument("--files", action="store_true")
@@ -701,12 +762,13 @@ def main(argv=None):
         print(json.dumps(dict(failures=reasons)))
         return 1 if reasons else 0
     if args.action == "check-receipt":
+        raw = args.file.read_bytes()
         try:
-            receipt = json.loads(args.file.read_text())
+            receipt = json.loads(raw)
         except ValueError:
             receipt = None
         result = evaluate(receipt, corpus(git, "HEAD"), load_config(git, "HEAD"), closure(git, "HEAD"),
-                          head_polish_model(git, "HEAD"), git)
+                          head_polish_model(git, "HEAD"), git, git.sha("HEAD"), hashlib.sha256(raw).hexdigest())
         print(json.dumps(result), flush=True)
         return EXIT[result["status"]]
     if args.action == "set-ceiling":
@@ -717,8 +779,7 @@ def main(argv=None):
     except RuntimeError as error:
         result = dict(row=ROW, kind="measured", status="FAIL", value_ms=None, failures=[str(error)])
     print(json.dumps(result), flush=True)
-    note = warning(result)
-    if note:
+    for note in warnings(result):
         print(note, flush=True)
     if args.output:
         args.output.parent.mkdir(parents=True, exist_ok=True)

@@ -6,6 +6,7 @@ copy of the checker (used to show these tests fail on an earlier revision).
 """
 import contextlib
 import copy
+import hashlib
 import importlib.util
 import io
 import json
@@ -389,32 +390,9 @@ class DictationReadyTests(unittest.TestCase):
         take["plain"].update(lost=lost, added=added)
         return clip
 
-    def test_w20d_one_word_swap_on_a_clip_exact_in_two_other_passes_is_variation(self):
-        result = self.edited(lambda d: self.swap(d), passes=3, load=13.0)
-        self.assertEqual(result["status"], "PASS", result["failures"])
-        self.assertEqual(len(result["word_variants"]), 1)
-        self.assertEqual(result["plain_words"], dict(added=1, lost=1))
-
     def test_w20d_word_loss_without_a_matching_gain_still_fails(self):
         self.assertFailure(self.edited(lambda d: self.swap(d, lost=1, added=0), passes=3, load=13.0), "words: ")
         self.assertFailure(self.edited(lambda d: self.swap(d, lost=2, added=2), passes=3, load=13.0), "words: ")
-
-    def test_w20d_swap_without_two_clean_repeats_still_fails(self):
-        # One pass only: nothing repeats the clip.
-        self.assertFailure(self.edited(lambda d: self.swap(d, clip=d["passes"][0]["takes"][0]["id"])), "words: ")
-        # Three passes, but a repeat of the same clip is itself unsound.
-        def repeat_unsound(d):
-            clip = self.swap(d)
-            next(t for t in d["passes"][2]["takes"] if t["id"] == clip)["stop_ack"] = "noop"
-        self.assertFailure(self.edited(repeat_unsound, passes=3, load=13.0), "words: ")
-
-    def test_w20d_a_second_word_variant_fails(self):
-        def two(d):
-            self.swap(d, clip=d["passes"][1]["takes"][0]["id"])
-            self.swap(d, clip=d["passes"][1]["takes"][1]["id"])
-        result = self.edited(two, passes=3, load=13.0)
-        self.assertFailure(result, "words: ")
-        self.assertEqual(len(result["word_variants"]), 1)
 
     def test_wrong_models_runtime_or_settings_fail(self):
         self.pinned()
@@ -513,7 +491,7 @@ class DictationReadyTests(unittest.TestCase):
         self.pinned()
         self.touch_closure()
         result = dr.check(dr.Git(self.repo.path), "HEAD", require_current=True)
-        self.assertFailure(result, "stale: --require-current")
+        self.assertFailure(result, "strict: --require-current accepts only PASS")
         self.assertIn(self.base, result["failures"][-1])
         # A current receipt still passes with the flag.
         self.repo.receipt(receipt_for(self.repo.path, self.repo.git("rev-parse", "HEAD"), measured_at="2026-12-24"))
@@ -558,15 +536,16 @@ class DictationReadyTests(unittest.TestCase):
         self.repo.config(ceiling_ms=800)
         self.assertFailure(self.judge(base="main"), "loosened")
 
-    def test_policy_pull_request_may_carry_a_stale_receipt(self):
+    def test_w20f_ceiling_change_on_a_stale_receipt_fails(self):
+        # Was test_policy_pull_request_may_carry_a_stale_receipt: the lead's w20f ruling reverses it.
         self.repo.receipt(receipt_for(self.repo.path, self.base))
         self.pinned()
         self.touch_closure()
         self.repo.git("switch", "-q", "-c", "topic")
         self.repo.config(ceiling_ms=900)
         result = self.judge(base="main")
-        self.assertEqual(result["status"], "STALE", result)
-        self.assertTrue(result["policy_changed"], result)
+        self.assertFailure(result, "policy: this pull request changes ceiling_ms")
+        self.assertEqual(result["limits_changed"], ["ceiling_ms"])
 
     def test_stale_prints_a_workflow_warning_naming_commit_and_files(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base))
@@ -581,7 +560,7 @@ class DictationReadyTests(unittest.TestCase):
         self.assertTrue(lines[1].startswith("::warning title=" + dr.ROW + " STALE::"), lines)
         self.assertIn(self.base, lines[1])
         self.assertIn("src/stt-polish.ts", lines[1])
-        self.assertIsNone(dr.warning(dict(status="PASS")))
+        self.assertEqual(dr.warnings(dict(status="PASS")), [])
 
     def test_explicit_ceiling_is_the_ceiling_even_above_the_named_receipt(self):
         data = receipt_for(self.repo.path, self.base)
@@ -617,7 +596,7 @@ class DictationReadyTests(unittest.TestCase):
         result = self.judge(base="main")
         self.assertEqual(result["status"], "STALE", result)
         self.assertEqual(result["closure_changed"], ["src/input.ts"])
-        self.assertFailure(dr.check(dr.Git(self.repo.path), "HEAD", "main", require_current=True), "stale")
+        self.assertFailure(dr.check(dr.Git(self.repo.path), "HEAD", "main", require_current=True), "strict")
         self.repo.receipt(receipt_for(self.repo.path, measured, measured_at="2026-12-24"))
         self.assertEqual(self.judge(base="main")["status"], "PASS")
 
@@ -678,6 +657,153 @@ class DictationReadyTests(unittest.TestCase):
         self.assertEqual((result["status"], result["ceiling_ms"]), ("PASS", 610.0))
         with self.assertRaisesRegex(RuntimeError, "loosen"):
             dr.set_ceiling(self.git, name, ceiling_ms=900)
+
+    # -- w20f: w69's four blocking inputs (each passed on 0e5b1dde7) -----------------------------
+    def stale_main(self, ceiling=1000):
+        """w69's fixture: a sound receipt on main's history, then a closure change on main."""
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned(ceiling)
+        self.repo.write("src/input.ts", 'import { z } from "./stt-polish";\nexport const y = 4;\n')
+        return self.repo.commit("change input")
+
+    def strict(self, ref="HEAD", base=None):
+        return dr.check(dr.Git(self.repo.path), ref, base, require_current=True)
+
+    def test_w20f_w69_1_strict_readme_pr_over_a_stale_base_fails(self):
+        self.stale_main()
+        self.repo.git("switch", "-q", "-c", "topic")
+        self.repo.write("README.md", "fixture, edited\n")
+        self.repo.commit("readme")
+        # Ordinary inheritance is unchanged.
+        ordinary = self.judge(base="main")
+        self.assertEqual((ordinary["status"], ordinary["base_status"]), ("INHERITED", "STALE"), ordinary)
+        result = self.strict(base="main")
+        self.assertFailure(result, "strict: --require-current accepts only PASS")
+        self.assertEqual(dr.EXIT[result["status"]], 1)
+
+    def test_w20f_strict_refuses_no_ceiling_and_still_compares_the_ceiling_with_base(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.assertEqual(self.judge()["status"], "NO-CEILING")
+        self.assertFailure(self.strict(), "strict: --require-current accepts only PASS, measured on this dictation closure; got NO-CEILING")
+        self.pinned(ceiling=700)
+        self.repo.git("switch", "-q", "-c", "topic")
+        self.repo.write("README.md", "fixture, edited\n")
+        self.repo.commit("readme")
+        self.assertEqual(self.strict(base="main")["status"], "PASS")
+        self.repo.config(ceiling_ms=800)
+        self.assertFailure(self.strict(base="main"), "loosened")
+
+    def test_w20f_w69_2_receipt_measured_on_a_sibling_branch_fails(self):
+        self.pinned()
+        main = self.repo.git("rev-parse", "HEAD")
+        for name, path, text in (("other-closure", "src/input.ts", 'import { z } from "./stt-polish";\nexport const y = 5;\n'),
+                                 ("same-closure", "README.md", "sibling\n")):
+            with self.subTest(name):
+                self.repo.git("switch", "-q", "-C", "sibling-" + name, main)
+                self.repo.write(path, text)
+                sibling = self.repo.commit("sibling")
+                self.repo.git("switch", "-q", "-C", "main-" + name, main)
+                self.repo.receipt(receipt_for(self.repo.path, sibling))
+                self.assertFalse(self.git.is_ancestor(sibling, "HEAD"))
+                result = self.judge()
+                self.assertFailure(result, "unrelated: measured commit " + sibling + " is not an ancestor")
+                self.assertNotEqual(result["status"], "STALE")
+
+    def test_w20f_missing_measured_commit_fails_with_a_clear_message(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base, measured_sha="e" * 40))
+        self.pinned()
+        result = self.judge()
+        self.assertFailure(result, "unverifiable: measured commit " + "e" * 40 + " is not in this clone")
+        self.assertTrue(any("fetch-depth 0" in f for f in result["failures"]), result["failures"])
+
+    def test_w20f_w69_3_pin_change_on_a_stale_receipt_fails(self):
+        self.stale_main()
+        self.repo.git("switch", "-q", "-c", "topic")
+        sevens = dict(MODELS, qwen_sha256="7" * 64)
+        data = receipt_for(self.repo.path, self.base, models=sevens)
+        for run in data["passes"]:
+            for t in run["takes"]:
+                t["identity_sha256"] = dr.identity_sha256(data)  # refreshed, as w69 did
+        self.repo.receipt(data)
+        self.assertEqual(self.judge()["status"], "FAIL")  # the old pin refuses it
+        self.repo.config(pins=dict(PINS, models={k: v for k, v in sevens.items() if k != "polish_model"}))
+        result = self.judge(base="main")
+        self.assertFailure(result, "policy: this pull request changes pins")
+        self.assertIn("got STALE", result["failures"][-1], result["failures"])
+
+    def test_w20f_limit_change_with_a_current_receipt_passes(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.pinned()
+        self.repo.git("switch", "-q", "-c", "topic")
+        self.repo.config(ceiling_ms=900)
+        result = self.judge(base="main")
+        self.assertEqual((result["status"], result["limits_changed"]), ("PASS", ["ceiling_ms"]), result)
+
+    def test_w20f_w69_3_checker_change_is_judged_as_before_and_flagged_for_review(self):
+        self.stale_main()
+        for name, path, expected in (("checker", dr.CHECKER, "STALE"), ("tests", dr.TESTS, "INHERITED"),
+                                     ("workflow", dr.WORKFLOW, "STALE")):
+            with self.subTest(name):
+                self.repo.git("switch", "-q", "-C", "topic-" + name, "main")
+                self.repo.write(path, "# placeholder\n")
+                self.repo.commit(name)
+                result = self.judge(base="main")
+                self.assertEqual((result["status"], result["policy_review"]), (expected, [path]), result)
+                out, real = io.StringIO(), dr.Git
+                with mock.patch.object(dr, "Git", lambda *_: real(self.repo.path)), contextlib.redirect_stdout(out):
+                    code = dr.main(["check", "--base", "main"])
+                self.assertEqual(code, 0)
+                review = [l for l in out.getvalue().splitlines() if l.startswith("::warning title=" + dr.ROW + " POLICY CHANGED::")]
+                self.assertEqual(len(review), 1, out.getvalue())
+                self.assertIn(path, review[0])
+
+    def test_w20f_w69_4_general_word_swap_fails_without_an_audited_entry(self):
+        # w69: pass 0 plain +1/-1, reference +4/-4, the clip exact in two other passes.
+        def swap(d):
+            take = next(t for t in d["passes"][0]["takes"] if t["id"] == LE20[0])
+            take["plain"].update(lost=1, added=1)
+            take["reference"].update(added=4, missing=4)
+        result = self.edited(swap, passes=3, load=13.0)
+        self.assertFailure(result, "words: take " + LE20[0])
+        self.assertEqual(result["word_variants"], [])
+
+    def test_w20f_audited_entry_matches_only_its_exact_bytes_pass_and_take(self):
+        data = receipt_for(self.repo.path, self.base)
+        take = next(t for t in data["passes"][0]["takes"] if t["id"] == LE20[1])
+        take["plain"].update(lost=1, added=1)
+        summary(data)
+        self.repo.receipt(data)
+        self.pinned()
+        name = self.repo.path / dr.RECEIPT_DIR / f"{dr.ROW}-{self.base[:12]}.json"
+        digest = hashlib.sha256(name.read_bytes()).hexdigest()
+        entry = dict(receipt_sha256=digest, pass_index=0, clip=LE20[1], lost=1, added=1, evidence="fixture")
+        for label, changed, status in (("exact", {}, "PASS"), ("other pass", dict(pass_index=1), "FAIL"),
+                                       ("other clip", dict(clip=LE20[0]), "FAIL"), ("other counts", dict(lost=2), "FAIL")):
+            with self.subTest(label), mock.patch.object(dr, "AUDITED_WORD_VARIANTS", (dict(entry, **changed),)):
+                result = self.judge()
+                self.assertEqual(result["status"], status, result)
+                self.assertEqual(result["word_variants"], [LE20[1] + " pass 0 (audited)"] if status == "PASS" else [])
+        # One byte more (a trailing space, same JSON) and the entry stops matching.
+        name.write_bytes(name.read_bytes() + b" ")
+        self.repo.commit("one byte")
+        with mock.patch.object(dr, "AUDITED_WORD_VARIANTS", (entry,)):
+            self.assertFailure(self.judge(), "words: take " + LE20[1])
+
+    def test_w20f_the_one_audited_entry_excuses_exactly_its_take_in_the_committed_receipt(self):
+        git, (entry,) = dr.Git(), dr.AUDITED_WORD_VARIANTS
+        ref = git.sha("HEAD")
+        path = next((p for p, _, digest in dr.receipts(git, ref) if digest == entry["receipt_sha256"]), None)
+        if path is None:
+            self.skipTest("the audited receipt is not committed at HEAD")
+        raw = git.blob(git.tree(ref)[path][1])
+        args = (json.loads(raw), dr.corpus(git, ref), dr.load_config(git, ref), dr.closure(git, ref),
+                dr.head_polish_model(git, ref), git, ref)
+        result = dr.evaluate(*args, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(result["failures"], [])
+        self.assertEqual(result["word_variants"], [entry["clip"] + " pass 0 (audited)"])
+        changed = dr.evaluate(*args, hashlib.sha256(raw + b" ").hexdigest())
+        self.assertEqual([f for f in changed["failures"] if not f.startswith("stale: ")],
+                         [f"words: take {entry['clip']} lost 1 and added 1 words against the plain path"])
 
 
 if __name__ == "__main__":

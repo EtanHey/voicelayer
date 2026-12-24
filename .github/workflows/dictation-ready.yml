@@ -5,7 +5,9 @@ name: Dictation ready
 # untouched is INHERITED and passes without an M1 run; any other one is judged at its head. A sound
 # receipt measured on another closure is STALE: the job passes with a warning naming the measured
 # commit and the changed files, and never reports that number as this commit's. Push-to-main is
-# judged absolutely. Releases and speed claims run the check with --require-current (ratchet/README.md).
+# judged absolutely. A PR that changes the pins or the ceiling needs PASS on its own head; one that
+# changes the checker, its tests or this workflow gets a POLICY CHANGED warning for its reviewer.
+# Releases and speed claims run the check with --require-current, which accepts only PASS (ratchet/README.md).
 #
 # Trust: pull_request_target runs this file and the checker from the base branch. The PR head is
 # fetched as git objects and read as data only; none of its code is executed. Until the checker
