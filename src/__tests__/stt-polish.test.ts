@@ -1,5 +1,6 @@
 import { sttTestPaths } from "./setup/stt-env";
 import { testSocket } from "./setup/test-tmp";
+import { exactWords } from "./setup/exact-words";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "fs";
 import { tmpdir } from "os";
@@ -1256,7 +1257,7 @@ describe("stt-polish", () => {
     });
   });
 
-  it("rejects a candidate that splits an in-token hyphen", async () => {
+  it("keeps an in-token hyphen raw when polish splits it (w43 salvage)", async () => {
     const cleanedText =
       "Velccora of yes. I want to make sure that our cc velcdora velceora, there's a cc-velcdora and just cc velcdora 1 velcfora. 1 of them is our own velceora. 1 of them is velcgora velchora's velceora. I want to make sure velciora of them still velcjora velbmora, so we need to velckora velclora that velcmora. And I also want to velbeora how that all velcnora. When I am velcoora with you right now, the Velcpora-L velcqora is velcrora to velcsora velctora velcuora that velcvora from you, velcwora velctora velcxora or velctora velcyora velczora, right? Or how does that veldaora? Is it only when the veldbora is veldcora ant and then it velddora over all the veldeora? What veldfora when a veldgora is veldhora? Because I've been veldiora veldjora that a veldkora veldlora't really veldmora velbmora before the veldkora veldnora from the Velcpora-L, but it only veldoora a veldpora where the veldqora veldrora, and then the veldsora is on top of it, and then the veldgora velccora of veldtora, but velbmora before the veldpora and veldkora is still velduora in the Velcpora-L. Can you veldvora a veldwora veldxora or just a sub-veldyora to veldzora that out veleaora we velebora velecora? Yes.";
     const polishedText =
@@ -1273,13 +1274,14 @@ describe("stt-polish", () => {
       },
     });
 
-    expect(result).toMatchObject({
-      text: cleanedText,
-      polishedText,
-      status: "rejected",
-      changed: false,
-    });
+    // Before w43 the whole take came back raw. Now the spans with the split
+    // hyphen and the changed words stay raw; every word survives in order.
+    expect(result).toMatchObject({ polishedText, status: "partial", polished: true, changed: true });
     expect(result.error).toContain("removed code punctuation");
+    expect(result.text).toContain("before the veldkora veldnora from the Velcpora-L, but");
+    expect(result.text).toContain("veldbora is veldcora ant and");
+    expect(result.text).toContain("velceora—there's a cc-velcdora");
+    expect(exactWords(result.text)).toBe(exactWords(cleanedText));
   });
 
   // T8A: invented commands, count preservation only; no spaced-slash allowance.
@@ -1421,7 +1423,7 @@ describe("stt-polish", () => {
     expectConservedRejection(result, cleanedText, "Okay, let's do a Claude, well no, not Claude, let's do a Gemini deep research.");
   });
 
-  it("rejects replacing a supplied zero with no in non-correction text", async () => {
+  it("keeps a supplied zero raw and the other sentences polished (w43 salvage)", async () => {
     const polished =
       "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's no numbering and there's no corrections. The .at file seems to be one of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.";
     server = createMockPolishServer(() => ({ text: polished }));
@@ -1439,7 +1441,15 @@ describe("stt-polish", () => {
       },
     });
 
-    expectConservedRejection(result, cleanedText, polished);
+    // Before w43 the whole take came back raw. Now only the sentence whose
+    // "0" became "no" stays raw; the last sentence keeps its polish, "1" included.
+    expect(result).toMatchObject({
+      status: "partial",
+      polished: true,
+      polishedText: polished,
+      error: "polish response changed lexical content or order",
+      text: "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's 0 numbering and there's no corrections. The .at file seems to be 1 of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.",
+    });
   });
 
   it("keeps self-corrections when polish returns the candidate unchanged", async () => {
