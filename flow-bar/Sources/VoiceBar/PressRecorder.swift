@@ -277,9 +277,9 @@ final class PressRecorder: @unchecked Sendable {
     /// Under the lock. From this dictation's first sample on, the sound is its own: an older take ends there and does
     /// not come back for the rest of its tail if this one is shorter.
     private func takeOver(_ take: Take) {
-        for older in takes.prefix(while: { $0 !== take }) where older.takeID != nil {
+        for older in takes.prefix(while: { $0 !== take }) {
             older.giveUp(to: take.press)
-            guard older.wantsSound else { continue }
+            guard older.takeID != nil, older.wantsSound else { continue }
             older.wantsSound = false
             if older.ending == nil { older.ending = "stopped" }
         }
