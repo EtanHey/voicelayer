@@ -1,7 +1,32 @@
 {
   "row": "dictation-ready-le20s",
   "description": "Key release to text ready, p50 over the corpus takes of 20 s or less, polish on, real-time paced capture, Apple M1. Set by the lead from a complete M1 receipt (python3 ratchet/dictation_ready.py set-ceiling); until then the row reports NO-CEILING.",
-  "ceiling_ms": null,
-  "ceiling_receipt": null,
-  "pins": null
+  "ceiling_ms": 2000.0,
+  "ceiling_receipt": "ratchet/receipts/m1/dictation-ready-le20s-71c9c00b4379.json",
+  "pins": {
+    "models": {
+      "recognizer": "parakeet",
+      "parakeet_weights_sha256": "05e01c7f396c298cf7d23f61da7b504adeab698f0aaeafd9c82d198625464592",
+      "parakeet_config_sha256": "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c",
+      "parakeet_tokenizer_sha256": "eacec2b0a77f336d4a2ca4a25a7047575d3c2b74de47e997f4c205126ed3135e",
+      "qwen_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "qwen_sha256": "633764c902cd7ab9fddd26b6a312d83892fc42ce215c144d0a734fc891893884",
+      "stop": "physical"
+    },
+    "runtime": {
+      "bun_version": "1.4.5",
+      "parakeet_python_sha256": "057b82b84cef12a5c87f8cb306a776eb960126a732b670914b09dc9685770666",
+      "mlx_python_sha256": "dae6c8967e43c1f267296ca42c4a5b5bbb43eeb8334915369f0c3f8fdc6728cb",
+      "mlx_lm_version": "0.31.3"
+    },
+    "settings": {
+      "polish": true,
+      "warm_prefix": true,
+      "smart_chunks": false,
+      "outro_gate": true,
+      "coherent_paragraphs": false,
+      "pause_paragraphs": true,
+      "chunked_stt": false
+    }
+  }
 }
