@@ -1,0 +1,68 @@
+{
+  "module": "PressRecorder",
+  "sourceBaseline": "3794b7b8767cacc418aa67b9bec344ec6dc553fd",
+  "sources": [
+    "flow-bar/Sources/VoiceBar/PressRecorder.swift",
+    "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
+    "flow-bar/Sources/VoiceBar/PressCapture.swift",
+    "src/voicebar-recorder.ts",
+    "src/input.ts"
+  ],
+  "checks": {
+    "Complete": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "NoLimitMutant": {
+      "role": "mutant",
+      "target": "OwnedOrLimited",
+      "kind": "invariant"
+    },
+    "NoLimitForeverMutant": {
+      "role": "mutant",
+      "target": "OwnerlessEnds",
+      "kind": "temporal"
+    },
+    "NoByteWaitMutant": {
+      "role": "mutant",
+      "target": "EveryByteArrives",
+      "kind": "invariant"
+    },
+    "EndFirstMutant": {
+      "role": "mutant",
+      "target": "EndMeansClosed",
+      "kind": "invariant"
+    },
+    "CloseAlwaysMutant": {
+      "role": "mutant",
+      "target": "NeverCutByAnother",
+      "kind": "invariant"
+    },
+    "LateDiscardMutant": {
+      "role": "mutant",
+      "target": "ClaimedIsNeverDiscarded",
+      "kind": "invariant"
+    },
+    "ServeUnclaimedMutant": {
+      "role": "mutant",
+      "target": "OnlyDictationsLeave",
+      "kind": "invariant"
+    },
+    "NeverCloseMutant": {
+      "role": "mutant",
+      "target": "ClosesUnused",
+      "kind": "temporal"
+    }
+  },
+  "acceptance": [
+    "OwnedOrLimited",
+    "EveryByteArrives",
+    "EndMeansClosed",
+    "NeverCutByAnother",
+    "ClaimedIsNeverDiscarded",
+    "OnlyDictationsLeave",
+    "OwnerlessEnds",
+    "ClosesUnused"
+  ]
+}
