@@ -312,7 +312,7 @@ test("the target SHA is left as this file found it", () => {
   expect(process.env.VOICELAYER_UPDATE_TARGET_SHA).toBe(savedTarget);
 });
 
-test("process readers stay outside G1 lock,acknowledgement and verifier (FLAKE-G1)", async () => {
+test("process readers stay outside G1 lock, acknowledgement and verifier (FLAKE-G1)", async () => {
   const f = fixture(), read = f.deps.processIdentity, parent = f.deps.processParent;
   let reads = 0, readsUnderLock = 0, readsInAcknowledgement = 0, readsInVerifier = 0;
   let acknowledging = false, verifying = false, verifications = 0;
