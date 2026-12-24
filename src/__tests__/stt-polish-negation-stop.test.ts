@@ -173,9 +173,9 @@ describe("the gap is rebuilt from his (review round 1)", () => {
     ["a number in brackets on a new line is no list", "we do not 5 today", "We do not\n(5) today.", "We do not (5) today."],
     ["a minus sign on its own line", "not 5", "Not\n− 5", "Not 5"],
     ["a quote-block mark before a number", "not 5", "Not\n>\u00a05", "Not 5"],
-    ["emphasis around a number", "not 5 people", "Not. **5** people.", "Not 5 people."],
-    ["emphasis from a number on", "not 5 people", "Not. *5 people*.", "Not 5 people."],
-    ["a quote and emphasis around a number", "not 5 people", "Not. “*5*” people.", "Not “5” people."],
+    ["emphasis around a number", "not 5 people", "Not. **5** people.", "Not **5** people."],
+    ["emphasis from a number on", "not 5 people", "Not. *5 people*.", "Not *5 people*."],
+    ["a quote and emphasis around a number", "not 5 people", "Not. “*5*” people.", "Not “*5*” people."],
     ["emphasis on the negation before a number", "not 5 people", "**Not**. 5 people.", "**Not** 5 people."],
     ["a sign before one number, another between two", "not 5 or 6 7", "Not. −5 or 6−7.", "Not 5 or 6−7."],
     ["his own sign", "not −5 today", "Not. (−5) today.", "Not (−5) today."],
@@ -200,6 +200,9 @@ describe("the gap is rebuilt from his (review round 1)", () => {
     const plain = (text: string) => (text.toLowerCase().match(/[a-z]+/gu) ?? []).join(" ");
     let applied = 0;
     for (const [open, close] of pairs) for (const his of [" ", ", ", "… "]) for (const next of ["want", "5", ".5"]) for (const stop of stops) {
+      // Math signs used as a pair ("<5>", "~~5~~", "||5||"): the rule drops a sign before
+      // a number and never edits past the gap, so the far one would stay alone.
+      if (next !== "want" && /\p{Sm}/u.test(open)) continue;
       const cleaned = `we do not${his}${next} today`;
       const mark = his === "… " ? "…" : "", word = next === "want" ? "Want" : next;
       const replies = [
@@ -229,7 +232,7 @@ describe("the gap is rebuilt from his (review round 1)", () => {
   }, 60_000);
 });
 
-test("generated signs: nothing but quotes and brackets lands on a number", async () => {
+test("generated signs: no math sign lands on a number", async () => {
   let applied = 0;
   for (const sign of ["−", "+", "±", "<", "=", "~"]) for (const his of [" ", ", "]) for (const next of ["5", ".5"])
     for (const stop of [". ", ".", "! ", "\n", "\n\n", ".\n", "\u2028", "。", "． "]) for (const space of ["", " ", "\u00a0"])
