@@ -220,3 +220,21 @@ try:
     assert model.windows == [(0, 30 * SR), *worker.chunk_plan(90 * SR)]
 finally:
     worker.time = original_time
+
+# Startup turns MLX's buffer cache off before the model loads.
+events = []
+fakes = {name: types.ModuleType(name) for name in
+         ("mlx", "mlx.core", "numpy", "parakeet_merge_bridge", "mlx_audio.stt.utils")}
+fakes["mlx"].core = fakes["mlx.core"]
+fakes["mlx.core"].set_cache_limit = lambda limit: events.append(("cache limit", limit))
+fakes["mlx.core"].synchronize = lambda: None
+fakes["parakeet_merge_bridge"].apply_parakeet_bridge = lambda: None
+fakes["mlx_audio.stt.utils"].load_model = lambda path: events.append("load") or types.SimpleNamespace(
+    preprocessor_config=types.SimpleNamespace(sample_rate=SR))
+sys.modules.update(fakes)
+for name in ("config.json", "model.safetensors", "tokenizer.model"):
+    (work / name).touch()
+sys.argv = ["worker", "--model", str(work), "--parent-pid", str(worker.os.getppid())]
+sys.stdin = io.StringIO("")
+assert worker.main() == 0
+assert events == [("cache limit", 0), "load"], events
