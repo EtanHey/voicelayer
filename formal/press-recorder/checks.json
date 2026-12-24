@@ -1,11 +1,13 @@
 {
   "module": "PressRecorder",
-  "sourceBaseline": "3794b7b8767cacc418aa67b9bec344ec6dc553fd",
+  "sourceBaseline": "89e1263e7c8f2c9b13c7e61a3f42ba359044cf44",
   "sources": [
     "flow-bar/Sources/VoiceBar/PressRecorder.swift",
     "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
     "flow-bar/Sources/VoiceBar/PressCapture.swift",
+    "flow-bar/Sources/VoiceBar/KeptTakes.swift",
     "src/voicebar-recorder.ts",
+    "src/kept-takes.ts",
     "src/input.ts"
   ],
   "checks": {
@@ -24,10 +26,40 @@
       "target": "OwnerlessEnds",
       "kind": "temporal"
     },
-    "NoByteWaitMutant": {
+    "EraseUnfetchedMutant": {
       "role": "mutant",
-      "target": "EveryByteArrives",
+      "target": "EveryWordKept",
       "kind": "invariant"
+    },
+    "SplitExpiryMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "CutAfterStopMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "ShareTailMutant": {
+      "role": "mutant",
+      "target": "TwoTakesShareNothing",
+      "kind": "invariant"
+    },
+    "ComeBackMutant": {
+      "role": "mutant",
+      "target": "NoHole",
+      "kind": "invariant"
+    },
+    "SoxEarlyMutant": {
+      "role": "mutant",
+      "target": "NeverTwoMicrophones",
+      "kind": "invariant"
+    },
+    "NeverWrittenMutant": {
+      "role": "mutant",
+      "target": "KeptIsWritten",
+      "kind": "temporal"
     },
     "EndFirstMutant": {
       "role": "mutant",
@@ -56,13 +88,17 @@
     }
   },
   "acceptance": [
+    "EveryWordKept",
+    "TwoTakesShareNothing",
+    "NoHole",
     "OwnedOrLimited",
-    "EveryByteArrives",
+    "NeverTwoMicrophones",
     "EndMeansClosed",
     "NeverCutByAnother",
     "ClaimedIsNeverDiscarded",
     "OnlyDictationsLeave",
     "OwnerlessEnds",
-    "ClosesUnused"
+    "ClosesUnused",
+    "KeptIsWritten"
   ]
 }
