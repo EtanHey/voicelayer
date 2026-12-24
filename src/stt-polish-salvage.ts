@@ -2,6 +2,8 @@
 // rejected, keep the spans the same guards accept and give the raw text only
 // to the span that fails. No model call, no new setting.
 
+import { inlineCodeSpans } from "./stt-coherent-paragraphs";
+
 /** Same bound as the rejected-reply punctuation projection. */
 const MAX_SALVAGE_ALIGNMENT_CELLS = 1_000_000;
 const WORD = /[\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*/gu;
@@ -23,10 +25,6 @@ function words(text: string): Word[] {
     start: match.index,
     end: match.index + match[0].length,
   }));
-}
-
-function outsideCode(text: string, offset: number): boolean {
-  return (text.slice(0, offset).match(/`/gu)?.length ?? 0) % 2 === 0;
 }
 
 interface Seam { offset: number; mark: string }
@@ -74,9 +72,11 @@ export function salvageCuts(cleaned: string, candidate: string): SalvageCut[] {
   for (let x = 1; x <= b.length; x++) alignedB[x] += alignedB[x - 1];
   const groups = new Map<number, { a: Seam[]; b: Seam[] }>();
   const collect = (list: Word[], text: string, aligned: Uint32Array, side: "a" | "b") => {
+    // Runs of equal length pair up; an unclosed run is code to the end.
+    const code = inlineCodeSpans(text, true) ?? [];
     for (let x = 1; x < list.length; x++) {
       const mark = text.slice(list[x - 1].end, list[x].start);
-      if (!SEAM.test(mark) || !outsideCode(text, list[x].start) || listMarker(text, list[x - 1], mark)) continue;
+      if (!SEAM.test(mark) || code.some(span => list[x].start > span.start && list[x].start < span.end) || listMarker(text, list[x - 1], mark)) continue;
       const group = groups.get(aligned[x]) ?? { a: [], b: [] };
       group[side].push({ offset: list[x].start, mark });
       groups.set(aligned[x], group);

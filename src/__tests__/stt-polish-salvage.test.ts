@@ -123,6 +123,9 @@ describe("seams", () => {
   });
   test("no seam inside inline code", () => {
     expect(salvageCuts("Run `a, b` now", "Run `a, b` now")).toEqual([]);
+    expect(salvageCuts("Run ``a, b`` now", "Run ``a, b`` now")).toEqual([]);
+    expect(salvageCuts("Run ``a ` b, c`` now", "Run ``a ` b, c`` now")).toEqual([]);
+    expect(salvageCuts("Run `a, b now", "Run `a, b now")).toEqual([]);
   });
   test("a changed word beside a seam still allows the cut: no aligned pair crosses it", () => {
     expect(salvageCuts("Alpha bravo. Charlie delta", "Alpha bravo. Charles delta"))
@@ -294,6 +297,10 @@ describe("review round 2 inputs", () => {
       status: "rejected", text: "Keep the notebook here", base: ["rejected", "Keep the notebook here"] },
     { name: "a selector the reply turns into a space, as on base", cleaned: "Keep the note\ufe0fbook here", reply: "Keep the note book here.",
       status: "applied", text: "Keep the note book here.", base: ["applied", "Keep the note book here."] },
+    ...["MW-now", "MW_now"].map(word => ({ name: `a unit joined to the next word (${word})`, cleaned: "Use mW now for the test", reply: `Um, use ${word} for the test.`,
+      status: "rejected", text: "Use mW now for the test", base: ["rejected", "Use mW now for the test"] as [string, string] })),
+    { name: "a unit split from its word", cleaned: "Use mW-now for the test", reply: "Um, use MW now for the test.",
+      status: "rejected", text: "Use mW-now for the test", base: ["rejected", "Use mW-now for the test"] },
     // Follow-up, not this PR: a reply base accepts may still write MW for mW.
     { name: "a reply base accepts is not touched (MW alone)", cleaned: "mW is the unit we use here", reply: "MW is the unit we use here.",
       status: "applied", text: "MW is the unit we use here.", base: ["applied", "MW is the unit we use here."] },

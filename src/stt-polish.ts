@@ -1756,14 +1756,18 @@ function takesSentenceCapital(word: string): boolean {
 }
 
 const CASE_TOKEN = /[\p{L}\p{M}\p{N}_]+(?:['’.\-][\p{L}\p{M}\p{N}_]+)*/gu;
+// The word guard's own boundaries: a reply may join or split words at . - or _.
+const CASE_PART = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 
 // The case rule for what only the new paths deliver (a second chance, a
 // salvaged span, a stitched take), never for a reply base accepts. Aligned
 // whole tokens: a cleaned word with a capital after its first letter, a digit
 // or an underscore must come back identical; any other may change only the
 // case of its first letter. Fails closed over the alignment cap.
-export function polishCaseRuleViolated(cleaned: string, result: string): boolean {
-  const a = cleaned.match(CASE_TOKEN) ?? [], b = result.match(CASE_TOKEN) ?? [];
+export function polishCaseRuleViolated(cleaned: string, result: string, token = CASE_TOKEN): boolean {
+  if (token === CASE_TOKEN && /[._-][\p{L}\p{M}\p{N}]/u.test(`${cleaned}\n${result}`) &&
+      polishCaseRuleViolated(cleaned, result, CASE_PART)) return true;
+  const a = cleaned.match(token) ?? [], b = result.match(token) ?? [];
   if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return true;
   const ids = new Map<string, number>();
   const id = (word: string) => {
