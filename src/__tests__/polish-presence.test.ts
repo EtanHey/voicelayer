@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { sttTestPaths } from "./setup/stt-env";
+import { cloneEngineClient } from "../clone-engine-client";
 import { presenceDeps, startPresenceResidency, stopPresenceResidency } from "../presence-daemon";
 import { PresenceResidency } from "../presence-residency";
 import { lastModelUseMs } from "../model-residency";
@@ -65,6 +66,9 @@ function fixture() {
 
 function boot(f: ReturnType<typeof fixture>, away = false) {
   let idle = away ? 500 : 0, recognizers = 0, starts = 0;
+  // These cases are about polish. The real park also asks the shared clone client, which believes an engine
+  // is resident when an earlier suite left a snapshot behind, and would then send it POST /unload.
+  spies.push(spyOn(cloneEngineClient, "modelResident").mockReturnValue(false));
   const controller = new PresenceResidency({
     ...presenceDeps, hidIdleSeconds: () => idle, awaySeconds: () => 100, lastVoiceActivityMs: () => -Infinity,
     cloneActivityUnknown: () => false, log: () => {},
