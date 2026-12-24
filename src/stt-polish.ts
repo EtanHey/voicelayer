@@ -517,6 +517,7 @@ const NEGATION_TOKENS = new Set([
 ]);
 
 const NEGATION_GAP_WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+const QUOTE_OR_BRACKET = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'＂＇`]/u;
 const PAIRED_MARK = /[\p{Ps}\p{Pe}\p{Pi}\p{Pf}"'＂＇`*_~]/gu;
 // What a gap holds besides letters, spaces, dashes, commas and sentence ends.
 const GAP_MARK = /[^\p{L}\p{M}\p{N}\p{Z}\p{C}\p{Pd}\p{Term}…‥]/gu;
@@ -562,29 +563,49 @@ export function restoreNegationGaps(cleanedText: string, text: string): string {
     let own = bare.slice(0, bare.length - glued.length);
     if (gapEndsSentence(own)) continue;
     // An added "1." opening a line passes the guards only when he spoke a list,
-    // so the items keep their lines and a leading colon. A bullet is no such proof.
+    // so the items keep their lines. A colon ties them to the negation unless he
+    // has a mark of his own there. A bullet is no such proof.
     const list = next[0] === source.next[0] ? null
       : /^[^\p{L}\p{N}]*?([\n\v\f\r\u0085\u2028\u2029]\s*)\d{1,2}\.\s/u.exec(text.slice(end));
-    if (list) own = own.trimEnd() + (!own.trim() && /:\s*$/u.test(gap) ? ":" : "") + list[1];
+    if (list) own = own.trimEnd() + (own.trim() ? "" : ":") + list[1];
     const reply = gap.replace(LINE_BULLET, bullet => " ".repeat(bullet.length));
-    let restored = source.gap;
+    let restored = source.gap, rest = result.slice(next.index);
     if (list || String(reply.match(GAP_MARK)) !== String(source.gap.match(GAP_MARK))) {
       // Closing marks stay on the negation, opening ones on the next word.
       const closed = reply.search(/[\p{Pe}\p{Pf}][^\p{Pe}\p{Pf}]*$/u) + 1;
-      const split = closed || ([/\s/u, /[\p{Ps}\p{Pi}]/u].map(mark => reply.search(mark)).find(at => at >= 0) ?? reply.length);
+      const split = closed || (reply + " ").search(/[\s\p{Ps}\p{Pi}]/u);
       const left = [...bare];
       const added = (part: string) => (part.match(GAP_MARK) ?? []).filter(mark => {
         const at = left.indexOf(mark);
         if (at >= 0) left.splice(at, 1);
         return at < 0;
-      }).join("");
-      restored = added(reply.slice(0, split)) + own + added(reply.slice(split)) + glued;
+      });
+      let closing = added(reply.slice(0, split)), opening = added(reply.slice(split));
+      if (/^\p{N}/u.test(source.next[0])) {
+        // Before a number only quotes and brackets stay: "−", "+" or "=" would change it.
+        const extra = (mark: string, part: string) => part.split(mark).length - cleanedText.split(mark).length;
+        const stays = (mark: string) => QUOTE_OR_BRACKET.test(mark);
+        const closes = (mark: string) => stays(mark) || extra(mark === ">" ? "<" : mark, text.slice(0, end)) > 0;
+        for (const mark of [...closing.filter(mark => !closes(mark)), ...opening.filter(mark => !stays(mark))]) {
+          // Emphasis the reply opened here closes later: that partner goes too.
+          const partner = mark === "<" ? ">" : mark;
+          if (extra(partner, text) < (partner === mark ? 2 : 1)) continue;
+          for (let at = rest.indexOf(partner); at >= 0; at = rest.indexOf(partner, at + 1)) {
+            if (at === 0 || /\s/u.test(rest[at - 1]) || /^[\p{L}\p{N}]/u.test(rest.slice(at + 1))) continue;
+            rest = rest.slice(0, at) + rest.slice(at + 1);
+            break;
+          }
+        }
+        closing = closing.filter(closes);
+        opening = opening.filter(stays);
+      }
+      restored = closing.join("") + own + opening.join("") + glued;
     }
     const first = source.next[0].charAt(0);
     const stopCapital = /\p{Ll}/u.test(first) && !/^i(?:['’]|$)/u.test(source.next[0]) &&
       next[0] === first.toUpperCase() + source.next[0].slice(1);
     result = result.slice(0, end) + restored +
-      (stopCapital ? first + result.slice(next.index + 1) : result.slice(next.index));
+      (stopCapital ? first + rest.slice(1) : rest);
   }
   return result;
 }

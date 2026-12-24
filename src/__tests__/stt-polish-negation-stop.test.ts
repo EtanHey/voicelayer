@@ -125,11 +125,15 @@ describe("forms of the stop and of the negation", () => {
     });
   }
 
-  test("a list he spoke keeps its lines, without the stop before it", async () => {
+  test("a list he spoke keeps its lines, tied to the negation by a colon", async () => {
     const cleaned = "we do not first of all delete the file second of all move the folder";
     const items = "\n1. First of all, delete the file.\n2. Second of all, move the folder.";
-    expect((await polish(cleaned, `We do not.${items}`)).text).toBe(`We do not${items}`);
+    expect((await polish(cleaned, `We do not.${items}`)).text).toBe(`We do not:${items}`);
     expect((await polish(cleaned, `We do not:${items}`)).text).toBe(`We do not:${items}`);
+    expect((await polish(cleaned, `We do not${items}`)).text).toBe(`We do not:${items}`);
+    expect((await polish(cleaned.replace("not first", "not, first"), `We do not.${items}`)).text).toBe(`We do not,${items}`);
+    expect((await polish("do not firstly delete secondly move", "Do not.\n1. Firstly, delete.\n2. Secondly, move.")).text)
+      .toBe("Do not:\n1. Firstly, delete.\n2. Secondly, move.");
   });
 });
 
@@ -167,6 +171,14 @@ describe("the gap is rebuilt from his (review round 1)", () => {
     ["quotes closing and opening", "not now", "“Not.” “Now.”", "“Not” “now.”"],
     ["quotes the reply dropped", 'we do "not" want it', "We do not. Want it.", "We do not want it."],
     ["a number in brackets on a new line is no list", "we do not 5 today", "We do not\n(5) today.", "We do not (5) today."],
+    ["a minus sign on its own line", "not 5", "Not\n− 5", "Not 5"],
+    ["a quote-block mark before a number", "not 5", "Not\n>\u00a05", "Not 5"],
+    ["emphasis around a number", "not 5 people", "Not. **5** people.", "Not 5 people."],
+    ["emphasis from a number on", "not 5 people", "Not. *5 people*.", "Not 5 people."],
+    ["a quote and emphasis around a number", "not 5 people", "Not. “*5*” people.", "Not “5” people."],
+    ["emphasis on the negation before a number", "not 5 people", "**Not**. 5 people.", "**Not** 5 people."],
+    ["a sign before one number, another between two", "not 5 or 6 7", "Not. −5 or 6−7.", "Not 5 or 6−7."],
+    ["his own sign", "not −5 today", "Not. (−5) today.", "Not (−5) today."],
     ["line separator", "not now", "Not\u2028Now.", "Not now."],
     ["paragraph separator", "not now", "Not\u2029Now.", "Not now."],
     ["next line", "not now", "Not\u0085Now.", "Not now."],
@@ -216,6 +228,23 @@ describe("the gap is rebuilt from his (review round 1)", () => {
     expect(applied).toBeGreaterThan(5_000);
   }, 60_000);
 });
+
+test("generated signs: nothing but quotes and brackets lands on a number", async () => {
+  let applied = 0;
+  for (const sign of ["−", "+", "±", "<", "=", "~"]) for (const his of [" ", ", "]) for (const next of ["5", ".5"])
+    for (const stop of [". ", ".", "! ", "\n", "\n\n", ".\n", "\u2028", "。", "． "]) for (const space of ["", " ", "\u00a0"])
+      for (const [open, close] of [["", ""], ["(", ")"], ["“", "”"]]) for (const tail of ["", " and 3 = 3"]) {
+        const cleaned = `we do not${his}${next} today${tail}`;
+        for (const gap of [`${stop}${open}${sign}${space}`, `${sign}${stop}${open}`, `${stop}${sign}${space}${open}`]) {
+          const reply = `We do not${gap}${next}${close} today${tail}.`;
+          const result = await polish(cleaned, reply);
+          if (result.status !== "applied") continue;
+          applied++;
+          expect(result.text, JSON.stringify([cleaned, reply])).toBe(`We do not${his}${open}${next}${close} today${tail}.`);
+        }
+      }
+  expect(applied).toBeGreaterThan(2_000);
+}, 60_000);
 
 test("300 generated takes: no new stop after a negation, every other stop and every word stays", async () => {
   const vocab = "alpha bravo delta echo hotel lima mike not never don't can't without no לא".split(" ");
