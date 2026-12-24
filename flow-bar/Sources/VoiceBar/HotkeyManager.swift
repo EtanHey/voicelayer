@@ -124,6 +124,8 @@ final class GestureStateMachine {
     var onCancel: () -> Void = {}
     var onLogicalPhaseChange: (HotkeyPhase) -> Void = { _ in }
     var onPreviewPhaseChange: (HotkeyPhase) -> Void = { _ in }
+    /// W44: every reset (sleep, cancel, listener rebuild, any caller) ends what the gesture owned.
+    var onReset: () -> Void = {}
 
     func handleKeyDown() {
         // A new press also resolves a previous release dropped by modifier filtering.
@@ -248,6 +250,7 @@ final class GestureStateMachine {
         keyDownTime = nil
         state = .idle
         publishPhase(.idle)
+        onReset()
     }
 
     private func startPressing(now: TimeInterval) {

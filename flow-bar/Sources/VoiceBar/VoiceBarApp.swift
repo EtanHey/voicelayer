@@ -116,6 +116,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     lazy var commandRouter = VoiceBarCommandRouter(
         voiceState: voiceState,
         resetHotkeyState: { [weak self] in self?.resetHotkeyTracking() },
+        physicalGestureOwnsPress: { [weak self] in
+            guard let self, activeHotkeySource == .native else { return false }
+            return gestureStateMachine.state == .holding || gestureStateMachine.state == .locked
+        },
         showVoiceBar: { [weak self] in self?.unsnoozeNow() },
         openSettings: { [weak self] in self?.openSettingsWindow(tab: $0) }
     )
@@ -435,6 +439,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         voiceState.onProcessingSettled = { [weak self] in
             self?.refreshSettingsWindowAnchorState()
         }
+        voiceState.onDaemonConnected = { [weak self] in self?.commandRouter.handleDaemonConnected() }
         voiceState.onConnectionChange = { [weak self] connected in
             guard connected else {
                 // Its ack can no longer arrive; fall back to what the daemon reports.
@@ -1476,6 +1481,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     private func snoozeForOneHour() {
         guard voiceState.hideDisabledReason == nil else { return }
+        commandRouter.cancelWaitingPress() // Hide ends a waiting press, as it cancels a capture.
         snoozeTask?.cancel()
         isSnoozed = true
         snoozedUntil = Date().addingTimeInterval(3600)
@@ -2040,6 +2046,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     func handleVoiceModeChangeForTesting(_ mode: VoiceMode) { handleVoiceModeChange(mode) }
 
+    func handleWillSleepForTesting() { wakeRecoveryCoordinator.handleWillSleep() }
+
     func configureHotkeyCallbacksForTesting() {
         configureHotkeyCallbacks()
     }
@@ -2067,6 +2075,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func configureHotkeyCallbacks() {
+        gestureStateMachine.onReset = { [weak self] in self?.commandRouter.cancelWaitingPress() }
         voiceState.onHotkeyCancellationChange = { [weak self] active in
             self?.gestureStateMachine.activity.setCancellationActive(active)
         }
@@ -2801,11 +2810,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func handleHotkeyHoldStart() {
-        guard !shouldSuppressLaunchStartCommand(rawCommand: "native-hotkey") else {
-            resetHotkeyTracking()
-            return
-        }
-        commandRouter.handleHotkeyHoldStart()
+        // W44: his own key or button press is never suppressed at launch. Only it waits for the daemon.
+        commandRouter.handleHotkeyHoldStart(physical: activeHotkeySource == .native)
     }
 
     func handleHotkeyHoldEnd(holdDuration: TimeInterval) {
@@ -2824,7 +2830,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         switch command {
         case .startRecording:
             guard !shouldSuppressLaunchStartCommand(rawCommand: command.rawValue) else {
-                resetHotkeyTracking()
+                resetHotkeyTrackingUnlessNativeGesture()
                 return
             }
             handleHotkeyKeyDown(from: .legacySocket)
@@ -2832,7 +2838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             handleHotkeyKeyUp(from: .legacySocket)
         case .toggle:
             guard !shouldSuppressLaunchStartCommand(rawCommand: command.rawValue) else {
-                resetHotkeyTracking()
+                resetHotkeyTrackingUnlessNativeGesture()
                 return
             }
             commandRouter.handle(url: URL(string: "voicebar://toggle")!)
@@ -2853,9 +2859,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             return false
         }
 
+        // Socket local-control starts only (a client replaying a command into a fresh launch). Physical presses
+        // are never suppressed (W44); URL starts were already exempt.
         let wouldStartRecording =
             rawCommand == "start-recording" ||
-            rawCommand == "native-hotkey" ||
             (rawCommand == "toggle" && (voiceState.mode == .idle || voiceState.mode == .error))
         guard wouldStartRecording else { return false }
 
@@ -4033,6 +4040,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         )
     }
 
+    /// W44: a suppressed socket start never takes over his own key or button gesture.
+    private func resetHotkeyTrackingUnlessNativeGesture() {
+        guard activeHotkeySource != .native || gestureStateMachine.state == .idle else { return }
+        resetHotkeyTracking()
+    }
+
     private func resetHotkeyTracking() {
         gestureStateMachine.reset()
         activeHotkeySource = nil
@@ -4047,16 +4060,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// A finished locked take cannot turn the next F5 down-edge into a stop of the resumed read.
     private func retireSettledCaptureGesture() {
-        if gestureStateMachine.state == .locked, voiceState.mode != .recording { resetHotkeyTracking() }
+        if gestureStateMachine.state == .locked, voiceState.mode != .recording,
+           !commandRouter.hasWaitingPress { resetHotkeyTracking() }
     }
 
     func handleHotkeyKeyDown(from source: HotkeyInputSource) {
         retireSettledCaptureGesture()
         let now = CFAbsoluteTimeGetCurrent()
-        if source == .native, shouldSuppressLaunchStartCommand(rawCommand: "native-hotkey") {
-            resetHotkeyTracking()
-            return
-        }
         guard !shouldIgnoreIncomingHotkeyEvent(from: source, now: now) else {
             NSLog("[VoiceBar] Ignoring duplicate %@ keyDown", source == .native ? "native" : "legacy socket")
             return

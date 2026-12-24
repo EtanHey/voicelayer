@@ -1782,6 +1782,8 @@ public final class VoiceState {
 
     /// Callback when socket connection state changes — used to suspend/resume polling.
     public var onConnectionChange: ((Bool) -> Void)?
+    /// W44: after a connect has settled the mode, so a waiting physical press can start through `record`.
+    public var onDaemonConnected: (() -> Void)?
 
     /// Callback when voice mode changes — used to lock/unlock pill dragging.
     public var onModeChange: ((VoiceMode) -> Void)?
@@ -3452,6 +3454,21 @@ public final class VoiceState {
         sendCommand?(STTVocabularyCommandPayload.list())
     }
 
+    /// W44: a physical press that ended (or timed out) before any daemon connected. Nothing was sent, so this
+    /// only shows the existing record-start rejection; over a read it is a notice instead.
+    public func reportRecordStartUnavailable() {
+        guard !isHidden else { return }
+        hotkeyPhase = .idle
+        guard mode == .idle || mode == .error || mode == .disconnected else {
+            showConfirmation("VoiceLayer is starting")
+            return
+        }
+        mode = .error
+        errorMessage = "VoiceLayer is starting"
+        onModeChange?(.error)
+        expandFromCollapse()
+    }
+
     /// Start recording from the Voice Bar. Delivery selects focus when the final arrives.
     public func record(pressToTalk: Bool = false) {
         guard !isHidden else { return }
@@ -4581,6 +4598,7 @@ public final class VoiceState {
                 onModeChange?(.idle)
                 startCollapseTimer()
             }
+            onDaemonConnected?()
             return
         }
 
