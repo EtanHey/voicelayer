@@ -66,18 +66,18 @@ Most of a polish server's start goes into reading the same 1,383 tokens of fixed
 
 On by default, as part of the copy-ahead launcher. `VOICELAYER_STT_POLISH_FAST_START=0` turns it off from the next launch, with the same values as the copy-ahead switch. With copy-ahead off, or on a version pair it does not list, the fast start is off too. Switching it off leaves the file where it is, and it can be deleted at any time.
 
-**Only the instructions are saved.** The file is made from the synthetic "Warm up." request, only when that is the first request of a server, and only up to the token where that text begins. A server whose first request is a take saves nothing. The state is copied from the memory the start has already filled, so a start from the file has the same bits as one that read the instructions, and the scores and words of later replies are the same.
+**Only the instructions are saved.** The daemon passes the messages of its synthetic "Warm up." request to the launcher (`VOICELAYER_STT_POLISH_WARMUP_MESSAGES`, set by the daemon itself). The launcher turns them into tokens. The file is made only if the first request of a server equals those tokens one for one, and only up to the token where "Warm up." begins. After any other first request (a take, another system text, an earlier turn, tools) that server saves nothing. The state is copied from the memory the start has already filled, so a start from the file has the same bits as one that read the instructions, and the scores and words of later replies are the same.
 
-**It is used only if everything matches:** the format, MLX and MLX-LM versions, the chip, the macOS build, every model file (name, real path, size, time) and each instruction token of the actual request. The checksum of the whole file is compared before anything in it is looked at, and the content is plain numbers and JSON, so loading it cannot run code. The file must be a regular file of the same user that nobody else may read. In every other case the server reads the instructions as before, and replaces the file.
+**It is used only if everything matches:** the format, MLX and MLX-LM versions, the chip, the kernel build, every model file (name, real path, size, modification time, change time, inode), and each instruction token, both with the launcher's own and with the actual request. The checksum of the whole file is compared before anything in it is looked at, and the content is plain numbers and JSON, so loading it cannot run code. The file must be a regular file of the same user that nobody else may read, of at most 1 GiB. In every other case the server reads the instructions as before, and replaces the file.
 
-**Writing** happens in the background once the server has been quiet for 2 s, and pauses while a request runs. The file is written under a private name and moved into place, so two servers cannot disturb each other. Each write replaces the last file and removes what a stopped writer left. Below 5 GiB of free disk space nothing is written.
+**Writing** happens in the background once the server has been quiet for 2 s, and pauses while a request runs. The file is written under a private name (`polish-fast-start.<process ID>-<32 hex digits>.writing`) and moved into place, so two servers cannot disturb each other. Each write replaces the last file. It also removes unfinished files with exactly that form of name whose process has ended, or that are over an hour old. No other file is touched. Below 5 GiB of free disk space, or above 1 GiB for the file, nothing is written.
 
 | Line after `[voicelayer-polish]` | Meaning |
 |---|---|
 | `fast start used` | The first request started from the file |
-| `fast start not used (…), reading the instructions` | An ordinary start: `none saved`, `damaged`, `not private`, `unreadable`, `made by another version` or `other instructions` |
+| `fast start not used (…), reading the instructions` | An ordinary start: `none saved`, `damaged`, `not private`, `over 1 GiB`, `unreadable`, `made by another version` or `other instructions` |
 | `fast start saved for the next start` | The file was written |
-| `fast start not saved (…)` | Too little disk space, or an error. The next start is an ordinary one |
+| `fast start not saved (…)` | Too little disk space, a file over 1 GiB, or an error. The next start is an ordinary one |
 | `fast start unavailable` | The hook could not load. Copy-ahead is not affected |
 
 ## Installed-app release gate

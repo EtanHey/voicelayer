@@ -3,6 +3,7 @@ import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
+import { polishWarmupMessages } from "../stt-polish";
 import {
   ensureSTTPolishServer,
   recoverDefaultSTTPolishServerAfterFailure,
@@ -64,6 +65,7 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
         spawn: (args, { env }) => {
           expect(env?.VOICELAYER_STT_POLISH_COPY_AHEAD).toBe(value);
           launcher = isCopy(args);
+          expect(env?.VOICELAYER_STT_POLISH_WARMUP_MESSAGES).toBe(launcher ? JSON.stringify(polishWarmupMessages(sttTestPaths())) : undefined);
           const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
           out = child.stdout.toString();
           err = child.stderr.toString().trim();

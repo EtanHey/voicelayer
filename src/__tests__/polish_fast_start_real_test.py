@@ -33,8 +33,13 @@ ALPHABET = sorted(set(map(chr, range(32, 127))) | set("\nשלום"))
 SYSTEM = "You are a dictation finalizer. " * 12
 TAKE = "Raw Whisper text:\n{0}\n\nVoiceLayer cleaned text to fix:\n{0}"
 SECRET = "so um the parrot sings at noon"
+PROBE = TAKE.format("Warm up.")
 TAKES = SECRET, "שלום parrot", "1 2 3"
 VERSIONS = "0.31.3", "0.32.0"
+
+
+def chat(content, system=SYSTEM):
+    return [{"role": "system", "content": system}, {"role": "user", "content": content}]
 
 
 class Letters:
@@ -65,13 +70,13 @@ def tiny_model(kind=mx.bfloat16):
 
 class Start:
     """One server process: fresh hooks, an empty prompt cache, the same model."""
-    def __init__(self, test, copy_ahead=True):
+    def __init__(self, test, copy_ahead=True, warmup=chat(PROBE)):
         self.test, self.lines, self.prefilled = test, [], []
         self.undo = [(where, name, getattr(where, name)) for where, name in (
             (server.ResponseGenerator, "_serve_single"), (LRUPromptCache, "fetch_nearest_cache"), (utils, "_download"),
             (server.APIHandler, "handle_chat_completions"), (BPEStreamingDetokenizer, "__init__"),
             (importlib.import_module("mlx_lm.generate"), "generate_step"))]
-        self.start = fast.FastStart(test.path, VERSIONS, self.lines.append)
+        self.start = fast.FastStart(test.path, VERSIONS, warmup, self.lines.append)
         if copy_ahead:
             ahead.install()
         self.start.attach()
@@ -82,7 +87,13 @@ class Start:
             model_provider=SimpleNamespace(model=test.model, tokenizer=tokenizer, draft_model=None, model_key=("tiny", None, None)),
             prompt_cache=LRUPromptCache(max_size=1), _is_distributed=False, cli_args=SimpleNamespace(prefill_step_size=2048),
             _log_cache_stats=lambda: None, _make_state_machine=lambda *a, **kw: (machine, {}),
-            _tokenize=lambda tokenizer, request, args: (Letters().encode("".join(m["content"] + "\n" for m in request.messages)), None, None, None))
+            _tokenize=self.tokenize)
+
+    @staticmethod
+    def tokenize(tokenizer, request, args):
+        text = request.prompt if request.request_type == "text" else "".join(
+            [str(part) for part in (request.tools, args.chat_template_kwargs) if part] + [m["role"][0] + m["content"] + "\n" for m in request.messages])
+        return Letters().encode(text), None, None, None
 
     def __enter__(self):
         return self
@@ -91,11 +102,11 @@ class Start:
         for where, name, value in self.undo:
             setattr(where, name, value)
 
-    def ask(self, content, limit=24, system=SYSTEM):
+    def ask(self, content, limit=24, system=SYSTEM, messages=None, tools=None, template=None, kind="chat"):
         """Every token of the reply with its score."""
-        request = SimpleNamespace(request_type="chat", _voicelayer_stream=False,
-                                  messages=[{"role": "system", "content": system}, {"role": "user", "content": content}])
+        request = SimpleNamespace(request_type=kind, _voicelayer_stream=False, prompt=content, tools=tools, messages=messages or chat(content, system))
         args = SimpleNamespace(
+            chat_template_kwargs=template,
             seed=0, max_tokens=limit, stop_words=[], num_draft_tokens=0, top_logprobs=0,
             sampling=SimpleNamespace(temperature=0, top_p=1.0, top_k=0, min_p=0.0, xtc_probability=0.0, xtc_threshold=0.0),
             logits=SimpleNamespace(logit_bias=None, repetition_penalty=0.0, repetition_context_size=20, presence_penalty=0.0,
@@ -138,14 +149,14 @@ class FastStarts(unittest.TestCase):
 
     def save(self):
         with Start(self) as one:
-            one.ask(fast.PROBE, 1)
+            one.ask(PROBE, 1)
             self.assertEqual(one.settled(), "saved for the next start")
             return one.prefilled[0]
 
     def replies(self, copy_ahead=True, probe=True):
         with Start(self, copy_ahead) as one:
             if probe:
-                one.ask(fast.PROBE, 1)
+                one.ask(PROBE, 1)
             return [one.ask(TAKE.format(text)) for text in TAKES], one.prefilled, one.lines
 
     def test_the_next_start_reads_only_what_follows_the_instructions(self):
@@ -153,7 +164,7 @@ class FastStarts(unittest.TestCase):
         with patch.object(fast, "write"):
             slow = {way: self.replies(*way) for way in ways}
         whole = self.save()
-        fixed = len(SYSTEM) + 1 + len("Raw Whisper text:\n")
+        fixed = len("s" + SYSTEM + "\nuRaw Whisper text:\n")
         for way in ways:
             with self.subTest(copy_ahead=way[0], probe=way[1]):
                 (said, before, _), (now, after, lines) = slow[way], self.replies(*way)
@@ -170,7 +181,7 @@ class FastStarts(unittest.TestCase):
         self.save()
         head, body = fast.read(self.path)
         text = "".join(ALPHABET[i] for i in head["tokens"])
-        self.assertEqual(text, SYSTEM + "\nRaw Whisper text:\n")
+        self.assertEqual(text, "s" + SYSTEM + "\nuRaw Whisper text:\n")
         self.assertEqual(head["shape"], [1, 2, len(text), 8])
         size = 2 * 2 * len(text) * 8
         self.assertEqual(len(body), 4 * size)
@@ -184,7 +195,7 @@ class FastStarts(unittest.TestCase):
     def test_a_take_is_never_the_source(self):
         # The first request is a take: this process saves nothing, not even after a synthetic request.
         with Start(self) as one:
-            for content in (TAKE.format(SECRET), fast.PROBE, TAKE.format(SECRET)):
+            for content in (TAKE.format(SECRET), PROBE, TAKE.format(SECRET)):
                 one.ask(content, 1)
             time.sleep(.3)
             self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
@@ -194,11 +205,73 @@ class FastStarts(unittest.TestCase):
         clean = Path(self.path).read_bytes()
         os.unlink(self.path)
         with patch.object(fast, "QUIET_SECONDS", .5), Start(self) as one:
-            one.ask(fast.PROBE, 1)
+            one.ask(PROBE, 1)
             one.ask(TAKE.format(SECRET))
             self.assertEqual(os.listdir(self.folder), ["model"])
             one.settled()
         self.assertEqual(Path(self.path).read_bytes(), clean)
+
+    def test_only_the_exact_warm_up_is_the_source(self):
+        system, probe = chat(PROBE)
+        earlier = [{"role": "user", "content": SECRET}, {"role": "assistant", "content": "Yes."}]
+        cases = {
+            "another system text": dict(system=SYSTEM.replace("finalizer", "translator", 1)),
+            "more system text": dict(system=SYSTEM + SECRET),
+            "an earlier turn": dict(messages=[system, *earlier, probe]),
+            "an earlier turn first": dict(messages=[*earlier, system, probe]),
+            "a second system message": dict(messages=[system, {"role": "system", "content": SECRET}, probe]),
+            "no system message": dict(messages=[probe]),
+            "another role": dict(messages=[system, {**probe, "role": "tool"}]),
+            "a turn after it": dict(messages=[system, probe, *earlier]),
+            "tools": dict(tools=[SECRET]),
+            "a template setting": dict(template={"more": SECRET}),
+            "plain text": dict(kind="text"),
+            "a dictation": dict(content=TAKE.format(SECRET)),
+            "a dictation that starts like it": dict(content=TAKE.format("Warm up. " + SECRET)),
+        }
+        for name, first in cases.items():
+            with self.subTest(name), Start(self) as one:
+                one.ask(**{"content": PROBE, "limit": 1, **first})
+                one.ask(PROBE, 1)
+                time.sleep(.1)
+                self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
+                self.assertEqual(os.listdir(self.folder), ["model"])
+
+    def test_a_file_made_from_other_messages_is_never_used(self):
+        # A right checksum, this very model, and tokens the request really starts with.
+        system, probe = chat(PROBE)
+        longer = [system, {"role": "user", "content": SECRET}, {"role": "assistant", "content": "Yes."}, probe]
+
+        def tokens(messages):
+            return Start.tokenize(None, SimpleNamespace(request_type="chat", tools=None, messages=messages), SimpleNamespace(chat_template_kwargs=None))[0]
+
+        for messages, warmup in ((longer, [system, {"role": "user", "content": SECRET + "Warm up."}]), (chat(PROBE), [system, {"role": "user", "content": "Raw Warm up."}])):
+            with self.subTest(warmup[1]["content"]):
+                with Start(self, warmup=warmup) as one:
+                    one.ask("", 1, messages=warmup)
+                    self.assertEqual(one.settled(), "saved for the next start")
+                saved = fast.read(self.path)[0]["tokens"]
+                self.assertEqual(tokens(messages)[:len(saved)], saved)
+                with patch.object(fast, "write"), Start(self) as one:
+                    one.ask("", 1, messages=messages)
+                    self.assertEqual(one.lines[0], "not used (other instructions), reading the instructions")
+
+    def test_without_usable_warm_up_messages_nothing_is_saved_or_used(self):
+        self.save()
+        for warmup in ([], chat(PROBE)[1:], [1, 2], "text", None, chat("no such words")):
+            with self.subTest(str(warmup)[:20]), patch.object(fast, "write") as write, Start(self, warmup=warmup) as one:
+                one.ask(PROBE, 1)
+                time.sleep(.05)
+                self.assertEqual(one.lines, ["not used (other instructions), reading the instructions"])
+                write.assert_not_called()
+
+    def test_one_server_saves_once(self):
+        with Start(self) as one:
+            for content in (PROBE, TAKE.format(SECRET), PROBE):
+                one.ask(content, 1)
+                one.settled()
+            time.sleep(.2)
+            self.assertEqual(one.lines[1:], ["saved for the next start"])
 
     def test_writing_stops_while_a_request_runs(self):
         written, held, write = [], [], fast.write
@@ -219,7 +292,7 @@ class FastStarts(unittest.TestCase):
 
         timer = threading.Timer(.4, finish)
         with patch.object(fast, "write", watched), Start(self) as one:
-            one.ask(fast.PROBE, 1)
+            one.ask(PROBE, 1)
             self.assertEqual(one.settled(), "saved for the next start")
         self.assertEqual(held, [3])
         self.assertEqual(written, [False] * 8)
@@ -237,9 +310,12 @@ class FastStarts(unittest.TestCase):
         def flip(at):
             Path(self.path).write_bytes(good[:at] + bytes([good[at] ^ 1]) + good[at + 1:])
 
+        aside = tempfile.TemporaryDirectory(dir=os.environ.get("VOICELAYER_STATE_DIR"))
+        self.addCleanup(aside.cleanup)
+
         def link():
-            os.rename(self.path, self.path + ".moved")
-            os.symlink(self.path + ".moved", self.path)
+            os.rename(self.path, os.path.join(aside.name, "moved"))
+            os.symlink(os.path.join(aside.name, "moved"), self.path)
 
         version, damaged, unreadable = "made by another version", "damaged", "unreadable"
         cases = {
@@ -254,6 +330,7 @@ class FastStarts(unittest.TestCase):
             "link": (link, unreadable),
             # From here on the checksum is right.
             "format": (lambda: head(model={"format": fast.FORMAT + 1}), version),
+            "old format": (lambda: head(model={"format": 1}), version),
             "mlx": (lambda: head(model={"versions": ["0.31.3", "0.31.2"]}), version),
             "mlx-lm": (lambda: head(model={"versions": ["0.31.2", "0.32.0"]}), version),
             "chip": (lambda: head(model={"chip": "another chip"}), version),
@@ -271,7 +348,7 @@ class FastStarts(unittest.TestCase):
             with self.subTest(name):
                 spoil()
                 with Start(self) as one:
-                    one.ask(fast.PROBE, 1)
+                    one.ask(PROBE, 1)
                     self.assertEqual(one.lines[0], f"not used ({reason}), reading the instructions")
                     self.assertEqual([one.ask(TAKE.format(text)) for text in TAKES], gold)
                     self.assertEqual(one.settled(), "saved for the next start")
@@ -315,7 +392,7 @@ class FastStarts(unittest.TestCase):
 
     def test_a_model_that_cannot_be_described_is_never_saved(self):
         with patch.object(fast, "identity", side_effect=OSError), Start(self) as one:
-            one.ask(fast.PROBE, 1)
+            one.ask(PROBE, 1)
             time.sleep(.2)
             self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
         self.assertEqual(os.listdir(self.folder), ["model"])

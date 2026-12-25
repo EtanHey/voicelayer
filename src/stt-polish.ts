@@ -2202,6 +2202,11 @@ function polishRequestBody(
   };
 }
 
+// The launcher saves the model's state only after a request that is exactly this.
+export function polishWarmupMessages(env: STTPolishEnv) {
+  return polishRequestBody(env, "Warm up.", "Warm up.", 1).messages;
+}
+
 // MLX retains one prompt. Only the last POST to the managed endpoint can
 // supply it. Keep the synthetic prefix and launch identity, never take text.
 let lastProbe: {

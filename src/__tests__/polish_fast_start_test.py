@@ -4,8 +4,10 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -64,16 +66,39 @@ class SavedFile(unittest.TestCase):
         os.mkfifo(self.path + ".pipe", 0o600)
         self.assertRaisesRegex(ValueError, "not private", fast.read, self.path + ".pipe")
 
-    def test_a_new_file_replaces_the_old_one_and_clears_leftovers(self):
-        for name in ("999999", "888888"):
-            Path(f"{self.path}.{name}").write_bytes(b"a writer that was killed")
-        other = Path(self.folder.name, "recording-state.json")
-        other.write_text("{}")
+    def test_a_new_file_replaces_the_old_one_and_touches_no_other(self):
+        ended = subprocess.Popen([sys.executable, "-c", ""], env=os.environ)
+        ended.wait()
+        part = "0123456789abcdef" * 2
+        old = time.time() - 2 * 3600
+        private = lambda pid, tail="": f"polish-fast-start.{pid}-{part}.writing{tail}"
+        gone = [private(ended.pid), private(os.getppid())]
+        kept = ["recording-state.json", fast.NAME + ".backup", fast.NAME + ".999999", "polish-fast-start.backup", "polish-fast-start.1.writing",
+                private(ended.pid, ".backup"), "my " + private(ended.pid), private(os.getpid())]
+        for name in gone + kept:
+            Path(self.folder.name, name).write_bytes(b"content")
+            if name != private(os.getpid()):
+                os.utime(Path(self.folder.name, name), (old, old))
+        Path(self.folder.name, private(ended.pid).replace("0", "1")).mkdir()
+        os.symlink("recording-state.json", Path(self.folder.name, private(ended.pid).replace("0", "2")))
+        kept += [private(ended.pid).replace("0", "1"), private(ended.pid).replace("0", "2")]
         self.write()
         self.write({**WHO, "mlx": "2"}, [b"zz"])
         head, body = fast.read(self.path)
         self.assertEqual((head["mlx"], bytes(body)), ("2", b"zz"))
-        self.assertEqual(self.names(), [fast.NAME, other.name])
+        self.assertEqual(self.names(), sorted([fast.NAME, *kept]))
+
+    def test_nothing_over_the_limit_is_written_or_read(self):
+        self.write()
+        size = os.stat(self.path).st_size
+        with patch.object(fast, "MAX_SIZE", size):
+            self.write()
+            self.assertEqual(fast.read(self.path)[0], WHO)
+            self.assertRaisesRegex(fast.Refused, "1 GiB", self.write, {"format": 3}, [*CHUNKS, b"x" * 50])
+        self.assertEqual(fast.read(self.path)[0], WHO)
+        self.assertEqual(self.names(), [fast.NAME])
+        with patch.object(fast, "MAX_SIZE", size - 1):
+            self.assertRaisesRegex(fast.Refused, "1 GiB", fast.read, self.path)
 
     def test_a_reader_never_sees_half_a_file(self):
         self.write()
@@ -91,11 +116,8 @@ class SavedFile(unittest.TestCase):
             with patch.object(fast.os, "getpid", return_value=os.getpid() + 1):
                 self.write({"format": 2}, [b"second"])
             yield b"first"
-        try:
-            self.write(WHO, first())
-        except FileNotFoundError:
-            pass
-        self.assertEqual(bytes(fast.read(self.path)[1]), b"second")
+        self.write(WHO, first())
+        self.assertEqual(bytes(fast.read(self.path)[1]), b"firstfirst")
         self.assertEqual(self.names(), [fast.NAME])
 
     def test_a_failed_write_leaves_the_old_file_and_nothing_else(self):
@@ -140,11 +162,14 @@ class SavedFile(unittest.TestCase):
                    fast.identity(str(model), "chip", ("0.31.2", "0.32.0"))]
         with patch.object(fast, "FORMAT", fast.FORMAT + 1):
             changed.append(fast.identity(str(model), "chip", ("0.31.3", "0.32.0")))
-        with patch.object(fast.os, "uname", return_value=SimpleNamespace(release="next macOS")):
+        with patch.object(fast.os, "uname", return_value=SimpleNamespace(release=os.uname().release, version="next macOS")):
             changed.append(fast.identity(str(model), "chip", ("0.31.3", "0.32.0")))
         info = os.stat(model / "model.safetensors")
-        (model / "model.safetensors").write_bytes(b"WEIGHTS")  # same size
-        os.utime(model / "model.safetensors", ns=(info.st_atime_ns, info.st_mtime_ns + 1))
+        self.assertEqual(one["files"][1][2:], [7, info.st_mtime_ns, info.st_ctime_ns, info.st_ino])
+        # The same size, and a time that a copying tool put back.
+        (model / "model.safetensors").write_bytes(b"WEIGHTS")
+        os.utime(model / "model.safetensors", ns=(info.st_atime_ns, info.st_mtime_ns))
+        self.assertEqual(os.stat(model / "model.safetensors").st_mtime_ns, info.st_mtime_ns)
         changed.append(fast.identity(str(model), "chip", ("0.31.3", "0.32.0")))
         (model / "extra.json").write_text("{}")
         changed.append(fast.identity(str(model), "chip", ("0.31.3", "0.32.0")))

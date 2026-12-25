@@ -18,6 +18,7 @@ import {
   getSTTPolishMode,
   isSTTPolishWarmupEnabled,
   polishFailureKind,
+  polishWarmupMessages,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
   type STTPolishFailureKind,
@@ -799,7 +800,7 @@ async function startAndWaitForPolishServer(
   if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
   ownerWatch = null;
   if (shuttingDown) return { status: "disabled" };
-  const proc = spawnPolishServer(args, options);
+  const proc = spawnPolishServer(args, options, copyAhead ? { VOICELAYER_STT_POLISH_WARMUP_MESSAGES: JSON.stringify(polishWarmupMessages(env)) } : {});
   polishProcess = proc;
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
   polishBaseline = null;
@@ -1127,11 +1128,13 @@ function isExecutableFile(path: string): boolean {
 function spawnPolishServer(
   args: string[],
   options: EnsureSTTPolishServerOptions,
+  extra: Record<string, string>,
 ): ManagedPolishProcess {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.env ?? process.env)) {
     if (typeof value === "string") env[key] = value;
   }
+  Object.assign(env, extra);
   return (
     options.spawn?.(args, { stdout: "pipe", stderr: "pipe", env }) ??
     Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env })

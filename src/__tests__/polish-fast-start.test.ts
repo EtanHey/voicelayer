@@ -1,7 +1,7 @@
 import { afterEach, expect, it, spyOn } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { requestPolishWarmupOverHttp } from "../stt-polish";
+import { polishWarmupMessages, requestPolishWarmupOverHttp } from "../stt-polish";
 import { sttTestPaths } from "./setup/stt-env";
 
 const spies: Array<{ mockRestore(): void }> = [];
@@ -17,16 +17,18 @@ it("writes, checks and replaces the saved file without loading MLX", () => {
   python("python3", join(import.meta.dir, "polish_fast_start_test.py"));
 });
 
-it("saves only after the exact request the daemon sends at a launch", async () => {
+it("tells the launcher the exact messages the daemon sends at a launch", async () => {
   let sent: { max_tokens: number; messages: Array<{ role: string; content: string }> } | undefined;
   spies.push(spyOn(globalThis, "fetch").mockImplementation(Object.assign(async (_: unknown, init?: RequestInit) => {
     sent = JSON.parse(String(init?.body));
     return Response.json({ choices: [{ message: { content: "Warm" } }] });
   }, { preconnect: globalThis.fetch.preconnect })));
   await requestPolishWarmupOverHttp("http://127.0.0.1:9/v1/chat/completions", sttTestPaths(), 1_000, new AbortController().signal);
-  const probe = python("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import polish_fast_start as f; sys.stdout.write(f.PROBE)", join(import.meta.dir, ".."));
-  expect(sent?.messages.at(-1)).toEqual({ role: "user", content: probe });
-  expect(sent?.messages).toHaveLength(2);
+  expect(sent?.messages).toEqual(polishWarmupMessages(sttTestPaths()));
+  expect(sent?.messages.map(({ role }) => role)).toEqual(["system", "user"]);
+  // The launcher finds the end of the fixed text by these words.
+  expect(sent?.messages[0]!.content).not.toContain("Warm up.");
+  expect(sent?.messages[1]!.content).toContain("Warm up.");
   expect(sent?.max_tokens).toBe(1);
 });
 

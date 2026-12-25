@@ -1,27 +1,30 @@
 """Keeps the model's state after the fixed polish instructions from one server start to the next.
 
 Every start reads the same 1,400 tokens of instructions, which takes most of the wait. This saves the
-result once, in one file, and gives it to the first request after the next start. The file is only ever
-made from the synthetic first request ("Warm up."), and only up to where that text begins. Anything
-unexpected about the file means an ordinary start.
+result once, in one file, and gives it to the first request after the next start. The daemon passes its
+exact warm-up messages along. The file is only ever made from a first request that is this warm-up token
+for token, and only up to where its text ("Warm up.") begins. Anything unexpected means an ordinary start.
 """
 from concurrent.futures import ThreadPoolExecutor
 from copy import copy
-import glob
 import hashlib
+import itertools
 import json
 import math
 import os
+import re
 import shutil
 import stat
 import sys
 import threading
 import time
+import uuid
 
-FORMAT = 1
+FORMAT = 2
 NAME = "polish-fast-start.bin"
-# The user message of requestPolishWarmupOverHttp() in stt-polish.ts. If the two ever differ, nothing is saved.
-PROBE = "Raw Whisper text:\nWarm up.\n\nVoiceLayer cleaned text to fix:\nWarm up."
+# Unfinished files of this module, and nothing else: writer's process ID, random part.
+PRIVATE = re.compile(r"polish-fast-start\.(\d+)-[0-9a-f]{32}\.writing")
+STALE_SECONDS = 3600
 MIN_FREE = 5 * 2**30
 MAX_SIZE = 2**30
 QUIET_SECONDS = 2
@@ -49,16 +52,18 @@ def identity(folder, chip, versions):
     for entry in sorted(os.scandir(folder), key=lambda entry: entry.name):
         info = entry.stat()
         # Downloaded models are links to files named by their checksum.
-        files.append([entry.name, os.path.realpath(entry.path), info.st_size, info.st_mtime_ns])
-    return {"format": FORMAT, "versions": list(versions), "chip": chip, "system": os.uname().release, "files": files}
+        files.append([entry.name, os.path.realpath(entry.path), info.st_size, info.st_mtime_ns, info.st_ctime_ns, info.st_ino])
+    return {"format": FORMAT, "versions": list(versions), "chip": chip, "system": os.uname().version, "files": files}
 
 
 def read(path):
     """The description and the state. Nothing in the file is looked at before its checksum matches."""
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
         info = os.fstat(file.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077 or info.st_size > MAX_SIZE:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise Refused("not private")
+        if info.st_size > MAX_SIZE:
+            raise Refused("over 1 GiB")
         data = memoryview(file.read())
     body, seal = data[:-32], data[-32:]
     if hashlib.sha256(body).digest() != seal:
@@ -67,22 +72,37 @@ def read(path):
     return json.loads(bytes(body[4:end])), body[end:]
 
 
+def clear_unfinished(folder):
+    """Removes what servers left that were stopped while writing, never a live writer's file."""
+    for entry in list(os.scandir(folder)):
+        name = PRIVATE.fullmatch(entry.name)
+        if not name or not entry.is_file(follow_symlinks=False):
+            continue
+        try:
+            os.kill(int(name[1]), 0)
+            stale = time.time() - entry.stat().st_mtime > STALE_SECONDS  # The process ID has a new owner.
+        except ProcessLookupError:
+            stale = True
+        except (OSError, OverflowError):
+            stale = False
+        if stale:
+            os.unlink(entry.path)
+
+
 def write(path, head, chunks):
     """Moves a finished file into place, so a reader sees the old one or the new one."""
-    if shutil.disk_usage(os.path.dirname(path)).free < MIN_FREE:
+    folder = os.path.dirname(path)
+    clear_unfinished(folder)
+    if shutil.disk_usage(folder).free < MIN_FREE:
         raise Refused("less than 5 GiB free")
-    # Left by servers that were stopped while writing. A second live writer only loses its turn.
-    for old in glob.glob(glob.escape(path) + ".*"):
-        os.unlink(old)
-    private = f"{path}.{os.getpid()}"
+    private = os.path.join(folder, f"polish-fast-start.{os.getpid()}-{uuid.uuid4().hex}.writing")
     try:
         with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
             seal = hashlib.sha256()
             text = json.dumps(head).encode()
-            for data in (len(text).to_bytes(4, "big"), text):
-                seal.update(data)
-                file.write(data)
-            for data in chunks:
+            for data in itertools.chain((len(text).to_bytes(4, "big"), text), chunks):
+                if file.tell() + len(data) + seal.digest_size > MAX_SIZE:
+                    raise Refused("over 1 GiB")
                 seal.update(data)
                 file.write(data)
             file.write(seal.digest())
@@ -99,8 +119,8 @@ def begin(versions):
         print(f"fast start {message}", file=sys.stderr, flush=True)
 
     try:
-        path = place(os.environ)
-        start = path and FastStart(path, versions, say)
+        path, messages = place(os.environ), os.environ.get("VOICELAYER_STT_POLISH_WARMUP_MESSAGES")
+        start = path and messages and FastStart(path, versions, json.loads(messages), say)
     except Exception:
         start = None
 
@@ -114,11 +134,12 @@ def begin(versions):
 
 
 class FastStart:
-    def __init__(self, path, versions, say):
-        self.path, self.versions, self.say = path, versions, say
+    def __init__(self, path, versions, messages, say):
+        self.path, self.versions, self.messages, self.say = path, versions, messages, say
+        self.warmup, self.fixed = None, None
         self.models = []
         self.count = 0
-        self.missed = self.busy = False
+        self.missed = self.exact = self.busy = False
         self.last = time.monotonic()
         # Read while Python loads the model.
         self.saved = ThreadPoolExecutor(1).submit(read, path)
@@ -147,6 +168,7 @@ class FastStart:
         """Only the first request can start from the file. Later ones find the server's own cache."""
         saved, self.saved = self.saved, None
         if saved is not None:
+            self.exact = tokens == self.warmup
             try:
                 return self.restore(*saved.result(), model, tokens)
             except Exception as error:
@@ -163,7 +185,7 @@ class FastStart:
         fixed, shape, kind = (head[key] for key in ("tokens", "shape", "kind"))
         if not self.known(model) or head["models"] != self.models:
             raise Refused("made by another version")
-        if tokens[:len(fixed)] != fixed or len(tokens) == len(fixed):
+        if fixed != self.fixed or tokens[:len(fixed)] != fixed or len(tokens) == len(fixed):
             raise Refused("other instructions")
         mx, kind = self.mx, getattr(self.mx, kind)
         size, raw = kind.size * math.prod(shape), {2: "H", 4: "I"}[kind.size]
@@ -183,34 +205,44 @@ class FastStart:
         self.count = len(owner.model_provider.model.layers)
         self.busy = True
         try:
+            if first:
+                self.expect(owner, *item[1:])
             single(owner, item)
-            if first and self.missed and self.known(owner.model_provider.model_key):
-                self.keep(owner, *item[1:])
+            if first and self.missed and self.exact and self.known(owner.model_provider.model_key):
+                self.keep(owner)
         finally:
             self.last = time.monotonic()
             self.busy = False
 
-    def keep(self, owner, request, args):
-        """Hands the state of the synthetic first request to a writer that waits for quiet."""
+    def expect(self, owner, request, args):
+        """The tokens of the daemon's own warm-up, whatever the request says, and those of its instructions."""
         try:
-            message = request.messages[-1]
-            if message["content"] != PROBE:
-                return
-            # The instructions end where another text would give another token.
-            other = copy(request)
-            other.messages = [*request.messages[:-1], {**message, "content": PROBE.replace("Warm up.", "-", 1)}]
-            key, tokenizer = owner.model_provider.model_key, owner.model_provider.tokenizer
-            tokens, changed = (owner._tokenize(tokenizer, r, args)[0] for r in (request, other))
-            count = next(i for i, pair in enumerate(zip(tokens, changed)) if pair[0] != pair[1])
-            entries = owner.prompt_cache._trie
-            layers = entries.get(key, entries.search(key, tokens).longer).prompt_cache
+            def tokens(text):
+                ours, plain = copy(request), copy(args)
+                ours.tools = plain.chat_template_kwargs = None
+                system, user = self.messages
+                ours.messages = [dict(system), {**user, "content": user["content"].replace("Warm up.", text, 1)}]
+                return owner._tokenize(owner.model_provider.tokenizer, ours, plain)[0]
+
+            warmup, changed = tokens("Warm up."), tokens("-")
+            # The instructions end where another text gives another token.
+            self.fixed = warmup[:next(i for i, pair in enumerate(zip(warmup, changed)) if pair[0] != pair[1])]
+            self.warmup = warmup
+        except Exception:
+            self.warmup, self.fixed = None, None
+
+    def keep(self, owner):
+        """Hands the state of the warm-up to a writer that waits for quiet."""
+        try:
+            count, key, entries = len(self.fixed), owner.model_provider.model_key, owner.prompt_cache._trie
+            layers = entries.get(key, entries.search(key, self.warmup).longer).prompt_cache
             arrays = [array for layer in layers for array in (layer.keys, layer.values)]
             self.mx.eval(arrays)
             batch, heads, rows, width = arrays[0].shape
             if (batch != 1 or not 0 < count <= rows or arrays[0].dtype.size not in (2, 4) or any(type(layer) is not self.KVCache for layer in layers)
                     or any(a.shape != arrays[0].shape or a.dtype != arrays[0].dtype for a in arrays)):
                 raise Refused("unknown cache")
-            head = {"models": self.models, "tokens": tokens[:count], "shape": [1, heads, count, width], "kind": str(arrays[0].dtype).split(".")[-1]}
+            head = {"models": self.models, "tokens": self.fixed, "shape": [1, heads, count, width], "kind": str(arrays[0].dtype).split(".")[-1]}
 
             def chunks():
                 # Reads the finished arrays in place: no model work, and nothing past the instructions.
