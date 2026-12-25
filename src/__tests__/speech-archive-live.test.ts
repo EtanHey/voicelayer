@@ -78,7 +78,8 @@ test("capture Cancel preserves a queue-owned preparing archive", async () => {
 describe("10k terminal archive recovery", () => {
   const root = join(process.env.VOICELAYER_TEST_RUN_ROOT!, "ten-thousand-terminal");
   const day = join(root, "2026-10-26");
-  // Writing 10,000 folders took 5.4 s on a busy M4 (25 Dec): over Bun's 5 s hook default. The limit below is this setup's only.
+  // On a busy Mac, writing 10,000 folders took 5.4 s (M4) and the test over 5 s (M1), 25 Dec: past Bun's 5 s default.
+  // Both limits below are for this group only; the 100 ms check in the test is what guards the event loop.
   beforeAll(() => {
     mkdirSync(root, { mode: 0o700 });
     mkdirSync(day, { mode: 0o700 });
@@ -107,7 +108,7 @@ describe("10k terminal archive recovery", () => {
         expect(readFileSync(join(day, "2026-10-26T00-00-00-000Z-00000000", "metadata.json"), "utf8")).toBe('{"source":"speak","status":"completed"}');
       } finally { errors.mockRestore(); }
     } finally { process.env.QA_VOICE_RECORDINGS_DIR = original; }
-  });
+  }, 60_000);
 });
 
 test("recovery skips another live writer and recovers indexed missing metadata", async () => {
