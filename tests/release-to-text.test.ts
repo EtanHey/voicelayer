@@ -2,13 +2,13 @@
 // a stopped pass continues, and a setting nothing reads is refused. No model, process or device.
 import { describe, expect, it } from "bun:test";
 import { parseArgs, unknownSettings } from "../scripts/bench-release-to-text";
-import { completePasses, differing, groupName, parseSettings, passPlan, readLines, report, rows, runPair,
+import { completePasses, differing, groupName, parseSettings, passPlan, plainWords, readLines, report, rows, runPair,
   type ArmName, type Pair, type Take } from "../scripts/release-to-text";
 
 const clips = [{ id: "a", seconds: 3 }, { id: "b", seconds: 6 }, { id: "c", seconds: 6.1 }, { id: "d", seconds: 15 }, { id: "e", seconds: 50 }];
 const seconds = new Map(clips.map(clip => [clip.id, clip.seconds]));
 const take = (recognition: number, text = "same", polish = 400): Take =>
-  ({ total: 275 + recognition + polish, wait: 275, recognition, polish, text, raw: text, polish_status: "applied" });
+  ({ total: 275 + recognition + polish, wait: 275, recognition, polish, text, raw: text, words: plainWords(text), polish_status: "applied" });
 
 /** Every clip in every pass, with the new arm's recognition 60 ms and today's 100 ms. */
 async function run(passes: number, change: (arm: ArmName, id: string, pass: number) => Take = arm => take(arm === "new" ? 60 : 100)) {
@@ -50,6 +50,14 @@ describe("the arms", () => {
 });
 
 describe("the texts", () => {
+  it("fail on a changed word, not on a comma or a capital", async () => {
+    const text = (other: string) => run(1, (arm, id) => take(100, arm === "new" && id === "b" ? other : "Bring the red box, please."));
+    expect(differing(await text("bring the red box please"), "words").between).toEqual([]);
+    expect(differing(await text("bring the red box please"), "text").between).toEqual(["b"]);
+    expect(differing(await text("Bring the read box, please."), "words").between).toEqual(["b"]);
+    expect(report({ pairs: await text("Bring it, please."), loads: [], clips, header: [] })).toContain("Delivered words, without capitals and punctuation: 1 of 5 clips differ between the arms (b).");
+  });
+
   it("count a clip that differs in one pass only", async () => {
     const pairs = await run(3, (arm, id, pass) => take(100, arm === "new" && id === "c" && pass === 1 ? "other" : "same"));
     expect(differing(pairs, "text")).toEqual({ between: ["c"], unstable: [] });

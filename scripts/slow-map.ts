@@ -1,5 +1,5 @@
 // Makes slow recognitions happen on purpose, one cause at a time, with today's code and with the fixes.
-//   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--until 2026-12-26T06:30] [--dry]     (see docs/dictation-benchmark.md)
+//   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
 // State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
 // State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
@@ -120,6 +120,8 @@ async function main() {
   for (const job of jobs) {
     if (read().some(row => row.state === job.state && row.side === job.side && row.n === job.from)) continue;
     if (Date.now() - began > 21 * 60_000 || (!dry && Date.now() > LAST)) { console.log("Time is up before", job); process.exit(LATE); }
+    const between = option("--between");  // Something else's turn, while no try of this run is under way.
+    if (between) await Bun.spawn(["/bin/bash", between], { env: process.env, stdout: "ignore", stderr: "ignore" }).exited;
     if (job.state === "graphics" && !polish) {
       const home = mkdtempSync(join(scratch, "polish-"));
       Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });

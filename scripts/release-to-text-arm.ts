@@ -12,7 +12,7 @@ import { basename, join } from "node:path";
 import { frozenPCM, type Clip } from "./dictation-corpus";
 import { startPrivateMLX } from "./dictation-arm";
 import { shipsRecognizer } from "./dictation-realtime";
-import { ARMS, passPlan, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Take } from "./release-to-text";
+import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Take } from "./release-to-text";
 
 export const BUSY_WORKERS = 6;
 export const BUSY_LIMIT_MS = 10 * 60_000;
@@ -21,6 +21,8 @@ export const CALM_IDLE = .55;
 export const STOPPED = { busy: 75, dictation: 76, limit: 77 } as const;
 export interface Task {
   directory: string; clips: Clip[]; arms: Record<ArmName, ArmSettings>;
+  // The checkout whose src/ each arm runs.
+  code: Record<ArmName, string>;
   level: Level; passes: number; beside: boolean; dry: boolean; calmWaitMs: number;
 }
 
@@ -41,10 +43,10 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
   }
 }
 
-/** The command this checkout's daemon would launch its polish server with under these settings, never run
+/** The command a checkout's daemon would launch its polish server with under these settings, never run
  * and never asked of 8080: the launch is refused at the moment it would start. */
-export async function polishLaunch(settings: Record<string, string>) {
-  const { ensureSTTPolishServer } = await import("../src/stt-polish-server");
+export async function polishLaunch(settings: Record<string, string>, root = join(import.meta.dir, "..")) {
+  const { ensureSTTPolishServer } = await import(join(root, "src/stt-polish-server")) as typeof import("../src/stt-polish-server");
   const env: Record<string, string> = { QA_VOICE_STT_POLISH: "on" };
   for (const [key, value] of Object.entries({ ...process.env, ...settings })) {
     // Either of these two names another owner's server, and then there is nothing to launch.
@@ -65,6 +67,20 @@ export async function polishLaunch(settings: Record<string, string>) {
     return { python, args };
   }
   return { python: readFileSync(args[0]!, "utf8").split("\n")[0]!.slice(2).trim(), args };
+}
+
+// One checkout's own modules, from its src/. Two checkouts in one process share only the private state folder.
+async function product(root: string) {
+  const load = (name: string) => import(join(root, "src", name));
+  return {
+    input: await load("input") as typeof import("../src/input"),
+    physical: await load("physical-stop-input") as typeof import("../src/physical-stop-input"),
+    processing: await load("processing-settings") as typeof import("../src/processing-settings"),
+    server: await load("parakeet-server") as typeof import("../src/parakeet-server"),
+    backend: await load("parakeet-backend") as typeof import("../src/parakeet-backend"),
+    polish: await load("stt-polish") as typeof import("../src/stt-polish"),
+    timings: await load("take-stage-timings") as typeof import("../src/take-stage-timings"),
+  };
 }
 
 function startBusyWorkers(ms: number, dry: boolean) {
@@ -91,16 +107,14 @@ export async function releaseToTextArm() {
   const file = (name: string) => join(task.directory, name);
   const lines = <T>(name: string) => existsSync(file(name)) ? readLines<T>(readFileSync(file(name), "utf8")) : [];
 
-  const input = await import("../src/input");
-  const { physicalStopInput, STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } = await import("../src/physical-stop-input");
-  const { processingEnv } = await import("../src/processing-settings");
-  const { ParakeetServer, parakeetCommand } = await import("../src/parakeet-server");
-  const { ParakeetBackend } = await import("../src/parakeet-backend");
-  const { DEFAULT_POLISH_MODEL, requestPolishWarmupOverHttp, warmPolishEndpoint } = await import("../src/stt-polish");
-  const { TakeStageTimings, withTakeStageTimings, measureTakeStage, measureTakeStageAsync } = await import("../src/take-stage-timings");
+  const products = new Map<string, Awaited<ReturnType<typeof product>>>();
+  for (const root of Object.values(task.code)) if (!products.has(root)) products.set(root, await product(root));
+  // The imitated wait is this checkout's and the same for both arms, whatever wait either checkout ships.
+  const { STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } = await import("../src/physical-stop-input");
   process.env.QA_VOICE_STT_POLISH = "on";
 
-  type Recognizer = { engine: InstanceType<typeof ParakeetServer>; backend: InstanceType<typeof ParakeetBackend> };
+  type Product = Awaited<ReturnType<typeof product>>;
+  type Recognizer = { engine: InstanceType<Product["server"]["ParakeetServer"]>; backend: InstanceType<Product["backend"]["ParakeetBackend"]> };
   type Polish = { server: ReturnType<typeof Bun.spawn>; endpoint: string; launched: string };
   const recognizers = new Map<string, Recognizer>(), polishers = new Map<string, Polish>();
   let busy: ReturnType<typeof startBusyWorkers> | undefined;
@@ -117,53 +131,57 @@ export async function releaseToTextArm() {
   process.on("SIGINT", () => process.exit(130));
 
   const standIn = join(import.meta.dir, "release-to-text-standin.py");
-  const command = parakeetCommand();
-  if (!command) throw new Error("Configured Parakeet runtime or model missing");
-  if (task.dry) command.splice(2, command.length - 2, standIn, "recognizer", join(import.meta.dir, "dictation-manifest.json"));
-
-  const arms = {} as Record<ArmName, { recognizer: Recognizer; polish: Polish; client: Record<string, string> }>;
+  const arms = {} as Record<ArmName, { product: Product; recognizer: Recognizer; polish: Polish; client: Record<string, string> }>;
   try {
     for (const name of ARMS) {
-      const settings = task.arms[name];
-      const r = JSON.stringify(settings.recognizer), p = JSON.stringify(settings.polish);
+      const settings = task.arms[name], root = task.code[name], own = products.get(root)!;
+      const r = root + JSON.stringify(settings.recognizer), p = root + JSON.stringify(settings.polish);
       if (!recognizers.has(r)) {
-        const engine = new ParakeetServer({ command });
+        const command = own.server.parakeetCommand();
+        if (!command) throw new Error("Configured Parakeet runtime or model missing");
+        if (task.dry) command.splice(2, command.length - 2, standIn, "recognizer", join(import.meta.dir, "dictation-manifest.json"));
+        const engine = new own.server.ParakeetServer({ command });
         // Whisper stepping in would be another recognizer's time, so it ends the run instead.
         const fallbackBackend = { name: "none", isAvailable: async () => false,
           transcribe: async (): Promise<never> => { throw new Error("The recognizer fell back to Whisper"); } };
-        recognizers.set(r, { engine, backend: new ParakeetBackend({ transcribe: path => engine.transcribe(path),
+        recognizers.set(r, { engine, backend: new own.backend.ParakeetBackend({ transcribe: path => engine.transcribe(path),
           unload: () => engine.unload(), isAvailable: () => true, fallbackBackend }) });
         await withEnv(settings.recognizer, () => engine.start());
       }
       if (!polishers.has(p)) {
-        const launch = await polishLaunch(settings.polish);
-        const launched = basename(launch.args[0]!);
+        const launch = await polishLaunch(settings.polish, root);
+        const launched = basename(launch.args[0]!), tag = String(polishers.size);
         if (task.dry) launch.args.splice(0, launch.args.length, standIn, "polish");
-        const { server, endpoint } = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, [], { log: false, launch,
-          tag: String(polishers.size), env: { ...process.env, ...settings.polish } });
+        const { server, endpoint } = await startPrivateMLX(home, own.polish.DEFAULT_POLISH_MODEL, [], { launch, tag, env: { ...process.env, ...settings.polish } });
         polishers.set(p, { server, endpoint, launched });
-        await requestPolishWarmupOverHttp(endpoint, processingEnv(), 120_000);
+        await own.polish.requestPolishWarmupOverHttp(endpoint, own.processing.processingEnv(), 120_000);
+        // The launcher falls back to stock generation by itself, and then both arms would be the same.
+        if (!task.dry && /copy_ahead/.test(launched) && !readFileSync(join(home, `mlx${tag}.log`), "utf8").includes("copy-ahead installed")) {
+          throw new Error("The polish server started without copy-ahead");
+        }
       }
-      arms[name] = { recognizer: recognizers.get(r)!, polish: polishers.get(p)!, client: settings.client };
+      arms[name] = { product: own, recognizer: recognizers.get(r)!, polish: polishers.get(p)!, client: settings.client };
     }
     console.log("Loaded", recognizers.size, "recognizer(s) and", polishers.size, "polish server(s):",
       [...polishers.values()].map(p => p.launched).join(", "));
 
+    const texts = new Map<ArmName, string>();
     const byId = new Map(task.clips.map(clip => [clip.id, clip]));
-    const polishOf = (raw: string, path: string, result: { segments?: unknown; segmentsAudioSha256?: unknown }) => async () => {
-      const env = processingEnv();
+    const polishOf = ({ input, processing, timings }: Product, raw: string, path: string, result: { segments?: unknown; segmentsAudioSha256?: unknown }) => async () => {
+      const env = processing.processingEnv();
       const boundary = input.shouldBuildBoundaryContext(raw, env)
-        ? await measureTakeStageAsync("dictionary_rules", () => input.buildBoundaryContext(path,
+        ? await timings.measureTakeStageAsync("dictionary_rules", () => input.buildBoundaryContext(path,
             result.segments as Parameters<typeof input.buildBoundaryContext>[1],
             result.segmentsAudioSha256 as Parameters<typeof input.buildBoundaryContext>[2], env)) : undefined;
       return input.finalizeTranscriptionResultForSurface(raw, "dictation", env, boundary);
     };
     const take = (name: ArmName, id: string): Promise<Take> => {
       const arm = arms[name], clip = byId.get(id)!;
+      const { input, physical, processing, polish, timings: { TakeStageTimings, withTakeStageTimings, measureTakeStage, measureTakeStageAsync } } = arm.product;
       return withEnv({ ...arm.client, QA_VOICE_STT_POLISH_ENDPOINT: arm.polish.endpoint }, async () => {
         const pcm = frozenPCM(clip);
         const path = join(home, "tmp", clip.id + ".wav");
-        const warm = await warmPolishEndpoint(processingEnv());
+        const warm = await polish.warmPolishEndpoint(processing.processingEnv());
         if (warm.status !== "warmed" && process.env.QA_VOICE_STT_POLISH !== "off") throw new Error("The polish warm-up before a take ended as " + warm.status);
         const released = performance.now();
         await Bun.sleep((STOP_CAPTURE_DRAIN_MS + STOP_POLL_MS / 2) / (task.dry ? 10 : 1));
@@ -172,7 +190,7 @@ export async function releaseToTextArm() {
         const done = await withTakeStageTimings(timing, async () => {
           timing.captureEnded();
           const retained = input.createWavBuffer(pcm);
-          const press = physicalStopInput(pcm, true);
+          const press = physical.physicalStopInput(pcm, true);
           const archive = input.archiveVoiceBarUntranscribedRecording({ audioBytes: retained, source: "voicebar", silenceMode: "quick",
             pushToEnd: true, durationMs: pcm.length / 32, transcribedDurationMs: press.pcmData.length / 32,
             backend: "not-transcribed", reason: "captured" });
@@ -184,8 +202,9 @@ export async function releaseToTextArm() {
           writeFileSync(path, press.reason === "cut" ? input.createWavBuffer(press.pcmData) : retained);
           const result = await measureTakeStageAsync("decode", () => arm.recognizer.backend.transcribe(path));
           if (!shipsRecognizer(result.backend)) throw new Error("Another recognizer answered: " + String(result.backend).slice(0, 80));
-          return { result, final: await polishOf(result.text, path, result)() };
+          return { result, final: await polishOf(arm.product, result.text, path, result)() };
         });
+        texts.set(name, done.final.text);
         const stages = timing.snapshot();
         const total = performance.now() - released;
         let beside: Take["beside"];
@@ -193,7 +212,7 @@ export async function releaseToTextArm() {
           const recognitions: number[] = [];
           let polishing = true;
           const start = performance.now();
-          const polished = polishOf(done.result.text, path, done.result)().then(() => performance.now() - start).finally(() => { polishing = false; });
+          const polished = polishOf(arm.product, done.result.text, path, done.result)().then(() => performance.now() - start).finally(() => { polishing = false; });
           while (polishing) {
             const at = performance.now();
             await arm.recognizer.backend.transcribe(path);
@@ -201,7 +220,7 @@ export async function releaseToTextArm() {
           }
           beside = { polish: await polished, recognitions };
         }
-        return { total, wait, recognition: stages.decode, polish: stages.polish, text: sha(done.final.text), raw: sha(done.result.text),
+        return { total, wait, recognition: stages.decode, polish: stages.polish, text: sha(done.final.text), words: sha(plainWords(done.final.text)), raw: sha(done.result.text),
           polish_status: done.final.polishStatus ?? "unknown", ...(beside ? { beside } : {}) };
       });
     };
@@ -252,6 +271,9 @@ export async function releaseToTextArm() {
         for (const entry of plan) {
           if (!task.dry && dictating()) { console.log("Stopped: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
           const pair = await runPair(entry, task.level, pass, take);
+          if (pair.today.words !== pair.new.words) {  // Public clips, so the texts themselves may be kept.
+            appendFileSync(file("changed-words.jsonl"), JSON.stringify({ level: task.level, pass, id: entry.id, today: texts.get("today"), new: texts.get("new") }) + "\n");
+          }
           if (busy && (performance.now() > limit || busy.alive() !== BUSY_WORKERS)) {
             console.log("Stopped: the 10 minutes of load are over, or a busy worker ended early");
             process.exitCode = STOPPED.limit;

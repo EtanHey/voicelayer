@@ -2,9 +2,10 @@
  * "Release to text" on this Mac, calm and busy: two arms of the same code, clip by clip.
  *
  *   bun --no-env-file scripts/bench-release-to-text.ts NAME [--level calm|loaded] [--passes 3]
- *     [--today TARGET:NAME=value] [--new TARGET:NAME=value] [--beside] [--dry]
+ *     [--today TARGET:NAME=value] [--new TARGET:NAME=value] [--new-code CHECKOUT] [--beside] [--dry]
  *   bun --no-env-file scripts/bench-release-to-text.ts NAME --report
  *
+ * --new-code runs the new arm from another checkout's src/; the bench itself and the clips stay this one's.
  * TARGET is recognizer, polish or client. With no --new, both arms are today's code and the
  * difference is the bench's own noise. A second start with the same words continues the run.
  * Models, sockets, state and archive are private. Nothing is sent to 8080 or 8880.
@@ -25,7 +26,7 @@ const root = join(project, ".build.noindex");
 export function parseArgs(argv: string[]) {
   const [name, ...rest] = argv;
   if (!/^[a-z0-9-]{1,48}$/.test(name ?? "")) throw new Error("Expected a run name of small letters, digits and dashes");
-  const options = { name: name!, level: "calm" as Level, passes: 3, today: [] as string[], new: [] as string[], beside: false, dry: false, report: false };
+  const options = { name: name!, level: "calm" as Level, passes: 3, today: [] as string[], new: [] as string[], beside: false, dry: false, report: false, newCode: undefined as string | undefined };
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]!;
     if (flag === "--beside" || flag === "--dry" || flag === "--report") { options[flag.slice(2) as "beside" | "dry" | "report"] = true; continue; }
@@ -35,6 +36,7 @@ export function parseArgs(argv: string[]) {
     else if (flag === "--passes" && /^[1-9]$/.test(value)) options.passes = Number(value);
     else if (flag === "--today") options.today.push(value);
     else if (flag === "--new") options.new.push(value);
+    else if (flag === "--new-code") options.newCode = resolve(value);
     else throw new Error("Unknown option: " + flag);
   }
   return { ...options, arms: { today: parseSettings(options.today), new: parseSettings(options.new) } };
@@ -46,7 +48,8 @@ export function unknownSettings(arms: Record<string, ArmSettings>, sources: stri
   return [...names].filter(name => /^(VOICELAYER|QA_VOICE)_/.test(name) && !sources.some(source => source.includes(name)));
 }
 
-const git = (...args: string[]) => execFileSync("git", args, { cwd: project }).toString().trim();
+const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root }).toString().trim();
+const version = (root: string, ...paths: string[]) => ({ sha: git(root, "rev-parse", "HEAD"), dirty: git(root, "status", "--porcelain", "--", ...paths) !== "" });
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
@@ -55,22 +58,24 @@ async function main() {
   const saved = <T>(name: string) => existsSync(file(name)) ? readLines<T>(readFileSync(file(name), "utf8")) : [];
   const show = () => {
     const config = JSON.parse(readFileSync(file("config.json"), "utf8"));
+    const named = (code: { sha: string; dirty: boolean }) => code.sha.slice(0, 12) + (code.dirty ? " with uncommitted changes" : "");
     const arm = (settings: ArmSettings) => TARGETS.flatMap(target => Object.entries(settings[target]).map(([k, v]) => `${target}:${k}=${v}`)).join(" ") || "no setting";
     const text = report({ pairs: saved<Pair>("pairs.jsonl"), loads: saved<PassLoad>("loads.jsonl"), clips: config.clips, header: [
       `# Release to text: ${options.name}${config.dry ? " (DRY: stand-ins, no real time in here)" : ""}`, "",
-      `${config.cpu}, commit ${config.sha.slice(0, 12)}${config.dirty ? " with uncommitted changes" : ""}. Today: ${arm(config.arms.today)}. New: ${arm(config.arms.new)}.`,
-      "The wait after release is imitated: the product's 250 ms drain plus half of its 50 ms poll.",
+      `${config.cpu}, commit ${named(config)}. Today: ${arm(config.arms.today)}. New: ${config.newCode ? `the code of ${named(config.newCode)}, ` : ""}${arm(config.arms.new)}.`,
+      "The wait after release is imitated and the same for both arms: a 250 ms drain plus half of a 50 ms poll.",
     ] });
     writeFileSync(file("report.md"), text);
     console.log(text);
   };
   if (options.report) return show();
 
-  const sources = [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(project, "src") })].map(name => readFileSync(join(project, "src", name), "utf8"));
+  const code = { today: project, new: options.newCode ?? project };
+  const sources = Object.values(code).flatMap(root => [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(root, "src") })].map(name => readFileSync(join(root, "src", name), "utf8")));
   const unknown = unknownSettings(options.arms, sources);
   if (unknown.length) throw new Error("This checkout does not read " + unknown.join(", ") + ", so both arms would be the same");
   const clips = (await corpus(root)).map(({ id, seconds }) => ({ id, seconds }));
-  const config = JSON.stringify({ sha: git("rev-parse", "HEAD"), dirty: git("status", "--porcelain", "--", "src", "scripts") !== "",
+  const config = JSON.stringify({ ...version(project, "src", "scripts"), ...(options.newCode ? { newCode: version(options.newCode, "src") } : {}),
     cpu: execFileSync("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim(), bun: Bun.version,
     arms: options.arms, beside: options.beside, dry: options.dry, clips }, null, 2);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -81,7 +86,7 @@ async function main() {
     VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000",
     ...(options.dry ? { DRY_MS: "20" } : {}),
   }, { processing: false });
-  const task: Task = { directory, clips: await corpus(root), arms: options.arms, level: options.level, passes: options.passes,
+  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, level: options.level, passes: options.passes,
     beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.

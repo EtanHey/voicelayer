@@ -77,12 +77,14 @@ bun --no-env-file $B my-run --report
 
 It does not run the capture loop. The wait after release is a sleep of the product's drain plus half a poll, so a change to the stop itself does not show here; `bench-dictation-m1.ts <name> realtime` runs that loop. Results stay in `docs.local/release-to-text/<name>/`: numbers, public clip ids and text hashes.
 
+To compare two versions of the code instead of a setting, give the new arm another checkout with `--new-code ../other-checkout`. Each arm then runs the recognizer, rules and polish server of its own `src/`. The bench, the clips and the imitated wait after release stay the same for both. The report counts clips whose delivered words changed, apart from commas and capitals, and keeps both texts of those public clips in `changed-words.jsonl`.
+
 ## Slow recognitions on purpose
 
 `scripts/slow-map.ts` makes a slow state happen and times recognitions in it, with this checkout's code and with another checkout that has the fixes:
 
 ```bash
-bun scripts/slow-map.ts --fixes ../checkout-with-fixes --corpus FOLDER_OF_PREPARED_CLIPS [--until 2026-12-26T06:30] [--dry]
+bun scripts/slow-map.ts --fixes ../checkout-with-fixes --corpus FOLDER_OF_PREPARED_CLIPS [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]
 ```
 
 - **lock**: the daemon's lock file is gone, as after macOS's nightly cleaner. The file is a private one; the recognizer then refuses and Whisper answers. 5 tries per side, two dictations each.

@@ -21,6 +21,8 @@ export interface Take extends Record<Metric, number> {
   /** sha256 of the delivered text and of the recognizer's own text. */
   text: string;
   raw: string;
+  // sha256 of the delivered words alone: no capitals, no punctuation.
+  words: string;
   polish_status: string;
   /** With --beside: one polish while the recognizer works without a break, and those recognitions. */
   beside?: { polish: number; recognitions: number[] };
@@ -40,6 +42,9 @@ export interface PassLoad {
   load1_before: number;
   load1_after: number | null;
 }
+
+// The words of a text, so that a changed comma or capital is not a changed word.
+export const plainWords = (text: string) => text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}'’]+/gu, " ").trim();
 
 export const GROUPS = [
   { name: "up to 6 s", over: 0, upTo: 6 },
@@ -129,7 +134,7 @@ export function rows(pairs: Pair[], seconds: Map<string, number>, metric: Metric
 }
 
 /** Clips whose text is not the same in both arms in some pass, and clips the arm "today" itself did not repeat. */
-export function differing(pairs: Pair[], field: "text" | "raw") {
+export function differing(pairs: Pair[], field: "text" | "raw" | "words") {
   const between = new Set(pairs.filter(pair => pair.today[field] !== pair.new[field]).map(pair => pair.id));
   const first = new Map<string, string>();
   const unstable = new Set<string>();
@@ -183,13 +188,13 @@ export function report(input: { pairs: Pair[]; loads: PassLoad[]; clips: { id: s
           `| ${name} | ${ms(median(of("today")))} | ${ms(median(of("new")))} | ${ms(slowestTenth(of("today")))}, ${ms(slowestTenth(of("new")))} |`),
         "", `Polish, median difference clip by clip: ${signed(difference)} ms over ${beside.length} pairs.`);
     }
-    const line = (name: string, field: "text" | "raw") => {
+    const line = (name: string, field: "text" | "raw" | "words") => {
       const { between, unstable } = differing(kept, field);
       return `- ${name}: ${between.length} of ${clips.length} clips differ between the arms${between.length ? " (" + between.join(", ") + ")" : ""}. ` +
         (passes.length > 1 ? `Today against itself over the passes: ${unstable.length}.` : "One pass, so today was not compared with itself.");
     };
     const unpolished = (arm: ArmName) => kept.filter(pair => pair[arm].polish_status !== "applied").length;
-    out.push("", line("Delivered text", "text"), line("Recognizer's text", "raw"),
+    out.push("", line("Delivered words, without capitals and punctuation", "words"), line("Delivered text", "text"), line("Recognizer's text", "raw"),
       `- Takes whose polish was not fully applied: today ${unpolished("today")}, new ${unpolished("new")}, of ${kept.length} each.`, "");
   }
   return out.join("\n") + "\n";
