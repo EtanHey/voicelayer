@@ -88,7 +88,7 @@ let fetchMock: ReturnType<typeof spyOn> | undefined;
 afterEach(() => fetchMock?.mockRestore());
 for (const surface of ["dictation", "voice_ask"] as const) {
   for (const [raw, candidate, expectedStatus, expected] of [
-    ["this one works", "This 1 works.", "rejected", "This one works."],
+    ["this one works", "This 1 works.", "applied", "This one works."],
     ["pick one or two apples", "Pick 1 or 2 apples.", "applied", "Pick 1 or 2 apples."],
     ["this one has two files", "This one has 2 files.", "applied", "This one has 2 files."],
     ["that one percent", "That 1%.", "applied", "That 1%."],

@@ -447,10 +447,7 @@ def test_strict_decimal_idle_environment_matches_typescript(monkeypatch):
         assert model_idle_seconds() == expected
 
 
-def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypatch, tmp_path):
-    """2.4.18 presence governs: with no opt-in, a quiet spell longer than the request-idle window
-    (shortened here from 600 s via the saved idle_unload_seconds) leaves the clone model resident.
-    Only a saved unload_when_idle (or its env) arms the old timer; away unload is the daemon's job."""
+def test_explicit_clone_keep_warm_controls_timer(monkeypatch, tmp_path):
     loads = []
     install_fake_mlx_audio(monkeypatch, FakeModel())
     monkeypatch.setattr(sys.modules["mlx_audio.tts.utils"], "load", lambda p: loads.append(p) or FakeModel())
@@ -465,8 +462,7 @@ def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypa
     for opted_in, expected_loads in [(False, 1), (True, 2)]:
         loads.clear()
         body = {"version": 1, "idle_unload_seconds": 0.03}
-        if opted_in:
-            body["unload_when_idle"] = True
+        body["clone_keep_warm"] = not opted_in
         settings.write_text(json.dumps(body))
         secret = tmp_path / f"secret-{opted_in}"
         app = create_app("stub", auth_token_file=str(secret), voices_root=str(voices))
@@ -481,16 +477,16 @@ def test_present_clone_model_survives_request_idle_unless_user_opted_in(monkeypa
         assert len(loads) == expected_loads, (opted_in, loads)
 
 
-def test_idle_unload_opt_in_matches_typescript_policy(monkeypatch, tmp_path):
+def test_clone_idle_default_and_explicit_overrides(monkeypatch, tmp_path):
     from tts_daemon import model_idle_unload_enabled
 
     settings = tmp_path / "model-residency.json"
     monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
     monkeypatch.delenv("VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS", raising=False)
     monkeypatch.delenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", raising=False)
-    assert model_idle_unload_enabled() is False
+    assert model_idle_unload_enabled() is True
     settings.write_text('{"version":1,"idle_unload_seconds":31}')
-    assert model_idle_unload_enabled() is False
+    assert model_idle_unload_enabled() is True
     settings.write_text('{"version":1,"unload_when_idle":true}')
     assert model_idle_unload_enabled() is True
     monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "off")
@@ -641,6 +637,7 @@ def test_engine_started_while_away_loads_nothing_until_load_or_a_request(monkeyp
     monkeypatch.setattr(tts_daemon, "configured_clone_reference",
                         lambda root, model: calls.append("reference") or (str(clip), "reference"))
 
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "0")
     assert tts_daemon.startup_model_plan(True, "stub", voices, hid_reader=lambda: 99_999) == (False, None)
     assert calls == []
     preload, reference = tts_daemon.startup_model_plan(False, "stub", voices, hid_reader=lambda: 5)
@@ -711,6 +708,7 @@ def test_out_of_range_saved_threshold_never_stops_the_clone_from_listening(monke
     settings = tmp_path / "model-residency.json"
     monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
     monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "0")
     monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
     for saved in ["1" + "0" * 400, "-" + "1" + "0" * 400, "1e400", "-1e400", '"600"', "true", "0", "NaN"]:
         settings.write_text('{"version":1,"away_unload_seconds":%s}' % saved)
@@ -726,6 +724,7 @@ def test_out_of_range_saved_threshold_keeps_the_cli_listener_open(monkeypatch, t
     settings = tmp_path / "model-residency.json"
     monkeypatch.setenv("VOICELAYER_MODEL_SETTINGS_PATH", str(settings))
     monkeypatch.delenv("VOICELAYER_MODEL_AWAY_UNLOAD_SECONDS", raising=False)
+    monkeypatch.setenv("VOICELAYER_MODEL_UNLOAD_WHEN_IDLE", "0")
     monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda root, model: None)
     settings.write_text('{"version":1,"away_unload_seconds":1%s}' % ("0" * 400))
     opened = []
@@ -797,6 +796,7 @@ def test_clone_launch_and_mcp_daemon_reach_the_same_away_decision(monkeypatch, t
     decisions = {}
     for name, residency, hid in cases:
         parent = {"HOME": str(home), "PATH": "/usr/bin:/bin", "OPENAI_API_KEY": "fixture", **residency}
+        parent["VOICELAYER_MODEL_UNLOAD_WHEN_IDLE"] = "0"
         daemon = subprocess.run([bun, "-e", 'import { modelAwaySeconds } from "./src/model-residency.ts";'
                                  "console.log(modelAwaySeconds())"],
                                 cwd=repo, env=parent, capture_output=True, text=True, timeout=60)
@@ -973,3 +973,55 @@ def test_presence_load_is_maintenance_not_client_voice_activity(monkeypatch, tmp
         health = client.get("/health", headers=headers).json()
         assert health["active_work"] == 0 and health["maintenance_work"] == 0 and health["idle_s"] is not None
     assert len(loads) == 1
+
+
+def test_clone_on_demand_startup_and_idle(monkeypatch, tmp_path):
+    import tts_daemon
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    settings = tmp_path / "model-residency.json"
+    monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda *_: pytest.fail("read reference"))
+    assert tts_daemon.startup_model_plan(False, "stub", hid_reader=lambda: 0) == (False, None)
+    assert model_idle_seconds() == 600
+    settings.write_text('{"idle_unload_seconds":0.2}')
+    with TestClient(app) as client:
+        def synth():
+            assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
+        for _ in range(5):
+            synth()
+            time.sleep(0.06)
+        assert len(loads) == 1  # narration lasts longer than the window, each gap is shorter
+        deadline = time.monotonic() + 3
+        while client.get("/health", headers=headers).json()["model_loaded"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+        synth()
+        assert len(loads) == 2
+
+
+def test_synthesis_admitted_during_idle_cleanup_reloads(monkeypatch, tmp_path):
+    import tts_daemon
+    app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
+    (tmp_path / "model-residency.json").write_text('{"idle_unload_seconds":0.05}')
+    dropping, resume = threading.Event(), threading.Event()
+
+    def cleanup():
+        dropping.set()
+        assert resume.wait(5)
+
+    monkeypatch.setattr(tts_daemon, "gc", SimpleNamespace(collect=cleanup))
+    with TestClient(app) as client, ThreadPoolExecutor(1) as pool:
+        def synth():
+            return client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample)))
+        assert synth().status_code == 200
+        assert dropping.wait(3)
+        try:
+            request = pool.submit(synth)
+            deadline = time.monotonic() + 3
+            while not client.get("/health", headers=headers).json()["active_work"]:
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+            assert not request.done()
+        finally:
+            resume.set()
+        assert request.result().status_code == 200
+        assert len(loads) == 2

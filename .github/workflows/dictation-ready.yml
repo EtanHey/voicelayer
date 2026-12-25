@@ -1,0 +1,59 @@
+name: Dictation ready
+# dictation-ready-le20s is measured on the M1 only (scripts/bench-dictation-m1.ts <name> realtime).
+# This job never measures: it checks the committed receipt. A pull request that leaves both the
+# dictation closure and the row's policy files (ceiling, pins, checker, this workflow, receipts)
+# untouched is INHERITED and passes without an M1 run; any other one is judged at its head. A sound
+# receipt measured on another closure is STALE: the job passes with a warning naming the measured
+# commit and the changed files, and never reports that number as this commit's. Push-to-main is
+# judged absolutely. A PR that changes the pins or the ceiling needs PASS on its own head; one that
+# changes the checker, its tests or this workflow gets a POLICY CHANGED warning for its reviewer.
+# Releases and speed claims run the check with --require-current, which accepts only PASS (ratchet/README.md).
+#
+# Trust: pull_request_target runs this file and the checker from the base branch. The PR head is
+# fetched as git objects and read as data only; none of its code is executed. Until the checker
+# has reached the base branch there is nothing trusted to run, and the job says so and passes.
+# Not a required check until the lead enables it after the first ceiling lands.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request_target:
+    branches: [main, integration/2.4]
+concurrency:
+  group: dictation-ready-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
+permissions:
+  contents: read
+jobs:
+  dictation-ready:
+    name: dictation-ready-le20s
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The base branch for a pull request (never the PR head), the pushed commit otherwise.
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the PR head as data
+        if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "+refs/pull/${PR_NUMBER}/head:refs/remotes/pr/head"
+          test "$(git rev-parse refs/remotes/pr/head)" = "$HEAD_SHA"
+      - name: Check the committed M1 receipt
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ ! -f ratchet/dictation_ready.py ]; then
+            echo "dictation-ready-le20s: the checker is not on the base branch yet; nothing trusted to run."
+            exit 0
+          fi
+          if [ -n "$HEAD_SHA" ]; then
+            python3 -I -B ratchet/dictation_ready.py check --ref "$HEAD_SHA" --base "$BASE_SHA" --output .verified/dictation-ready/result.json
+          else
+            python3 -I -B ratchet/dictation_ready.py check --ref HEAD --output .verified/dictation-ready/result.json
+          fi

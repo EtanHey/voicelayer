@@ -1,9 +1,9 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { rmSync } from "fs";
+import { rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
+import { cloneKeepWarm, modelIdlePolicy, setModelUnloadWhenIdle, ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
 import { resetSTTPolishServerManagerForTests, withSTTPolishServer } from "../stt-polish-server";
 
 import { __resetWhisperServerStateForTests, __setWhisperServerTestHooksForTests, ensureServer, transcribeViaServer } from "../whisper-server";
@@ -255,4 +255,21 @@ test("polish child startup failure is reported immediately after exit", async ()
   });
   expect(result.status).toBe("launch-failed");
   expect(performance.now() - start).toBeLessThan(250);
+});
+
+test("clone default and overrides survive settings writes without changing dictation policy", () => {
+  const env = { VOICELAYER_MODEL_SETTINGS_PATH: settings };
+  setModelIdleSeconds(45, env);
+  expect(cloneKeepWarm(env)).toBe(false);
+  expect(modelIdlePolicy(env).unload_when_idle).toBe(false);
+  setModelUnloadWhenIdle(false, env);
+  expect(cloneKeepWarm(env)).toBe(true);
+  writeFileSync(settings, '{"clone_keep_warm":true}');
+  setModelUnloadWhenIdle(true, env);
+  expect(cloneKeepWarm(env)).toBe(true);
+  expect(modelIdlePolicy(env).unload_when_idle).toBe(true);
+  expect(cloneKeepWarm({ ...env, VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "30" })).toBe(false);
+  writeFileSync(settings, '{"clone_keep_warm":false,"unload_when_idle":false}');
+  expect(cloneKeepWarm(env)).toBe(false);
+  expect(cloneKeepWarm({ ...env, VOICELAYER_MODEL_UNLOAD_WHEN_IDLE: "off" })).toBe(true);
 });

@@ -2,7 +2,7 @@ import { sttTestPaths } from "./setup/stt-env";
 import { expect, it, spyOn } from "bun:test";
 import { polishTranscriptionText, warmPolishEndpoint } from "../stt-polish";
 
-it("opt-in warm-up sends the actual first polish body with a one-token budget", async () => {
+it("default warm-up sends the actual first polish body with a one-token budget", async () => {
   const bodies: { messages: { role: string; content: string }[]; max_tokens: number }[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -19,10 +19,9 @@ it("opt-in warm-up sends the actual first polish body with a one-token budget", 
       QA_VOICE_STT_POLISH_MODEL: "fixture-model",
       QA_VOICE_STT_POLISH: "on",
     };
-    await warmPolishEndpoint(env);
+    await warmPolishEndpoint({ ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "0" });
     expect(bodies[0].messages[1].content).toBe("Warm up.");
-    const fixed = { ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1" };
-    expect((await warmPolishEndpoint(fixed)).status).toBe("warmed");
+    expect((await warmPolishEndpoint(env)).status).toBe("warmed");
     await polishTranscriptionText({ rawText: "Warm up.", cleanedText: "Warm up.", env });
     expect(bodies).toHaveLength(3);
     expect(bodies[2].max_tokens).toBeGreaterThan(1);
@@ -31,10 +30,24 @@ it("opt-in warm-up sends the actual first polish body with a one-token budget", 
   } finally { server.stop(true); }
 });
 
+it("skips recording-start requests when polish or warming is disabled", async () => {
+  const network = spyOn(globalThis, "fetch").mockRejectedValue(new Error("unexpected request"));
+  try {
+    expect((await warmPolishEndpoint({ QA_VOICE_STT_POLISH: "off" })).status).toBe("skipped");
+    expect((await warmPolishEndpoint({
+      QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "0",
+    })).status).toBe("skipped");
+    expect(network).not.toHaveBeenCalled();
+  } finally { network.mockRestore(); }
+});
+
 it.each([
-  [undefined, undefined, false, 1500],
-  ["", "bad", false, 1500],
-  ["unknown", "8000", false, 5000],
+  [undefined, undefined, true, 15000],
+  ["", "bad", true, 15000],
+  ["unknown", "8000", true, 8000],
+  ["0", undefined, false, 1500],
+  [" FaLsE ", "8000", false, 5000],
+  ["NO", "bad", false, 1500],
   [" off ", "2400", false, 2400],
   ["1", undefined, true, 15000],
   ["1", "8000", true, 8000],
@@ -110,8 +123,8 @@ it("keeps a cold prefix in flight beyond the ordinary 1.5 s warm-up deadline", a
       QA_VOICE_STT_POLISH: "on",
     };
     const [ordinary, prefix] = await Promise.all([
+      warmPolishEndpoint({ ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "0" }),
       warmPolishEndpoint(env),
-      warmPolishEndpoint({ ...env, VOICELAYER_STT_POLISH_WARM_PREFIX: "1" }),
     ]);
     expect(ordinary).toMatchObject({ status: "failed", error: "polish warmup timed out after 1500ms" });
     expect(prefix.status).toBe("warmed");

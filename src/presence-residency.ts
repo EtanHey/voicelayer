@@ -10,8 +10,8 @@
  *    (`POST /unload`). The engine process and its 8880 listener stay up: other clients (SpokenLayer
  *    read-aloud) call it directly, and a request there loads the model on demand. Voice use includes
  *    any client's synthesis on 8880, so someone listening to a read-aloud is present.
- *  - Return (the first keyboard or mouse input after parking, or voice use after it): recognizer and
- *    clone warm up in the background. A request that arrives first loads what it needs on demand.
+ *  - Return (the first keyboard or mouse input after parking, or voice use after it): recognizer, polish and
+ *    optionally the clone warm up in the background. A request that arrives first loads what it needs on demand.
  *  - Boot while away (a login with no input, e.g. a headless Mac): no boot warm-up, and the clone
  *    engine's model is dropped as soon as VoiceBar reports the engine. Models load on the first request or input.
  *  - Never mid-take, mid-Ask, mid-read, or while a model request holds a model: every step rechecks
@@ -41,6 +41,8 @@ export interface PresenceDeps {
    * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried.
    * `retry` reruns only the steps still owed; a return (no `retry`) warms every step again. */
   warm(retry?: boolean): Promise<boolean>;
+  /** Independent of recognizer admission. False only for a refusal or an unreachable owner. */
+  warmPolish?(): Promise<boolean>;
   /** A live clone engine of ours could not report its activity on the last read: a client may be
    * synthesizing on 8880 right now, so the park waits for a fresh sample. */
   cloneActivityUnknown?(): boolean;
@@ -57,6 +59,8 @@ export class PresenceResidency {
   private inflight: Promise<unknown> | null = null;
   private nextParkAt = -Infinity;
   private warmOwed = false;
+  private polishOwed = false;
+  private polishWork: Promise<void> | null = null;
   /** When the current park finished; voice use after it is a return even with no keyboard. */
   private parkedAt = -Infinity;
   /** A park is being held back for unknown clone activity (logged once per streak). */
@@ -67,12 +71,12 @@ export class PresenceResidency {
   /** True while models are parked for absence and a return warm-up is owed. */
   get isParked(): boolean { return this.parked; }
   /** True while he is present but the last warm-up came back incomplete. */
-  get isWarmOwed(): boolean { return this.warmOwed; }
+  get isWarmOwed(): boolean { return this.warmOwed || this.polishOwed; }
   /** A daemon-only restart while the clone engine was parked, and he is here: warm on the next tick. */
   oweWarm(): void { if (!this.parked) this.warmOwed = true; }
 
   /** Settles when the current park or warm-up finishes (tests, shutdown). */
-  settled(): Promise<void> { return Promise.resolve(this.inflight).then(() => {}, () => {}); }
+  settled(): Promise<void> { return Promise.allSettled([this.inflight, this.polishWork]).then(() => {}); }
 
   /** Called once at daemon start, before any boot warm-up. True = away at boot: skip the warm-up. */
   bootAway(): boolean {
@@ -81,6 +85,7 @@ export class PresenceResidency {
     const away = hid !== null && hid >= threshold;
     this.deps.log("presence_boot", { hid_idle_s: hid === null ? null : Math.round(hid), away_after_s: threshold, warmup: !away });
     if (away) { this.parked = true; this.parkedAt = this.deps.now(); }
+    else this.startPolish();
     return away;
   }
 
@@ -96,14 +101,14 @@ export class PresenceResidency {
       // Unreadable keyboard/mouse never unloads anything, but voice use after a park still proves he is here,
       // and recent voice still proves it for a warm-up that a busy reply refused.
       if (this.voiceReturned()) return this.voiceReturn(null);
-      if (this.parked || !this.warmOwed || voiceIdle >= threshold || this.deps.busy()) return "unknown";
+      if (this.parked || !this.isWarmOwed || voiceIdle >= threshold || this.deps.busy()) return "unknown";
       this.deps.log("presence_warm_retry", { hid_idle_s: null, by: "voice" });
       return this.warm(true);
     }
 
     if (hid < threshold) {
       if (!this.parked) {
-        if (!this.warmOwed || this.deps.busy()) return "present";
+        if (!this.isWarmOwed || this.deps.busy()) return "present";
         this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
         return this.warm(true);
       }
@@ -117,7 +122,7 @@ export class PresenceResidency {
     if (voiceIdle < threshold) {
       // Present by voice alone (an Ask, a read-aloud on 8880), the keyboard still idle: a warm-up a busy
       // reply refused is retried here too once the busy guard clears, not only after keyboard input.
-      if (this.parked || !this.warmOwed || this.deps.busy()) return "voice-active";
+      if (this.parked || !this.isWarmOwed || this.deps.busy()) return "voice-active";
       this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
       return this.warm(true);
     }
@@ -159,8 +164,23 @@ export class PresenceResidency {
     return this.warm();
   }
 
+  // A slow launch must not hold up other steps or a park. The manager cancels
+  // it on park. A late settlement cannot change what a later return owes.
+  private startPolish(): void {
+    if (!this.deps.warmPolish) return;
+    this.polishOwed = false;
+    const work = this.deps.warmPolish().then(done => {
+      if (this.polishWork === work) this.polishOwed = !done;
+    }, () => this.deps.log("presence_polish_failed")).finally(() => {
+      if (this.polishWork === work) this.polishWork = null;
+    });
+    this.polishWork = work;
+  }
+
   /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
   private warm(retry = false): Promise<"warming"> {
+    if (!retry || this.polishOwed) this.startPolish();
+    if (retry && !this.warmOwed) return Promise.resolve("warming");
     this.warmOwed = true;
     return this.run(this.deps.warm(retry).then(done => { this.warmOwed = !done; }, error => {
       this.warmOwed = false; // a failing load is not retried in a loop; the next request loads on demand
@@ -176,7 +196,7 @@ export class PresenceResidency {
 
   /** Poll cadence: fast while parked (catch the return edge), otherwise just before the threshold. */
   nextDelayMs(): number {
-    if (this.parked || this.warmOwed) return 3_000;
+    if (this.parked || this.isWarmOwed || this.polishWork) return 3_000;
     const hid = this.deps.hidIdleSeconds();
     if (hid === null) return 60_000;
     const voiceIdle = (this.deps.now() - this.deps.lastVoiceActivityMs()) / 1000;
