@@ -7,6 +7,8 @@ import {
   recoverDefaultSTTPolishServerAfterFailure,
   resetSTTPolishServerManagerForTests,
   stopSTTPolishServerAndWait,
+  stopSTTPolishServerForShutdown,
+  type EnsureSTTPolishServerOptions,
 } from "../stt-polish-server";
 import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
@@ -898,5 +900,73 @@ describe("stt-polish-server", () => {
         resetSTTPolishServerManagerForTests();
       }
     });
+  });
+});
+
+describe("w45 daemon quit stops our polish child", () => {
+  function launching(ignore: Array<string>, gate?: Promise<void>) {
+    const signals: string[] = [];
+    const exit = Promise.withResolvers<number>(), spawned = Promise.withResolvers<void>(), ready = Promise.withResolvers<boolean>();
+    let alive = false, checks = 0, spawns = 0;
+    const options: EnsureSTTPolishServerOptions = {
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/tmp/mlx_lm.server",
+      probeCacheCaps: async () => { await gate; return true; }, findPortOwnerPids: () => [],
+      isEndpointReady: async () => ++checks === 1 ? false : ready.promise,
+      isProcessAlive: () => alive,
+      spawn: () => {
+        alive = true;
+        spawns++;
+        spawned.resolve();
+        return { pid: 424242, exited: exit.promise, kill: (signal: NodeJS.Signals = "SIGTERM") => {
+          signals.push(signal);
+          if (!ignore.includes(signal)) { alive = false; exit.resolve(0); }
+        } };
+      },
+      sleep: async () => {}, appendEvent: () => {}, log: () => {},
+    };
+    return { launch: ensureSTTPolishServer(options), options, signals, spawned: spawned.promise, ready, spawns: () => spawns };
+  }
+
+  it("a quit during the launch ends a child that ignores SIGTERM with SIGKILL", async () => {
+    resetSTTPolishServerManagerForTests();
+    try {
+      const child = launching(["SIGTERM"]);
+      await child.spawned; // the launch now waits on readiness: mid-startup
+      const stopped = await stopSTTPolishServerForShutdown({ stopExitTimeoutMs: 5, log: () => {} });
+      child.ready.resolve(false);
+      await child.launch;
+      expect(stopped).toBe(true);
+      expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+    } finally { resetSTTPolishServerManagerForTests(); }
+  });
+
+  it("an exit it cannot confirm is logged, nothing more", async () => {
+    resetSTTPolishServerManagerForTests();
+    try {
+      const child = launching(["SIGTERM", "SIGKILL"]);
+      await child.spawned;
+      const logs: string[] = [];
+      expect(await stopSTTPolishServerForShutdown({ stopExitTimeoutMs: 5, log: line => logs.push(line) })).toBe(false);
+      expect(logs).toEqual(['[voicelayer] {"event":"polish_shutdown_unconfirmed"}']);
+      expect(child.signals).toEqual(["SIGTERM", "SIGKILL"]);
+      child.ready.resolve(false);
+      await child.launch;
+    } finally { resetSTTPolishServerManagerForTests(); }
+  });
+
+  it("after shutdown began, no path starts a child: not a launch in flight, a take, or Settings On", async () => {
+    resetSTTPolishServerManagerForTests();
+    try {
+      const probe = Promise.withResolvers<void>();
+      const child = launching([], probe.promise); // held before spawn, in the cache-cap probe
+      expect(await stopSTTPolishServerForShutdown({ stopExitTimeoutMs: 5, log: () => {} })).toBe(true);
+      probe.resolve();
+      expect(await child.launch).toEqual({ status: "disabled" });
+      expect(await ensureSTTPolishServer(child.options)).toEqual({ status: "disabled" });
+      expect(await ensureSTTPolishServer({ ...child.options, forceRestart: true })).toEqual({ status: "disabled" });
+      child.ready.resolve(false);
+      expect(child.spawns()).toBe(0);
+      expect(child.signals).toEqual([]);
+    } finally { resetSTTPolishServerManagerForTests(); }
   });
 });
