@@ -22,6 +22,8 @@ public protocol PressRecording: AnyObject {
     func keep(takeID: String, cancelled: Bool)
     /// The daemon is gone: every dictation it had not fetched ends here and is kept.
     func keepUnfetched()
+    /// The same for every dictation still going on but these. Returns the kept ones, and whether each had any sound.
+    func keepUnfetched(except awaited: Set<String>) -> [String: Bool]
     /// Pause or Resume, now. Returns the samples recorded so far over all channels, which is where the daemon cuts too,
     /// or nil when this take is not VoiceBar's own recording. `undoPause` when the daemon refused it.
     func pause(takeID: String, _ paused: Bool) -> Int?

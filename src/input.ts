@@ -2785,6 +2785,9 @@ export async function recordToBuffer(
               )
             : finishError,
         );
+      } else if (native && firstPCMAt === null && !hasCancelSignal() && !recordingJobCancelled()) {
+        // He spoke into a microphone that gave nothing. Without a word it would look like any other short take.
+        reject(nativeEnded ? new Error("the microphone gave no sound. Check the microphone.") : new VoiceBarRecorderStuckError(native.exited, Promise.resolve(null)));
       } else if (capturedPcmBytes === 0) {
         // Even a stalled device's empty no-answer take gets an archive receipt.
         resolve(captureState?.noAnswerExpired || captureState?.pttSilenceTimeout ? new Uint8Array() : null);

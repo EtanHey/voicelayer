@@ -214,6 +214,47 @@ describe("VoiceBar's own recorder", () => {
     });
   }
 
+  for (const [name, end, sample] of [
+    ["he stops it", "stopped", false], ["VoiceBar gives up on a microphone it cannot use", "no-usable-sound", false],
+    ["he cancels it", "stopped", false], ["he paused all of it", "stopped", true],
+  ] as const) {
+    it(`a take without any sound says so (${name})`, async () => {
+      const run = harness();
+      const bar = new FakeVoiceBar(nextSocket());
+      bar.onMessage = (command) => { if (command === "stop") bar.end(end); };
+      await record(run.take, bar);
+      await until(() => captureID(run.events) !== undefined, "capture state");
+      if (sample) {
+        await send({ cmd: "set_recording_pause", paused: true, capture_id: captureID(run.events), recorder_samples: 0 });
+        bar.play(0, RATE);
+        await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sound arrived");
+      }
+      if (end === "stopped") await send({ cmd: name === "he cancels it" ? "cancel" : "stop", take_id: run.take });
+      else bar.end(end);
+      await settled();
+      expect(run.events.filter(event => event.type === "error").map(event => (event as any).message)).toEqual(
+        name === "he cancels it" || sample ? [] : ["Recording failed: the microphone gave no sound. Check the microphone."]);
+      expect(run.recorders()).toEqual(["voicebar"]);
+      expect(recordingJobsSnapshot().mic_take_id).toBeNull();
+    });
+  }
+
+  it("a take whose sound has not come five seconds after Stop says so, and what still comes is kept", async () => {
+    const run = harness();
+    const bar = new FakeVoiceBar(nextSocket());
+    await record(run.take, bar);
+    await until(() => captureID(run.events) !== undefined, "capture state");
+    await send({ cmd: "stop", take_id: run.take });
+    await until(() => run.events.some(event => event.type === "error"), "he is told", 8_000);
+    expect(run.events.filter(event => event.type === "error").map(event => (event as any).message))
+      .toEqual(["Recording failed: the microphone did not answer in time. Try again."]);
+    bar.play(0, RATE);
+    bar.end("stopped");
+    await settled();
+    await until(() => archived(run.since).some(row => row.pcm.equals(sound(0, RATE))), "the late sound is archived");
+    expect(bar.messages).not.toContain("close");
+  }, 20_000);
+
   it("a cancelled take is archived with everything VoiceBar held, then the recorder is let go", async () => {
     const run = harness();
     const bar = new FakeVoiceBar(nextSocket());

@@ -22,6 +22,7 @@ final class PressRecorderMessagesTests: XCTestCase {
         "kept": "Not transcribed. Audio saved. Re-transcribe it from History.",
         "microphone-closed": "The microphone did not open. Nothing was recorded. Try again.",
         "no-answer": "Recording failed: the microphone did not answer in time. Try again.",
+        "no-sound": "Recording failed: the microphone gave no sound. Check the microphone.",
         "not-there": "Recording failed: VoiceBar no longer has it. Check History, then try again.",
         "not-sent": "Recording failed: VoiceBar did not send it. Check History, then try again.",
     ]
@@ -42,7 +43,8 @@ final class PressRecorderMessagesTests: XCTestCase {
     }
 
     /// Opt-in pictures from the real BarView in a window that is never on screen. `VOICEBAR_MESSAGE_SHOTS_TEXTS`, a JSON
-    /// object of name to text, draws other texts, such as the ones a change replaces.
+    /// object of name to text, draws other texts, such as the ones a change replaces; an empty one draws the bar without a
+    /// message.
     func testWriteMessageShotsWhenRequested() throws {
         let environment = ProcessInfo.processInfo.environment
         guard let path = environment["VOICEBAR_MESSAGE_SHOTS_DIR"], !path.isEmpty else {
@@ -71,8 +73,8 @@ final class PressRecorderMessagesTests: XCTestCase {
         )
         state.isConnected = true
         state.isCollapsed = false
-        state.handleEvent(["type": "error", "message": text])
-        XCTAssertEqual(state.errorMessage, text)
+        if !text.isEmpty { state.handleEvent(["type": "error", "message": text]) }
+        XCTAssertEqual(state.errorMessage ?? "", text)
         let appearance = NSAppearance(named: light ? .aqua : .darkAqua)
         let bar = BarView(state: state, commandRouter: NoopRouter(), onOpenSettings: {}, onOpenHistory: {},
                           includesPanelOutsets: true).fixedSize(horizontal: false, vertical: true)

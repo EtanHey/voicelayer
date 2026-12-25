@@ -26,7 +26,10 @@ final class PressRecorderServer {
         }
     }
 
+    /// A first install has no state folder yet, so it is made here.
     func start() -> Bool {
+        try? FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent,
+                                                 withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let bytes = path.utf8CString

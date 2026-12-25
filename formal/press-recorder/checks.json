@@ -35,6 +35,11 @@
       "target": null,
       "kind": "pass"
     },
+    "LeftAlone": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
     "EraseUnfetchedMutant": {
       "role": "mutant",
       "target": "EveryWordKept",
@@ -159,6 +164,16 @@
       "role": "mutant",
       "target": "FilesReachTheArchive",
       "kind": "temporal"
+    },
+    "CutWaitingMutant": {
+      "role": "mutant",
+      "target": "WaitingIsNeverCut",
+      "kind": "invariant"
+    },
+    "AskRaceMutant": {
+      "role": "mutant",
+      "target": "NobodyElseEnds",
+      "kind": "temporal"
     }
   },
   "acceptance": [
@@ -179,6 +194,8 @@
     "ClosesUnused",
     "KeptIsWritten",
     "TheBarStopsToo",
-    "FilesReachTheArchive"
+    "FilesReachTheArchive",
+    "WaitingIsNeverCut",
+    "NobodyElseEnds"
   ]
 }

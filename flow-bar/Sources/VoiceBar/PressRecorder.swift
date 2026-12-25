@@ -60,6 +60,8 @@ final class PressRecorder: @unchecked Sendable {
         var wantsSound = false
         var started = false
         var stopRequested = false
+        /// He has ended it, also when it had yet to open.
+        var isOver = false
         /// Not yet sent.
         var chunks: [[Int16]] = []
         /// After `chunks`, in order.
@@ -259,6 +261,7 @@ final class PressRecorder: @unchecked Sendable {
         guard let take = find({ $0.takeID == takeID }) else { return }
         // A take the daemon has yet to open has no sound of its own to end; the daemon's stop reaches it here later.
         let first = lock.withLockUnchecked { () -> Bool in
+            take.isOver = true
             guard take.wantsSound, !take.stopRequested else { return false }
             take.stopRequested = true
             return true
@@ -285,6 +288,25 @@ final class PressRecorder: @unchecked Sendable {
             return !unfetched.isEmpty
         }
         if found { queue.async { self.closeIfUnused(); self.settle() } }
+    }
+
+    /// Every dictation still going on that no daemon has fetched, but these, closes its microphone and is kept. One he
+    /// has ended has its own limit: a daemon that is only late still gets it. Returns the kept ones, and whether each
+    /// had any sound.
+    func keepUnfetched(except awaited: Set<String>) -> [String: Bool] {
+        let (kept, lines) = lock.withLockUnchecked { () -> ([String: Bool], [String]) in
+            var kept: [String: Bool] = [:], lines: [String] = []
+            for take in takes where !take.connected && !take.isOver && take.keptAs == nil {
+                guard let takeID = take.takeID, !awaited.contains(takeID) else { continue }
+                kept[takeID] = take.heldBytes > 0
+                lines.append(Self.summary(take))
+                leave(take, as: .captured)
+            }
+            return (kept, lines)
+        }
+        if !kept.isEmpty { queue.async { self.closeIfUnused(); self.settle() } }
+        lines.forEach { log("press_to_ready \($0) outcome=not-awaited") }
+        return kept
     }
 
     /// Pause and Resume cut where he clicked, in the daemon's archive and in a file of ours alike. Returns that place:

@@ -4135,6 +4135,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
     }
 
+    /// Whatever takes a dictation away from the daemon, this sees it: it runs after every change of what the bar awaits.
+    private func trackAwaitedDictations() {
+        withObservationTracking {
+            _ = voiceState.awaitedDictationTakeIDs
+            _ = voiceState.mode
+        } onChange: { [weak self] in
+            DispatchQueue.main.async { self?.trackAwaitedDictations() }
+        }
+        voiceState.keepDictationsNobodyAwaits()
+    }
+
     /// `VOICELAYER_RECORDER=sox` keeps the old path; so does a private socket that cannot be opened.
     func startPressRecorder(
         device: PressRecorderDevice = CoreAudioPressRecorderDevice(),
@@ -4161,6 +4172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         pressCapture = PressCapture(recorder: recorder)
         voiceState.pressRecording = pressCapture
         trackPressRecorderArming(recorder)
+        trackAwaitedDictations()
     }
 
     private func noteHotkeyActivity(from source: HotkeyInputSource) {

@@ -42,6 +42,25 @@ struct RateFollower {
     }
 }
 
+/// Notices a microphone that runs and gives nothing usable: such a take would end empty without a word.
+/// Only callbacks count, so one that has not begun to run yet, such as a Bluetooth microphone still waking, is not judged.
+struct UsableSound {
+    /// How long callbacks may bring nothing: before the first sound, and once there has been some.
+    static let limits = (waking: 3.0, running: 1.0)
+    private var goneSince: UInt64?
+    private var limit = Self.limits.waking
+    private var reported = false
+
+    /// True once, when nothing usable has come for the whole limit.
+    mutating func isGone(usable: Bool, at hostNanos: UInt64) -> Bool {
+        guard !usable else { goneSince = nil; limit = Self.limits.running; return false }
+        guard let since = goneSince else { goneSince = hostNanos; return false }
+        guard !reported, hostNanos > since, Double(hostNanos - since) / 1e9 > limit else { return false }
+        reported = true
+        return true
+    }
+}
+
 /// The default input through a CoreAudio callback that is created ahead of time and started per take: about 40 ms to
 /// the first sample on the built-in microphone (w94), against 180 ms for a new sox process.
 /// A take stays on the device it opened, as with sox. Creating the callback does not open the microphone.
@@ -58,6 +77,8 @@ final class CoreAudioPressRecorderDevice: PressRecorderDevice {
     /// What the audio thread touches. Replaced as a whole with the callback it belongs to.
     private final class Sink: @unchecked Sendable {
         var onAudio: (([Int16], UInt64) -> Void)?
+        var onLost: ((String) -> Void)?
+        private var usable = UsableSound()
         /// Set when the device changes its rate during a take.
         private let resampler = OSAllocatedUnfairLock<RateFollower?>(initialState: nil)
 
@@ -65,7 +86,10 @@ final class CoreAudioPressRecorderDevice: PressRecorderDevice {
             resampler.withLock { $0 = rate == target ? nil : RateFollower(step: Double(rate) / Double(target), channels: channels) }
         }
 
-        func deliver(_ samples: [Int16], _ hostNanos: UInt64) {
+        /// Nil when the callback brought nothing usable.
+        func deliver(_ samples: [Int16]?, _ hostNanos: UInt64) {
+            if usable.isGone(usable: samples != nil, at: hostNanos) { onLost?("no-usable-sound") }
+            guard let samples else { return }
             onAudio?(resampler.withLock { $0?.convert(samples) } ?? samples, hostNanos)
         }
     }
@@ -85,6 +109,7 @@ final class CoreAudioPressRecorderDevice: PressRecorderDevice {
             throw Failure(description: "the real microphone refuses to open inside a test process")
         }
         let ready = try makeReady()
+        ready.sink.onLost = onLost
         ready.sink.onAudio = onAudio
         watch(ready, onLost: onLost)
         let status = AudioDeviceStart(ready.device, ready.proc)
@@ -124,21 +149,26 @@ final class CoreAudioPressRecorderDevice: PressRecorderDevice {
         let channels = format.channels
         var proc: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&proc, device, nil) { _, input, time, _, _ in
-            // Only the first stream; its channels are interleaved Float32, CoreAudio's own mixing format.
-            let buffer = input.pointee.mBuffers
-            guard sink.onAudio != nil, let data = buffer.mData, Int(buffer.mNumberChannels) == channels else { return }
-            let count = Int(buffer.mDataByteSize) / MemoryLayout<Float32>.size
-            let floats = data.assumingMemoryBound(to: Float32.self)
-            let samples = [Int16](unsafeUninitializedCapacity: count) { target, used in
-                for index in 0 ..< count { target[index] = Self.int16(floats[index]) }
-                used = count
-            }
-            sink.deliver(samples, AudioConvertHostTimeToNanos(time.pointee.mHostTime))
+            guard sink.onAudio != nil else { return }
+            sink.deliver(Self.samples(in: input, channels: channels), AudioConvertHostTimeToNanos(time.pointee.mHostTime))
         }
         guard status == noErr, let proc else { throw Failure(description: "AudioDeviceCreateIOProcID \(status)") }
         let made = Ready(device: device, proc: proc, format: format, sink: sink)
         ready = made
         return made
+    }
+
+    /// The first stream only; its channels are interleaved Float32, CoreAudio's own mixing format. Nil when there is no
+    /// such sound in this callback.
+    static func samples(in input: UnsafePointer<AudioBufferList>, channels: Int) -> [Int16]? {
+        guard input.pointee.mNumberBuffers > 0 else { return nil }
+        let buffer = input.pointee.mBuffers, count = Int(buffer.mDataByteSize) / MemoryLayout<Float32>.size
+        guard let data = buffer.mData, count > 0, Int(buffer.mNumberChannels) == channels else { return nil }
+        let floats = data.assumingMemoryBound(to: Float32.self)
+        return [Int16](unsafeUninitializedCapacity: count) { target, used in
+            for index in 0 ..< count { target[index] = int16(floats[index]) }
+            used = count
+        }
     }
 
     static func int16(_ value: Float32) -> Int16 {
@@ -165,12 +195,18 @@ final class CoreAudioPressRecorderDevice: PressRecorderDevice {
 
     private static func format(of device: AudioDeviceID) throws -> PressRecorderFormat {
         guard let stream: AudioStreamBasicDescription = read(device, kAudioDevicePropertyStreamFormat,
-                                                             AudioStreamBasicDescription(), scope: kAudioObjectPropertyScopeInput),
-            stream.mFormatID == kAudioFormatLinearPCM, stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
-            stream.mBitsPerChannel == 32, stream.mSampleRate > 0, stream.mChannelsPerFrame > 0
+                                                             AudioStreamBasicDescription(), scope: kAudioObjectPropertyScopeInput)
+        else { throw Failure(description: "no input format") }
+        return try format(of: stream, transport: transport(of: device))
+    }
+
+    /// Several channels in one buffer each are refused, so the daemon records with sox.
+    static func format(of stream: AudioStreamBasicDescription, transport: String) throws -> PressRecorderFormat {
+        guard stream.mFormatID == kAudioFormatLinearPCM, stream.mFormatFlags & kAudioFormatFlagIsFloat != 0,
+              stream.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0 || stream.mChannelsPerFrame == 1,
+              stream.mBitsPerChannel == 32, stream.mSampleRate > 0, stream.mChannelsPerFrame > 0
         else { throw Failure(description: "unsupported input format") }
-        return PressRecorderFormat(sampleRate: Int(stream.mSampleRate), channels: Int(stream.mChannelsPerFrame),
-                                   transport: transport(of: device))
+        return PressRecorderFormat(sampleRate: Int(stream.mSampleRate), channels: Int(stream.mChannelsPerFrame), transport: transport)
     }
 
     private static func transport(of device: AudioDeviceID) -> String {

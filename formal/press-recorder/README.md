@@ -12,12 +12,17 @@ open or goes away, the memory limit (`Full`), Pause, a start without a header af
 (`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
 daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-Status 2026-12-25: every rule holds, and every mutant fails on exactly its rule. The full sizes were run once, with every
-rare event allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
+A `record` can also be left without an answer while his key is down or locked on (`LeftAlone`): an Ask opened its
+microphone first and the refusal is not heard, the daemon accepted and ended without fetching, or a new daemon came before
+the old one was gone. One rule on main ends every such take (`KeepAlone`; in the code
+`VoiceState.keepDictationsNobodyAwaits`): nobody has fetched it, he has not ended it and no daemon is awaited for it, so its
+microphone closes and it is kept. The first version of this model did not have this case, and neither had the code.
+
+Status 2026-12-25: `results/run.json` is the receipt. It counts only if its hashes match these files; the shared checker says
+so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
 every invariant, and `Progress` (133,492 states). The larger one does not fit the shared checker's 180 s per config, so the
 committed `Overlap` and `ThirdPress` leave the rare events out (`Rare`: a crash, quit, daemon restart, lost or refused
-microphone, full memory, Pause) and `Complete` has them all with two sounds. `results/run.json` is the receipt for the
-committed configs; if it is missing, they have not been run yet.
+microphone, full memory, Pause) and `Complete` has them all with two sounds.
 
 The first runs also found three paths the code does not have. The model now says that presses open the microphone in their
 order, and that sound two undecided presses may still get waits for both. The third is the assumption below.
@@ -29,7 +34,8 @@ Run: `bash formal/press-recorder/check.sh`.
 | Complete (two takes, two sounds, all rare events, every invariant) | PASS |
 | Overlap (two takes, three sounds, no rare event, every invariant) | PASS |
 | ThirdPress (three takes, one sound, no rare event, every invariant) | PASS |
-| Progress (two takes, one sound, all rare events, every temporal rule) | PASS |
+| Progress (two takes, one sound, all rare events but a take left alone, every temporal rule but `NobodyElseEnds`) | PASS |
+| LeftAlone (two takes, one sound, a take left alone and a daemon restart, every temporal rule) | PASS |
 | EraseUnfetchedMutant (a refused or cancelled take is wiped) | `EveryWordKept` fails |
 | SplitExpiryMutant (the limit checks first and removes later; a fetch comes between) | `EveryWordKept` fails |
 | CutAfterStopMutant (five seconds after Stop VoiceBar is told to forget the rest) | `EveryWordKept` fails |
@@ -50,11 +56,13 @@ Run: `bash formal/press-recorder/check.sh`.
 | CloseAlwaysMutant (dropping one take closes the device under another) | `NeverCutByAnother` fails |
 | LateDiscardMutant (a late discard also ends a claimed take) | `ClaimedIsNeverDiscarded` fails |
 | ServeUnclaimedMutant (a press can be fetched before it is a dictation) | `OnlyDictationsLeave` fails |
+| CutWaitingMutant (the rule also takes one that waits its turn) | `WaitingIsNeverCut` fails |
 | NoLimitForeverMutant (an ownerless take has no running limit) | `OwnerlessEnds` fails (temporal) |
 | NeverCloseMutant (the device stays open after its last take) | `ClosesUnused` fails (temporal) |
 | NeverWrittenMutant (a kept take never becomes a file) | `KeptIsWritten` fails (temporal) |
 | SilentEndMutant (a take that ended by itself is still shown as recording) | `TheBarStopsToo` fails (temporal) |
 | NeverImportedMutant (nobody tries a file again) | `FilesReachTheArchive` fails (temporal) |
+| AskRaceMutant (no rule: only a refusal that is heard ends such a take) | `NobodyElseEnds` fails (temporal) |
 
 Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
 

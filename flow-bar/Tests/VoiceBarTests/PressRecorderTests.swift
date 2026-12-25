@@ -1,3 +1,4 @@
+import CoreAudio
 import Foundation
 @testable import VoiceBar
 @testable import VoiceBarUI
@@ -431,6 +432,92 @@ final class PressRecorderTests: XCTestCase {
         for name in kept + [dead] { try Data().write(to: root.appendingPathComponent(name)) }
         PressRecorderServer.sweepStale(in: root.path)
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: root.path)), Set(kept))
+    }
+
+    // MARK: What the device may give
+
+    private func stream(channels: UInt32, flags: AudioFormatFlags = 0, bits: UInt32 = 32) -> AudioStreamBasicDescription {
+        AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM,
+                                    mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked | flags, mBytesPerPacket: 4 * channels,
+                                    mFramesPerPacket: 1, mBytesPerFrame: 4 * channels, mChannelsPerFrame: channels,
+                                    mBitsPerChannel: bits, mReserved: 0)
+    }
+
+    /// Refused at the press, so nothing is offered and the daemon records with sox.
+    func testAMicrophoneWithItsChannelsInSeparateBuffersIsRefused() throws {
+        let apart = kAudioFormatFlagIsNonInterleaved
+        XCTAssertThrowsError(try CoreAudioPressRecorderDevice.format(of: stream(channels: 2, flags: apart), transport: "usb"))
+        XCTAssertEqual(try CoreAudioPressRecorderDevice.format(of: stream(channels: 1, flags: apart), transport: "usb").channels, 1)
+        XCTAssertEqual(try CoreAudioPressRecorderDevice.format(of: stream(channels: 2), transport: "usb").channels, 2)
+        XCTAssertThrowsError(try CoreAudioPressRecorderDevice.format(of: stream(channels: 1, bits: 64), transport: "usb"))
+    }
+
+    private func samples(buffers: [(channels: UInt32, sound: [Float32]?)], channels: Int) -> [Int16]? {
+        let list = AudioBufferList.allocate(maximumBuffers: max(1, buffers.count))
+        defer { free(list.unsafeMutablePointer) }
+        list.count = buffers.count
+        var stores: [UnsafeMutablePointer<Float32>] = []
+        defer { stores.forEach { $0.deallocate() } }
+        for (index, buffer) in buffers.enumerated() {
+            var data: UnsafeMutablePointer<Float32>?
+            if let sound = buffer.sound {
+                data = .allocate(capacity: max(1, sound.count))
+                for (at, value) in sound.enumerated() { data![at] = value }
+                stores.append(data!)
+            }
+            list[index] = AudioBuffer(mNumberChannels: buffer.channels, mDataByteSize: UInt32((buffer.sound?.count ?? 0) * 4), mData: data)
+        }
+        return CoreAudioPressRecorderDevice.samples(in: list.unsafePointer, channels: channels)
+    }
+
+    func testACallbackGivesItsSoundOrNothingUsable() {
+        XCTAssertEqual(samples(buffers: [(2, [0.5, -0.5, 1, 0])], channels: 2), [16384, -16384, 32767, 0])
+        XCTAssertNil(samples(buffers: [], channels: 1), "no buffers at all")
+        XCTAssertNil(samples(buffers: [(1, nil)], channels: 1), "a buffer without data")
+        XCTAssertNil(samples(buffers: [(1, [])], channels: 1), "an empty buffer")
+        XCTAssertNil(samples(buffers: [(1, [0.5]), (1, [0.5])], channels: 2), "the channels are apart")
+    }
+
+    func testAMicrophoneThatRunsWithoutUsableSoundIsReportedOnce() {
+        let second: UInt64 = 1_000_000_000
+        var waking = UsableSound()
+        XCTAssertFalse(waking.isGone(usable: false, at: 5 * second))
+        XCTAssertFalse(waking.isGone(usable: false, at: 8 * second), "a slow microphone may need this long before its first sound")
+        XCTAssertTrue(waking.isGone(usable: false, at: 8 * second + 1))
+        XCTAssertFalse(waking.isGone(usable: false, at: 9 * second), "said once")
+
+        var watch = UsableSound()
+        XCTAssertFalse(watch.isGone(usable: true, at: 4 * second))
+        XCTAssertFalse(watch.isGone(usable: false, at: 5 * second))
+        XCTAssertFalse(watch.isGone(usable: false, at: 5 * second + second / 2))
+        XCTAssertFalse(watch.isGone(usable: true, at: 6 * second - 1))
+        XCTAssertFalse(watch.isGone(usable: false, at: 7 * second), "a short gap is none")
+        XCTAssertTrue(watch.isGone(usable: false, at: 8 * second + 1))
+        XCTAssertFalse(watch.isGone(usable: false, at: 9 * second), "said once")
+    }
+
+    func testOnlyATakeNobodyAwaitsIsTakenFromTheDaemon() throws {
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        XCTAssertNotNil(recorder.claim(press: nil, takeID: "awaited", keepEarlySound: true))
+        XCTAssertTrue(hear(200, recorder, "awaited"))
+        XCTAssertEqual(recorder.keepUnfetched(except: ["awaited"]), [:])
+        XCTAssertTrue(microphone.isOpen)
+        recorder.stop(takeID: "awaited") // From here its own limit runs.
+        XCTAssertEqual(recorder.keepUnfetched(except: []), [:])
+        let fetched = try XCTUnwrap(RecorderReader(recorder.claim(press: nil, takeID: "fetched", keepEarlySound: true)))
+        XCTAssertTrue(hear(200, recorder, "fetched"))
+        XCTAssertEqual(recorder.keepUnfetched(except: []), [:], "it belongs to the daemon")
+        recorder.stop(takeID: "fetched")
+        XCTAssertEqual(fetched.readFrames().reason, "stopped")
+        XCTAssertNotNil(recorder.claim(press: nil, takeID: "left", keepEarlySound: true))
+        XCTAssertTrue(hear(200, recorder, "left"))
+        XCTAssertEqual(recorder.keepUnfetched(except: ["awaited"]), ["left": true])
+        XCTAssertTrue(wait { !microphone.isOpen && self.kept(recorder).contains { $0.name.hasSuffix("-captured-left.wav") } })
+        // Over a speaker nothing had been recorded yet, and nothing opens any more.
+        let opens = microphone.opens, source = recorder.claim(press: nil, takeID: "quiet", keepEarlySound: false)
+        XCTAssertEqual(recorder.keepUnfetched(except: []), ["quiet": false])
+        XCTAssertNil(RecorderReader(source))
+        XCTAssertEqual(microphone.opens, opens)
     }
 
     func testAMicrophoneThatChangesItsRateKeepsTimeAndPitch() {

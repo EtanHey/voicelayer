@@ -335,6 +335,169 @@ import XCTest
         XCTAssertFalse(microphone.isOpen)
     }
 
+    // MARK: A take no daemon will fetch, whatever took it away
+
+    /// He is hands-free, so no key-up will ever close this microphone.
+    private func startHandsFree(_ microphone: PacedMicrophone, mouse: Bool = false) throws -> (AppDelegate, TapContext, String) {
+        sent = []
+        let (app, context) = try makeApp(microphone: microphone)
+        play(mouse ? [(0, .mouseDown), (70, .mouseUp)] : [(0, .down), (70, .up), (180, .down), (240, .up)], context)
+        runMain { !self.records.isEmpty }
+        let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 6400 }
+        return (app, context, takeID)
+    }
+
+    private func answerRecord(_ app: AppDelegate, _ outcome: String, _ reason: String? = nil) throws {
+        var ack: [String: Any] = ["type": "ack", "command": "record", "outcome": outcome, "id": try XCTUnwrap(records.last?["id"])]
+        ack["reason"] = reason
+        app.voiceState.handleEvent(ack)
+    }
+
+    private func showJobs(_ app: AppDelegate, _ state: String, microphone takeID: String?) {
+        app.voiceState.handleEvent(["type": "state", "state": state, "source": "recording", "mic_take_id": takeID ?? NSNull(),
+                                    "recording_jobs": takeID.map { [["take_id": $0, "kind": "live", "phase": "capturing"]] } ?? []])
+    }
+
+    private func assertClosedAndKept(_ app: AppDelegate, _ microphone: PacedMicrophone, _ takeID: String, _ label: String) throws {
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain(3) { !microphone.isOpen && !KeptFile.all(beside: path).isEmpty }
+        XCTAssertFalse(microphone.isOpen, "\(label): the microphone")
+        let files = KeptFile.all(beside: path)
+        XCTAssertEqual(files.count, 1, label)
+        XCTAssertTrue(files.first?.name.hasSuffix("-captured-\(takeID).wav") ?? false, "\(label): \(files.first?.name ?? "no file")")
+        XCTAssertGreaterThan(files.first?.samples.count ?? 0, 6400, label)
+        XCTAssertEqual(files.first?.samples.first, 0, label)
+        XCTAssertNil(PacedMicrophone.gap(in: files.first?.samples ?? []), label)
+    }
+
+    private static let kept = "Not transcribed. Audio saved. Re-transcribe it from History."
+
+    func testAnAskThatOpensItsMicrophoneFirstEndsHisHandsFreeTakeAndTheAskGoesOn() throws {
+        for mouse in [false, true] {
+            let label = mouse ? "side button" : "double tap"
+            let microphone = PacedMicrophone(), (app, _, takeID) = try startHandsFree(microphone, mouse: mouse)
+            let before = sent.count
+            app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "vad", "silence_mode": "thoughtful", "bar_owned": false])
+            try answerRecord(app, "noop", "already recording")
+            try assertClosedAndKept(app, microphone, takeID, label)
+            XCTAssertTrue(app.voiceState.isAskCapture, "\(label): the bar still shows the Ask")
+            XCTAssertNil(app.voiceState.activeCaptureTakeID, label)
+            XCTAssertEqual(sent.dropFirst(before).map { $0["cmd"] as? String }.filter { $0 != "archive_kept_takes" && $0 != "set_recording_hold" }, [], "\(label): the Ask is left alone")
+            app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording"])
+            runMain(2) { app.voiceState.errorMessage != nil }
+            XCTAssertEqual(app.voiceState.errorMessage, Self.kept, "\(label): he is told once the Ask is over")
+        }
+    }
+
+    /// He holds the key, so his release comes while the Ask records. It must not end the Ask.
+    func testTheReleaseOfAHoldTheAskReplacedDoesNotEndTheAsk() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (1200, .up)], context)
+        runMain { !self.records.isEmpty }
+        let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 6400 }
+        app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "vad", "bar_owned": false])
+        try assertClosedAndKept(app, microphone, takeID, "hold")
+        runMain(1.2)
+        XCTAssertTrue(stops.isEmpty)
+        XCTAssertTrue(app.voiceState.isAskCapture)
+    }
+
+    func testATakeTheDaemonAcceptedAndThenEndedWithoutFetchingIt() throws {
+        let microphone = PacedMicrophone(), (app, _, takeID) = try startHandsFree(microphone)
+        try answerRecord(app, "accept")
+        showJobs(app, "idle", microphone: nil) // An earlier take's last word, before the daemon has begun this one.
+        runMain(0.3)
+        XCTAssertTrue(microphone.isOpen, "the daemon has only just accepted it")
+        showJobs(app, "recording", microphone: takeID)
+        runMain(0.3)
+        XCTAssertTrue(microphone.isOpen, "the daemon is about to fetch it")
+        showJobs(app, "idle", microphone: nil)
+        try assertClosedAndKept(app, microphone, takeID, "ended without a fetch")
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
+    }
+
+    func testATakeTheDaemonAcceptedAndNeverCameFor() throws {
+        let microphone = PacedMicrophone(), (app, _, takeID) = try startHandsFree(microphone)
+        app.voiceState.recordStartHeldSoundTimeout = .milliseconds(800)
+        try answerRecord(app, "accept")
+        runMain(0.4)
+        XCTAssertTrue(microphone.isOpen)
+        try assertClosedAndKept(app, microphone, takeID, "accepted, never fetched")
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
+    }
+
+    func testANewDaemonSaysHelloBeforeTheOneThatWasAskedIsGone() throws {
+        let microphone = PacedMicrophone(), (app, context, takeID) = try startHandsFree(microphone)
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        try assertClosedAndKept(app, microphone, takeID, "new daemon")
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
+        // The next press is an ordinary one: nothing of the lost take is left behind.
+        play([(0, .down)], context)
+        runMain { self.records.count == 2 }
+        XCTAssertEqual(records.count, 2)
+        XCTAssertNotNil(records.last?["recorder"])
+    }
+
+    func testAWaitingTakeIsNotCutByAnythingThatHappensToTheOneBeforeIt() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        let first = try XCTUnwrap(records.first?["take_id"] as? String)
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
+        try answerRecord(app, "accept")
+        showJobs(app, "recording", microphone: first)
+        runMain(0.2)
+        app.voiceState.handleEvent(["type": "state", "state": "recording", "source": "recording", "mic_take_id": first,
+                                    "recording_jobs": [["take_id": first, "kind": "live", "phase": "draining"]]])
+        runMain(0.4)
+        XCTAssertTrue(microphone.isOpen)
+        XCTAssertEqual(app.voiceState.queuedRecordingTakeID, second)
+        showJobs(app, "idle", microphone: nil) // Now it is asked for, and still his.
+        runMain(0.4)
+        XCTAssertEqual(records.last?["take_id"] as? String, second)
+        XCTAssertTrue(microphone.isOpen)
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        XCTAssertFalse(KeptFile.all(beside: path).contains { $0.name.contains(second) })
+        XCTAssertGreaterThan(app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0, PacedMicrophone.rate * 8 / 10)
+    }
+
+    /// An older daemon would open a second microphone, so a take that waits is never handed to it.
+    func testAWaitingTakeIsKeptWhenTheNextDaemonCannotReadIt() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > 6400 }
+        app.voiceState.prepareForCommandOwner()
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain(3) { KeptFile.all(beside: path).contains { $0.name.contains(second) } }
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertTrue(KeptFile.all(beside: path).contains { $0.name.contains(second) })
+        XCTAssertNil(app.voiceState.queuedRecordingTakeID)
+    }
+
+    /// On a first install nothing has created the folder yet.
+    func testAFirstInstallHasNoStateFolderYet() throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
+        let directory = root.appendingPathComponent("state/vl")
+        let app = AppDelegate()
+        app.startPressRecorder(device: PacedMicrophone(), directory: directory.path)
+        addTeardownBlock { await MainActor.run { app.pressCapture.recorder?.shutdown() }; try? FileManager.default.removeItem(at: root) }
+        XCTAssertNotNil(app.pressCapture.recorder, "the recorder works at once, not after the next start")
+        let mode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? Int
+        XCTAssertEqual(mode, 0o700)
+    }
+
     func testAnOlderDaemonRecordsWithSoxAndNothingOpensHere() throws {
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
         app.voiceState.prepareForCommandOwner() // Its hello says nothing about VoiceBar's recorder.
