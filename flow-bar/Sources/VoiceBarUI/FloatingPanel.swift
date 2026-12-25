@@ -169,6 +169,13 @@ public final class PillHostingView<Content: View>: NSHostingView<Content> {
         updateHover(at: window?.mouseLocationOutsideOfEventStream ?? event.locationInWindow)
     }
 
+    /// Drops hover and any pending exit, reporting the exit like a settled one (`VoiceBarHoverHysteresis.reset`).
+    public func resetHover() {
+        hoverExitTask?.cancel()
+        hoverExitTask = nil
+        applyHoverEffects(hoverHysteresis.reset())
+    }
+
     public func updateHover(at point: NSPoint) {
         let insideDrawer = (window as? FloatingPillPanel)?.drawnDrawerHitTestProvider?(point) ?? false
         applyHoverEffects(
@@ -234,6 +241,15 @@ public final class FloatingPillPanel: NSPanel {
     public var contextMenuProvider: (() -> NSMenu)?
     public var activeHitTestProvider: ((NSPoint) -> Bool)?
     public var contextMenuHitTestProvider: ((NSPoint) -> Bool)?
+    /// Observes a press, scroll or key press delivered to the panel, after it was handled. Observation only:
+    /// it never consumes or changes an event (the finished read's idle clock reads it). One exception to
+    /// "after": a handled right-click calls it once before the context menu starts tracking, so the menu
+    /// may still be about to open when it runs.
+    public var onUserInteraction: (() -> Void)?
+    /// Shows the context menu. Defaults to `NSMenu.popUpContextMenu`; tests pass a stub so no menu tracks.
+    public var contextMenuPresenter: (NSMenu, NSEvent, NSView) -> Void = { menu, event, view in
+        NSMenu.popUpContextMenu(menu, with: event, for: view)
+    }
     // The SwiftUI drawer supplies its current painted path in window coordinates, or nil when absent.
     var drawnDrawerHitTestProvider: ((NSPoint) -> Bool?)?
     public var isPillDragEnabled = true
@@ -310,7 +326,9 @@ public final class FloatingPillPanel: NSPanel {
            shouldHandleContextMenu(at: event.locationInWindow),
            let contentView,
            let menu = contextMenuProvider?() {
-            NSMenu.popUpContextMenu(menu, with: event, for: contentView)
+            // Menu tracking blocks and this path returns early: count the right-click before the menu opens.
+            onUserInteraction?()
+            contextMenuPresenter(menu, event, contentView)
             return
         }
 
@@ -327,6 +345,10 @@ public final class FloatingPillPanel: NSPanel {
 
         super.sendEvent(event)
 
+        if Self.isUserInteraction(event.type) {
+            onUserInteraction?()
+        }
+
         switch event.type {
         case .mouseMoved, .leftMouseDown, .leftMouseUp:
             updateDragBarHover(at: event.locationInWindow)
@@ -334,6 +356,14 @@ public final class FloatingPillPanel: NSPanel {
             updateDragBarHover(at: mouseLocationOutsideOfEventStream)
         default:
             break
+        }
+    }
+
+    /// Pointer movement is not here: the app counts it as hover only over the painted surface.
+    public static func isUserInteraction(_ type: NSEvent.EventType) -> Bool {
+        switch type {
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel, .keyDown: true
+        default: false
         }
     }
 

@@ -1,12 +1,12 @@
 /** Daemon wiring for presence residency (src/presence-residency.ts): real models, real HID clock. */
 import { cloneEngineClient, fileCloneParkMarker } from "./clone-engine-client";
-import { anyModelInUse, asPresenceMaintenance, lastModelUseMs, modelAwaySeconds } from "./model-residency";
+import { anyModelInUse, asPresenceMaintenance, cloneKeepWarm, lastModelUseMs, modelAwaySeconds } from "./model-residency";
 import { residencyBusy } from "./model-residency-busy";
 import { parakeetServer } from "./parakeet-server";
 import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
 import { setRecognizerResidency, warmSelectedRecognizer } from "./recognizer-controller";
-import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident } from "./stt-polish-server";
+import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident, warmSTTPolishForPresence } from "./stt-polish-server";
 import { whisperServerLaunchRecord } from "./whisper-server";
 
 let lastBusyAt = -Infinity;
@@ -65,7 +65,7 @@ async function warm(retry = false): Promise<boolean> {
     let recognizer: string = warmPending.recognizer ? "not-run" : "done";
     let loadFailed = false;
     const [clone] = await Promise.all([
-      warmPending.clone ? cloneEngineClient.unpark() : Promise.resolve("done" as const),
+      warmPending.clone ? cloneEngineClient.unpark(cloneKeepWarm()) : Promise.resolve("done" as const),
       warmPending.recognizer ? runRecognizerBootWarmup(async () => {
         const result = await warmSelectedRecognizer();
         recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
@@ -111,7 +111,7 @@ export const presenceDeps: PresenceDeps = {
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.modelResident(),
   cloneActivityUnknown: () => cloneEngineClient.activityUnknown(),
-  park, warm, log,
+  park, warm, warmPolish: retry => warmSTTPolishForPresence({ presenceRetry: retry }), log,
 };
 
 let timer: ReturnType<typeof setTimeout> | null = null;

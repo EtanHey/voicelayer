@@ -61,8 +61,9 @@ describe("personal vocabulary boundary", () => {
     expect(correctTranscriptionText("use vella service", { mode: "rules", env }).text).toBe("Use VelaService");
   });
 
-  it("retains the preload vocabulary path when a caller supplies an empty env", () => {
-    expect(getSTTVocabularyPath({ env: {} })).toBe(process.env.QA_VOICE_STT_VOCABULARY_PATH!);
+  it("requires the preload vocabulary path even when a caller supplies an empty env", () => {
+    expect(() => getSTTVocabularyPath({ env: {} })).toThrow("requires QA_VOICE_STT_VOCABULARY_PATH");
+    expect(getSTTVocabularyPath()).toBe(process.env.QA_VOICE_STT_VOCABULARY_PATH!);
   });
 
   it("keeps ordinary prompt-only entries from changing sentence casing", () => {

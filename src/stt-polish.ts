@@ -1,14 +1,17 @@
 import { POLISH_CHUNK_CHARS, polishLongTake } from "./stt-polish-chunks";
+import { salvageSpans } from "./stt-polish-salvage";
 import { getSTTDictionaryCommands } from "./stt-cleanup";
 import { canonicalDeliveryInput, restoreSourceEllipsisMarkers } from "./stt-delivery-format";
 import { requireIsolatedOverride } from "./test-isolation";
 import { randomUUID } from "crypto";
+import { appendControlLayerEvent } from "./control-layer-journal";
 import { processingEnv } from "./processing-settings";
 import { existsSync } from "fs";
 import { appendFile, mkdir } from "fs/promises";
 import { homedir } from "os";
 import { dirname, join } from "path";
 import { isProseOne } from "./rules-engine";
+import { endsWithAbbreviation } from "./stt-transcript-alignment";
 import { guardPolishQuestionMarks } from "./stt-polish-question-marks";
 import { NDJSONByteFramer } from "./ndjson-byte-framer";
 import { SocketOutboundQueue } from "./socket-outbound-queue";
@@ -40,6 +43,8 @@ export interface STTPolishEnv {
   QA_VOICE_STT_POLISH_LOG_PATH?: string;
   VOICELAYER_STT_POLISH_ADDED_CONTENT_GUARD?: string;
   VOICELAYER_STT_POLISH_WARMUP?: string;
+  VOICELAYER_STT_POLISH_WARM_PREFIX?: string;
+  VOICELAYER_STT_POLISH_TOKEN_COUNTS?: string;
   VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS?: string;
 }
 
@@ -91,6 +96,9 @@ interface STTPolishSocketResponse {
 const DEFAULT_POLISH_HEALTH_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_TIMEOUT_MS = 18_000;
 const DEFAULT_POLISH_WARMUP_TIMEOUT_MS = 1_500;
+// A cold prefix takes ~5 s on M1. Aborting mid-prefill samples transient
+// memory growth and can force a server restart at the next idle opportunity.
+const PREFIX_WARMUP_TIMEOUT_MS = 15_000;
 const DEFAULT_POLISH_SOCKET_TIMEOUT_MS = 1_200;
 const DEFAULT_POLISH_MAX_TOKENS = 512;
 const MAX_HTTP_NOOP_POLISH_ATTEMPTS = 3;
@@ -233,17 +241,25 @@ export function getSTTPolishHealthTimeoutMs(
   return Math.min(Math.max(raw, 50), 5_000);
 }
 
-function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
+export function isSTTPolishWarmupEnabled(env: STTPolishEnv = process.env): boolean {
   const raw = env.VOICELAYER_STT_POLISH_WARMUP?.trim().toLowerCase();
+  return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
+}
+
+export function isPolishWarmPrefixEnabled(env: STTPolishEnv): boolean {
+  const raw = env.VOICELAYER_STT_POLISH_WARM_PREFIX?.trim().toLowerCase();
   return raw !== "0" && raw !== "false" && raw !== "no" && raw !== "off";
 }
 
 function getSTTPolishWarmupTimeoutMs(
   env: STTPolishEnv = process.env,
 ): number {
+  const prefix = isPolishWarmPrefixEnabled(env);
   const raw = Number(env.VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS);
-  if (!Number.isFinite(raw) || raw <= 0) return DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
-  return Math.min(Math.max(raw, 50), 5_000);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return prefix ? PREFIX_WARMUP_TIMEOUT_MS : DEFAULT_POLISH_WARMUP_TIMEOUT_MS;
+  }
+  return Math.min(Math.max(raw, 50), prefix ? 30_000 : 5_000);
 }
 
 export function getSTTPolishSocketTimeoutMs(
@@ -254,7 +270,7 @@ export function getSTTPolishSocketTimeoutMs(
   return Math.min(Math.max(raw, 50), 60_000);
 }
 
-function getSTTPolishLogPath(env: STTPolishEnv = process.env): string {
+export function getSTTPolishLogPath(env: STTPolishEnv = process.env): string {
   requireIsolatedOverride(env, "QA_VOICE_STT_POLISH_LOG_PATH");
   return env.QA_VOICE_STT_POLISH_LOG_PATH?.trim() || DEFAULT_POLISH_LOG_PATH;
 }
@@ -356,6 +372,10 @@ function buildPolishUserPrompt(rawText: string, cleanedText: string): string {
 }
 
 interface OpenAIChatCompletionResponse {
+  usage?: {
+    prompt_tokens?: unknown;
+    prompt_tokens_details?: { cached_tokens?: unknown };
+  };
   choices?: Array<{
     message?:
       | string
@@ -364,6 +384,34 @@ interface OpenAIChatCompletionResponse {
         };
   }>;
   error?: unknown;
+}
+
+function logPolishTokenCounts(
+  env: STTPolishEnv,
+  usage: OpenAIChatCompletionResponse["usage"],
+  kind: "baseline" | "warmup" | "polish",
+  attempt = 1,
+  retry: STTPolishRetryReason | null = null,
+): void {
+  if (env.VOICELAYER_STT_POLISH_TOKEN_COUNTS !== "1") return;
+  const prompt = usage?.prompt_tokens;
+  const cached = usage?.prompt_tokens_details?.cached_tokens;
+  const valid = typeof prompt === "number" && Number.isSafeInteger(prompt) &&
+    typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0 && cached <= prompt;
+  // Queue only allowlisted scalars. Never wait for stderr on the polish path.
+  const row = {
+    event: "polish_token_counts", kind, attempt, retry,
+    warm_prefix: isPolishWarmPrefixEnabled(env),
+    prompt_tokens: valid ? prompt : null,
+    cached_tokens: valid ? cached : null,
+  };
+  setImmediate(() => {
+    try {
+      console.error(`[voicelayer] ${JSON.stringify(row)}`);
+    } catch {
+      // Diagnostics are best effort, including when stderr is unavailable.
+    }
+  });
 }
 
 function extractPolishResponseText(payload: OpenAIChatCompletionResponse): string {
@@ -1208,6 +1256,18 @@ function hasExplicitSelfCorrectionCue(text: string): boolean {
   );
 }
 
+// Each line-start marker with its place in the conserved word order, so a
+// supplied "3." only counts where he put it, never moved onto another item.
+// The one grammar for a line-start list marker: detecting one and collecting
+// one use the same whitespace (a non-breaking space included).
+const LINE_LIST_MARKER = /(?:^|\n)\s*(\d{1,2})\.\s+\S/gu;
+
+function lineListMarkers(text: string): string {
+  return [...text.matchAll(LINE_LIST_MARKER)]
+    .map(match => `${conservedContentTokens(text.slice(0, match.index)).length}:${match[1]}`)
+    .join(",");
+}
+
 function hasNumberedMarkdownList(text: string): boolean {
   return /(?:^|\n)\s*1\.\s+\S/u.test(text) && /(?:^|\n)\s*2\.\s+\S/u.test(text);
 }
@@ -1309,7 +1369,10 @@ function conservedContentTokens(
   // Do not use compactContentSequence: erasing word boundaries would equate
   // "the rapist" with "therapist". contentTokens also equates "a" with "an"
   // and zero with "no". Only numeric spelling and known code joins belong here.
-  const wordPattern = /[\p{L}\p{N}'’]+(?:\.{3})?|[,.!?;:]/gu;
+  // Letters keep their attached marks after NFKC (sin dot is not shin dot). A
+  // lone mark is not a word, and a variation selector ends a word exactly as
+  // on base: it is neither part of the word nor erased.
+  const wordPattern = /[\p{L}\p{N}'’](?:[\p{L}\p{N}'’]|(?![\uFE00-\uFE0F\u180B-\u180D\u180F\u{E0100}-\u{E01EF}])\p{M})*(?:\.{3})?|[,.!?;:]/gu;
   // These patterns only participate in the paired comparison after the ordinary
   // lexical check fails. The source spelling must correspond to a completed
   // command in the reply at the same position in the ordered token stream.
@@ -1439,6 +1502,8 @@ function validatePolishCandidate(
   cleanedText: string,
   polishedText: string,
   env: STTPolishEnv,
+  // Salvage validates many spans; it loads the commands once (~15 ms each).
+  dictionaryCommands: ReadonlySet<string> = getSTTDictionaryCommands(env),
 ): string | null {
   const candidate = polishedText.trim();
   const allowedSelfCorrectionRewrite = isAllowedSelfCorrectionRewrite(
@@ -1461,7 +1526,7 @@ function validatePolishCandidate(
     !allowedSelfCorrectionRewrite &&
     !allowedSpokenListRewrite;
   if (!candidate) return "empty polish response";
-  const commandRule = standaloneDictionaryCommandsPreserved(cleanedText, candidate, getSTTDictionaryCommands(env));
+  const commandRule = standaloneDictionaryCommandsPreserved(cleanedText, candidate, dictionaryCommands);
   if (commandRule !== "ok") return commandRule;
   if (/Raw Whisper text:|VoiceLayer cleaned text to fix:/i.test(candidate)) {
     return "polish response echoed the prompt";
@@ -1473,9 +1538,13 @@ function validatePolishCandidate(
     return "polish response self-correction rewrite changed too much text";
   }
   if (
-    /(?:^|\n)\s*\d{1,2}\.\s+\S/u.test(candidate) &&
+    lineListMarkers(candidate) !== "" &&
     !hasNumberedMarkdownList(cleanedText) &&
-    !allowedSpokenListRewrite
+    !allowedSpokenListRewrite &&
+    // A marker the cleaned text already starts a line with, at the same place
+    // in his words, is not invented (a long take's later chunk starts at "3.").
+    // A positive match only: two empty lists never excuse anything.
+    !(lineListMarkers(cleanedText) !== "" && lineListMarkers(candidate) === lineListMarkers(cleanedText))
   ) {
     return POLISH_REJECTION_REASONS.INVENTED_LIST_ITEM;
   }
@@ -1576,6 +1645,310 @@ function validatePolishCandidate(
   return null;
 }
 
+const ordinalWords = [
+  "", "first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth",
+  "tenth", "eleventh", "twelfth", "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+  "seventeenth", "eighteenth", "nineteenth",
+];
+const ordinalTens = ["twentieth", "thirtieth", "fortieth", "fiftieth", "sixtieth", "seventieth", "eightieth", "ninetieth"];
+
+function ordinalForm(n: number): string {
+  const unit = n % 10;
+  const suffix = n >= 11 && n <= 13 ? "th" : ["th", "st", "nd", "rd"][unit] ?? "th";
+  return n + suffix;
+}
+
+const numberForms = new Map<string, string>();
+for (const [word, n] of Object.entries(NUMBER_WORD_VALUES)) {
+  numberForms.set(word, String(n));
+  if (n === 0) continue;
+  numberForms.set(n < 20 ? ordinalWords[n] : ordinalTens[n / 10 - 2], ordinalForm(n));
+  if (n < 20) continue;
+  for (const [unit, value] of Object.entries(UNIT_NUMBER_WORD_VALUES)) {
+    if (!value) continue;
+    numberForms.set(word + " " + unit, String(n + value));
+    numberForms.set(word + " " + ordinalWords[value], ordinalForm(n + value));
+  }
+}
+
+function numberSpans(text: string, skipMarkers: boolean) {
+  // Mask only for matching. All offsets refer to the original UTF-16 string.
+  const input = skipMarkers ? text.replace(/^[ \t]*\d{1,2}\.([ \t]+)/gmu, m => " ".repeat(m.length)) : text;
+  const words = [...input.matchAll(/[\p{L}\p{M}\p{N}_]+/gu)];
+  const spans = [];
+  let fence = "";
+  let end = 0;
+  for (let i = 0; i < words.length; i++) {
+    const start = words[i].index;
+    for (const [ticks] of input.slice(end, start).matchAll(/`+/gu)) {
+      if (!fence) fence = ticks;
+      else if (ticks === fence) fence = "";
+    }
+    const word = words[i][0].toLowerCase();
+    end = start + words[i][0].length;
+    const next = words[i + 1];
+    const pair = next && /^(?:[ \t]+|-)$/u.test(input.slice(end, next.index))
+      ? numberForms.get(word + " " + next[0].toLowerCase()) : undefined;
+    if (pair) {
+      end = next.index + next[0].length;
+      i++;
+    }
+    const digit = /^\d+(?:st|nd|rd|th)?$/u.test(word);
+    const key = pair ?? (digit ? word : numberForms.get(word));
+    if (!key) continue;
+    const before = text.slice(Math.max(0, start - 2), start);
+    const after = text.slice(end, end + 2);
+    const protectedSpan = !!fence || /[=(\[][ \t]$/u.test(before) ||
+      /[\/\\@#$=+*(\[<%-]$|\w[.:,]$/u.test(before) ||
+      /^[\/\\=+*()\]<>%-]|^[.:,]\w/u.test(after) ||
+      (digit && /^[ \t]*$/u.test(text.slice(text.lastIndexOf("\n", start - 1) + 1, start)) && /^\.\s/u.test(after));
+    spans.push({ start, end, key, digit, protectedSpan });
+  }
+  return spans;
+}
+
+function startsNumberSentence(text: string, start: number): boolean {
+  const prefix = text.slice(0, start).trimEnd();
+  if (prefix.endsWith("...") || prefix.endsWith("…")) return false;
+  if (prefix.endsWith(".")) return !endsWithAbbreviation(text, prefix.length);
+  return !prefix || /[!?]$/u.test(prefix) || text.slice(prefix.length, start).includes("\n");
+}
+
+// Cleanup writes most lone "one"s as 1, pronouns included ("the first 1").
+// When polish gives the word back it stays, except as a label's number or in
+// a number phrase, whose other number is restored too ("step 1", "1 of 3").
+function keepsProseOne(reply: string, spans: ReturnType<typeof numberSpans>, i: number): boolean {
+  if (!/^one$/iu.test(reply.slice(spans[i].start, spans[i].end))) return false;
+  if (/\b(?:number|step|version|tier|level|line|row|column|page|chapter|section|item|option|port|code|route)[ \t]+$/iu
+    .test(reply.slice(0, spans[i].start))) return false;
+  const joined = (a: number) => spans[a] && spans[a + 1] &&
+    /^(?:,|,?[ \t]+(?:or|and|to|through|in|of|out of|plus|minus|by|times))[ \t]+$/iu.test(reply.slice(spans[a].end, spans[a + 1].start));
+  return !joined(i - 1) && !joined(i);
+}
+
+// Project only equal values in order. Full lexical validation still runs on
+// the result, including pronoun protection, and polishedText keeps the reply.
+function restoreNumberForms(cleaned: string, reply: string): string {
+  const source = numberSpans(cleaned, false);
+  const target = numberSpans(reply, hasNumberedMarkdownList(reply) && isAllowedSpokenListRewrite(cleaned, reply));
+  let result = "";
+  let offset = 0;
+  let uncertain = Math.max(0, source.length - target.length);
+  for (let i = 0; i < target.length; i++) {
+    const from = source[i];
+    const to = target[i];
+    if (!from) {
+      uncertain++;
+      continue;
+    }
+    if (from.digit === to.digit) continue;
+    if (source.length !== target.length || from.key !== to.key || from.protectedSpan || to.protectedSpan) {
+      uncertain++;
+      continue;
+    }
+    if (keepsProseOne(reply, target, i)) continue;
+    let spelling = cleaned.slice(from.start, from.end);
+    if (!from.digit && startsNumberSentence(reply, to.start)) {
+      spelling = spelling[0].toUpperCase() + spelling.slice(1);
+    }
+    result += reply.slice(offset, to.start) + spelling;
+    offset = to.end;
+  }
+  if (uncertain) console.error(`[voicelayer] ${JSON.stringify({ event: "polish_number_form_unmapped", count: uncertain })}`);
+  return result + reply.slice(offset);
+}
+
+// Exactly what the rules stage removes; all-caps forms are acronyms it keeps.
+const CLEANUP_FILLER = /^(?:um|uh|er)$/iu;
+const CLEANUP_FILLER_ACRONYM = /^(?:UM|UH|ER)$/u;
+const SENTENCE_START = /(?:^|[.!?]["'”’)\]]*\s+|\n\s*)$/u;
+
+// Only a whole plain lower-case token of three letters or more takes a
+// sentence capital: never "mm", "mg", "foo_bar" or "mW".
+function takesSentenceCapital(word: string): boolean {
+  return /^\p{Ll}+(?:['’]\p{Ll}+)*$/u.test(word) && (word.match(/\p{Ll}/gu)?.length ?? 0) >= 3;
+}
+
+const CASE_TOKEN = /[\p{L}\p{M}\p{N}_]+(?:['’.\-][\p{L}\p{M}\p{N}_]+)*/gu;
+// The word guard's own boundaries: a reply may join or split words at . - or _.
+const CASE_PART = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
+
+// The case rule for what only the new paths deliver (a second chance, a
+// salvaged span, a stitched take), never for a reply base accepts. Aligned
+// whole tokens: a cleaned word with a capital after its first letter, a digit
+// or an underscore must come back identical; any other may change only the
+// case of its first letter. Fails closed over the alignment cap.
+export function polishCaseRuleViolated(cleaned: string, result: string, token = CASE_TOKEN): boolean {
+  if (token === CASE_TOKEN && /[._-][\p{L}\p{M}\p{N}]/u.test(`${cleaned}\n${result}`) &&
+      polishCaseRuleViolated(cleaned, result, CASE_PART)) return true;
+  const a = cleaned.match(token) ?? [], b = result.match(token) ?? [];
+  if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return true;
+  const ids = new Map<string, number>();
+  const id = (word: string) => {
+    const key = word.toLowerCase().replace(/’/gu, "'");
+    let value = ids.get(key);
+    if (value === undefined) ids.set(key, value = ids.size);
+    return value;
+  };
+  const ka = Int32Array.from(a, id), kb = Int32Array.from(b, id);
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  const rest = (text: string) => [...text].slice(1).join("");
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (ka[i] === kb[j]) {
+      const source = a[i].replace(/’/gu, "'"), word = b[j].replace(/’/gu, "'");
+      const exact = /[\p{N}_]/u.test(source) || /\p{Lu}/u.test(rest(source));
+      if (exact ? word !== source : rest(word) !== rest(source)) return true;
+      i++; j++;
+    } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else j++;
+  }
+  return false;
+}
+
+/**
+ * The cleaned forms win, as with number forms. Polish sees the raw text and
+ * puts back an um/uh/er the rules stage removed: drop it again. A word polish
+ * only joined or split ("e-mail" → "email") keeps the cleaned spelling. Words
+ * only ever move toward the cleaned text; every guard still runs afterwards.
+ */
+function restoreCleanedForms(cleaned: string, reply: string): string {
+  // Whole tokens: "foo_bar" and "v2" are one word each.
+  const pattern = /[\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*/gu;
+  const a = [...cleaned.matchAll(pattern)], b = [...reply.matchAll(pattern)];
+  if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) return reply;
+  // Word keys once, as integers, never per cell.
+  const keyOf = (match: RegExpMatchArray) => match[0].toLowerCase().replace(/’/gu, "'");
+  const ids = new Map<string, number>();
+  const id = (match: RegExpMatchArray) => {
+    const key = keyOf(match);
+    let value = ids.get(key);
+    if (value === undefined) ids.set(key, value = ids.size);
+    return value;
+  };
+  const ka = Int32Array.from(a, id), kb = Int32Array.from(b, id);
+  const end = (match: RegExpMatchArray) => match.index! + match[0].length;
+  const lcs = Array.from({ length: a.length + 1 }, () => new Uint32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      lcs[i][j] = ka[i] === kb[j] ? lcs[i + 1][j + 1] + 1 : Math.max(lcs[i + 1][j], lcs[i][j + 1]);
+    }
+  }
+  // matchedTo[j]: the cleaned word that reply word j is aligned with, or -1.
+  const matchedTo = new Int32Array(b.length).fill(-1);
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (ka[i] === kb[j]) { matchedTo[j] = i; i++; j++; }
+    else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
+    else j++;
+  }
+  const atSentenceStart = (word: RegExpMatchArray) => SENTENCE_START.test(cleaned.slice(0, word.index!));
+  const edits: Array<{ start: number; end: number; text: string; next?: string; capitalize?: boolean }> = [];
+  const hunk = (i0: number, i1: number, j0: number, j1: number) => {
+    if (j0 === j1) return;
+    const inserted = b.slice(j0, j1);
+    if (i0 === i1 && inserted.every(m => CLEANUP_FILLER.test(m[0]) && !CLEANUP_FILLER_ACRONYM.test(m[0]))) {
+      // Take the filler's own trailing comma and space; at the very end, the space before it.
+      if (j1 < b.length) {
+        const start = b[j0].index!;
+        // A removed filler that opened a sentence: a word the cleaned text also
+        // starts a sentence with takes its cleaned spelling; otherwise only a
+        // whole plain lower-case word of three letters or more gets the capital.
+        const source = matchedTo[j1] >= 0 ? a[matchedTo[j1]] : undefined;
+        const opens = SENTENCE_START.test(reply.slice(0, start));
+        if (opens && source && atSentenceStart(source)) {
+          edits.push({ start, end: b[j1].index!, text: "", next: source[0] });
+        } else {
+          edits.push({ start, end: b[j1].index!, text: "", capitalize: opens && takesSentenceCapital(b[j1][0]) });
+        }
+      } else {
+        edits.push({ start: j0 > 0 ? end(b[j0 - 1]) : b[j0].index!, end: end(b[j1 - 1]), text: "" });
+      }
+      return;
+    }
+    if (i0 === i1) return;
+    if (a.slice(i0, i1).map(keyOf).join("") !== inserted.map(keyOf).join("")) return;
+    let text = cleaned.slice(a[i0].index!, end(a[i1 - 1]));
+    // Keep polish's sentence-start capital under the same rule as a filler's.
+    if (SENTENCE_START.test(reply.slice(0, b[j0].index!)) && /^\p{Lu}/u.test(inserted[0][0]) &&
+        !atSentenceStart(a[i0]) && takesSentenceCapital(a[i0][0])) {
+      text = text[0].toUpperCase() + text.slice(1);
+    }
+    edits.push({ start: b[j0].index!, end: end(b[j1 - 1]), text });
+  };
+  let i = 0, j = 0, i0 = 0, j0 = 0;
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && ka[i] === kb[j]) {
+      hunk(i0, i, j0, j);
+      i++; j++; i0 = i; j0 = j;
+    } else if (j >= b.length || (i < a.length && lcs[i + 1][j] >= lcs[i][j + 1])) i++;
+    else j++;
+  }
+  hunk(i0, i, j0, j);
+  let result = reply;
+  for (const edit of edits.reverse()) {
+    result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+    if (edit.next !== undefined) {
+      result = result.slice(0, edit.start) + edit.next + result.slice(edit.start + edit.next.length);
+    } else if (edit.capitalize) {
+      result = result.slice(0, edit.start) + result.slice(edit.start).replace(/^\p{Ll}/u, c => c.toUpperCase());
+    }
+  }
+  return result;
+}
+
+/** A projection failure leaves the reply as it was for normal validation. */
+export function guardedCleanedForms(cleaned: string, candidate: string, project = restoreCleanedForms): string {
+  try {
+    return project(cleaned, candidate);
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_cleaned_form_guard_error"}');
+    } catch {
+      // A logging failure must not discard the candidate either.
+    }
+    return candidate;
+  }
+}
+
+/**
+ * Cleaned forms are a second chance, never a rewrite of accepted polish: they
+ * apply only when the reply as given is refused. A refusal keeps its first reason.
+ */
+function validateWithCleanedForms(
+  cleaned: string, candidate: string, env: STTPolishEnv, commands: ReadonlySet<string>,
+): { projected: string; validationReason: string | null } {
+  const validationReason = validatePolishCandidate(cleaned, candidate, env, commands);
+  if (!validationReason) return { projected: candidate, validationReason };
+  const restored = guardedCleanedForms(cleaned, candidate);
+  // Restoring every change back to the cleaned text is a refusal, not polish.
+  return restored !== candidate && restored.trim() !== cleaned.trim() &&
+    !validatePolishCandidate(cleaned, restored, env, commands) && !polishCaseRuleViolated(cleaned, restored)
+    ? { projected: restored, validationReason: null }
+    : { projected: candidate, validationReason };
+}
+
+/** A projection failure leaves the original reply for normal validation. */
+export function guardedNumberForms(
+  cleaned: string,
+  candidate: string,
+  project = restoreNumberForms,
+): string {
+  try {
+    return project(cleaned, candidate);
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_number_form_guard_error"}');
+    } catch {
+      // A logging failure must not discard the candidate either.
+    }
+    return candidate;
+  }
+}
+
 function applyPolishCandidate(
   cleanedText: string,
   polishedText: string,
@@ -1598,8 +1971,11 @@ function applyPolishCandidate(
     !/[\r\n]/u.test(trimmedPolishedText)
     ? trimmedPolishedText.replace(/^[-—][ \t]+(?=\S)/u, "")
     : trimmedPolishedText;
-  const validationReason = validatePolishCandidate(cleanedText, candidateText, env);
-  const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, candidateText);
+  const commands = getSTTDictionaryCommands(env);
+  const { projected, validationReason } = validateWithCleanedForms(
+    cleanedText, guardedNumberForms(cleanedText, candidateText), env, commands,
+  );
+  const restoredText = validationReason ? null : restoreSourceEllipsisMarkers(cleanedText, projected);
   const rejectionReason = validationReason ??
     (restoredText === null ? POLISH_REJECTION_REASONS.CHANGED_LEXICAL_CONTENT : null);
   if (mode === "shadow") {
@@ -1621,6 +1997,75 @@ function applyPolishCandidate(
     );
   }
   return buildResult(guardedPolishText(cleanedText, restoredText), candidateText, "applied", undefined, retried);
+}
+
+/** The same acceptance path as a whole reply, for one span. */
+function acceptPolishSpan(cleaned: string, candidate: string, env: STTPolishEnv, commands: ReadonlySet<string>): string | null {
+  const { projected, validationReason } = validateWithCleanedForms(cleaned, guardedNumberForms(cleaned, candidate), env, commands);
+  if (validationReason) return null;
+  const restored = restoreSourceEllipsisMarkers(cleaned, projected);
+  if (restored === null) return null;
+  const span = guardedPolishText(cleaned, restored);
+  // A salvaged span is delivered only by the new path: it obeys the case rule.
+  return polishCaseRuleViolated(cleaned, span) ? null : span;
+}
+
+// On the M4 replay a salvaged take's whole polish call took p90 56-63 ms and at
+// most 105-138 ms, so 100 ms of salvage finishes nearly every take. Past it the
+// cost is one span check in flight plus the whole-take check, added to a model
+// reply that already took seconds; unbounded, one synthetic take took 134 ms.
+export const SALVAGE_TIME_LIMIT_MS = 100;
+
+/**
+ * A rejected reply keeps every span the guards accept; only a failing span
+ * falls back to its own text. The stitched take must pass the whole-take guards
+ * too, or the take stays rejected. Runs after any retry decision; no model call.
+ * Synchronous and before delivery, so it has its own wall-clock limit, checked
+ * between spans: past it, every span not yet checked keeps his cleaned text.
+ */
+export function salvageRejectedPolish(
+  cleanedText: string,
+  result: STTPolishResult,
+  env: STTPolishEnv,
+  { limitMs = SALVAGE_TIME_LIMIT_MS, now = () => performance.now() }: { limitMs?: number; now?: () => number } = {},
+): STTPolishResult {
+  if (result.status !== "rejected" || result.mode !== "on" || !result.polishedText) return result;
+  const startedAt = now();
+  try {
+    // Only commands present in the cleaned text are checked; none without a "/".
+    const commands = cleanedText.includes("/") ? getSTTDictionaryCommands(env) : new Set<string>();
+    const pieces = salvageSpans(
+      cleanedText,
+      result.polishedText,
+      (cleaned, candidate) => acceptPolishSpan(cleaned, candidate, env, commands),
+      (cleaned, candidate) => punctuationFloorFallbackText(cleaned, candidate),
+      () => now() - startedAt >= limitMs,
+    );
+    if (!pieces) return result;
+    const text = pieces.map(piece => piece.text).join("");
+    if (validatePolishCandidate(cleanedText, text, env, commands) || restoreSourceEllipsisMarkers(cleanedText, text) === null ||
+        polishCaseRuleViolated(cleanedText, text)) {
+      return result;
+    }
+    const count = (kind: string) => pieces.filter(piece => piece.kind === kind).length;
+    return {
+      ...result,
+      text,
+      status: "partial",
+      changed: text !== cleanedText,
+      polished: true,
+      latencyMs: result.latencyMs + now() - startedAt,
+      reason: `Polish salvage: polished=${count("polished")}, unchanged=${count("same")}, raw=${count("raw")}` +
+        `${count("late") ? `, late=${count("late")}` : ""}; ${result.reason ?? "rejected"}`,
+    };
+  } catch {
+    try {
+      console.error('[voicelayer] {"event":"polish_salvage_error"}');
+    } catch {
+      // The rejected result is still delivered.
+    }
+    return result;
+  }
 }
 
 /**
@@ -1666,7 +2111,7 @@ class PolishTransportError extends Error {
   }
 }
 
-function polishFailureKind(error: unknown): STTPolishFailureKind {
+export function polishFailureKind(error: unknown): STTPolishFailureKind {
   if (error instanceof PolishTransportError) return error.failureKind;
   if (error instanceof Error && error.name === "AbortError") return "timeout";
   if (error && typeof error === "object") {
@@ -1730,40 +2175,70 @@ async function checkPolishEndpointHealth(
   }
 }
 
+function polishRequestBody(
+  env: STTPolishEnv,
+  rawText: string,
+  cleanedText: string,
+  maxTokens: number,
+  retryReason?: STTPolishRetryReason,
+) {
+  return {
+    model: getSTTPolishModel(env),
+    messages: [
+      {
+        role: "system",
+        content: buildPolishSystemPrompt(retryReason),
+      },
+      { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
+    ],
+    temperature: 0,
+    seed: 0,
+    top_p: 1,
+    top_k: 0,
+    max_tokens: maxTokens,
+    repetition_penalty: 0,
+    stream: false,
+    stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
+  };
+}
+
+// MLX retains one prompt. Only the last POST to the managed endpoint can
+// supply it. Keep the synthetic prefix and launch identity, never take text.
+let lastProbe: {
+  signal: AbortSignal;
+  body: string;
+  joined?: Promise<STTPolishWarmupResult>;
+} | undefined;
+
 async function requestPolishOverHttp(
   endpoint: string,
   rawText: string,
   cleanedText: string,
   env: STTPolishEnv,
   timeoutMs: number,
-  options: { retryReason?: STTPolishRetryReason } = {},
+  options: { retryReason?: STTPolishRetryReason; attempt: number } = { attempt: 1 },
 ): Promise<string> {
+  const managed = endpoint === DEFAULT_POLISH_ENDPOINT;
+  const joined = managed && !lastProbe?.signal.aborted && lastProbe?.joined;
+  // Only a locally completed probe can be joined here. Never wait for a
+  // separate warm-up POST. Its prefill may outlive the take's deadline.
+  if (joined) await joined;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(endpoint, {
+    const reused = !!joined && lastProbe?.joined === joined && !lastProbe.signal.aborted;
+    if (managed) lastProbe = undefined;
+    const pending = fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          {
-            role: "system",
-            content: buildPolishSystemPrompt(options.retryReason),
-          },
-          { role: "user", content: buildPolishUserPrompt(rawText, cleanedText) },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: getSTTPolishMaxTokens(cleanedText),
-        repetition_penalty: 0,
-        stream: false,
-        stop: ["\nRaw Whisper text:", "\nVoiceLayer cleaned text to fix:"],
-      }),
+      body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
     });
+    // Same synchronous turn as dispatch, before any completion can run.
+    if (managed && options.attempt === 1 && env.VOICELAYER_STT_POLISH_TOKEN_COUNTS === "1") {
+      appendControlLayerEvent("transcription.polish.dispatch", { joined_launch: reused }, { topic: "voice.transcription" });
+    }
+    const response = await pending;
     if (!response.ok) {
       throw new PolishTransportError(`polish endpoint failed: ${response.status} ${response.statusText}`, "endpoint-error");
     }
@@ -1775,7 +2250,10 @@ async function requestPolishOverHttp(
         }`,
       );
     }
-    return extractPolishResponseText(payload);
+    const text = extractPolishResponseText(payload);
+    controller.signal.throwIfAborted();
+    logPolishTokenCounts(env, payload.usage, "polish", options.attempt, options.retryReason);
+    return text;
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new PolishTransportError(`polish request timed out after ${timeoutMs}ms`, "timeout");
@@ -1786,34 +2264,43 @@ async function requestPolishOverHttp(
   }
 }
 
-async function requestPolishWarmupOverHttp(
+export async function requestPolishWarmupOverHttp(
   endpoint: string,
   env: STTPolishEnv,
   timeoutMs: number,
+  launchSignal?: AbortSignal,
 ): Promise<void> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // The single-entry MLX cache can reuse everything through the user
+    // template header. Never send actual dictation during warm-up.
+    const body = JSON.stringify(isPolishWarmPrefixEnabled(env)
+      ? polishRequestBody(env, "Warm up.", "Warm up.", 1)
+      : {
+          model: getSTTPolishModel(env),
+          messages: [
+            { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
+            { role: "user", content: "Warm up." },
+          ],
+          temperature: 0,
+          seed: 0,
+          top_p: 1,
+          top_k: 0,
+          max_tokens: 1,
+          stream: false,
+        });
+    if (endpoint === DEFAULT_POLISH_ENDPOINT) {
+      lastProbe = launchSignal && isPolishWarmPrefixEnabled(env) ? { signal: launchSignal, body } : undefined;
+    }
     const response = await fetch(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      signal: controller.signal,
-      body: JSON.stringify({
-        model: getSTTPolishModel(env),
-        messages: [
-          { role: "system", content: "You are warming up for VoiceLayer dictation polish. Reply with one punctuation mark." },
-          { role: "user", content: "Warm up." },
-        ],
-        temperature: 0,
-        seed: 0,
-        top_p: 1,
-        top_k: 0,
-        max_tokens: 1,
-        stream: false,
-      }),
+      signal: launchSignal ? AbortSignal.any([launchSignal, controller.signal]) : controller.signal,
+      body,
     });
     if (!response.ok) {
-      throw new Error(`polish warmup failed: ${response.status} ${response.statusText}`);
+      throw new PolishTransportError(`polish warmup failed: ${response.status} ${response.statusText}`, "endpoint-error");
     }
     const payload = (await response.json()) as OpenAIChatCompletionResponse;
     if (payload.error) {
@@ -1824,9 +2311,12 @@ async function requestPolishWarmupOverHttp(
       );
     }
     extractPolishResponseText(payload);
+    controller.signal.throwIfAborted();
+    launchSignal?.throwIfAborted();
+    logPolishTokenCounts(env, payload.usage, launchSignal ? "baseline" : "warmup");
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
-      throw new Error(`polish warmup timed out after ${timeoutMs}ms`);
+      throw new PolishTransportError(`polish warmup timed out after ${timeoutMs}ms`, "timeout");
     }
     throw err;
   } finally {
@@ -1834,13 +2324,22 @@ async function requestPolishWarmupOverHttp(
   }
 }
 
-export async function warmPolishEndpoint(env: STTPolishEnv = process.env): Promise<STTPolishWarmupResult> {
+export function warmPolishEndpoint(env: STTPolishEnv = process.env): Promise<STTPolishWarmupResult> {
   if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) || getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT) return warmPolishEndpointReady(env);
-  const { withSTTPolishServer } = await import("./stt-polish-server");
-  return withSTTPolishServer(() => warmPolishEndpointReady(env), { env });
+  const startedAt = performance.now();
+  const result: Promise<STTPolishWarmupResult> = import("./stt-polish-server").then(({ withSTTPolishServer }) =>
+    withSTTPolishServer<STTPolishWarmupResult>(async (confirm, probe) => {
+      if (probe && !probe.aborted && lastProbe?.signal === probe && isPolishWarmPrefixEnabled(env) &&
+          lastProbe.body === JSON.stringify(polishRequestBody(env, "Warm up.", "Warm up.", 1))) {
+        lastProbe.joined = result;
+        return { status: "warmed", latencyMs: performance.now() - startedAt };
+      }
+      return warmPolishEndpointReady(env, confirm);
+    }, { env }));
+  return result;
 }
 
-async function warmPolishEndpointReady(env: STTPolishEnv): Promise<STTPolishWarmupResult> {
+async function warmPolishEndpointReady(env: STTPolishEnv, confirmGeneration?: () => void): Promise<STTPolishWarmupResult> {
   const startedAt = performance.now();
   const buildResult = (
     status: STTPolishWarmupStatus,
@@ -1875,6 +2374,7 @@ async function warmPolishEndpointReady(env: STTPolishEnv): Promise<STTPolishWarm
       env,
       getSTTPolishWarmupTimeoutMs(env),
     );
+    confirmGeneration?.();
     return buildResult("warmed");
   } catch (err) {
     return buildResult(
@@ -2016,6 +2516,11 @@ function writePolishLog(
 
 export async function polishTranscriptionText(input: STTPolishInput): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
+  // Refuse an unsafe test path before timers, chunk fallbacks or best-effort
+  // logging can hide the error. Skipped takes never write a row.
+  if (getSTTPolishMode(env) !== "off" && input.cleanedText.trim()) {
+    requireIsolatedOverride(env, "QA_VOICE_STT_POLISH_LOG_PATH");
+  }
   // The legacy Unix transport already has its own short timeout and response contract.
   if (getSTTPolishMode(env) === "on" && getSTTPolishEndpoint(env) && input.cleanedText.length > POLISH_CHUNK_CHARS * 2) {
     // Bound wasted work, not input length. Every word in every remaining chunk survives.
@@ -2035,7 +2540,7 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      withSTTPolishServer(() => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt), { env }),
+      withSTTPolishServer(confirm => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt, confirm), { env, polishDeadline: deadline }),
       new Promise<STTPolishResult>(resolve => {
         timer = setTimeout(() => {
           const mode = getSTTPolishMode(env);
@@ -2053,7 +2558,7 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
   } finally { clearTimeout(timer); }
 }
 
-async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false): Promise<STTPolishResult> {
+async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false, confirmGeneration?: () => void): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
   const mode = getSTTPolishMode(env);
   const surface = input.surface ?? "dictation";
@@ -2127,6 +2632,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
         env,
         remainingMs(),
       );
+      confirmGeneration?.();
       const result = applyPolishCandidate(
         input.cleanedText,
         polishedText,
@@ -2144,7 +2650,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             ? "rejected"
             : null;
       if (retryReason && remainingMs() < 2_000) {
-        const exhausted = buildResult(buildFallbackText(result.polishedText ?? undefined), result.polishedText, result.status, result.error);
+        const exhausted = salvageRejectedPolish(input.cleanedText, buildResult(buildFallbackText(result.polishedText ?? undefined), result.polishedText, result.status, result.error), env);
         writePolishLog(exhausted, input.rawText, input.cleanedText, env);
         return exhausted;
       }
@@ -2164,9 +2670,9 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
                 input.cleanedText,
                 env,
                 remainingMs(),
-                { retryReason },
+                { retryReason, attempt },
               );
-              latestResult = applyPolishCandidate(
+              latestResult = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
                 input.cleanedText,
                 retryPolishedText,
                 mode,
@@ -2174,7 +2680,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
                 buildFallbackText,
                 env,
                 true,
-              );
+              ), env);
               if (
                 latestResult.status !== "applied" ||
                 latestResult.polishedText !== input.cleanedText ||
@@ -2229,9 +2735,9 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             input.cleanedText,
             env,
             remainingMs(),
-            { retryReason },
+            { retryReason, attempt: 2 },
           );
-          const retryResult = applyPolishCandidate(
+          const retryResult = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
             input.cleanedText,
             retryPolishedText,
             mode,
@@ -2239,18 +2745,18 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
             buildFallbackText,
             env,
             true,
-          );
+          ), env);
           writePolishLog(retryResult, input.rawText, input.cleanedText, env);
           return retryResult;
         } catch (retryErr) {
-          const retryFailedResult = buildResult(
+          const retryFailedResult = salvageRejectedPolish(input.cleanedText, buildResult(
             buildFallbackText(result.polishedText ?? undefined),
             result.polishedText,
             result.status,
             retryErr instanceof Error ? retryErr.message : String(retryErr),
             true,
             polishFailureKind(retryErr),
-          );
+          ), env);
           writePolishLog(
             retryFailedResult,
             input.rawText,
@@ -2260,8 +2766,9 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
           return retryFailedResult;
         }
       }
-      writePolishLog(result, input.rawText, input.cleanedText, env);
-      return result;
+      const settled = salvageRejectedPolish(input.cleanedText, result, env);
+      writePolishLog(settled, input.rawText, input.cleanedText, env);
+      return settled;
     } catch (err) {
       const result = buildResult(
         buildFallbackText(),
@@ -2294,14 +2801,14 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
       },
       getSTTPolishSocketTimeoutMs(env),
     );
-    const result = applyPolishCandidate(
+    const result = salvageRejectedPolish(input.cleanedText, applyPolishCandidate(
       input.cleanedText,
       polishedText,
       mode,
       buildResult,
       buildFallbackText,
       env,
-    );
+    ), env);
     writePolishLog(result, input.rawText, input.cleanedText, env);
     return result;
   } catch (err) {

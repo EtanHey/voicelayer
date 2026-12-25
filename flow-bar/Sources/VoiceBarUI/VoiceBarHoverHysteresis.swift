@@ -52,6 +52,14 @@ public struct VoiceBarHoverHysteresis: Equatable, Sendable {
         return [.scheduleExit(after: Self.exitDelay)]
     }
 
+    /// Forgets the pointer, as if an exit had settled. A surface closed under a resting pointer (the finished
+    /// read's idle timer) needs this so the next movement over the core expands again.
+    public mutating func reset() -> [VoiceBarHoverHysteresisEffect] {
+        let wasHovering = isHovering
+        self = Self()
+        return wasHovering ? [.hoverChanged(false)] : []
+    }
+
     public mutating func exitDelayElapsed() -> [VoiceBarHoverHysteresisEffect] {
         guard hasPendingExit else { return [] }
         hasPendingExit = false

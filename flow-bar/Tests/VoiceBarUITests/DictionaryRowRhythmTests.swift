@@ -290,23 +290,37 @@ import XCTest
         VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-        func bands() throws -> [ClosedRange<CGFloat>] {
-            Pixels(try EtanQA0510Tests.fixedScaleBitmap(host)).bands().filter { $0.lowerBound > 50 && $0.upperBound < 290 }
+        func bands(_ bitmap: NSBitmapImageRep) -> [ClosedRange<CGFloat>] {
+            Pixels(bitmap).bands().filter { $0.lowerBound > 50 && $0.upperBound < 290 }
         }
-        XCTAssertEqual(try bands(), [122...154], "the user's selection shows on BRAVO")
+        let selected = bands(try EtanQA0510Tests.fixedScaleBitmap(host))
         // Another window resigning key (the notch drawer's panel is usually never key) leaves this band alone.
         let other = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
         other.isReleasedWhenClosed = false
         defer { other.close() }
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: other)
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(try bands(), [122...154], "a resign for another window does not touch this list")
+        XCTAssertEqual(bands(try EtanQA0510Tests.fixedScaleBitmap(host)), selected,
+                       "a resign for another window does not touch this list")
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(try bands(), [], "the band goes when the hosting window resigns key")
+        let resigned = try EtanQA0510Tests.fixedScaleBitmap(host)
+        XCTAssertEqual(bands(resigned), [], "the band goes when the hosting window resigns key")
+        // Selection hides the two dividers but preserves their space. Once visible,
+        // they locate BRAVO in this window even if the whole list shifted by a point.
+        let bravo = try textBox(recognize(resigned), "BRAVO")
+        let lines = Pixels(resigned).hairlines()
+        let top = try XCTUnwrap(lines.last { $0.upperBound <= bravo.midY }).upperBound
+        let below = lines.filter { $0.lowerBound >= bravo.midY }
+        let bottom = try XCTUnwrap(below.first).lowerBound
+        let next = try XCTUnwrap(below.dropFirst().first).lowerBound
+        XCTAssertEqual(next - bottom, 33, "BRAVO and CHARLIE keep the same row pitch")
+        XCTAssertEqual(bottom - top, 32, "BRAVO occupies one full row")
+        XCTAssertEqual(selected, [top...bottom], "the selection fills exactly BRAVO's slot")
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))
-        XCTAssertEqual(try bands(), [], "coming back to key on its own does not bring the band back")
+        XCTAssertEqual(bands(try EtanQA0510Tests.fixedScaleBitmap(host)), [],
+                       "coming back to key on its own does not bring the band back")
     }
 
     /// The wiring the model depends on: both of a row's action stops report focus, and the delete's focus return

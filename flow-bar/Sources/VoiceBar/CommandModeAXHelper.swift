@@ -135,7 +135,9 @@ final class CommandModeAXHelper {
             return nil
         }
         let window = readElement(element, attribute: kAXWindowAttribute as CFString)
-        return targetEligibility(element, pid: pid) {
+        // A later check can lose the answer the capture had; the refusal then has the same reason.
+        var recheckLostSecureState = false
+        return targetEligibility(element, pid: pid, secureStateLost: { recheckLostSecureState }) {
             guard AXIsProcessTrusted() else { return focusDeclined("ax_untrusted", pid: pid) }
             guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
                 return focusDeclined("frontmost_pid_changed", pid: pid)
@@ -149,6 +151,7 @@ final class CommandModeAXHelper {
                 guard CFEqual(currentWindow, window) else { return focusDeclined("window_changed", pid: pid) }
             }
             let rechecked = targetEligibility(current, pid: pid, matchesCurrentFocus: { true })
+            recheckLostSecureState = rechecked.secureStateUnknown()
             let reason: String? = requiresWritableAX ? rechecked.typingRejectionReason(into: pid)
                 : rechecked.typingHostRejectionReason(into: pid, allowsTerminalGroup: allowsTerminalGroup)
             var details = rechecked.diagnosticDetails
@@ -164,7 +167,8 @@ final class CommandModeAXHelper {
     static func typingEligibility(
         processIdentifier: pid_t, role: String?, subrole: String?, enabled: Bool?, editable: Bool?,
         selectedTextSettable: Bool, valueSettable: Bool, protectedContent: Bool,
-        enabledReadError: AXError? = nil,
+        enabledReadError: AXError? = nil, secureReadError: AXError? = nil,
+        secureStateLost: @escaping () -> Bool = { false },
         matchesCurrentFocus: @escaping () -> Bool
     ) -> DictationFocusedTargetEligibility {
         // TextEdit omits AXEnabled; writable text is disabled only by an explicit false.
@@ -172,6 +176,7 @@ final class CommandModeAXHelper {
             processIdentifier: processIdentifier, role: role,
             isEditable: enabledReadError == nil && enabled != false && (editable ?? (selectedTextSettable || valueSettable)),
             isSecure: subrole == kAXSecureTextFieldSubrole || protectedContent,
+            secureStateUnknown: { secureReadError != nil || secureStateLost() },
             matchesCurrentFocus: matchesCurrentFocus,
             diagnosticDetails: [
                 "enabledAttribute": enabledReadError == nil ? enabled.map(String.init) ?? "nil" : "error",
@@ -181,24 +186,37 @@ final class CommandModeAXHelper {
                 "valueSettable": String(valueSettable),
                 "protectedContent": String(protectedContent),
                 "subrole": subrole ?? "nil",
+                "secureReadStatus": secureReadError.map { String($0.rawValue) } ?? "ok_or_absent",
             ]
         )
     }
 
     private static func targetEligibility(
-        _ element: AXUIElement, pid: pid_t, matchesCurrentFocus: @escaping () -> Bool
+        _ element: AXUIElement, pid: pid_t, secureStateLost: @escaping () -> Bool = { false },
+        matchesCurrentFocus: @escaping () -> Bool
     ) -> DictationFocusedTargetEligibility {
+        // First, because it settles the most and its timeout is short: an app that does not answer it is
+        // refused here instead of being asked six more times with the default timeout on the main thread.
+        let secure = SecureFieldEvidence.read(element)
+        if let error = secure.unresolvedError {
+            logNativePaste("paste_native_focus", ["reason": "secure_state_unknown", "focusedPID": String(pid),
+                                                  "secureReadStatus": String(error.rawValue)])
+            return typingEligibility(
+                processIdentifier: pid, role: nil, subrole: secure.subrole, enabled: nil, editable: nil,
+                selectedTextSettable: false, valueSettable: false, protectedContent: false,
+                secureReadError: error, matchesCurrentFocus: { false })
+        }
         let enabled = readEnabledAttribute(element)
         return typingEligibility(
             processIdentifier: pid,
             role: readAttributeString(element, attribute: kAXRoleAttribute as CFString),
-            subrole: readAttributeString(element, attribute: kAXSubroleAttribute as CFString),
+            subrole: secure.subrole,
             enabled: enabled.value,
             editable: readAttributeBool(element, attribute: "AXEditable" as CFString),
             selectedTextSettable: isSettable(element, attribute: kAXSelectedTextAttribute as CFString),
             valueSettable: isSettable(element, attribute: kAXValueAttribute as CFString),
-            protectedContent: readAttributeBool(element, attribute: "AXProtectedContent" as CFString) == true,
-            enabledReadError: enabled.error,
+            protectedContent: secure.protectedContent,
+            enabledReadError: enabled.error, secureStateLost: secureStateLost,
             matchesCurrentFocus: matchesCurrentFocus
         )
     }
@@ -271,15 +289,15 @@ final class CommandModeAXHelper {
                     ancestor = readElement(current, attribute: kAXParentAttribute as CFString)
                 }
                 let role = readAttributeString(element, attribute: kAXRoleAttribute as CFString)
-                let subrole = readAttributeString(element, attribute: kAXSubroleAttribute as CFString)
+                let secure = SecureFieldEvidence.read(element)
                 let enabled = readEnabledAttribute(element)
                 if let reason = nativeWriteRejectionReason(
-                    role: role, subrole: subrole,
-                    protected: readAttributeBool(element, attribute: "AXProtectedContent" as CFString) == true,
+                    role: role, subrole: secure.subrole, protected: secure.protectedContent,
                     enabled: enabled.value,
                     selectedTextSettable: isSettable(element, attribute: kAXSelectedTextAttribute as CFString),
                     selectedRangeSettable: isSettable(element, attribute: kAXSelectedTextRangeAttribute as CFString),
-                    reachedWindow: reachedWindow, enabledReadError: enabled.error
+                    reachedWindow: reachedWindow, enabledReadError: enabled.error,
+                    secureReadError: secure.unresolvedError
                 ) {
                     if let error = enabled.error {
                         logNativePaste("paste_native_ax_guard_failed", ["reason": reason,
@@ -306,12 +324,13 @@ final class CommandModeAXHelper {
     static func nativeWriteRejectionReason(
         role: String?, subrole: String?, protected: Bool, enabled: Bool?,
         selectedTextSettable: Bool, selectedRangeSettable: Bool, reachedWindow: Bool,
-        enabledReadError: AXError? = nil
+        enabledReadError: AXError? = nil, secureReadError: AXError? = nil
     ) -> String? {
         guard reachedWindow else { return "window_not_in_ancestors" }
         guard role == kAXTextFieldRole || role == kAXTextAreaRole else { return "non_text_role" }
         guard subrole != kAXSecureTextFieldSubrole else { return "secure_target" }
         guard !protected else { return "protected_content" }
+        guard secureReadError == nil else { return "secure_state_unknown" }
         guard enabledReadError == nil else { return "enabled_read_failed" }
         guard enabled != false else { return "not_enabled" }
         guard selectedTextSettable else { return "selected_text_not_settable" }

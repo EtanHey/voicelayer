@@ -62,6 +62,7 @@ describe("stt-corrector", () => {
         mode: "rules",
         env: {
           QA_VOICE_STT_VOCABULARY_PATH: "",
+          QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
           VOICELAYER_STT_AGGRESSIVE_FILLERS: "0",
         },
       }).text,
@@ -71,6 +72,7 @@ describe("stt-corrector", () => {
         mode: "rules",
         env: {
           QA_VOICE_STT_VOCABULARY_PATH: "",
+          QA_VOICE_STT_COMMANDS_DIR: process.env.QA_VOICE_STT_COMMANDS_DIR,
           VOICELAYER_STT_AGGRESSIVE_FILLERS: "1",
         },
       }).text,

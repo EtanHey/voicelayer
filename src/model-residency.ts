@@ -12,17 +12,18 @@ const validSeconds = (value: unknown): value is number =>
 const settingsPath = (env: Env) => env.VOICELAYER_MODEL_SETTINGS_PATH?.trim() || join(getStateDir(env), "model-residency.json");
 
 /** away_unload_seconds stays undefined unless saved, so an unset threshold follows the default (never frozen into the file). */
-function savedResidency(env: Env): { idle_unload_seconds: number; unload_when_idle: boolean; away_unload_seconds?: number } {
+function savedResidency(env: Env): { idle_unload_seconds: number; unload_when_idle?: boolean; clone_keep_warm?: boolean; away_unload_seconds?: number } {
   const path = settingsPath(env);
   try {
     const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
     if (raw && typeof raw === "object") return {
       idle_unload_seconds: "idle_unload_seconds" in raw && validSeconds(raw.idle_unload_seconds) ? raw.idle_unload_seconds : DEFAULT_SECONDS,
-      unload_when_idle: "unload_when_idle" in raw && raw.unload_when_idle === true,
+      unload_when_idle: "unload_when_idle" in raw && typeof raw.unload_when_idle === "boolean" ? raw.unload_when_idle : undefined,
+      clone_keep_warm: "clone_keep_warm" in raw && typeof raw.clone_keep_warm === "boolean" ? raw.clone_keep_warm : undefined,
       away_unload_seconds: "away_unload_seconds" in raw && validSeconds(raw.away_unload_seconds) ? raw.away_unload_seconds : undefined,
     };
   } catch {}
-  return { idle_unload_seconds: DEFAULT_SECONDS, unload_when_idle: false };
+  return { idle_unload_seconds: DEFAULT_SECONDS };
 }
 
 /** Defined overrides lock the row, including empty/invalid values. The existing
@@ -33,10 +34,18 @@ export function modelIdlePolicy(env: Env = process.env) {
   return {
     unload_when_idle: envVar === "VOICELAYER_MODEL_UNLOAD_WHEN_IDLE"
       ? /^(1|true|on|yes)$/i.test(env[envVar]?.trim() ?? "")
-      : envVar !== null || savedResidency(env).unload_when_idle,
+      : envVar !== null || savedResidency(env).unload_when_idle === true,
     unload_when_idle_locked: envVar !== null,
     unload_when_idle_env_var: envVar,
   };
+}
+
+/** Absent and explicitly off differ for clone only. A timeout write must not manufacture an opt-out. */
+export function cloneKeepWarm(env: Env = process.env): boolean {
+  const policy = modelIdlePolicy(env);
+  if (policy.unload_when_idle_locked) return !policy.unload_when_idle;
+  const saved = savedResidency(env);
+  return saved.clone_keep_warm ?? (saved.unload_when_idle === false);
 }
 
 function saveResidency(value: ReturnType<typeof savedResidency>, env: Env): void {

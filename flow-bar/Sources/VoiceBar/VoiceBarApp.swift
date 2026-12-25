@@ -123,11 +123,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         self?.voiceState.setLocalRecordingLevel(level)
     }
     private var releaseLevelAdmission: (() -> Void)?
+    /// Admissions of stopped clients whose close is not confirmed yet. Each release is a no-op the second time.
+    private var closingLevelAdmissions: [UUID: () -> Void] = [:]
+    private var levelMonitorTornDown = false
     #if VOICEBAR_QA
     private var levelAdmissionGateForTesting: NativeUpdateGate?
     #endif
 
     func startAudioLevelMonitoring(gate: NativeUpdateGate? = nil) {
+        guard !levelMonitorTornDown else { return } // Quitting: nothing would close it again.
         #if VOICEBAR_QA
         let gate = gate ?? levelAdmissionGateForTesting
         #endif
@@ -139,9 +143,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func stopAudioLevelMonitoring() {
-        audioLevelMonitor.stop()
-        releaseLevelAdmission?()
+        guard !levelMonitorTornDown else { return }
+        guard let release = releaseLevelAdmission else { return audioLevelMonitor.stop() }
         releaseLevelAdmission = nil
+        // The admission outlives the microphone client it covers, which closes on the monitor's own queue.
+        let id = UUID()
+        closingLevelAdmissions[id] = release
+        audioLevelMonitor.stop { [weak self] in
+            release()
+            self?.closingLevelAdmissions[id] = nil
+        }
+    }
+
+    /// Both termination callbacks reach this; the first one does the work, so a stuck CoreAudio call is waited for
+    /// once. Without a confirmed close the admissions stay on disk: their dead owner is what retires them.
+    private func tearDownLevelMonitor() {
+        guard !levelMonitorTornDown else { return }
+        levelMonitorTornDown = true
+        let admissions = Array(closingLevelAdmissions.values) + [releaseLevelAdmission].compactMap { $0 }
+        closingLevelAdmissions.removeAll()
+        releaseLevelAdmission = nil
+        if audioLevelMonitor.shutdown() { admissions.forEach { $0() } }
     }
 
     #if VOICEBAR_QA
@@ -156,9 +178,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Install before panel observation; the QA fixture supplies a device-free engine.
-    /// `gate` replaces the shared (live) update gate for mode-change admissions.
-    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil) {
-        audioLevelMonitor = AudioLevelMonitor(engine: engine) { [weak self] level in
+    /// `gate` replaces the shared (live) update gate for mode-change admissions. The engine runs on the caller's
+    /// thread unless `queue` is given; the product uses `AudioLevelMonitor.makeQueue()`.
+    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil,
+                                                 queue: DispatchQueue? = nil) {
+        audioLevelMonitor = AudioLevelMonitor(engine: engine, queue: queue) { [weak self] level in
             self?.voiceState.setLocalRecordingLevel(level)
         }
         levelAdmissionGateForTesting = gate
@@ -268,6 +292,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private var panel: FloatingPillPanel?
     private var mouseMonitor: Any?
     private var panelPointerMovementHandler: ((NSPoint) -> Void)?
+    /// Forgets the host's hover when the finished read's idle timer closes it under a resting pointer.
+    private var panelHoverReset: (() -> Void)?
     private var windowFocusObservers: [NSObjectProtocol] = []
 
     private func synchronizeVoiceBarWindowFocus() {
@@ -939,9 +965,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         hosting.onPointerMoved = { [weak self] point in
             self?.synchronizePanelMouseEventPassthrough(localPoint: point)
+            self?.noteRetainedReadbackHover(at: point)
         }
         panelPointerMovementHandler = { [weak hosting] point in
             hosting?.handlePointerMovement(at: point)
+        }
+        panelHoverReset = { [weak hosting] in
+            hosting?.resetHover()
         }
         hosting.frame = NSRect(
             x: 0, y: 0,
@@ -975,6 +1005,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         pill.contextMenuHitTestProvider = { [weak self] point in
             self?.currentPanelHitGate().containsVisibleSurface(point, now: Self.hitGateClock()) ?? false
+        }
+        pill.onUserInteraction = { [weak self] in
+            self?.retainedReadbackDismissalCoordinator.noteInteraction()
         }
         pill.isPillDragEnabled = anchorMode.allowsFreeDrag
         pill.alphaValue = 0
@@ -1065,9 +1098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windowFocusObservers.forEach(NotificationCenter.default.removeObserver)
         windowFocusObservers.removeAll()
         hotkeyListener.stop()
-        audioLevelMonitor.shutdown()
-        releaseLevelAdmission?()
-        releaseLevelAdmission = nil
+        tearDownLevelMonitor()
         cloneEngineController?.quit()
         daemonController.stop()
         socketServer?.stop()
@@ -1076,6 +1107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             mouseMonitor = nil
         }
         panelPointerMovementHandler = nil
+        panelHoverReset = nil
         if let observer = moveObserver {
             NotificationCenter.default.removeObserver(observer)
             moveObserver = nil
@@ -2037,6 +2069,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         voiceState.onPanelLayoutChange = { [weak self] in
             self?.refreshNotchPresentationAndPanelLayout(animated: true)
+            // A read can be retained or cleared without a mode change (a refused resume); keep its timer in step.
+            self?.synchronizeRetainedReadbackLifecycle()
         }
     }
 
@@ -2181,6 +2215,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             isReadback: voiceState.isTeleprompterReadback,
             isPointerInsideVisibleSurface: { [weak self] in
                 self?.isPointerInsideVisibleNotchSurface ?? false
+            },
+            beforeIdleDismiss: { [weak self] in
+                self?.panelHoverReset?()
             }
         ) { [weak self] in
             guard let self,
@@ -2189,6 +2226,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             voiceState.setHovering(false)
             voiceState.dismissRetainedTeleprompter()
         }
+    }
+
+    /// Hover is pointer movement over the finished read; a pointer resting on it is not interaction.
+    private func noteRetainedReadbackHover(at localPoint: NSPoint) {
+        guard voiceState.isTeleprompterReadback,
+              currentPanelLayout().containsVisibleSurface(localPoint) else { return }
+        retainedReadbackDismissalCoordinator.noteInteraction()
     }
 
     private var isPointerInsideVisibleNotchSurface: Bool {

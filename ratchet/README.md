@@ -91,3 +91,177 @@ Reusing an output directory is rejected explicitly to avoid stale results.
 
 The 2.3 port has its own [bug/fix/head replay receipts](receipts/pr680-2.3-harness-replay.generated.json),
 measured at `6e0787ddd023d69585e6e6fbf541894de5cdd5da`: all nine contracts met with `error: null`.
+
+### dictation-ready-le20s (measured on the M1, checked everywhere)
+
+The sprint's number: time from key release to text ready, p50 over the corpus takes of 20 s or
+less, polish on, Apple M1. It is a `measured` row, kept out of `ROWS` (the behaviour rows hosted
+CI executes and caches), because a hosted runner has no models and is not an M1.
+
+**Measure (M1, under heavy-run):**
+
+```sh
+bun scripts/bench-dictation-m1.ts <run-name> realtime --clips 3     # smoke: never counts
+bun scripts/bench-dictation-m1.ts <run-name> realtime --receipt     # full run, resumable by name
+```
+
+Each clip plays through the product's F5 capture loop at real-time pace: the worker stands in
+for VoiceBar on an isolated socket, the product socket client hands its `record`
+(press_to_talk, take id) and its `stop` (take id, physical press) to `handleSocketCommand`, and
+a fake `rec` (`scripts/dictation-paced-rec.py`) plays the clip against a sample clock, then
+silence. The stop is sent only after the recorder reports the clip's last byte; the clock runs
+from that send to the `transcription` event. Each take is also decoded through the plain
+whole-file path and the words compared (lost and added must both be 0, per take). The comparison
+is with the same take decoded whole, not with the corpus reference, so main's own differences
+from the reference do not count against it. A word lost by both paths alike is therefore not
+caught by this row. There is no general exception for word differences: the only ones excused are
+listed takes in audited receipts (see **Audited word variants** below).
+The capture must hold every clip byte and may miss at most the one 20 ms recorder frame still in
+flight when Stop landed. The recorder writes one pipe in order and the product archives what it
+read in order, dropping only the read that lands after teardown, so a missing frame is the end
+of the recorder's silence. The 20-40 s and over-40 s groups are reported as information. If any
+1-minute load sample is above 12 (a pass's start or end, or any take's own), the run needs
+exactly 3 passes; the value is then the median of the pass p50s. Two models stay resident (Parakeet and the
+private Qwen polish server): a polished take needs both. Workers restart every 12 takes, or after a
+take whose sampled peak passed the 8 GiB memory budget, and discard 2 warm-up takes. Memory is the summed
+physical footprint of the bench's whole process tree, the quantity heavy-run's 12 GiB limit uses,
+sampled every second during each take; `ps` RSS misses MLX's Metal buffers and compressed pages.
+Each take records its peak as `tree_footprint_mb`. Parakeet keeps MLX's buffer cache after every take
+up to 30 s, so the product's own resident recognizer grows with use. A fresh worker starts the next take
+without that cache, so its timing can differ slightly from an app that has kept it (not measured). Workers run the product's default
+processing switches, never the live ones, and every worker of a run must report the same switches.
+Since 2.4.21 the app starts its polish server at launch and primes it with one synthetic one-token
+request carrying the first polish prefix, and every take sends its own prefix warm-up at recording
+start. The product's managed server is fixed to the live app's port, so each worker sends that same
+launch request to its private server before its first take. The receipt records `warm_prefix`
+(the warm-up and its prefix both on); a receipt with it off fails, pinned or not. It records the
+settings at the start of a run, not that every take's warm-up succeeded. A take that races a cold
+polish server start (the app's `joined_launch` case) is not measured by this row: every measured
+take starts on a server that is already running and primed.
+Each worker hashes, from disk, what it loads: Parakeet's weights, config and tokenizer, every
+file of the polish model's snapshot, both Python environments and Bun. Every take carries that
+identity. A saved take from another identity is not reused on resume; it is measured again.
+
+A receipt holds named numbers and fixed labels only: no text and no raw process output. No line
+of worker stderr is saved or shown; the bench prints only fixed codes and their counts. The bench checks its own receipt before writing it to `ratchet/receipts/`,
+and a failed check fails the command. A smoke run succeeds only when being a smoke run
+(`incomplete`) is its sole failure; its takes are still checked one by one.
+
+**Check (anywhere, no models):**
+
+```sh
+python3 ratchet/run.py --row dictation-ready-le20s --ref HEAD --output .verified/ratchet/dr
+python3 ratchet/dictation_ready.py check --ref HEAD --base origin/main
+```
+
+A receipt (`ratchet/receipts/m1/dictation-ready-le20s-<sha12>.json`) binds to the digest of the
+dictation *closure*: every tracked file the bench entrypoints import, followed transitively,
+plus the files they run by path (`ENTRYPOINTS`/`EXTRAS` in `dictation_ready.py`). `EXCLUDED`
+leaves out speech-output files that are reached only through shared imports (narration,
+synthesis, read-aloud text shaping), each with its stated reason. `src/tts.ts` and the playback
+files stay in, because capture waits on speech and on the device-drain fence.
+
+It fails when:
+
+- the receipt is missing, malformed (an unnamed field or a wrong type at any level, a number
+  written as a string, or a summary number that differs from the one recomputed from its takes),
+  incomplete (a smoke run), dirty, not from an M1, forged (the digest does not reproduce at its
+  own commit), unverifiable (its measured commit is not in this clone; the check needs full
+  history, which the workflow fetches), or unrelated (its measured commit is not an ancestor of the
+  judged commit: a receipt counts only on the history it was measured on, and the object merely
+  existing in the clone is not enough);
+- any committed receipt, not only the one that decides the row, breaks that numbers-only shape;
+- the passes are not exactly the plan (every clip in pass 0, then the <=20 s clips, each pass in
+  its rotated order), a pass is repeated, or a loaded run does not have exactly 3 passes;
+- a take's clock did not start at key release, its clip was not played at real-time pace, its
+  stop was not accepted, or the capture missed a clip byte, took in more than the recorder sent,
+  or missed more than the one recorder frame in flight at Stop;
+- either path (timed or plain) used a recognizer other than resident Parakeet (any Whisper
+  fallback fails the take), or a polish result other than `applied` (which includes the
+  no-change reply);
+- any take lost or added a word against the plain path (each count checked separately, never
+  netted), unless that exact take of that exact receipt is an audited entry;
+- a take was measured under another model, runtime or switch identity than its receipt names;
+- the models, the runtime (Bun, both Python environments, mlx-lm) or the processing switches
+  differ from the pins, or the value is above the ceiling.
+
+**Policy:** the `Dictation ready` workflow judges the merge commit GitHub makes for a pull request
+against its first parent, the base. Do the same by hand (`--ref <merge> --base <merge>^1`): a branch
+from before this row has no row config of its own and fails when its head is judged alone. A receipt
+measured on the PR branch counts, because its measured commit is in the merge's history, but only
+while the merged closure is the one it measured. If the base changed a dictation file since, that
+receipt is STALE, and a pin or ceiling change then needs an updated branch and a new measurement.
+GitHub starts no run while a pull request has a merge conflict. It also starts none when
+the merge has no copy of the workflow, as on a base branch older than this row.
+
+Against a base, a change is `INHERITED` (it passes without an M1 run) only when it
+leaves both the closure and the row's policy files untouched. Those files are
+`dictation-ready.json` (ceiling and pins), `dictation_ready.py`, the `Dictation ready` workflow
+and `receipts/m1/`. Any other change is judged absolutely. A ceiling may never loosen against the
+current base, and dropping a receipt-derived ceiling counts as loosening. A missing or broken
+config fails, and so does a pinned config without the full typed pin set that `set-ceiling`
+writes. On main the check is absolute.
+
+A pull request that changes the pins, `ceiling_ms` or `ceiling_receipt` must carry a receipt
+measured on the merged closure that passes: anything other than PASS (STALE included) fails it,
+because a new limit has to rest on a measurement of the code it limits. A pull request that changes
+the checker, its tests (`test_dictation_ready.py`) or its workflow is judged by the base checker as
+any other change is, and the result carries `policy_review` and a `POLICY CHANGED` workflow warning:
+the policy itself changed and needs a reviewer's eyes. There is no approval mechanism and checker
+edits do not fail closed. This row guards against mistakes, not against its owner, who can change
+the checker in a reviewed PR anyway.
+
+A base branch without the checker has nothing trusted to run: the job says so and passes.
+
+**Stale receipts:** a receipt measured on another closure, and sound in every other way, is
+`STALE`: exit 0, with a workflow warning naming the measured commit and the changed closure
+files. STALE is never PASS. Its number is reported as `receipt_value_ms` with
+`receipt_measured_sha`, never as this commit's `value_ms`. A stale receipt is still checked
+against its own measured commit (forged, unverifiable, file count), against the ceiling, the
+pins, the product's polish model and settings, and every take rule; any of those fails it as
+before. A change to the checker, workflow or receipts may carry a STALE receipt; a change to the
+pins or the ceiling may not (above). So main stays green after a dictation change merges, and says
+so loudly, until someone measures again on the M1.
+
+`check --require-current` accepts only PASS, on any ref: the head is judged absolutely (never
+`INHERITED`), the ceiling is still compared with the base, and STALE, NO-CEILING and INHERITED
+are failures. Without it, inheritance is unchanged. Use it:
+- before a release: `python3 ratchet/dictation_ready.py check --ref <release commit> --require-current`
+  must pass on the commit being tagged (the release scripts do not run it yet);
+- on any PR that claims a speed number for dictation: run it with `--base` against the PR's base,
+  so the claim rests on a receipt measured on that PR's own closure.
+
+**Trust model:** this row guards against mistakes, not against someone inventing a receipt. A
+receipt is a file that anyone with push access could write by hand. Nothing signs it, and no
+outside witness confirms that it was measured. The checks above make an honest run that went
+wrong fail loudly; they do not prove that a run happened. The `Dictation ready` workflow runs on
+`pull_request`, read-only and without secrets. The checker comes from the base commit, and the merge
+is fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
+It can change the workflow for its own run, because `pull_request` uses the PR's copy. If that copy
+still runs the base checker, the result says `POLICY CHANGED`; if it does not, nothing warns. So
+look for `dictation-ready.yml` in the diff, and when it is there, run the base checker on the merge
+by hand. `pull_request_target` would close that gap, but GitHub blocks it on public repositories by
+default, and this check is not a reason to relax that.
+
+**Ceiling:** 2,000 ms, set by the lead from the `w20-quiet-71c9c00b4` receipt (value 1,561 ms,
+pass medians 1,732 / 1,561 / 1,486 ms at 1-minute load 14 to 31). An explicit `ceiling_ms` is the
+ceiling. Without one, the named receipt's value is the ceiling
+(`python3 ratchet/dictation_ready.py set-ceiling --receipt <file> [--ceiling-ms N]`). The first
+measurement may be made on the PR branch. That PR merges with a merge commit, so the measured
+commit stays in main's history: a squash merge would drop it, and the receipt would then fail as
+unrelated. `set-ceiling` also
+pins Parakeet's weights, config and tokenizer, the Qwen revision and snapshot, the stop kind,
+the runtime and the processing switches. Until then the row reports its value as `NO-CEILING` (exit 3), never PASS.
+Ceilings only tighten.
+
+**Audited word variants:** `AUDITED_WORD_VARIANTS` in `dictation_ready.py` lists the only word
+differences the check excuses. Each entry names one take: the SHA-256 of the receipt file's exact
+bytes (so it stops matching if the receipt changes by one byte), the pass, the clip, and the exact
+lost and added counts, with one line of evidence. Any other difference fails, in any receipt. The
+one entry is `w20-quiet-71c9c00b4` pass 0, clip `5639-40744-0002` (lost 1, added 1): Parakeet's raw
+text spelled one public LibriSpeech name two ways on the live and plain decodes, polish left both
+unchanged, the archive held the exact clip, and the live input's silence tail was 20 ms shorter.
+That entry was written after seeing that case; there was no independent case to test a rule on,
+which is why it is an entry and not a rule. A new entry needs stage evidence (the raw recognizer
+text of both decodes, polish unchanged, the archive complete, kept private and summarized without
+text) and a reviewer from the other vendor.

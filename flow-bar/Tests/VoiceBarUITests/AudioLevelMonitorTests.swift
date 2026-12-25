@@ -15,7 +15,7 @@ final class AudioLevelMonitorTests: XCTestCase {
         var levels: [Double?] = []
         let delivered = expectation(description: "a refused start reports no level")
         delivered.assertForOverFulfill = false // stop() reports "no level" once more
-        let monitor = AudioLevelMonitor(engine: engine) { levels.append($0); delivered.fulfill() }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { levels.append($0); delivered.fulfill() }
 
         monitor.start()
         wait(for: [delivered], timeout: 2)
@@ -47,7 +47,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testPrepareWarmsEngineWithoutStartingIt() {
         let engine = AudioLevelMonitorEngineSpy()
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
 
         monitor.prepare()
 
@@ -58,7 +58,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testStartReusesPreparedEngineAndInstallsTapOnce() {
         let engine = AudioLevelMonitorEngineSpy()
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
 
         monitor.prepare()
         monitor.start()
@@ -71,7 +71,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testStopRemovesTapAndStopsEngine() {
         let engine = AudioLevelMonitorEngineSpy()
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
 
         monitor.start()
         let removeTapCountAfterStart = engine.inputNode.removeTapCallCount
@@ -86,7 +86,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testDeinitCleansUpRunningEngine() {
         let engine = AudioLevelMonitorEngineSpy()
-        var monitor: AudioLevelMonitor? = AudioLevelMonitor(engine: engine) { _ in }
+        var monitor: AudioLevelMonitor? = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
         monitor?.start()
 
         let removeTapCountAfterStart = engine.inputNode.removeTapCallCount
@@ -103,7 +103,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testDeinitReleasesPreparedInputEvenWhenNotRunning() {
         let engine = AudioLevelMonitorEngineSpy()
-        var monitor: AudioLevelMonitor? = AudioLevelMonitor(engine: engine) { _ in }
+        var monitor: AudioLevelMonitor? = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
         monitor?.prepare()
 
         monitor = nil
@@ -114,7 +114,7 @@ final class AudioLevelMonitorTests: XCTestCase {
 
     func testShutdownReleasesAPreparedButIdleInputAndAllowsFreshPreparation() {
         let engine = AudioLevelMonitorEngineSpy()
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
 
         monitor.prepare()
         monitor.shutdown()
@@ -129,13 +129,100 @@ final class AudioLevelMonitorTests: XCTestCase {
     func testStartFailureRemovesTapAndStopsEngineDefensively() {
         let engine = AudioLevelMonitorEngineSpy()
         engine.shouldThrowOnStart = true
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
 
         monitor.start()
 
         XCTAssertEqual(engine.inputNode.installTapCallCount, 1)
         XCTAssertEqual(engine.inputNode.removeTapCallCount, 2)
         XCTAssertEqual(engine.stopCallCount, 1)
+    }
+
+    /// w94: opening the client takes 100 ms and more, so the product's monitor must never do it on the caller's thread.
+    func testTheDefaultMonitorOpensOffTheCallersThread() {
+        let engine = AudioLevelMonitorEngineSpy()
+        let opened = expectation(description: "opened")
+        engine.onStart = { XCTAssertFalse(Thread.isMainThread); opened.fulfill() }
+        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        monitor.start()
+        wait(for: [opened], timeout: 2)
+        monitor.shutdown()
+        XCTAssertEqual(engine.stopCallCount, 1, "shutdown closes the client before it returns")
+    }
+
+    func testAStopThatOvertakesTheStartNeverOpensTheMicrophone() {
+        let engine = AudioLevelMonitorEngineSpy(), queue = AudioLevelMonitor.makeQueue()
+        let monitor = AudioLevelMonitor(engine: engine, queue: queue) { _ in }
+        queue.suspend()
+        monitor.start()
+        monitor.stop()
+        queue.resume()
+        queue.sync {}
+        XCTAssertEqual(engine.startCallCount, 0)
+
+        monitor.start()
+        queue.sync {}
+        XCTAssertEqual(engine.startCallCount, 1, "the next press opens it again")
+        monitor.shutdown()
+    }
+
+    /// The open is held until shutdown has queued its close behind it: a shutdown that gives up waiting proves both.
+    func testShutdownDuringAnOpenLeavesNoMicrophoneOpen() {
+        let savedWait = AudioLevelMonitor.shutdownWait
+        defer { AudioLevelMonitor.shutdownWait = savedWait }
+        AudioLevelMonitor.shutdownWait = 0.05
+        let engine = AudioLevelMonitorEngineSpy(), queue = AudioLevelMonitor.makeQueue()
+        let opening = expectation(description: "opening"), mayOpen = DispatchSemaphore(value: 0)
+        engine.onStart = { opening.fulfill(); _ = mayOpen.wait(timeout: .now() + 10) }
+        let monitor = AudioLevelMonitor(engine: engine, queue: queue) { _ in }
+        monitor.start()
+        wait(for: [opening], timeout: 5)
+
+        XCTAssertFalse(monitor.shutdown(), "an open still in flight is not a confirmed close")
+        XCTAssertEqual(engine.stopCallCount, 0, "the open still blocks the close")
+        mayOpen.signal()
+        queue.sync {}
+        XCTAssertEqual(engine.lastCall, "stop")
+    }
+
+    /// w98: the press starts the meter and the daemon's acknowledgement starts it again.
+    func testASecondStartKeepsTheRunningTapAndOnlyAStopRetiresIt() throws {
+        let engine = AudioLevelMonitorEngineSpy(), queue = AudioLevelMonitor.makeQueue()
+        var levels: [Double?] = []
+        let monitor = AudioLevelMonitor(engine: engine, queue: queue) { levels.append($0) }
+        let buffer = try XCTUnwrap(loudBuffer())
+        func settle() { queue.sync {}; let main = expectation(description: "main"); DispatchQueue.main.async { main.fulfill() }; wait(for: [main], timeout: 5) }
+
+        monitor.start()
+        queue.sync {}
+        let firstTap = try XCTUnwrap(engine.inputNode.tap)
+        monitor.start()
+        queue.sync {}
+        XCTAssertEqual(engine.inputNode.installTapCallCount, 1, "the running tap is the only one")
+        firstTap(buffer, AVAudioTime(hostTime: 1))
+        settle()
+        XCTAssertEqual(levels.compactMap { $0 }.count, 1, "the acknowledgement silenced the waveform")
+
+        monitor.stop()
+        monitor.start()
+        settle()
+        XCTAssertEqual(engine.inputNode.installTapCallCount, 2)
+        levels = []
+        firstTap(buffer, AVAudioTime(hostTime: 2))
+        settle()
+        XCTAssertEqual(levels.count, 0, "a retired tap must not draw into the next take")
+        try XCTUnwrap(engine.inputNode.tap)(buffer, AVAudioTime(hostTime: 3))
+        settle()
+        XCTAssertEqual(levels.compactMap { $0 }.count, 1)
+        monitor.shutdown()
+    }
+
+    private func loudBuffer() -> AVAudioPCMBuffer? {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 64) else { return nil }
+        buffer.frameLength = 64
+        for index in 0 ..< 64 { buffer.floatChannelData?[0][index] = 0.5 }
+        return buffer
     }
 
     func testNormalizePowerClampsAndMapsIntoWaveformRange() {
@@ -151,7 +238,9 @@ private final class AudioLevelMonitorEngineSpy: AudioLevelMonitoringEngine {
     private(set) var prepareCallCount = 0
     private(set) var startCallCount = 0
     private(set) var stopCallCount = 0
+    private(set) var lastCall = ""
     var shouldThrowOnStart = false
+    var onStart: () -> Void = {}
 
     var monitoringInputNode: AudioLevelMonitoringInputNode {
         inputNodeAccessCount += 1
@@ -164,6 +253,8 @@ private final class AudioLevelMonitorEngineSpy: AudioLevelMonitoringEngine {
 
     func start() throws {
         startCallCount += 1
+        onStart()
+        lastCall = "start"
         if shouldThrowOnStart {
             throw NSError(domain: "AudioLevelMonitorEngineSpy", code: 1)
         }
@@ -171,12 +262,14 @@ private final class AudioLevelMonitorEngineSpy: AudioLevelMonitoringEngine {
 
     func stop() {
         stopCallCount += 1
+        lastCall = "stop"
     }
 }
 
 private final class AudioLevelMonitorInputNodeSpy: AudioLevelMonitoringInputNode {
     private(set) var installTapCallCount = 0
     private(set) var removeTapCallCount = 0
+    private(set) var tap: ((AVAudioPCMBuffer, AVAudioTime) -> Void)?
 
     func inputFormat() -> AVAudioFormat? {
         nil
@@ -185,9 +278,10 @@ private final class AudioLevelMonitorInputNodeSpy: AudioLevelMonitoringInputNode
     func installTap(
         bufferSize _: AVAudioFrameCount,
         format _: AVAudioFormat?,
-        block _: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
+        block: @escaping (AVAudioPCMBuffer, AVAudioTime) -> Void
     ) {
         installTapCallCount += 1
+        tap = block
     }
 
     func removeTap() {

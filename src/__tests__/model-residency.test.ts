@@ -1,10 +1,14 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
+import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { rmSync } from "fs";
+import { rmSync, writeFileSync } from "fs";
 import { join } from "path";
-import { ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
+import { cloneKeepWarm, modelIdlePolicy, setModelUnloadWhenIdle, ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
 import { resetSTTPolishServerManagerForTests, withSTTPolishServer } from "../stt-polish-server";
 
 import { __resetWhisperServerStateForTests, __setWhisperServerTestHooksForTests, ensureServer, transcribeViaServer } from "../whisper-server";
+
+useFakePolishProbe();
 
 const settings = join(process.env.VOICELAYER_STATE_DIR!, "idle-test.json");
 afterEach(() => { rmSync(settings, { force: true }); resetSTTPolishServerManagerForTests(); });
@@ -90,7 +94,7 @@ test("Whisper idle stop respects inference and queues a fresh load behind child 
   let healthy = false, spawns = 0, stoppedCount = 0, exits!: (code: number) => void;
   const stopped = Promise.withResolvers<void>();
   const inference = Promise.withResolvers<Response>();
-  const fetchMock = spyOn(globalThis, "fetch").mockImplementation(() => inference.promise);
+  const fetchMock = spyOn(globalThis, "fetch").mockReturnValue(inference.promise);
   __setWhisperServerTestHooksForTests({
     findServerBinary: () => "/fixture/whisper-server", findModel: () => "/fixture/model.bin",
     isServerHealthy: async () => healthy, isPidAlive: () => healthy,
@@ -144,7 +148,7 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
       expect(booking.isVoiceBooked().ownedByUs).toBe(true);
       await ensureServer(18890);
       await withSTTPolishServer(async () => {}, {
-        env: { QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
         findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => polishAlive,
         isProcessAlive: () => polishAlive,
         spawn: () => { polishAlive = true; return { pid: 456, exited: polishExit.promise,
@@ -186,7 +190,7 @@ test("cold polish never-ready startup returns unpolished within the transcript b
   try {
     const start = performance.now();
     const result = await polishTranscriptionText({ rawText: "Hello.", cleanedText: "Hello.",
-      env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "50" } });
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "50" } });
     expect(result.text).toBe("Hello.");
     expect(result.polished).toBe(false);
     expect(performance.now() - start).toBeLessThan(250);
@@ -207,9 +211,12 @@ test("recording-start polish warmup launches a cold server", async () => {
     ...options, findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => spawns > 0,
     spawn: () => { spawns++; return { pid: 458 }; }, appendEvent: () => {}, log: () => {},
   }));
-  const network = spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({ choices: [{ message: { content: "Ready." } }] }));
+  const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
+    async () => Response.json({ choices: [{ message: { content: "Ready." } }] }),
+    { preconnect: globalThis.fetch.preconnect },
+  ));
   try {
-    await warmPolishEndpoint({ QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "1" });
+    await warmPolishEndpoint({ ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_STT_POLISH_WARMUP: "1" });
     expect(spawns).toBe(1);
   } finally { resetSTTPolishServerManagerForTests(); launcher.mockRestore(); network.mockRestore(); }
 });
@@ -225,7 +232,7 @@ test("daemon polish startup subscribes without launching; first use launches onc
     expect(spawn).not.toHaveBeenCalled();
     expect(events).toEqual([]);
     await withSTTPolishServer(async () => {}, {
-      env: { QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
+      env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
       isEndpointReady: async () => launches > 0,
       spawn: () => { launches++; return { pid: 459 }; }, appendEvent: () => {}, log: () => {},
     });
@@ -241,11 +248,28 @@ test.each([["1_000", 600], ["0x10", 600], ["1e3", 600], ["+12", 600], [" 12.5 ",
 test("polish child startup failure is reported immediately after exit", async () => {
   const { ensureSTTPolishServer } = await import("../stt-polish-server");
   const start = performance.now();
-  const result = await ensureSTTPolishServer({ env: { QA_VOICE_STT_POLISH: "on" },
+  const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => false,
     spawn: () => ({ pid: 460, exited: Promise.resolve(1) }),
     startupTimeoutMs: 400, appendEvent: () => {}, log: () => {},
   });
   expect(result.status).toBe("launch-failed");
   expect(performance.now() - start).toBeLessThan(250);
+});
+
+test("clone default and overrides survive settings writes without changing dictation policy", () => {
+  const env = { VOICELAYER_MODEL_SETTINGS_PATH: settings };
+  setModelIdleSeconds(45, env);
+  expect(cloneKeepWarm(env)).toBe(false);
+  expect(modelIdlePolicy(env).unload_when_idle).toBe(false);
+  setModelUnloadWhenIdle(false, env);
+  expect(cloneKeepWarm(env)).toBe(true);
+  writeFileSync(settings, '{"clone_keep_warm":true}');
+  setModelUnloadWhenIdle(true, env);
+  expect(cloneKeepWarm(env)).toBe(true);
+  expect(modelIdlePolicy(env).unload_when_idle).toBe(true);
+  expect(cloneKeepWarm({ ...env, VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "30" })).toBe(false);
+  writeFileSync(settings, '{"clone_keep_warm":false,"unload_when_idle":false}');
+  expect(cloneKeepWarm(env)).toBe(false);
+  expect(cloneKeepWarm({ ...env, VOICELAYER_MODEL_UNLOAD_WHEN_IDLE: "off" })).toBe(true);
 });
