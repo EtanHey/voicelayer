@@ -26,6 +26,31 @@ export function observe(endpoint: string) {
   }));
 }
 
+/** The private polish server: installed mlx_lm, OS-assigned loopback port, never 8080/8880. */
+export async function startPrivateMLX(home: string, model: string, cacheArgs: string[], options: { log?: boolean } = {}) {
+  const binary = "/opt/homebrew/bin/mlx_lm.server";
+  const python = readFileSync(binary, "utf8").split("\n")[0].slice(2);
+  if (!python.startsWith("/") || !python.includes("python")) throw new Error("MLX Python launcher required");
+  const ready = join(home, "ready.json");
+  const server = Bun.spawn([python, "-B", join(import.meta.dir, "dictation-mlx.py"), String(process.pid),
+    ready, binary, "--host", "127.0.0.1", "--port", "0", "--model", model, ...cacheArgs],
+    { env: process.env, stdout: "ignore", stderr: options.log === false ? "ignore" : Bun.file(join(home, "mlx.log")) });
+  const deadline = Date.now() + 120_000;
+  while (!existsSync(ready)) {
+    if (server.exitCode !== null || Date.now() > deadline) {
+      if (server.exitCode === null) server.kill();
+      throw new Error("Private MLX startup failed");
+    }
+    await Bun.sleep(200);
+  }
+  const { port, pid, version } = JSON.parse(readFileSync(ready, "utf8"));
+  if (server.pid !== pid || !Number.isInteger(port) || port < 1024 || [8080, 8880].includes(port)) {
+    server.kill();
+    throw new Error("Invalid private MLX listener");
+  }
+  return { server, binary, version: String(version), endpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
+}
+
 // Imported only by a fresh child with isolated HOME and state already installed.
 export async function arm() {
   const home = process.env.HOME!;
@@ -108,24 +133,9 @@ export async function arm() {
   process.on("SIGTERM", () => process.exit(143));
   process.on("SIGINT", () => process.exit(130));
   try {
-    const binary = "/opt/homebrew/bin/mlx_lm.server";
-    const python = readFileSync(binary, "utf8").split("\n")[0].slice(2);
-    if (!python.startsWith("/") || !python.includes("python")) throw new Error("MLX Python launcher required");
-    const ready = join(home, "ready.json");
-    server = Bun.spawn([python, "-B", join(import.meta.dir, "dictation-mlx.py"), String(process.pid),
-      ready, binary, "--host", "127.0.0.1", "--port", "0", "--model", DEFAULT_POLISH_MODEL,
-      ...polishCacheArgs({ size: true, bytes: true })],
-      { env: process.env, stdout: "ignore", stderr: Bun.file(join(home, "mlx.log")) });
-    const deadline = Date.now() + 120_000;
-    while (!existsSync(ready)) {
-      if (server.exitCode !== null || Date.now() > deadline) throw new Error("Private MLX startup failed");
-      await Bun.sleep(200);
-    }
-    const { port, pid, version } = JSON.parse(readFileSync(ready, "utf8"));
-    if (server.pid !== pid || !Number.isInteger(port) || port < 1024 || [8080, 8880].includes(port)) {
-      throw new Error("Invalid private MLX listener");
-    }
-    const endpoint = `http://127.0.0.1:${port}/v1/chat/completions`;
+    const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }));
+    server = mlx.server;
+    const { binary, version, endpoint } = mlx;
     process.env.QA_VOICE_STT_POLISH_ENDPOINT = endpoint;
     usage = observe(endpoint);
     const env = processingEnv();

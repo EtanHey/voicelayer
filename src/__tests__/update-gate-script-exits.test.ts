@@ -106,7 +106,8 @@ function fixture(script: string, fault = "", managed = true, qa = false) {
   if (script === "scripts/voicelayer-update.sh") {
     for (const helper of ["install-voicebar-f5-hidutil.sh", "verify-voicebar-hotkey-health.sh"])
       writeFileSync(join(root, "scripts", helper), '#!/bin/bash\necho postflight >> "$TEST_ROOT/calls"\n[[ ! -s "$TEST_ROOT/running" ]]\n', { mode: 0o755 });
-    Object.assign(env, { TEST_UPDATE: "1", BREW_CASK_SYNC_BREW_BIN: join(bin, "brew"),
+    // A checkout build refuses before the gate unless the commit it will build is named.
+    Object.assign(env, { TEST_UPDATE: "1", VOICELAYER_UPDATE_TARGET_SHA: "a".repeat(40), BREW_CASK_SYNC_BREW_BIN: join(bin, "brew"),
       BREW_CASK_SYNC_TEST_APP_VERSION: "1.0.0", BREW_CASK_SYNC_TEST_CASK_VERSION: "1.0.0",
       BREW_CASK_SYNC_TEST_OFFERED_VERSION: "1.0.0", BREW_CASK_SYNC_TEST_FORMULA_VERSION: "",
       VOICELAYER_UPDATE_TEST_INSTALL_TYPE: "git-checkout", VOICELAYER_UPDATE_TEST_BREW_CASK_INSTALLED: "0" });
