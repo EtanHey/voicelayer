@@ -1,6 +1,6 @@
 {
   "module": "PressRecorder",
-  "sourceBaseline": "89e1263e7c8f2c9b13c7e61a3f42ba359044cf44",
+  "sourceBaseline": "d40e5c3f6d2ed68b781b36ad4b8157eccc33d97a",
   "sources": [
     "flow-bar/Sources/VoiceBar/PressRecorder.swift",
     "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
@@ -8,7 +8,11 @@
     "flow-bar/Sources/VoiceBar/KeptTakes.swift",
     "src/voicebar-recorder.ts",
     "src/kept-takes.ts",
-    "src/input.ts"
+    "src/input.ts",
+    "src/recording-jobs.ts",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift",
+    "src/recording-pause.ts",
+    "flow-bar/Sources/VoiceBar/HotkeyManager.swift"
   ],
   "checks": {
     "Complete": {
@@ -16,15 +20,15 @@
       "target": null,
       "kind": "pass"
     },
-    "NoLimitMutant": {
-      "role": "mutant",
-      "target": "OwnedOrLimited",
-      "kind": "invariant"
+    "ThirdPress": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
     },
-    "NoLimitForeverMutant": {
-      "role": "mutant",
-      "target": "OwnerlessEnds",
-      "kind": "temporal"
+    "Progress": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
     },
     "EraseUnfetchedMutant": {
       "role": "mutant",
@@ -41,6 +45,16 @@
       "target": "EveryWordKept",
       "kind": "invariant"
     },
+    "LateWithoutFileMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "DropOnFailureMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
     "ShareTailMutant": {
       "role": "mutant",
       "target": "TwoTakesShareNothing",
@@ -51,15 +65,50 @@
       "target": "NoHole",
       "kind": "invariant"
     },
-    "SoxEarlyMutant": {
+    "PausedInFileMutant": {
       "role": "mutant",
-      "target": "NeverTwoMicrophones",
+      "target": "PausedNeverReachesTheDisk",
       "kind": "invariant"
     },
-    "NeverWrittenMutant": {
+    "SoxFallbackMutant": {
       "role": "mutant",
-      "target": "KeptIsWritten",
-      "kind": "temporal"
+      "target": "OneMicrophone",
+      "kind": "invariant"
+    },
+    "BesideSoxMutant": {
+      "role": "mutant",
+      "target": "OneMicrophone",
+      "kind": "invariant"
+    },
+    "LimitFromStartMutant": {
+      "role": "mutant",
+      "target": "HeldIsNeverCut",
+      "kind": "invariant"
+    },
+    "NoLimitMutant": {
+      "role": "mutant",
+      "target": "OwnedOrLimited",
+      "kind": "invariant"
+    },
+    "SilentThirdMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "ThirdRecordsMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "SilentFailureMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "AnyRecoveryMutant": {
+      "role": "mutant",
+      "target": "RecoveryIsItsOwn",
+      "kind": "invariant"
     },
     "EndFirstMutant": {
       "role": "mutant",
@@ -81,9 +130,29 @@
       "target": "OnlyDictationsLeave",
       "kind": "invariant"
     },
+    "NoLimitForeverMutant": {
+      "role": "mutant",
+      "target": "OwnerlessEnds",
+      "kind": "temporal"
+    },
     "NeverCloseMutant": {
       "role": "mutant",
       "target": "ClosesUnused",
+      "kind": "temporal"
+    },
+    "NeverWrittenMutant": {
+      "role": "mutant",
+      "target": "KeptIsWritten",
+      "kind": "temporal"
+    },
+    "SilentEndMutant": {
+      "role": "mutant",
+      "target": "TheBarStopsToo",
+      "kind": "temporal"
+    },
+    "NeverImportedMutant": {
+      "role": "mutant",
+      "target": "FilesReachTheArchive",
       "kind": "temporal"
     }
   },
@@ -91,14 +160,20 @@
     "EveryWordKept",
     "TwoTakesShareNothing",
     "NoHole",
+    "PausedNeverReachesTheDisk",
+    "OneMicrophone",
+    "HeldIsNeverCut",
     "OwnedOrLimited",
-    "NeverTwoMicrophones",
+    "NothingFailsSilently",
+    "RecoveryIsItsOwn",
     "EndMeansClosed",
     "NeverCutByAnother",
     "ClaimedIsNeverDiscarded",
     "OnlyDictationsLeave",
     "OwnerlessEnds",
     "ClosesUnused",
-    "KeptIsWritten"
+    "KeptIsWritten",
+    "TheBarStopsToo",
+    "FilesReachTheArchive"
   ]
 }

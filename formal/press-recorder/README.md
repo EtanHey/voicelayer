@@ -3,35 +3,54 @@
 VoiceBar opens the microphone when the key goes down and holds the sound until the daemon fetches it. Main and the
 daemon may stall for ever or go away; only the recorder's own queues and the clock are assumed to make progress. Two
 takes share one device, so a new press can overlap the last take's tail. Every piece of sound carries a number, so the
-model can say where each one went: to the daemon, to a file for the archive, or still in memory for one of the two.
+model can say where each one went: held in VoiceBar, on the line, in the daemon's take, in a file, in the archive, or
+lost with a process that died.
 
-The model covers a tap, Escape, sleep or hide (`Discard`), a refused or cancelled queued take (`NotFetched`), a take the
-daemon never fetches (`Expire`), a device that does not open or goes away, the memory limit (`Full`), a daemon restart,
-the daemon's change to sox, its limit after Stop, and VoiceBar's shutdown (`Quit`).
+The model covers a tap, Escape, sleep or hide (`Discard`), a refused or cancelled waiting take (`NotFetched`), the limit
+that counts from the end of a take (`Expire`), a third press while the second waits (`Refuse`), a device that does not
+open or goes away, the memory limit (`Full`), Pause, a start without a header after 8 s and a header that still comes
+(`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
+daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-Status 2026-12-24: written and parsed, **not checked yet**. The table lists what each config must show.
+Status 2026-12-25: written and parsed, **never model-checked**. The table lists what each config must show; none of it
+has been seen yet, and the size of the state space is not known. The run waits for PR #1117.
 
 Run: `bash formal/press-recorder/check.sh`.
 
 | Config | Expected |
 | --- | --- |
-| Complete | PASS |
+| Complete (two takes, three sounds, every invariant) | PASS |
+| ThirdPress (three takes, one sound, every invariant) | PASS |
+| Progress (two takes, one sound, every temporal rule) | PASS |
 | EraseUnfetchedMutant (a refused or cancelled take is wiped) | `EveryWordKept` fails |
 | SplitExpiryMutant (the limit checks first and removes later; a fetch comes between) | `EveryWordKept` fails |
-| CutAfterStopMutant (the daemon closes the take a fixed time after Stop) | `EveryWordKept` fails |
+| CutAfterStopMutant (five seconds after Stop VoiceBar is told to forget the rest) | `EveryWordKept` fails |
+| LateWithoutFileMutant (late sound is archived from memory and that write fails) | `EveryWordKept` fails |
+| DropOnFailureMutant (a failed archive write removes the file) | `EveryWordKept` fails |
 | ShareTailMutant (an older take keeps what a newer one began with) | `TwoTakesShareNothing` fails |
 | ComeBackMutant (an older take hears again after a shorter newer one) | `NoHole` fails |
-| SoxEarlyMutant (the daemon opens sox when no header came in time) | `NeverTwoMicrophones` fails |
-| NeverWrittenMutant (a kept take never becomes a file) | `KeptIsWritten` fails (temporal) |
+| PausedInFileMutant (VoiceBar's own file ignores Pause) | `PausedNeverReachesTheDisk` fails |
+| SoxFallbackMutant (sox stands in for an offered take that does not come) | `OneMicrophone` fails |
+| BesideSoxMutant (a press opens the microphone while the daemon's sox still records) | `OneMicrophone` fails |
+| LimitFromStartMutant (the limit counts from the start of a dictation) | `HeldIsNeverCut` fails |
 | NoLimitMutant (an ownerless take has no running limit) | `OwnedOrLimited` fails |
-| NoLimitForeverMutant (the same) | `OwnerlessEnds` fails (temporal) |
+| SilentThirdMutant (a third press is refused without a word) | `NothingFailsSilently` fails |
+| ThirdRecordsMutant (a refused third press still wants the microphone) | `NothingFailsSilently` fails |
+| SilentFailureMutant (a start without a header fails without its reason) | `NothingFailsSilently` fails |
+| AnyRecoveryMutant (a failed start offers an earlier take's recovery file) | `RecoveryIsItsOwn` fails |
 | EndFirstMutant (the end is announced before the device is closed) | `EndMeansClosed` fails |
 | CloseAlwaysMutant (dropping one take closes the device under another) | `NeverCutByAnother` fails |
 | LateDiscardMutant (a late discard also ends a claimed take) | `ClaimedIsNeverDiscarded` fails |
 | ServeUnclaimedMutant (a press can be fetched before it is a dictation) | `OnlyDictationsLeave` fails |
+| NoLimitForeverMutant (an ownerless take has no running limit) | `OwnerlessEnds` fails (temporal) |
 | NeverCloseMutant (the device stays open after its last take) | `ClosesUnused` fails (temporal) |
+| NeverWrittenMutant (a kept take never becomes a file) | `KeptIsWritten` fails (temporal) |
+| SilentEndMutant (a take that ended by itself is still shown as recording) | `TheBarStopsToo` fails (temporal) |
+| NeverImportedMutant (nobody tries a file again) | `FilesReachTheArchive` fails (temporal) |
 
-Outside the model: sound before the device has opened (measured, about 40 ms), which press main claims
-(`PressCaptureTests`), a crash of VoiceBar itself (what is only in its memory is lost), and a press made in the moment the
-daemon falls back to sox for an older take: then both are open, for two different takes. The Swift and TypeScript tests
-are the conformance check; no replay runs from the TLC graph.
+Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
+
+Outside the model: sound before the device has opened (measured, see the PR), the 200 ms kept after a Pause click, which
+press main claims and which key or button may end it (`PressCaptureTests`), a second archive failure on a full disk (late
+sound that can be neither written nor archived), and a press made before main has heard that the microphone did not open
+for the last one. The Swift and TypeScript tests are the conformance check; no replay runs from the TLC graph.
