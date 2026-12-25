@@ -1,0 +1,153 @@
+// Makes slow recognitions happen on purpose, one cause at a time, with today's code and with the fixes.
+//   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--until 2026-12-26T06:30] [--dry]     (see docs/dictation-benchmark.md)
+// State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
+// State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import manifest from "./dictation-manifest.json";
+import { sleep } from "bun";
+
+export type Side = "today" | "fixes";
+interface Decode { clip: string; ms: number; by: string; out_mb: number | null; back_mb: number | null }
+interface Row { state: "lock" | "graphics"; side: Side; n: number; load_ms: number; fresh: Decode; quiet: Decode[]; tries: Decode[]; graphics_pct: number | null; polishes: number }
+interface Job { state: Row["state"]; side: Side; from: number; to: number }
+
+const SLOW = 1_000, FAST = 400;
+export function median(values: number[]): number {
+  const sorted = [...values].sort((a, b) => a - b), half = sorted.length >> 1;
+  return !sorted.length ? NaN : sorted.length % 2 ? sorted[half]! : (sorted[half - 1]! + sorted[half]!) / 2;
+}
+/** The rule, fixed before the run: half of the tries over 1 s explains; none over 1 s and a median under 0.4 s fixes. */
+export function verdict(times: number[], side: Side): string {
+  const slow = times.filter(ms => ms > SLOW).length;
+  if (!times.length) return "not measured";
+  if (side === "today") return slow * 2 >= times.length ? "explains" : "does not explain";
+  return slow === 0 && median(times) < FAST ? "fixes" : "does not fix";
+}
+/** Each try alternates which side goes first; the graphics state runs in blocks, so one recognizer is alive at a time. */
+export const jobs: Job[] = [
+  ...[0, 1, 2, 3, 4].flatMap(n => (n % 2 ? ["fixes", "today"] as const : ["today", "fixes"] as const).map(side => ({ state: "lock" as const, side, from: n, to: n + 1 }))),
+  ...([["today", 0], ["fixes", 0], ["fixes", 5], ["today", 5]] as const).map(([side, from]) => ({ state: "graphics" as const, side, from, to: from + 5 })),
+];
+const CLIPS = manifest.filter(clip => clip.seconds >= 5 && clip.seconds <= 10);
+const DICTATION = 76, LATE = 75;
+const dictating = async () => await Bun.spawn(["/usr/bin/pgrep", "-x", "rec"], { env: process.env, stdout: "ignore" }).exited === 0;
+/** His dictation comes first: everything here ends within a second of its start. */
+const yieldToHim = () => setInterval(() => { void dictating().then(busy => { if (busy) process.exit(DICTATION); }); }, 1_000).unref();
+
+// ---- one side's own process: the daemon's recognizer path of that checkout, with a private lock file ----
+async function child() {
+  const { root, corpus, state, side, from, to, dry }: Job & { root: string; corpus: string; dry: boolean } = JSON.parse(process.env.SLOW_MAP_JOB!);
+  const load = (name: string) => import(join(root, "src", name + ".ts"));
+  const parent = process.ppid;
+  setInterval(() => { if (process.ppid !== parent) process.exit(1); }, 500).unref();
+  yieldToHim();
+  let memory: { pushed_out_mb: number | null; decompressed_mb: number | null } | undefined;
+  console.error = (...text: unknown[]) => {  // Only the fixes write this line; everything else stays quiet.
+    const at = String(text[0]).indexOf('{"event":"recognizer_decode"');
+    if (at >= 0) memory = JSON.parse(String(text[0]).slice(at));
+  };
+  const { acquireProcessLock, isCurrentProcessLockOwner } = await load("process-lock");
+  const { parakeetServer, registerParakeetDaemonOwner } = await load("parakeet-server");
+  const stt = await load("stt");
+  process.on("exit", () => parakeetServer.killOnExit());
+  process.on("SIGTERM", () => process.exit(143));
+  if (dry) stt.WhisperCppBackend.prototype.transcribe = async () => { await sleep(60); return { text: "Whisper stand-in.", backend: "whisper-dry", durationMs: 60 }; };
+  acquireProcessLock();
+  if (!registerParakeetDaemonOwner() || !isCurrentProcessLockOwner()) throw new Error("The private daemon owner was refused");
+  const backend = await stt.getBackend();
+  const wake = side === "fixes" ? (await load("recognizer-wake")).wakeRecognizerAtRecordingStart : null;
+  /** One dictation: the recording takes as long as the clip (the fixes may wake the model there), then the release. */
+  const dictate = async (n: number): Promise<Decode> => {
+    const clip = CLIPS[n % CLIPS.length]!, waking = wake?.();
+    await sleep(dry ? 20 : clip.seconds * 1_000);
+    waking?.captureEnded();
+    memory = undefined;
+    const start = performance.now(), result = await backend.transcribe(join(corpus, clip.id + ".wav"));
+    return { clip: clip.id, ms: Math.round(performance.now() - start), by: String(result.backend).slice(0, 80), out_mb: memory?.pushed_out_mb ?? null, back_mb: memory?.decompressed_mb ?? null };
+  };
+  const started = performance.now();
+  await parakeetServer.start();
+  const load_ms = Math.round(performance.now() - started);
+  const at = performance.now(), first = CLIPS[from % CLIPS.length]!, loaded = await backend.transcribe(join(corpus, first.id + ".wav"));
+  const fresh: Decode = { clip: first.id, ms: Math.round(performance.now() - at), by: String(loaded.backend), out_mb: memory?.pushed_out_mb ?? null, back_mb: memory?.decompressed_mb ?? null };
+  const quiet = [await dictate(from + 1), await dictate(from + 2)], tries: Decode[] = [], shares: number[] = [];
+  let polishes = 0, busy = true, loop: Promise<unknown> = Promise.resolve();
+  if (state === "lock") {
+    unlinkSync(process.env.QA_VOICE_MCP_PID_PATH!);  // What macOS's nightly cleaner does, to this process's own file.
+    tries.push(await dictate(from), await dictate(from + 1));
+  } else {
+    const stop = new AbortController();
+    const text = "So we should move the meeting to Thursday, and ask Dana to bring the drawings for the new kitchen, because the old ones show the wrong wall. ".repeat(6);
+    loop = (async () => { while (busy) {
+      const answer = await fetch(process.env.SLOW_MAP_POLISH!, { method: "POST", signal: stop.signal, headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: process.env.SLOW_MAP_MODEL, temperature: 0, max_tokens: 600, messages: [{ role: "user", content: `Rewrite this in three long paragraphs, attempt ${polishes}:\n${text}` }] }) });
+      if (!answer.ok) throw new Error("The polish server answered " + answer.status);
+      await answer.json(); polishes++;
+    } })().catch(error => { if (busy) { console.log(String(error)); process.exit(1); } });
+    const share = setInterval(() => { void new Response(Bun.spawn(["/usr/sbin/ioreg", "-r", "-d", "1", "-c", "IOAccelerator"], { env: process.env, stdout: "pipe" }).stdout).text()
+      .then(out => { const pct = /"Device Utilization %"=(\d+)/.exec(out); if (pct) shares.push(Number(pct[1])); }); }, 2_000);
+    await sleep(dry ? 50 : 2_000);
+    for (let n = from; n < to; n++) tries.push(await dictate(n));
+    busy = false; clearInterval(share); stop.abort(); await loop;
+  }
+  const row: Row = { state, side, n: from, load_ms, fresh, quiet, tries, graphics_pct: shares.length ? median(shares) : null, polishes };
+  await parakeetServer.shutdown();
+  console.log("ROW " + JSON.stringify(row));
+  process.exit(0);
+}
+
+// ---- the run ----
+async function main() {
+  const option = (name: string) => { const at = Bun.argv.indexOf(name); return at < 0 ? undefined : Bun.argv[at + 1]; };
+  const dry = Bun.argv.includes("--dry"), fixes = option("--fixes"), corpus = option("--corpus"), here = resolve(import.meta.dir, "..");
+  if (!fixes || !existsSync(join(fixes, "src/recognizer-wake.ts"))) throw new Error("--fixes needs a checkout with the fixes");
+  if (!corpus || CLIPS.some(clip => !existsSync(join(corpus, clip.id + ".wav")))) throw new Error("--corpus needs the folder of prepared clips");
+  const began = Date.now(), LAST = Date.parse(option("--until") ?? "9999-01-01");
+  if (!dry && began > LAST) { console.log("No start after --until"); process.exit(LATE); }
+  if (await dictating()) process.exit(DICTATION);
+  yieldToHim();
+  const out = join(here, "docs.local/slow-map"), scratch = join(here, ".build.noindex/map");
+  mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
+  const file = join(out, dry ? "dry.jsonl" : "rows.jsonl");
+  if (dry && existsSync(file)) unlinkSync(file);
+  const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
+  let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
+  process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); });
+  process.on("SIGTERM", () => process.exit(143)); process.on("SIGINT", () => process.exit(130));
+  const standIn = join(import.meta.dir, "release-to-text-standin.py"), shim = join(scratch, "standin-python");
+  if (dry) { writeFileSync(shim, `#!/bin/sh\nexec /usr/bin/python3 "${standIn}" recognizer "${join(import.meta.dir, "dictation-manifest.json")}"\n`); chmodSync(shim, 0o755); }
+  for (const job of jobs) {
+    if (read().some(row => row.state === job.state && row.side === job.side && row.n === job.from)) continue;
+    if (Date.now() - began > 21 * 60_000 || (!dry && Date.now() > LAST)) { console.log("Time is up before", job); process.exit(LATE); }
+    if (job.state === "graphics" && !polish) {
+      const home = mkdtempSync(join(scratch, "polish-"));
+      Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });
+      const { startPrivateMLX } = await import("./dictation-arm");
+      const { polishLaunch } = await import("./release-to-text-arm");
+      model = (await import("../src/stt-polish")).DEFAULT_POLISH_MODEL;
+      const launch = await polishLaunch({});  // The daemon's own command, on a free private port.
+      if (dry) launch.args.splice(0, launch.args.length, standIn, "polish");
+      polish = await startPrivateMLX(home, model, [], { log: false, launch });
+    }
+    const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
+    const at = (name: string) => join(home, name);
+    for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
+    const proc = running = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
+      SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model } : {}),
+      ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),
+      VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
+    const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));
+    if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); process.exit(code || 1); }
+    appendFileSync(file, line.slice(4) + "\n");
+    const row = JSON.parse(line.slice(4)) as Row;
+    console.log(new Date().toTimeString().slice(0, 8), row.state, row.side, row.n, "load", row.load_ms, "fresh", row.fresh.ms, "out", row.fresh.out_mb, "quiet", row.quiet.map(d => d.ms), "tries", row.tries.map(d => [d.ms, d.by]), "graphics", row.graphics_pct, "polishes", row.polishes);
+  }
+  const rows = read(), of = (state: Row["state"], side: Side, pick: (row: Row) => number[]) => rows.filter(row => row.state === state && row.side === side).flatMap(pick);
+  console.log("\n| State | Side | Tries | Median ms | Slowest ms | Over 1 s | Verdict |\n|---|---|---:|---:|---:|---:|---|");
+  for (const [name, state, pick] of [["lock file gone, first", "lock", row => [row.tries[0]!.ms]], ["lock file gone, second", "lock", row => [row.tries[1]!.ms]],
+    ["graphics chip busy", "graphics", row => row.tries.map(d => d.ms)], ["same process, quiet", "graphics", row => row.quiet.map(d => d.ms)]] as [string, Row["state"], (row: Row) => number[]][])
+    for (const side of ["today", "fixes"] as const) { const ms = of(state, side, pick); console.log(`| ${name} | ${side} | ${ms.length} | ${Math.round(median(ms))} | ${Math.max(...ms)} | ${ms.filter(v => v > SLOW).length} | ${verdict(ms, side)} |`); }
+  process.exit(0);
+}
+if (import.meta.main) await (Bun.argv.includes("--child") ? child() : main());

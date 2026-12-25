@@ -43,7 +43,7 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
 
 /** The command this checkout's daemon would launch its polish server with under these settings, never run
  * and never asked of 8080: the launch is refused at the moment it would start. */
-async function polishLaunch(settings: Record<string, string>) {
+export async function polishLaunch(settings: Record<string, string>) {
   const { ensureSTTPolishServer } = await import("../src/stt-polish-server");
   const env: Record<string, string> = { QA_VOICE_STT_POLISH: "on" };
   for (const [key, value] of Object.entries({ ...process.env, ...settings })) {

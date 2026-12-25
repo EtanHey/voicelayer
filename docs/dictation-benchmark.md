@@ -76,3 +76,16 @@ bun --no-env-file $B my-run --report
 - `--beside` also times one polish while the recognizer works without a break, on clips up to 20 s.
 
 It does not run the capture loop. The wait after release is a sleep of the product's drain plus half a poll, so a change to the stop itself does not show here; `bench-dictation-m1.ts <name> realtime` runs that loop. Results stay in `docs.local/release-to-text/<name>/`: numbers, public clip ids and text hashes.
+
+## Slow recognitions on purpose
+
+`scripts/slow-map.ts` makes a slow state happen and times recognitions in it, with this checkout's code and with another checkout that has the fixes:
+
+```bash
+bun scripts/slow-map.ts --fixes ../checkout-with-fixes --corpus FOLDER_OF_PREPARED_CLIPS [--until 2026-12-26T06:30] [--dry]
+```
+
+- **lock**: the daemon's lock file is gone, as after macOS's nightly cleaner. The file is a private one; the recognizer then refuses and Whisper answers. 5 tries per side, two dictations each.
+- **graphics**: a second process runs the polish model on invented text without a break. 10 tries per side.
+
+Each side runs in its own process with a private state folder, sockets, lock file and polish port. It never uses ports 8080 or 8880, and it stops within a second when a dictation starts. A stopped run continues from its saved rows. `--dry` uses stand-ins and loads no model.
