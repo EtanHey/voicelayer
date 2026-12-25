@@ -5,7 +5,6 @@ model diagnostics go to stderr. Importing this file does not import MLX/load a m
 """
 import argparse
 import contextlib
-import ctypes
 import json
 import math
 import os
@@ -28,33 +27,6 @@ def watch_parent(pid):
     while os.getppid() == pid:
         time.sleep(0.5)
     os._exit(0)  # Never outlive the exact parent that supplied our private pipes.
-
-
-QOS_USER_INTERACTIVE = 0x21  # sys/qos.h
-TASK_CATEGORY_POLICY, TASK_DEFAULT_APPLICATION = 1, 7  # mach/task_policy.h
-THREAD_EXTENDED_INFO, BASE_PRIORITY_WORD, THREAD_EXTENDED_WORDS = 5, 10, 28  # mach/thread_info.h, 32-bit words
-
-
-def decode_priority(env=os.environ):
-    """This thread's base priority in the macOS scheduler, raised first when VOICELAYER_PARAKEET_PRIORITY asks.
-
-    Off by default, where it is 31, like any other program's. MLX prepares a decode's GPU work on the calling
-    thread, so the thread that serves requests is the one that waits for a core on a busy Mac. The class alone
-    changes nothing: macOS lowers it to the default for a process without an application role, so both are
-    asked for (46). It needs no root and ends with this process. MLX's own threads keep the default class,
-    and the GPU has no priority to ask for. If macOS refuses, the priority stays as it was.
-    """
-    if sys.platform != "darwin":
-        return None
-    system = ctypes.CDLL(None)
-    system.mach_thread_self.restype = ctypes.c_uint
-    if env.get("VOICELAYER_PARAKEET_PRIORITY", "").strip().lower() in ("1", "true", "on", "yes"):
-        role = ctypes.c_int(TASK_DEFAULT_APPLICATION)
-        system.task_policy_set(ctypes.c_uint.in_dll(system, "mach_task_self_"), TASK_CATEGORY_POLICY, ctypes.byref(role), 1)
-        system.pthread_set_qos_class_self_np(ctypes.c_uint(QOS_USER_INTERACTIVE), ctypes.c_int(0))
-    info, size = (ctypes.c_int32 * THREAD_EXTENDED_WORDS)(), ctypes.c_uint(THREAD_EXTENDED_WORDS)
-    refused = system.thread_info(ctypes.c_uint(system.mach_thread_self()), THREAD_EXTENDED_INFO, info, ctypes.byref(size))
-    return None if refused else info[BASE_PRIORITY_WORD]
 
 
 def read_pcm(path):
@@ -193,7 +165,7 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
     return value
 
 
-def serve(model, mx, np, source, output, priority=None):
+def serve(model, mx, np, source, output):
     for line in source:
         request_id = None
         fatal = False
@@ -206,7 +178,7 @@ def serve(model, mx, np, source, output, priority=None):
                 raise ValueError("Invalid request id")
             op = request["op"]
             if op == "health":
-                value = {"ready": True, "protocol": 1, "pid": os.getpid(), "decode_priority": priority}
+                value = {"ready": True, "protocol": 1, "pid": os.getpid()}
             elif op == "transcribe":
                 budget_ms = request.get("budget_ms")
                 if budget_ms is not None and (type(budget_ms) is not int or not 0 < budget_ms <= 8000):
@@ -242,7 +214,6 @@ def main():
     if os.getppid() != args.parent_pid:
         return 1
     threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True).start()
-    priority = decode_priority()  # This thread loads the model and serves every decode.
     model_path = Path(args.model).resolve(strict=True)
     # Local assets only: never treat a missing path as a Hub repo/download request.
     for name in ("config.json", "model.safetensors", "tokenizer.model"):
@@ -261,7 +232,7 @@ def main():
         if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
             raise ValueError("Expected the 16kHz Parakeet model")
         mx.synchronize()
-    return serve(model, mx, np, sys.stdin, sys.stdout, priority)
+    return serve(model, mx, np, sys.stdin, sys.stdout)
 
 
 if __name__ == "__main__":
