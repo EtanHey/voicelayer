@@ -11,7 +11,9 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     /// Host time of a 10 ms sound in the room.
     var marker: UInt64?
     private let lock = NSLock()
-    private var opened = 0, open = false, refuse = false
+    private var opened = 0, open = false
+    /// The device cannot be opened.
+    var refuses = false
     private var onLost: ((String) -> Void)?
     /// One per opening, so a test can deliver a report that comes late.
     private(set) var lossReports: [(String) -> Void] = []
@@ -27,6 +29,7 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     func prepare() {}
 
     func start(onAudio: @escaping ([Int16], UInt64) -> Void, onLost: @escaping (String) -> Void) throws -> PressRecorderFormat {
+        if refuses { throw CocoaError(.featureUnsupported) }
         let done = DispatchSemaphore(value: 0)
         lock.withLock { opened += 1; open = true; stopping = false; self.onLost = onLost; lossReports.append(onLost); running = done }
         Thread.sleep(forTimeInterval: openDelay)

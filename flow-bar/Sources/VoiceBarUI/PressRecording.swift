@@ -1,5 +1,15 @@
 import Foundation
 
+/// Why a dictation no daemon has fetched yet stopped recording by itself.
+public enum PressRecordingEnd {
+    /// The microphone went away. What was said still waits for the daemon.
+    case lost
+    /// Nobody came for it in time. It is a file for the archive now.
+    case kept
+    /// The microphone never opened.
+    case nothing
+}
+
 /// VoiceBar's own recorder, as `VoiceState` sees it: sound that was already running when a press became a dictation.
 /// Every call is on main and returns at once.
 public protocol PressRecording: AnyObject {
@@ -10,6 +20,10 @@ public protocol PressRecording: AnyObject {
     func finish(takeID: String, keepsTail: Bool)
     /// The daemon will not ask for this sound. What was said still reaches the archive, as a file.
     func keep(takeID: String, cancelled: Bool)
-    /// Samples recorded so far over all channels, or nil when this take is not VoiceBar's own recording.
-    func capturedSamples(takeID: String) -> Int?
+    /// The daemon is gone: every dictation it had not fetched ends here and is kept.
+    func keepUnfetched()
+    /// Pause or Resume, now. Returns the samples recorded so far over all channels, which is where the daemon cuts too,
+    /// or nil when this take is not VoiceBar's own recording. `undoPause` when the daemon refused it.
+    func pause(takeID: String, _ paused: Bool) -> Int?
+    func undoPause(takeID: String)
 }

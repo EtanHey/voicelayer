@@ -1,17 +1,16 @@
 // Dictations no daemon take came for (w99): a second take cancelled while the first still finished, a refused `record`,
-// or a take nobody fetched in time. VoiceBar writes each as a WAV into the state directory; here it reaches the
-// archive, and only then is the file removed. Swift side: `flow-bar/Sources/VoiceBar/KeptTakes.swift`.
+// or a take nobody fetched in time. VoiceBar writes each as a WAV into the state directory; the daemon adds sound that
+// came after its take (`archiveLateSound`). Here each reaches the archive, and only then is the file removed.
+// Swift side: `flow-bar/Sources/VoiceBar/KeptTakes.swift`.
 import { existsSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { archiveVoiceBarUntranscribedRecording, createWavBuffer, toTakePCM } from "./input";
-import { getStateDir } from "./paths";
+import { keptTakesDirectory } from "./paths";
 import { broadcast } from "./socket-client";
 
 const NAME = /^kept-(\d{1,15})-(cancelled|captured)-[A-Za-z0-9-]{1,64}\.wav$/;
 const WAV_HEADER_BYTES = 44;
 const BYTES_PER_SAMPLE = 2;
-
-export function keptTakesDirectory(): string { return join(getStateDir(), "kept-takes"); }
 
 // Returns how many reached the archive. A file that fails stays for the next try, so nothing is lost by an error here.
 export function archiveKeptTakes(directory = keptTakesDirectory()): number {

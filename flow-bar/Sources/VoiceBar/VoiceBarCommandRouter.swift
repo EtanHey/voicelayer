@@ -80,8 +80,8 @@ class VoiceBarCommandRouter: BarCommandRouting {
 
     /// P16: a parked read is silent, so it routes like idle: F5 records and the read stays parked.
     var canStartRecording: Bool {
-        (voiceState.isRecordingDrainPending && voiceState.queuedRecordingTakeID == nil) || voiceState.mode == .idle || voiceState.mode == .error || voiceState.isPlaybackPaused ||
-            (voiceState.mode == .transcribing && voiceState.canRecordDuringProcessing)
+        !voiceState.hasWaitingTake && (voiceState.isRecordingDrainPending || voiceState.mode == .idle || voiceState.mode == .error ||
+            voiceState.isPlaybackPaused || (voiceState.mode == .transcribing && voiceState.canRecordDuringProcessing))
     }
 
     func handlePrimaryTap() {
@@ -209,7 +209,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
         case .idle, .error, .speaking:
             voiceState.record(pressToTalk: true)
         case .transcribing:
-            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true) }
+            voiceState.record(pressToTalk: true) // Refuses what it cannot record, and says so.
         default:
             return
         }
@@ -248,7 +248,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
         case .speaking:
             voiceState.record(pressToTalk: true)
         case .transcribing:
-            if voiceState.canRecordDuringProcessing { voiceState.record(pressToTalk: true) }
+            voiceState.record(pressToTalk: true) // Refuses what it cannot record, and says so.
         default:
             return
         }

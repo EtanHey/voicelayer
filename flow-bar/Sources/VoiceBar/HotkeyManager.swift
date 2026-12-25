@@ -75,6 +75,9 @@ final class GestureStateMachine {
     private(set) var state: State = .idle {
         didSet { activity.setGestureActive(state != .idle) }
     }
+    /// The gesture's own key or button. A release of the other one, whose press was ignored, ends nothing.
+    private enum Input { case key, button }
+    private var beganBy = Input.key
     private var keyDownTime: TimeInterval?
     private var holdTimer: DispatchWorkItem?
     private var doubleTapTimer: DispatchWorkItem?
@@ -142,11 +145,11 @@ final class GestureStateMachine {
         lastStopRelease = nil
         switch state {
         case .idle:
-            startPressing(now: now)
+            startPressing(now: now, by: .key)
         case .waitingForDoubleTap:
             if isDoubleTapWindowExpired(now: now) {
                 expireDoubleTapWindow()
-                startPressing(now: now)
+                startPressing(now: now, by: .key)
                 return
             }
             clearDoubleTapTimer()
@@ -181,6 +184,7 @@ final class GestureStateMachine {
             lastStopRelease = clock()
             return
         }
+        guard beganBy == .key else { return }
         switch state {
         case .pressing where (heldMs ?? 0) >= holdThreshold:
             finishWholeHold()
@@ -219,7 +223,7 @@ final class GestureStateMachine {
         let now = clock()
         switch state {
         case .idle:
-            startPressing(now: now)
+            startPressing(now: now, by: .button)
         case .locked:
             state = .idle
             publishPhase(.idle)
@@ -231,6 +235,7 @@ final class GestureStateMachine {
 
     /// `heldMs` as for the key: a hold main only hears of at its end is still a hold, not a click.
     func handleMouseButtonUp(heldMs: Int? = nil) {
+        guard beganBy == .button else { return }
         switch state {
         case .pressing where (heldMs ?? 0) >= holdThreshold:
             finishWholeHold()
@@ -277,7 +282,8 @@ final class GestureStateMachine {
         onReset()
     }
 
-    private func startPressing(now: TimeInterval) {
+    private func startPressing(now: TimeInterval, by input: Input) {
+        beganBy = input
         clearHoldTimer()
         holdTimerGeneration += 1
         let generation = holdTimerGeneration

@@ -16,12 +16,13 @@ final class PressCapture: PressRecording {
     private var keyIsSecondTap = false
     private var lastTapReleasedAt: UInt64?
     private var buttonDownAt: UInt64?
+    private var buttonPress: PressRecorder.PressID?
 
     /// The microphone starts here, before anything reaches main. A mouse button always starts a dictation, so its
     /// press is never thrown away for being short.
     func down(at nanos: UInt64, isKey: Bool) -> PressRecorder.PressID? {
         let press = recorder?.pressDown(at: nanos)
-        guard isKey else { buttonDownAt = nanos; return press }
+        guard isKey else { buttonDownAt = nanos; buttonPress = press; return press }
         let window = UInt64(GestureStateMachine.doubleTapWindowMs) * 1_000_000
         keyIsSecondTap = lastTapReleasedAt.map { nanos >= $0 && nanos - $0 <= window } ?? false
         keyDownAt = nanos
@@ -34,11 +35,15 @@ final class PressCapture: PressRecording {
     func up(at nanos: UInt64, isKey: Bool) -> Int? {
         guard let downAt = isKey ? keyDownAt : buttonDownAt else { return nil }
         let held = nanos > downAt ? Int((nanos - downAt) / 1_000_000) : 0
-        guard isKey else { buttonDownAt = nil; return held }
-        keyDownAt = nil
         let isTap = held < GestureStateMachine.holdThresholdMs
+        guard isKey else {
+            buttonDownAt = nil
+            if !isTap, let buttonPress { recorder?.released(buttonPress) } // A click locks.
+            return held
+        }
+        keyDownAt = nil
         lastTapReleasedAt = isTap && !keyIsSecondTap ? nanos : nil
-        if isTap, !keyIsSecondTap, let keyPress { recorder?.discard(keyPress) }
+        if !keyIsSecondTap, let keyPress { isTap ? recorder?.discard(keyPress) : recorder?.released(keyPress) }
         return held
     }
 
@@ -79,5 +84,7 @@ final class PressCapture: PressRecording {
 
     func finish(takeID: String, keepsTail: Bool) { recorder?.stop(takeID: takeID, keepTail: keepsTail) }
     func keep(takeID: String, cancelled: Bool) { recorder?.keep(takeID: takeID, cancelled: cancelled) }
-    func capturedSamples(takeID: String) -> Int? { recorder?.capturedSamples(takeID: takeID) }
+    func keepUnfetched() { recorder?.keepUnfetched() }
+    func pause(takeID: String, _ paused: Bool) -> Int? { recorder?.pause(takeID: takeID, paused) }
+    func undoPause(takeID: String) { recorder?.undoPause(takeID: takeID) }
 }

@@ -4117,7 +4117,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Sound nobody claimed is dropped as soon as the gesture is decided. A press still waiting for the daemon (w44)
     /// keeps its sound: it may become a dictation yet.
     private func settlePress() {
-        guard !commandRouter.hasWaitingPress else { return }
+        // Still pressing: that was the release of an ignored press.
+        guard !commandRouter.hasWaitingPress, gestureStateMachine.state != .pressing else { return }
         pressCapture.settle()
     }
 
@@ -4149,6 +4150,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let recorder = PressRecorder(device: device, socketPath: path, limits: limits, mayOpen: mayOpen)
         recorder.onKept = { [weak self] in
             DispatchQueue.main.async { self?.voiceState.sendCommand?(["cmd": "archive_kept_takes", "id": UUID().uuidString]) }
+        }
+        recorder.onEnded = { [weak self] takeID, end in
+            DispatchQueue.main.async { self?.voiceState.pressRecordingEnded(takeID: takeID, end) }
         }
         guard recorder.start() else {
             NSLog("[VoiceBar] Press recorder socket unavailable; recording with sox")

@@ -1242,6 +1242,13 @@ public final class VoiceState {
         case nil: return nil
         }
     }
+    /// A take that waits for the microphone's last owner, and that he has already ended: nothing records.
+    private var deferredTakeHasEnded: Bool {
+        switch deferredBarRecording {
+        case let .queued(request), let .opening(request): return request.stopOnOpen
+        case nil: return false
+        }
+    }
     private var activeBarTakeID: String?
     public private(set) var displayedProcessingTakeID: String?
     public private(set) var isRecordingDrainPending = false
@@ -1259,7 +1266,11 @@ public final class VoiceState {
     }
     public private(set) var microphoneTakeID: String?
     public private(set) var supportsRecordingJobs = false
-    public var canRecordDuringProcessing: Bool { supportsRecordingJobs && microphoneTakeID == nil && !remoteOwnedRecording }
+    public var canRecordDuringProcessing: Bool {
+        supportsRecordingJobs && microphoneTakeID == nil && !remoteOwnedRecording && deferredBarRecording == nil
+    }
+    /// One take may wait for the microphone, not two.
+    public var hasWaitingTake: Bool { deferredBarRecording != nil }
 
     public struct ProcessingCancellationGuard: Equatable {
         public let takeID: String
@@ -1816,7 +1827,8 @@ public final class VoiceState {
     public var barInitiatedTranscriptionTimeout: Duration = .seconds(900)
     public var barInitiatedSafetyTimeout: Duration = .seconds(3660)
     public var recordStartAckTimeout: Duration = .seconds(2)
-    /// While VoiceBar itself holds the sound nothing is lost yet, so a slow daemon gets as long as the sound is kept.
+    /// While VoiceBar itself holds the sound nothing is lost yet, so a slow daemon gets as long as the sound is kept:
+    /// from the end of the take, never while he still speaks.
     public var recordStartHeldSoundTimeout: Duration = .seconds(10)
     public weak var pressRecording: PressRecording?
     /// The connected daemon said it can take VoiceBar's own sound. An older one records with sox, so nothing opens here.
@@ -2345,6 +2357,8 @@ public final class VoiceState {
                 request.stopOnOpen = true; request.physicalStop = physicalPress
                 deferredBarRecording = .opening(request)
             }
+            limitHeldSoundWait()
+            if mode == .recording { enterTranscribingMode() }
             return
         }
         if selectionCaptureInFlight { selectionCaptureCancelled = true }
@@ -2378,6 +2392,7 @@ public final class VoiceState {
         }
         sendIntent(command: .stop, payload: payload,
                    retiresSelections: !retainsReadQueue && !keepsWaitingReadsThroughCapture && !keepsSelectionReadThroughCapture)
+        limitHeldSoundWait()
         if shouldShowTranscribing {
             enterTranscribingMode()
         } else if shouldExitInterruptedPlayback {
@@ -2431,12 +2446,8 @@ public final class VoiceState {
             return
         }
         if case let .queued(request) = deferredBarRecording {
-            deferredBarRecording = nil
             pressRecording?.keep(takeID: request.takeID, cancelled: true)
-            locallyStartedDictationTakes.remove(request.takeID)
-            activeBarTakeID = nil
-            barInitiatedRecording = false
-            barInitiatedTimeout?.cancel()
+            dropWaitingTake(request)
             confirmationText = nil
             mode = microphoneTakeID != nil || processingTakeCount > 0 ? .transcribing : .idle
             onModeChange?(mode)
@@ -2445,6 +2456,7 @@ public final class VoiceState {
         if let takeID = deferredRecordingTakeID ?? microphoneTakeID ?? activeBarTakeID {
             // The microphone closes now. A cancelled recording is still archived, so the daemon keeps what was said.
             pressRecording?.finish(takeID: takeID, keepsTail: false)
+            limitHeldSoundWait()
         }
         if case let .opening(request) = deferredBarRecording {
             deferredBarRecording = nil
@@ -2560,7 +2572,7 @@ public final class VoiceState {
         var command: [String: Any] = ["cmd": IntentCommand.setRecordingPause.rawValue, "paused": paused, "id": id]
         if let recordingCaptureID { command["capture_id"] = recordingCaptureID }
         // Where in the sound he clicked: the daemon may not have read that far yet.
-        if let takeID = activeCaptureTakeID, let samples = pressRecording?.capturedSamples(takeID: takeID) {
+        if let takeID = activeCaptureTakeID, let samples = pressRecording?.pause(takeID: takeID, paused) {
             command["recorder_samples"] = samples
         }
         sendCommand?(command)
@@ -3504,7 +3516,11 @@ public final class VoiceState {
     /// Start recording from the Voice Bar. Delivery selects focus when the final arrives.
     public func record(pressToTalk: Bool = false) {
         guard !isHidden else { return }
-        guard case nil = deferredBarRecording else { return }
+        guard case nil = deferredBarRecording else {
+            // B is still recording: this is no new press of his. Once B has ended, he must see that this one is not heard.
+            if deferredTakeHasEnded { showRecordingNotice("Not recording. Your last recording is still being saved.") }
+            return
+        }
         let queuesBehindDrain = isRecordingDrainPending
         guard queuesBehindDrain || mode == .idle || mode == .error || mode == .speaking || isPlaybackPaused || (mode == .transcribing && canRecordDuringProcessing) else { return }
         guard queuesBehindDrain || pendingIntent?.command != .record else { return }
@@ -3591,16 +3607,51 @@ public final class VoiceState {
 
     private func startQueuedRecordingIfCaptureReleased() {
         guard !isHidden, isConnected, !isRecordingDrainPending, microphoneTakeID == nil,
-              case let .queued(request) = deferredBarRecording else { return }
+              case let .queued(request) = deferredBarRecording,
+              request.recorder == nil || readsPressRecorder else { return } // An older daemon would open a second microphone.
         deferredBarRecording = .opening(request)
         activeBarTakeID = request.takeID
         barInitiatedRecording = true
         confirmationText = nil
         errorMessage = nil
-        mode = .recording
-        onModeChange?(.recording)
+        if request.stopOnOpen { enterTranscribingMode() } else {
+            mode = .recording
+            onModeChange?(.recording)
+        }
         sendBarRecordingStart(takeID: request.takeID, pressToTalk: request.pressToTalk, playbackElapsedMs: request.playbackElapsedMs,
                               recorder: request.recorder)
+    }
+
+    /// VoiceBar's recorder ended a take by itself. One the daemon has been told about is the daemon's to report; the one
+    /// that still waits here is nobody else's.
+    public func pressRecordingEnded(takeID: String, _ end: PressRecordingEnd) {
+        guard case let .queued(request) = deferredBarRecording, request.takeID == takeID else { return }
+        if end == .lost { return stop() } // What he said until then is transcribed as usual.
+        dropWaitingTake(request)
+        showRecordingNotice(end == .kept ? "Recording saved in History. Not transcribed." : "The microphone did not open. Nothing was recorded.")
+    }
+
+    private func dropWaitingTake(_ request: DeferredBarRecording) {
+        deferredBarRecording = nil
+        locallyStartedDictationTakes.remove(request.takeID)
+        activeBarTakeID = nil
+        barInitiatedRecording = false
+        barInitiatedTimeout?.cancel()
+    }
+
+    /// Says that nothing is being recorded now, for a moment, without touching any take.
+    private func showRecordingNotice(_ message: String) {
+        mode = .error
+        errorMessage = message
+        onModeChange?(.error)
+        expandFromCollapse()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            guard let self, mode == .error, errorMessage == message else { return }
+            if deferredTakeHasEnded || isRecordingDrainPending || processingTakeCount > 0 {
+                errorMessage = nil
+                enterTranscribingMode()
+            } else { dismissError() }
+        }
     }
 
     private func finishDeferredRecordingOpen(_ event: [String: Any]) {
@@ -3636,7 +3687,8 @@ public final class VoiceState {
                 jobs.contains { $0["take_id"] as? String == microphoneTakeID && $0["phase"] as? String == "draining" })
             if microphoneTakeID == nil { stoppingBarTakeID = nil }
             if let captureError = event["capture_error"] as? String {
-                failTranscription(message: captureError)
+                // The one that waits is still being recorded, and the bar goes on saying so.
+                if queuedRecordingTakeID != nil { showConfirmation(captureError, duration: 4) } else { failTranscription(message: captureError) }
                 return true
             }
             if let activeBarTakeID, microphoneTakeID != activeBarTakeID,
@@ -3648,7 +3700,9 @@ public final class VoiceState {
                 if let deferredID = deferredRecordingTakeID {
                     if microphoneTakeID == deferredID, event["take_id"] as? String == deferredID,
                        event["mode"] != nil { return false } // B's actual mic-open still initializes capture metadata.
-                    if mode != .recording { mode = .recording; onModeChange?(.recording) }
+                    if deferredTakeHasEnded {
+                        if mode == .recording { enterTranscribingMode() }
+                    } else if mode != .recording { mode = .recording; onModeChange?(.recording) }
                     return true
                 }
                 // The detailed mic-open event still owns capture_id, levels and device-loss observation.
@@ -3729,8 +3783,12 @@ public final class VoiceState {
             return true
         }
         if type == "error" {
-            if microphoneTakeID == nil || microphoneTakeID == takeID {
-                failTranscription(message: event["message"] as? String ?? "Transcription failed. Audio saved.")
+            pressRecording?.finish(takeID: takeID, keepsTail: true) // The daemon has given it up.
+            let message = event["message"] as? String ?? "Transcription failed. Audio saved."
+            if let waiting = deferredRecordingTakeID, waiting != takeID {
+                showConfirmation(message, duration: 4) // The bar goes on saying what is being recorded.
+            } else if microphoneTakeID == nil || microphoneTakeID == takeID {
+                failTranscription(message: message)
             }
             return true
         }
@@ -4630,6 +4688,12 @@ public final class VoiceState {
         if !connected, hadPendingSpeech { onSpeechSettled?() }
 
         onConnectionChange?(connected)
+        if !connected {
+            // The bar says disconnected, so nothing records: what he said becomes a file for the archive.
+            pressRecording?.keepUnfetched()
+            if case let .queued(request) = deferredBarRecording, request.recorder != nil { dropWaitingTake(request) }
+            heldSoundTakeID = nil
+        }
 
         if connected {
             modelsSettingsState = .loading
@@ -6261,7 +6325,7 @@ public final class VoiceState {
             recordStartAckTimeoutTask?.cancel()
             pendingIntent = PendingIntent(id: id, command: command)
             if command == .record {
-                scheduleRecordStartAckTimeout(id: id)
+                if heldSoundTakeID == nil { scheduleRecordStartAckTimeout(id: id) } else if deferredTakeHasEnded { limitHeldSoundWait() }
             }
         }
         sendCommand?(payloadWithID)
@@ -6294,6 +6358,13 @@ public final class VoiceState {
             "id": id,
             "reason": reason,
         ])
+    }
+
+    /// He has ended a take whose sound VoiceBar holds and whose start the daemon has not answered.
+    private func limitHeldSoundWait() {
+        guard heldSoundTakeID != nil, let pendingIntent, pendingIntent.command == .record else { return }
+        recordStartAckTimeoutTask?.cancel()
+        scheduleRecordStartAckTimeout(id: pendingIntent.id)
     }
 
     private func scheduleRecordStartAckTimeout(id: String) {
@@ -6517,6 +6588,7 @@ public final class VoiceState {
                 isRecordingPaused = previous.isPaused
                 recordingPausedAtUptimeMs = previous.pausedAtUptimeMs
                 recordingPausedTotalMs = previous.pausedTotalMs
+                if let activeCaptureTakeID { pressRecording?.undoPause(takeID: activeCaptureTakeID) }
             }
             return
         }

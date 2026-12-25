@@ -9,7 +9,7 @@ import XCTest
     private var sent: [[String: Any]] = []
     private var runner = HotkeyTapRunLoop()
 
-    private func makeApp(microphone: PacedMicrophone, connected: Bool = true,
+    private func makeApp(microphone: PacedMicrophone, connected: Bool = true, limits: PressRecorder.Limits = .init(),
                          mayOpen: @escaping () -> Bool = { true }) throws -> (AppDelegate, TapContext) {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
@@ -22,7 +22,7 @@ import XCTest
         app.voiceState.frontmostAppProvider = { nil }
         app.voiceState.sendCommand = { [weak self] in self?.sent.append($0) }
         app.configureHotkeyCallbacksForTesting()
-        app.startPressRecorder(device: microphone, directory: root.path, mayOpen: mayOpen)
+        app.startPressRecorder(device: microphone, directory: root.path, limits: limits, mayOpen: mayOpen)
         XCTAssertNotNil(app.pressCapture.recorder)
         runner = HotkeyTapRunLoop()
         XCTAssertTrue(runner.start(install: { _ in }, cleanup: { _ in }))
@@ -156,16 +156,76 @@ import XCTest
         XCTAssertEqual(stops.map { $0["take_id"] as? String }, records.map { $0["take_id"] as? String })
     }
 
-    func testASecondButtonDuringAPressDoesNotReplaceItsFirstSound() throws {
-        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
-        play([(20, .down), (120, .mouseDown), (900, .up)], context)
+    func testASecondButtonNeitherReplacesNorEndsThePressThatBegan() throws {
+        for (began, other, otherUp, ended) in [(Edge.down, Edge.mouseDown, Edge.mouseUp, Edge.up), (.mouseDown, .down, .up, .mouseUp)] {
+            sent = []
+            let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+            play([(0, began), (120, other), (300, otherUp), (900, ended)], context)
+            runMain { !self.stops.isEmpty }
+            let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames()
+            XCTAssertEqual(reader.samples.first, 0, "from the first press")
+            XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
+            // 900 ms and the 250 ms tail, less the 40 ms this microphone takes to open.
+            XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 105 / 100, "\(began)")
+            runMain(0.1)
+            XCTAssertEqual([records.count, stops.count], [1, 1])
+            XCTAssertEqual(app.pressCapture.recorder?.hasUnclaimedPress, false)
+        }
+    }
+
+    /// The first take's daemon work goes on and on. He holds the key again and speaks for longer than the limit.
+    func testASecondTakeRecordsForAsLongAsHisKeyIsDownAndTheBarSaysWhenItIsOver() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 0.5
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+        play([(0, .down), (300, .up)], context)
         runMain { !self.stops.isEmpty }
-        XCTAssertEqual(records.count, 1)
-        let reader = try XCTUnwrap(RecorderReader(records.first?["recorder"])).readFrames()
-        XCTAssertEqual(reader.samples.first, 0, "from the first press")
-        XCTAssertNil(PacedMicrophone.gap(in: reader.samples))
-        XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate * 8 / 10)
-        XCTAssertEqual(app.pressCapture.recorder?.hasUnclaimedPress, false)
+        let first = try XCTUnwrap(RecorderReader(records.first?["recorder"]))
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > PacedMicrophone.rate * 12 / 10 }
+        XCTAssertEqual(app.voiceState.mode, .recording)
+        XCTAssertTrue(microphone.isOpen, "the bar says recording")
+        play([(0, .up)], context)
+        runMain { app.voiceState.mode != .recording }
+        XCTAssertEqual(app.voiceState.mode, .transcribing, "his key is up")
+        XCTAssertEqual(app.voiceState.queuedRecordingTakeID, second, "and it still waits for the daemon")
+
+        // A third press now: refused where he can see it, and nothing records.
+        let opens = microphone.opens
+        play([(200, .down), (600, .up)], context)
+        runMain { app.voiceState.mode == .error }
+        XCTAssertEqual(app.voiceState.errorMessage, "Not recording. Your last recording is still being saved.")
+        XCTAssertEqual([microphone.opens, records.count], [opens, 1])
+
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain { app.voiceState.queuedRecordingTakeID == nil }
+        XCTAssertNil(app.voiceState.queuedRecordingTakeID)
+        XCTAssertEqual(app.voiceState.errorMessage, "Recording saved in History. Not transcribed.")
+        runMain { !KeptFile.all(beside: path).isEmpty }
+        let file = try XCTUnwrap(KeptFile.all(beside: path).first)
+        XCTAssertGreaterThan(file.samples.count, PacedMicrophone.rate * 14 / 10)
+        XCTAssertNil(PacedMicrophone.gap(in: file.samples))
+        XCTAssertEqual([microphone.opens, records.count], [opens, 1])
+        XCTAssertEqual(first.readFrames().reason, "stopped")
+    }
+
+    func testAWaitingTakeIsKeptWhenTheDaemonGoesAway() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > 3200 }
+        app.voiceState.setConnectionStatus(false)
+        XCTAssertNil(app.voiceState.queuedRecordingTakeID)
+        XCTAssertNotEqual(app.voiceState.mode, .recording)
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain { KeptFile.all(beside: path).contains { $0.name.hasSuffix("-captured-\(second).wav") } }
+        XCTAssertGreaterThan(KeptFile.all(beside: path).first { $0.name.contains(second) }?.samples.count ?? 0, 3200)
+        XCTAssertFalse(microphone.isOpen)
     }
 
     /// Stop, press again before the daemon has let the first take go, speak, Escape.
@@ -178,7 +238,7 @@ import XCTest
         play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context) // Sooner is a bouncing key, not a press.
         runMain { app.voiceState.queuedRecordingTakeID != nil }
         let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
-        runMain { (app.pressCapture.capturedSamples(takeID: second) ?? 0) > 3200 }
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > 3200 }
         let before = sent.count
         app.voiceState.cancel()
         let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
@@ -196,7 +256,7 @@ import XCTest
         play([(0, .down)], context)
         runMain { !self.records.isEmpty }
         let record = try XCTUnwrap(records.first), takeID = try XCTUnwrap(record["take_id"] as? String)
-        runMain { (app.pressCapture.capturedSamples(takeID: takeID) ?? 0) > 3200 }
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 3200 }
         app.voiceState.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "Recording already in progress",
                                     "id": try XCTUnwrap(record["id"])])
         let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)

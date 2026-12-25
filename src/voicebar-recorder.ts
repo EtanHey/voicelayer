@@ -10,7 +10,7 @@ export interface RecorderSource { path: string; token: string }
 // Which recorder protocol this daemon speaks. VoiceBar records from the key press only for a daemon that says so.
 export const VOICEBAR_RECORDER_VERSION = 1;
 // The header needs an open microphone, and a sleeping Bluetooth device can take seconds. VoiceBar holds the sound
-// meanwhile, so waiting loses nothing, while a sox started too early is a second open microphone.
+// meanwhile, so waiting loses nothing.
 export const RECORDER_HEADER_TIMEOUT_MS = 8000;
 // After a stop, or after VoiceBar ended the take by itself: how long nothing at all may arrive.
 export const RECORDER_END_LIMIT_MS = 5000;
@@ -37,11 +37,11 @@ export interface VoiceBarRecorder {
   readonly exited: Promise<number>;
 }
 
-// VoiceBar did not answer in time and has not let go either, so its microphone may be open: no sox. It was told to
-// stop. `late` is the take if it still comes, or null once VoiceBar has closed without one.
+// VoiceBar did not answer in time and has not let go either, so its microphone may be open. It was told to stop.
+// `late` is the take if it still comes, or null once VoiceBar has closed without one.
 export class VoiceBarRecorderStuckError extends Error {
   constructor(readonly exited: Promise<number>, readonly late: Promise<VoiceBarRecorder | null>) {
-    super("VoiceBar's recorder did not answer in time");
+    super("The microphone did not answer in time");
   }
 }
 
@@ -53,8 +53,8 @@ export function parseRecorderSource(value: unknown): RecorderSource | null {
   return { path, token };
 }
 
-// Rejects with VoiceBarRecorderStuckError, or with another error once the connection is gone. VoiceBar closes it only
-// after its microphone, so after any other error the caller may record with sox.
+// Rejects with VoiceBarRecorderStuckError, or with another error once the connection is gone. Either way the start has
+// failed: what VoiceBar heard, it keeps itself (`src/kept-takes.ts`).
 export function openVoiceBarRecorder(
   source: RecorderSource,
   onReady: (stages: Record<string, unknown>) => void = () => {},
@@ -67,7 +67,7 @@ export function openVoiceBarRecorder(
     let pending: Buffer = Buffer.alloc(0);
     let opened = false, ended = false, stopped = false, late = false;
     let reason: string | null = null;
-    let failure = new Error("VoiceBar refused this take");
+    let failure = new Error("VoiceBar no longer has this take");
     let sound!: ReadableStreamDefaultController<Uint8Array>;
     const stdout = new ReadableStream<Uint8Array>({ start: (controller) => { sound = controller; } });
 
@@ -135,7 +135,7 @@ export function openVoiceBarRecorder(
     };
     socket.on("connect", () => send({ token: source.token }));
     socket.on("data", onData);
-    socket.on("error", (error) => { if (!opened) failure = error; });
+    socket.on("error", () => { if (!opened) failure = new Error("VoiceBar's recorder could not be reached"); });
     // The other end is gone, so its microphone client is too: macOS closes a dead process's device.
     socket.on("close", () => {
       clearTimeout(timer);

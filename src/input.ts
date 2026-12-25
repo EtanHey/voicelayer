@@ -70,6 +70,7 @@ import {
   recordingFilePath,
   retainedRecordingFilePath,
   retainedRecordingMetadataFilePath,
+  keptTakesDirectory,
   MIC_DISABLED_FILE,
   VOICE_DISABLED_FILE,
   STOP_FILE,
@@ -86,7 +87,7 @@ import {
   type SilenceMode,
 } from "./vad";
 import { broadcastInputEvent as broadcast, setInputRecordingState as setRecordingState,
-  finishBarCapture, ownsRecordingJob, ownsHistoryJob, ownsBarCapture, mayUpdateRetainedCapture,
+  finishBarCapture, ownsRecordingJob, ownsHistoryJob, ownsBarCapture, mayUpdateRetainedCapture, noteRetainedCapture,
   recordingJobCancelled, deliverInputTranscription, registerBarRecorderExit, recordingJobsSnapshot, ownsClientNamedCapture } from "./recording-jobs";
 import {
   calculateRMS,
@@ -451,6 +452,7 @@ export function retainLastCaptureForRecovery(
 ): void {
   if (!mayUpdateRetainedCapture()) return;
   atomicWriteFile(retainedRecordingFilePath(), wavData);
+  noteRetainedCapture();
   clearRetainedRecordingMetadata();
   persistRetainedPolishSurface(polishSurface, wavData);
 }
@@ -1228,19 +1230,31 @@ export function archiveVoiceBarUntranscribedRecording(
   });
 }
 
-// Sound that reached the daemon only after its take was over: kept as a recording of its own, untranscribed.
+// Sound that reached the daemon only after its take was over: kept as a recording of its own, untranscribed. VoiceBar
+// has let go of it, so it is a file first, and that file goes only once the archive has it (`src/kept-takes.ts`).
 function archiveLateSound(pcm: Uint8Array, silenceMode: SilenceMode, inputDevice?: RecordingInputDevice | null): void {
   if (pcm.byteLength === 0) return;
   const durationMs = pcmDurationMs(pcm);
+  const audioBytes = createWavBuffer(pcm);
+  let file: string | null = join(keptTakesDirectory(), `kept-${Date.now()}-captured-${randomBytes(8).toString("hex")}.wav`);
+  try {
+    mkdirSync(keptTakesDirectory(), { recursive: true, mode: 0o700 });
+    writeFileSync(`${file}.partial`, audioBytes, { mode: 0o600, flush: true });
+    renameSync(`${file}.partial`, file);
+  } catch (error) {
+    console.error(`[voicelayer] Late sound could not be written before archiving: ${archiveDiagnosticReason(error)}`);
+    file = null;
+  }
   try {
     const path = archiveVoiceBarUntranscribedRecording({
-      inputDevice, audioBytes: createWavBuffer(pcm), source: "voicebar", silenceMode, pushToEnd: true,
+      inputDevice, audioBytes, source: "voicebar", silenceMode, pushToEnd: true,
       durationMs, backend: "not-transcribed", reason: "captured",
     });
+    if (file) unlinkSync(file);
     console.error(`[voicelayer] Sound that arrived after its take had ended is kept as its own recording (${durationMs} ms)`);
     broadcast({ type: "archive_metadata_updated", recording_path: join(path, "audio.wav") });
   } catch (error) {
-    console.error(`[voicelayer] Sound that arrived after its take could not be archived (${durationMs} ms): ${archiveDiagnosticReason(error)}`);
+    console.error(`[voicelayer] Sound that arrived after its take could not be archived${file ? " yet, its file stays" : ""} (${durationMs} ms): ${archiveDiagnosticReason(error)}`);
   }
 }
 
@@ -2489,7 +2503,8 @@ export async function recordToBuffer(
     ? Infinity
     : Math.ceil(PRE_SPEECH_TIMEOUT_SECONDS * (SAMPLE_RATE / VAD_CHUNK_SAMPLES));
 
-  // VoiceBar's own recorder first: its sound begins at the key press. Sox takes over only once VoiceBar has none open.
+  // VoiceBar offered to record this take: its sound begins at the key press. If it does not come, the start fails. Sox
+  // never stands in for it, because VoiceBar may already be recording the next press.
   let native: VoiceBarRecorder | null = null;
   if (pushToEnd && captureState?.recorder) {
     try {
@@ -2503,10 +2518,9 @@ export async function recordToBuffer(
         holdVoiceAdmission(err.exited);
         void err.late.then(async (late) => { if (late) archiveLateSound(await readWholeRecording(late), silenceMode); })
           .catch((error) => console.error(`[voicelayer] A late take could not be kept: ${archiveDiagnosticReason(error)}`));
-        setRecordingState("idle");
-        throw err;
       }
-      console.error(`[voicelayer] VoiceBar's recorder is unavailable, recording with sox: ${err instanceof Error ? err.message : String(err)}`);
+      setRecordingState("idle");
+      throw err;
     }
   }
   // Resolve rec (sox) binary — probes Homebrew paths for daemon/LaunchAgent context
@@ -3456,9 +3470,12 @@ export async function waitForInput(
       });
       markArchivedRecordingNotTranscribed(join(failedArchive, "audio.wav"), "recording-failed");
       invokeArchiveCreatedObserver(failedArchive, options.onArchiveCreated);
-      await finishBarCapture(captureState.recorderExited ?? Promise.resolve(), failedArchive, async () => {});
+      // An open microphone in VoiceBar would only delay the news: `runBarCapture` tells it and waits.
+      if (!(err instanceof VoiceBarRecorderStuckError)) {
+        await finishBarCapture(captureState.recorderExited ?? Promise.resolve(), failedArchive, async () => {});
+      }
     }
-    if (options.signal?.aborted) throw err;
+    if (options.signal?.aborted || ownsBarCapture()) throw err;
     // H4 fix: broadcast error + idle so Voice Bar doesn't get stuck
     broadcast({
       type: "error",

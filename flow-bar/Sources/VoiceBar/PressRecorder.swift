@@ -1,5 +1,6 @@
 import Foundation
 import os
+import VoiceBarUI
 
 /// What the microphone delivers: rate and channels stay the ones reported at start, even if the device changes later.
 struct PressRecorderFormat: Equatable {
@@ -32,11 +33,13 @@ final class PressRecorder: @unchecked Sendable {
     typealias PressID = UInt64
 
     struct Limits {
-        /// A press nobody claimed is wiped after this; a claimed take no daemon fetched is kept as a file.
-        /// 10 s matches the waiting press (w44), so a stalled main thread or daemon does not cost his words.
+        /// A press nobody claimed is wiped after this. A dictation no daemon fetched is kept as a file this long after
+        /// its end, never while he still speaks. 10 s matches the waiting press (w44).
         var ownerless: TimeInterval = 10
         /// Sound kept after Stop, so the end of the last word is not clipped.
         var stopTail: TimeInterval = 0.25
+        /// Sound kept after a Pause click: the daemon's `RECORDING_PAUSE_TAIL_MS`.
+        var pauseTail: TimeInterval = 0.2
         /// A daemon that stopped reading for this many bytes is gone; the take ends as a lost recorder.
         var heldBytes = 256 * 1024 * 1024
         /// A dictation that could not be written to disk stays in memory and is tried again after this.
@@ -45,6 +48,9 @@ final class PressRecorder: @unchecked Sendable {
 
     /// Sound of an older take that belongs to a newer press if that one becomes a dictation.
     private struct Undecided { var samples: [Int16]; var presses: Set<PressID> }
+
+    /// Paused speech, counted in the take's own samples. It exists in memory only, never in a file.
+    private struct Pause { var from: Int; var to: Int }
 
     /// Everything about one take. Guarded by `lock` unless noted.
     private final class Take {
@@ -61,6 +67,8 @@ final class PressRecorder: @unchecked Sendable {
         var heldBytes = 0
         var capturedSamples = 0
         var sentSamples = 0
+        var pauses: [Pause] = []
+        var pausesBefore: [Pause] = []
         var format: PressRecorderFormat?
         /// Why this take stopped using the microphone.
         var ending: String?
@@ -102,6 +110,22 @@ final class PressRecorder: @unchecked Sendable {
             for part in decided { chunks.append(part.samples); capturedSamples += part.samples.count }
             undecided.removeFirst(decided.count)
         }
+
+        /// What may reach the disk of the sound no daemon has.
+        var unpausedChunks: [[Int16]] {
+            var at = sentSamples
+            return chunks.compactMap { chunk in
+                let start = at
+                at += chunk.count
+                var kept: [Int16] = [], next = start
+                for pause in pauses where pause.to > next && pause.from < at {
+                    if pause.from > next { kept += chunk[next - start ..< pause.from - start] }
+                    next = min(pause.to, at)
+                }
+                kept += chunk[(next - start)...]
+                return kept.isEmpty ? nil : kept
+            }
+        }
     }
 
     private enum Kept { case cancelled, captured }
@@ -109,13 +133,15 @@ final class PressRecorder: @unchecked Sendable {
     let socketPath: String
     private let device: PressRecorderDevice
     private let limits: Limits
-    /// Checked on the recorder's queue right before the microphone opens.
+    /// Checked right before the microphone opens, and before a dictation is offered to the daemon.
     private let mayOpen: () -> Bool
     private let queue = DispatchQueue(label: "com.voicelayer.voicebar.press-recorder", qos: .userInteractive)
     private let lock = OSAllocatedUnfairLock()
     // Guarded by `lock`.
     private var takes: [Take] = []
     private var nextPress: PressID = 0
+    /// The microphone did not open for this one.
+    private var failedPress: PressID?
     private var isArmed = false
     private var shutDown = false
     /// Set while the microphone is open. Cleared before it closes, so a press never joins one that is closing.
@@ -131,6 +157,8 @@ final class PressRecorder: @unchecked Sendable {
     var log: (String) -> Void = { NSLog("[VoiceBar] %@", $0) }
     /// A dictation was written to disk for the archive. On a queue of its own.
     var onKept: () -> Void = {}
+    /// A dictation no daemon has fetched is no longer recording, and nobody asked for its end. On a queue of its own.
+    var onEnded: (_ takeID: String, PressRecordingEnd) -> Void = { _, _ in }
 
     static func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds }
 
@@ -182,16 +210,25 @@ final class PressRecorder: @unchecked Sendable {
 
     func discardUnclaimed() { discardPresses { _ in true } }
 
+    /// He let go of a hold. Main ends the dictation; if it cannot, this limit does.
+    func released(_ press: PressID) {
+        guard let take = find({ $0.press == press }) else { return }
+        expire(take, after: limits.ownerless) { !$0.connected }
+    }
+
     var hasUnclaimedPress: Bool { lock.withLockUnchecked { takes.contains { $0.takeID == nil } } }
 
     // MARK: Main thread
 
-    /// The press became the dictation `takeID`. Returns what the daemon needs to fetch the sound.
+    /// The press became the dictation `takeID`. Returns what the daemon needs to fetch the sound, or nil when this
+    /// recorder cannot record it: only then does the daemon use its own.
     /// `keepEarlySound` is false while something is audible: then nothing opens before the daemon has made it quiet.
     func claim(press: PressID?, takeID: String, keepEarlySound: Bool) -> [String: Any]? {
-        if !keepEarlySound, let press { discard(press) }
+        let can = mayOpen()
+        if !can || !keepEarlySound, let press { discard(press) }
+        guard can else { return nil }
         let (take, isNew) = lock.withLockUnchecked { () -> (Take?, Bool) in
-            guard !shutDown else { return (nil, false) }
+            guard !shutDown, press == nil || press != failedPress else { return (nil, false) }
             if keepEarlySound, let press, let take = takes.first(where: { $0.press == press && $0.takeID == nil }) {
                 take.takeID = takeID
                 take.claimed = Self.now()
@@ -209,8 +246,11 @@ final class PressRecorder: @unchecked Sendable {
         }
         guard let take else { return nil }
         if isNew, keepEarlySound { openSoon(take) }
-        queue.async { self.settle() }
-        expire(take, after: limits.ownerless) { !$0.connected }
+        queue.async {
+            self.settle()
+            // The microphone was lost before the press was decided.
+            if let reason = self.lock.withLockUnchecked({ take.ending }) { self.end(take, reason: reason) }
+        }
         return ["path": socketPath, "token": take.token]
     }
 
@@ -223,7 +263,7 @@ final class PressRecorder: @unchecked Sendable {
             take.stopRequested = true
             return true
         }
-        guard first else { return }
+        guard first else { return expire(take, after: limits.ownerless) { !$0.connected } }
         queue.asyncAfter(deadline: .now() + (keepTail ? limits.stopTail : 0)) { self.end(take, reason: "stopped") }
     }
 
@@ -237,7 +277,38 @@ final class PressRecorder: @unchecked Sendable {
         if found { queue.async { self.closeIfUnused(); self.settle() } }
     }
 
-    /// Samples captured so far, over all channels: Pause cuts where he clicked, not where the daemon has read to.
+    /// The daemon is gone. Nobody will fetch what it had not fetched yet.
+    func keepUnfetched() {
+        let found = lock.withLockUnchecked { () -> Bool in
+            let unfetched = takes.filter { $0.takeID != nil && !$0.connected && $0.keptAs == nil }
+            unfetched.forEach { leave($0, as: .captured) }
+            return !unfetched.isEmpty
+        }
+        if found { queue.async { self.closeIfUnused(); self.settle() } }
+    }
+
+    /// Pause and Resume cut where he clicked, in the daemon's archive and in a file of ours alike. Returns that place:
+    /// samples captured so far, over all channels. Nil when this take is not recorded here.
+    func pause(takeID: String, _ paused: Bool) -> Int? {
+        lock.withLockUnchecked {
+            guard let take = takes.first(where: { $0.takeID == takeID && $0.started }), let format = take.format else { return nil }
+            take.pausesBefore = take.pauses
+            let tail = Int(limits.pauseTail * Double(format.sampleRate)) * format.channels
+            if paused { take.pauses.append(Pause(from: take.capturedSamples + tail, to: .max)) }
+            else if let last = take.pauses.indices.last { take.pauses[last].to = max(take.pauses[last].from, take.capturedSamples) }
+            return take.capturedSamples
+        }
+    }
+
+    /// The daemon refused that Pause or Resume.
+    func undoPause(takeID: String) {
+        lock.withLockUnchecked {
+            guard let take = takes.first(where: { $0.takeID == takeID }) else { return }
+            take.pauses = take.pausesBefore
+        }
+    }
+
+    /// Samples captured so far, over all channels.
     func capturedSamples(takeID: String) -> Int? {
         lock.withLockUnchecked { takes.first { $0.takeID == takeID && $0.started }?.capturedSamples }
     }
@@ -321,7 +392,10 @@ final class PressRecorder: @unchecked Sendable {
             } catch {
                 log("press recorder could not open the microphone: \(error)")
                 device.stop()
-                return remove(take)
+                let takeID = lock.withLockUnchecked { () -> String? in failedPress = take.press; return take.takeID }
+                remove(take)
+                if let takeID { onEnded(takeID, .nothing) }
+                return
             }
         }
         lock.withLockUnchecked { deviceFormat = format; take.format = format; take.opened = Self.now() }
@@ -358,9 +432,16 @@ final class PressRecorder: @unchecked Sendable {
     /// On `queue`.
     private func end(_ take: Take, reason: String) {
         dispatchPrecondition(condition: .onQueue(queue))
-        lock.withLockUnchecked { take.wantsSound = false; if take.ending == nil { take.ending = reason } }
+        let (unfetched, asked) = lock.withLockUnchecked { () -> (String?, Bool) in
+            take.wantsSound = false
+            if take.ending == nil { take.ending = reason }
+            return (take.connected || take.keptAs != nil ? nil : take.takeID, take.stopRequested)
+        }
         closeIfUnused()
         settle()
+        guard let unfetched else { return }
+        if !asked { onEnded(unfetched, .lost) }
+        expire(take, after: limits.ownerless) { !$0.connected }
     }
 
     /// On `queue`.
@@ -386,7 +467,7 @@ final class PressRecorder: @unchecked Sendable {
             }
             for take in takes where take.ended != nil {
                 guard let kept = take.keptAs else { continue }
-                written.append((kept, take, take.chunks))
+                written.append((kept, take, take.unpausedChunks))
                 take.chunks = []
             }
             takes.removeAll { $0.ended != nil && $0.keptAs != nil }
@@ -487,6 +568,7 @@ final class PressRecorder: @unchecked Sendable {
                 self.closeIfUnused()
                 self.settle()
                 self.log("press_to_ready \(line) outcome=never-fetched")
+                if let takeID = take.takeID { self.onEnded(takeID, .kept) }
             } else { self.finishForgotten([take]) }
         }
     }
@@ -494,7 +576,7 @@ final class PressRecorder: @unchecked Sendable {
     // MARK: Daemon
 
     /// Runs on the connection's own thread. Raw sound only after the token matched a claimed take, and only once.
-    /// The connection ends only after the microphone is closed: that is the daemon's leave to use another recorder.
+    /// The connection ends only after the microphone is closed for this take.
     private func serve(_ connection: PressRecorderConnection) {
         guard let hello = connection.readMessage(timeout: 2), let token = hello["token"] as? String,
               let take = lock.withLockUnchecked({ () -> Take? in

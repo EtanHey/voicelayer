@@ -12,7 +12,7 @@ import { createWavBuffer } from "../input";
 import { openVoiceBarRecorder } from "../voicebar-recorder";
 import * as socketClient from "../socket-client";
 import * as trace from "../capture-lifecycle";
-import { MIC_DISABLED_FILE } from "../paths";
+import { MIC_DISABLED_FILE, retainedRecordingFilePath } from "../paths";
 import { handleSocketCommand } from "../socket-handlers";
 import { parseCommand } from "../socket-protocol";
 import { setRecordingState } from "../recording-state";
@@ -250,16 +250,26 @@ describe("VoiceBar's own recorder", () => {
     ["nothing listens", () => ({ source: { path: nextSocket(), token: "t" } })],
     ["the token is not known", () => { const bar = new FakeVoiceBar(nextSocket()); return { source: { ...bar.source, token: "other" } }; }],
   ] as const) {
-    it(`${name}: sox records the take, as before`, async () => {
+    it(`${name}: the start fails with its reason, and no second recorder opens`, async () => {
       const run = harness();
-      await record(run.take, open() as FakeVoiceBar);
-      await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sox sound");
-      await send({ cmd: "stop", take_id: run.take });
+      void Promise.resolve(record(run.take, open() as FakeVoiceBar)).catch(() => {});
+      await until(() => run.events.some(event => event.type === "error") || run.recorders().length > 0, "the start is over");
+      expect(run.recorders()).toEqual([]);
       await settled();
-      expect(run.recorders()).toEqual(["sox"]);
-      expect(archived(run.since)[0].pcm.length).toBeGreaterThan(0);
+      expect(run.events.filter(event => event.type === "error").map(event => (event as any).message)).toEqual([
+        name === "nothing listens" ? "Recording failed: VoiceBar's recorder could not be reached" : "Recording failed: VoiceBar no longer has this take"]);
+      expect(recordingJobsSnapshot().mic_take_id).toBeNull();
     });
   }
+
+  it("without an offer from VoiceBar sox records, as before", async () => {
+    const run = harness();
+    await send({ cmd: "record", take_id: run.take, press_to_talk: true });
+    await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sox sound");
+    await send({ cmd: "stop", take_id: run.take });
+    await settled();
+    expect(run.recorders()).toEqual(["sox"]);
+  });
 
   it("a microphone that opens after three seconds costs nothing: no sox, and the whole take", async () => {
     const run = harness();
@@ -281,17 +291,69 @@ describe("VoiceBar's own recorder", () => {
     const run = harness();
     const bar = new FakeVoiceBar(nextSocket(), 0, false);
     void Promise.resolve(record(run.take, bar)).catch(() => {});
+    // An earlier take's recovery file is still there. It is not this take's sound.
+    writeFileSync(retainedRecordingFilePath(), createWavBuffer(new Uint8Array(sound(7, RATE))));
     await until(() => bar.messages.includes("stop"), "told to stop", 12_000);
-    await until(() => run.events.some(event => event.type === "error"), "the failure is shown", 12_000);
+    const toldToStop = Date.now();
+    const shown = () => run.events.filter(event => event.type === "error").map(event => (event as any).message);
+    await until(() => shown().length > 0, "the failure is shown", 12_000);
+    expect(Date.now() - toldToStop).toBeLessThan(1500);
     expect(run.recorders()).toEqual([]);
     // The microphone may still be open there, so nothing else may open one.
     expect(await send({ cmd: "record", take_id: randomUUID(), press_to_talk: true })).toMatchObject({ outcome: "reject" });
+    expect(shown()).toEqual(["Recording failed: The microphone did not answer in time."]);
+    expect(recordingJobsSnapshot().capture_error).toBe("Recording failed: The microphone did not answer in time. Recorder exit unconfirmed.");
     bar.answer(RATE);
     bar.play(0, RATE);
     bar.end("stopped");
     await until(() => archived(run.since).some(take => take.pcm.equals(sound(0, RATE))), "the late take is archived");
     await settled();
   }, 40_000);
+
+  for (const [name, late] of [
+    ["the rest of a take after the wait", async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
+      await record(run.take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.play(RATE, RATE);
+      await send({ cmd: "stop", take_id: run.take });
+      await until(() => run.lifecycle.some(row => row.event === "finish"), "gave up waiting", 10_000);
+      await until(() => archived(run.since).length === 1, "the first part is archived");
+    }],
+    ["a whole take whose header came too late", async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
+      void Promise.resolve(record(run.take, bar)).catch(() => {});
+      await until(() => bar.messages.includes("stop"), "told to stop", 12_000);
+      await until(() => run.events.some(event => event.type === "error"), "the failure is shown", 12_000);
+      bar.answer();
+    }],
+  ] as const) {
+    it(`${name}: a failed archive write leaves it in a file, and the next daemon start archives it`, async () => {
+      const run = harness();
+      const { archiveKeptTakes } = await import("../kept-takes");
+      const folder = join(process.env.VOICELAYER_STATE_DIR!, "kept-takes");
+      const files = () => { try { return readdirSync(folder); } catch { return []; } };
+      const before = files();
+      const kept = () => files().filter(file => !before.includes(file));
+      const bar = new FakeVoiceBar(nextSocket(), 0, name.startsWith("the rest"));
+      await late(run, bar);
+      const recordings = process.env.QA_VOICE_RECORDINGS_DIR!;
+      const blocked = join(process.env.VOICELAYER_STATE_DIR!, "not-a-folder");
+      writeFileSync(blocked, "");
+      process.env.QA_VOICE_RECORDINGS_DIR = blocked;
+      try {
+        bar.play(0, 7001); bar.end("stopped");
+        await settled();
+        await until(() => kept().length === 1 && kept()[0].endsWith(".wav"), "kept in a file", 2000);
+      } finally { process.env.QA_VOICE_RECORDINGS_DIR = recordings; rmSync(blocked, { force: true }); }
+      const file = join(folder, kept()[0]);
+      expect(readFileSync(file).subarray(44).equals(sound(0, 7001))).toBe(true);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      const same = () => archived(run.since).filter(take => take.pcm.equals(sound(0, 7001)));
+      expect(same()).toEqual([]);
+      archiveKeptTakes();
+      expect(same().map(take => take.metadata.transcription_status)).toEqual(["captured"]);
+      expect(kept()).toEqual([]);
+    }, 40_000);
+  }
 
   it("sound that trickles in for longer than five seconds after Stop belongs to the take", async () => {
     const run = harness();
@@ -368,8 +430,8 @@ describe("VoiceBar's own recorder", () => {
 
   it("a dictation VoiceBar kept reaches the archive with its time and reason, and only then leaves the folder", async () => {
     const run = harness();
-    const { archiveKeptTakes, keptTakesDirectory } = await import("../kept-takes");
-    const directory = keptTakesDirectory();
+    const { archiveKeptTakes } = await import("../kept-takes");
+    const directory = join(process.env.VOICELAYER_STATE_DIR!, "kept-takes");
     mkdirSync(directory, { recursive: true });
     const stereo = Buffer.alloc(RATE * 4);
     sound(0, RATE).forEach((byte, at) => { const frame = Math.floor(at / 2) * 4 + at % 2; stereo[frame] = byte; stereo[frame + 2] = byte; });
