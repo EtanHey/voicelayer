@@ -16,6 +16,7 @@
 - Daily-driver supervision is `launchd -> VoiceBar.app -> child MCP daemon`.
 - `com.voicelayer.mcp-daemon` is retired. `bash launchd/install.sh` now removes that old daemon LaunchAgent instead of installing it.
 - `com.golems.tts-daemon` (a manual uvicorn on port 8880, a second owner beside VoiceBar's clone daemon child) is retired the same way: `launchd/install.sh` boots it out and deletes its plist, and the repo no longer ships its template.
+- The daemon's PID lock (`/tmp/voicelayer-mcp.pid`) is written at start, and macOS's nightly `tmp_cleaner` deletes `/tmp` files untouched for more than three days. Resident Parakeet requires that lock, so `isCurrentProcessLockOwner()` puts a missing file back while the daemon still holds the lock: create-only, never over another file, never after release or once another process was seen holding it.
 - VoiceBar is the sole daemon owner. It launches `src/mcp-server-daemon.ts` as a child process so macOS microphone TCC is inherited from the app.
 - The app restarts the child on crashes, clean exits, and broken-mic silence signals unless `/tmp/.voicelayer-daemon-disabled` is present.
 - `bash flow-bar/build-app.sh` may run the retirement script after rebuilding `/Applications/VoiceBar.app`; it must not install a second daemon owner.
