@@ -30,25 +30,31 @@ def watch_parent(pid):
     os._exit(0)  # Never outlive the exact parent that supplied our private pipes.
 
 
-QOS_USER_INTERACTIVE = 0x21  # Apple's sys/qos.h
-QOS_NAMES = {0x21: "user-interactive", 0x19: "user-initiated", 0x15: "default", 0: "unspecified"}
+QOS_USER_INTERACTIVE = 0x21  # sys/qos.h
+TASK_CATEGORY_POLICY, TASK_DEFAULT_APPLICATION = 1, 7  # mach/task_policy.h
+THREAD_EXTENDED_INFO, BASE_PRIORITY_WORD, THREAD_EXTENDED_WORDS = 5, 10, 28  # mach/thread_info.h, 32-bit words
 
 
 def decode_priority(env=os.environ):
-    """This thread's macOS QoS class, raised first when VOICELAYER_PARAKEET_PRIORITY asks for it.
+    """This thread's base priority in the macOS scheduler, raised first when VOICELAYER_PARAKEET_PRIORITY asks.
 
-    Off by default. MLX prepares a decode's GPU work on the calling thread, so the thread that serves
-    requests is the one that waits for a core on a busy Mac. The class belongs to one thread and is not
-    inherited, so MLX's own threads keep theirs. It needs no root and ends with this process. It gives no
-    GPU priority: Metal has none to ask for. If macOS refuses, the priority stays as it was.
+    Off by default, where it is 31, like any other program's. MLX prepares a decode's GPU work on the calling
+    thread, so the thread that serves requests is the one that waits for a core on a busy Mac. The class alone
+    changes nothing: macOS lowers it to the default for a process without an application role, so both are
+    asked for (46). It needs no root and ends with this process. MLX's own threads keep the default class,
+    and the GPU has no priority to ask for. If macOS refuses, the priority stays as it was.
     """
     if sys.platform != "darwin":
-        return "unsupported"
+        return None
     system = ctypes.CDLL(None)
+    system.mach_thread_self.restype = ctypes.c_uint
     if env.get("VOICELAYER_PARAKEET_PRIORITY", "").strip().lower() in ("1", "true", "on", "yes"):
+        role = ctypes.c_int(TASK_DEFAULT_APPLICATION)
+        system.task_policy_set(ctypes.c_uint.in_dll(system, "mach_task_self_"), TASK_CATEGORY_POLICY, ctypes.byref(role), 1)
         system.pthread_set_qos_class_self_np(ctypes.c_uint(QOS_USER_INTERACTIVE), ctypes.c_int(0))
-    system.qos_class_self.restype = ctypes.c_uint
-    return QOS_NAMES.get(system.qos_class_self(), "other")
+    info, size = (ctypes.c_int32 * THREAD_EXTENDED_WORDS)(), ctypes.c_uint(THREAD_EXTENDED_WORDS)
+    refused = system.thread_info(ctypes.c_uint(system.mach_thread_self()), THREAD_EXTENDED_INFO, info, ctypes.byref(size))
+    return None if refused else info[BASE_PRIORITY_WORD]
 
 
 def read_pcm(path):
@@ -187,7 +193,7 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
     return value
 
 
-def serve(model, mx, np, source, output, priority="unspecified"):
+def serve(model, mx, np, source, output, priority=None):
     for line in source:
         request_id = None
         fatal = False
