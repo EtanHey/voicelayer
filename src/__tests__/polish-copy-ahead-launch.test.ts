@@ -144,5 +144,28 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       expect(commands.map(isCopy)).toEqual([true, true]);
       expect(crashes()).toBe(0);
     });
+
+    it("keeps copy-ahead after the daemon stops a child that was too slow to start", async () => {
+      const { commands, options, crashes } = await manager(() => false);
+      const slow = { ...options, isEndpointReady: async () => false, startupTimeoutMs: 20 };
+      expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(crashes()).toBe(0);
+    });
+
+    it("keeps copy-ahead after a forced restart of its own silent server", async () => {
+      const { commands, options, exit, crashes } = await manager(() => false);
+      await ensureSTTPolishServer(options);
+      const signals: [number, unknown][] = [];
+      await ensureSTTPolishServer({
+        ...options, forceRestart: true, isResidentStack: () => true, findStalePortOwnerPids: () => [901],
+        isEndpointReady: async () => commands.length > 1,
+        killProcess: (pid, signal) => { signals.push([pid, signal]); void exit(); },
+      });
+      expect(signals).toEqual([[901, "SIGTERM"]]);
+      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(crashes()).toBe(0);
+    });
   });
 });

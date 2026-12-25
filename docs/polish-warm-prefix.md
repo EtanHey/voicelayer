@@ -30,6 +30,10 @@ The launcher runs the installed `mlx_lm.server` with that script's own Python. I
 
 For seeded, greedy, non-streamed polish the launcher proposes up to 31 tokens from the cleaned input and checks them in one pass. The model supplies every token and the first disagreement ends the block. The reply is held until all output rows are checked. If the gap between the two highest log probabilities on any such row is below 2.0, the launcher discards the entire attempt and runs the original request through stock generation with the untouched prompt cache. A gap of exactly 2.0 passes. One-token probes, streamed replies, sampling and unsupported configurations use stock generation from the start.
 
+The limit of 2.0 leaves little room. Over 70 test texts on each Mac, the gap at one position differed between the two ways by at most 1.5 on MLX 0.32.0 and 1.25 on 0.31.2.
+
+A discarded attempt costs its own time plus a full stock reply. That happened on 3 of the 70 texts. On a very slow Mac, a long take can pass its polish deadline this way and arrive cleaned but not polished.
+
 The same switch builds MLX-LM's id-to-text table once per tokenizer. MLX-LM 0.31.3 otherwise rebuilds it for every request.
 
 Just before each such reply leaves, the launcher returns MLX's spare buffers. The wide passes would otherwise leave memory that counts toward the daemon's restart limit, which is measured as soon as a reply arrives.
@@ -38,7 +42,9 @@ What happens when something goes wrong:
 
 - **An error, a non-finite score or a close call while copying ahead:** the attempt is discarded, and the same request runs through stock generation. The client sees one normal reply.
 - **The server process dies during a take:** the take is delivered with its cleaned text, as for any polish failure. The daemon then launches the stock server, and keeps doing so until it restarts itself.
-- **The server process dies during startup:** the daemon launches the stock server at once.
+- **The server process dies before it answers:** the daemon launches the stock server at once.
+- **It answers, then dies while the model loads:** nothing is launched at once. The next take starts the stock server and waits for its load.
+- **The daemon stops the server itself** (a planned stop, a start past the 120 s limit, a forced restart): that is not a crash. The next launch uses copy-ahead again.
 - **A wrong guess:** the check drops it. A reply that changes words is still refused by the usual polish guards.
 
 Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBar LaunchAgent it goes to `~/Library/Logs/voicelayer/voicebar-err.log`. None of them contains dictated text.

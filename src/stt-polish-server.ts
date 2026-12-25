@@ -91,6 +91,8 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
 // A copy-ahead server exited without being asked to: stock launches only, until this daemon restarts.
 let copyAheadCrashed = false;
+// Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
+const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
 
 // On by default. The launcher itself runs the stock server on any version pair it does not list.
 // Any set value that is not a yes is a no, so a mistyped off switch still works.
@@ -779,7 +781,7 @@ async function startAndWaitForPolishServer(
   void proc.exited?.then(
     () => {
       exited = true;
-      if (copyAhead && polishProcess === proc && stoppingPolishProcess !== proc && !shuttingDown) {
+      if (copyAhead && polishProcess === proc && !signalledPolishProcesses.has(proc) && !shuttingDown) {
         copyAheadCrashed = true;
         log("[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts");
       }
@@ -1042,7 +1044,9 @@ function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolis
   return { status: "starting", pid };
 }
 
+// Call it right after SIGTERM, before anything is awaited.
 async function escalatePolishProcessExit(proc: ManagedPolishProcess, timeoutMs: number, options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  signalledPolishProcesses.add(proc);
   const wait = async (): Promise<boolean> => {
     if (!proc.exited) {
       const deadline = Date.now() + timeoutMs;
@@ -1125,6 +1129,7 @@ function drainPolishServerLogs(
 }
 
 function terminatePolishProcess(proc: ManagedPolishProcess): void {
+  signalledPolishProcesses.add(proc);
   try {
     proc.kill?.("SIGTERM");
   } catch {}
