@@ -879,10 +879,16 @@ def resident_defaults_fingerprint():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--ref", default="HEAD")
-    parser.add_argument("--row", choices=ROWS)
+    # The measured row is judged from its committed M1 receipt (ratchet/dictation_ready.py);
+    # it is not in ROWS, which hosted CI executes and caches as behaviour rows.
+    parser.add_argument("--row", choices=[*ROWS, "dictation-ready-le20s"])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    if args.row == "dictation-ready-le20s":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import dictation_ready
+        return dictation_ready.main(["check", "--ref", args.ref, "--output", str(args.output / "result.json")])
     results = []
     for row in ([args.row] if args.row else ROWS):
         run, value, error, defaults_before = None, 1, None, None

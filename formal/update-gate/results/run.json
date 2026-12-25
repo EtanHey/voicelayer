@@ -38,7 +38,7 @@
     "src/update-gate-admission.ts": "5cd6a3a13da5aa3b822da6b4623ba3a127001697660c07cb13507a24885b3d34",
     "src/update-gate-storage.ts": "c33977d31799636a3a9292f4977827c52b6ab784f249512437f67b2553210476",
     "scripts/lib/update-gate.sh": "29acc6bd7390826ce8f92cd7189971a0baa5e3b5bf58f28e6bd83948f1c49c05",
-    "scripts/voicelayer-dedupe-voicebar.sh": "aa923c94d946d6e58561276dca2f96c3b7cec6093196fe9d9bdb6631dfc039bb",
+    "scripts/voicelayer-dedupe-voicebar.sh": "d7bb0b6d00c1e41203a0fe91603359b71ed457af039100c7ac8107976a07d4d4",
     "scripts/install-voicebar-autostart.sh": "9cc045f380781fc18da57b6ca8e2e0dbda5f8b9aa1466272948be0b99fcbfcf8",
     "scripts/promote-voicebar-release.sh": "0bbf4a2c3c357a6c743386422c02e968e3bed4d4331204cfeec1408c6836cd61",
     "src/update-gate-installer-participant.ts": "daad633ba3a8d0c5b3fbcc9749f1f1bac8caeb44e7b19a449d19793a0aaf22c8",
@@ -53,7 +53,7 @@
     "src/cli/voicelayer.sh": "bea02e4c22b23cd370ad5d6df850c7c6e21a8a7ed5a3c4f23dfe8a63fbc266e6",
     "flow-bar/build-app.sh": "748d558701a7ca939cdcbec29fd2bfd1af8b0430fb5cfaede69cf6f439bef56e",
     "scripts/lib/qa-candidate-lifecycle.py": "2e4c8a850094e6fa397c13e42f5dff09a4646627b1d7481fe21cc862008d41eb",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "af67839365bd2035fbc7e4a4b3b57c9bdbdab2120dbd75b69fd1c49111cd9923",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "f2168fb1d37eda1e8e9d8796f76a58156ed5b794e811e92edb3e117b12017835",
     "src/update-gate-owner.ts": "94a6efef3240dc751a8600e15630127fcbd67009cca314ca65eb8d60f29ee8ea",
     "flow-bar/Sources/VoiceBarUI/NativeUpdateGate.swift": "4a65b08844c2664fcae549ca641c03ec8e1efdb85c3fc06b595dd8e4ba5ced52",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
