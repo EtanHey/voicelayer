@@ -32,8 +32,7 @@ export default function Docs() {
       <pre
         role="region"
         aria-label="Homebrew installation commands"
-        tabIndex={0}
-        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre-wrap break-all text-text"
+        className="my-4 rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre-wrap break-all text-text"
       >
         <code>{`brew tap etanhey/layers
 brew trust etanhey/layers
@@ -49,8 +48,7 @@ brew install --cask etanhey/layers/voicebar`}</code>
       <pre
         role="region"
         aria-label="Whisper model commands"
-        tabIndex={0}
-        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre-wrap break-all text-text"
+        className="my-4 rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre-wrap break-all text-text"
       >
         <code>{`brew install whisper-cpp
 mkdir -p ~/.cache/whisper
