@@ -36,7 +36,7 @@ A discarded attempt costs its own time plus a full stock reply. That happened on
 
 The same switch builds MLX-LM's id-to-text table once per tokenizer. MLX-LM 0.31.3 otherwise rebuilds it for every request.
 
-Just before each such reply leaves, the launcher returns MLX's spare buffers. The wide passes would otherwise leave memory that counts toward the daemon's restart limit, which is measured as soon as a reply arrives.
+Just before each such reply leaves, the launcher returns MLX's spare buffers. The wide passes would otherwise leave memory that counts toward the daemon's restart limit. macOS still counts returned buffers for about 20 ms, so the daemon measures 250 ms after the last reply, for either server, and never while a request runs. Memory the server really keeps is still there at that moment.
 
 What happens when something goes wrong:
 

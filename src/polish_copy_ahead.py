@@ -280,8 +280,8 @@ def install():
 
     def settle():
         # MLX keeps the wide passes' buffers for reuse. The daemon measures this
-        # process as soon as a reply arrives and restarts it past a limit, so
-        # hand them back before the reply leaves.
+        # process shortly after a reply and restarts it past a limit, so hand
+        # them back before the reply leaves. macOS counts them for some 20 ms more.
         try:
             mx.clear_cache()
         except Exception:

@@ -129,7 +129,7 @@ function polishCommand(binary: string, env: STTPolishEnv, log: (message: string)
  *
  * We therefore (1) keep ONE cached sequence: the next request still reuses the shared system-prompt
  * prefix (fetch_nearest_cache trims the longer cached sequence), and (2) enforce the byte budget
- * ourselves: after each polish the managed server's physical footprint is measured, and once it has grown
+ * ourselves: shortly after each polish the managed server's physical footprint is measured, and once it has grown
  * more than POLISH_CACHE_GROWTH_BUDGET_BYTES past its first post-launch sample, or the server's own logged
  * cache size exceeds the budget, the server is restarted when idle.
  * One entry can still be large (a long take's prompt plus output), which is what (2) bounds.
@@ -217,7 +217,26 @@ let lastEnsureOptions: EnsureSTTPolishServerOptions = {};
 export function setPolishBudgetPollMsForTests(ms: number | null): void { budgetPollMs = ms ?? 1_000; }
 export function polishBudgetState(): BudgetState["state"] { return budget.state; }
 
-/** After a polish use: measure; over budget makes a restart owed (it runs at idle, see above). */
+/**
+ * The server hands its spare memory back before it replies, but macOS counts those pages for about 20 ms
+ * more. A look right after the reply therefore reads memory that is already free. Wait well past that.
+ */
+export const POLISH_MEMORY_SETTLE_MS = 250;
+let settleMs = POLISH_MEMORY_SETTLE_MS;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+/** Tests only. */
+export function setPolishMemorySettleMsForTests(ms: number | null): void { settleMs = ms ?? POLISH_MEMORY_SETTLE_MS; }
+
+/** One look after the last request. Working memory of a running one is not growth; its own end looks again. */
+function checkPolishMemoryOnceSettled(): void {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    if (!polishResidency.inUse) void checkPolishMemoryAfterRequest().catch(() => {});
+  }, settleMs);
+  settleTimer.unref?.();
+}
+
+/** Measure now; over budget makes a restart owed (it runs at idle, see above). */
 export async function checkPolishMemoryAfterRequest(): Promise<PolishMemoryCheck> {
   const proc = polishProcess;
   if (!proc) return { action: "none", reason: "not-running" };
@@ -459,7 +478,7 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
       ? primed.probe.signal : undefined);
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
-    void checkPolishMemoryAfterRequest().catch(() => {});
+    checkPolishMemoryOnceSettled();
   });
 }
 
@@ -530,6 +549,7 @@ export function resetSTTPolishServerManagerForTests(): void {
   budget = { state: "ok" };
   if (budgetTimer) clearTimeout(budgetTimer);
   budgetTimer = undefined;
+  clearTimeout(settleTimer);
   lastEnsureOptions = {};
   lastPolishCache = null;
   polishCacheLinePending = "";
