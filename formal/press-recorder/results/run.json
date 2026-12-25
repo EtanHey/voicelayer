@@ -39,11 +39,11 @@
     "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift": "7c73f05e00dc5d47cbf4ab81839840f2e164a830d6e8c48599c0b889e80931d0",
     "flow-bar/Sources/VoiceBar/PressCapture.swift": "a5998c8967804dc7dc830bfadc7b96f0368a2ec46b56d69f0377d4c7a8d63d11",
     "flow-bar/Sources/VoiceBar/KeptTakes.swift": "e29c632f57b49f6e51eac745b3ed86e2d0ce897956a3422b674bd127529269cf",
-    "src/voicebar-recorder.ts": "01ec30ff42de559830b98c6a75be727db5ced42e864b13146942f9bf55f05ff9",
+    "src/voicebar-recorder.ts": "a86234b6f7835a7b1c72b527d681fa299373a7a34fe06112b9164c2c0585e0d2",
     "src/kept-takes.ts": "600332761d40b1d0c224ec88b4e1ad271a68f9b3d6bcbecc122e21660be275da",
     "src/input.ts": "597d9552ea61681aef20a20bcd5bb45da7b1e79b4ec0c0e8cdb31c8f59a64733",
     "src/recording-jobs.ts": "61a418c983c2b243416d9dc53d54a00765b126991f024aa11434e3b0cb5be334",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "80ab232d3b313b1628c03428b7151afcaa0e33b2655f26995207457bdd84d6cd",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "02a8b430650b9e987a4fe7275121fc224234d2d5a143991e8b9211225ac19a9a",
     "src/recording-pause.ts": "61962d35010dffc5cf19914aede1df671e2d1d1868e7845bad26bbde3e301380",
     "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "711364b0e0c534b4f2e7dc6ff3cae9b711532586ac9c60477f6c9b9e411a5929",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"

@@ -62,6 +62,7 @@ jobs:
               "notch-tab-morph": 0.934,
               "parakeet-residency": 8.592,
               "playback-session": 83.293,
+              "press-recorder": 158.653,  # M1 Pro, 2026-12-25 (Homebrew JDK)
               "ptt-silence-timeout": 51.319,
               "ready-time-paste": 1.075,
               "record-while-processing": 261.621,
