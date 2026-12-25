@@ -163,6 +163,79 @@ class RealServer(unittest.TestCase):
                     self.assertEqual(self.ask(owner, next_prompt, gold)[0], after)
         self.assertGreater(checked, 0)
 
+    def clean_copy(self):
+        """A prompt whose reply is copied without a replay and needs more than one wide pass."""
+        for start in range(40):
+            prompt = [(start * 7 + i * 5) % 58 for i in range(40)]
+            gold, _ = self.ask(self.owner(), prompt)
+            with contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual(self.ask(self.owner(), prompt, gold)[0], gold)
+            if len(gold) > 33 and self.attempts == 1:
+                return prompt, gold
+        self.fail("no reply was copied cleanly")
+
+    def test_a_fault_while_copying_still_gives_the_stock_reply(self):
+        prompt, gold = self.clean_copy()
+        next_prompt = prompt + gold[:3] + [5, 6, 7]
+        after, _ = self.ask(self.owner(), next_prompt)
+        call = Model.__call__
+
+        def error(rows, cache):
+            raise RuntimeError("model")
+
+        def not_a_number(rows, cache):
+            return rows * float("nan")
+
+        def endless(rows, cache):
+            return rows + float("inf")
+
+        def short(rows, cache):
+            return rows[:, 1:]
+
+        def ahead_of_itself(rows, cache):
+            cache[0].offset += 1
+            return rows
+
+        for fault in (error, not_a_number, endless, short, ahead_of_itself):
+            # Calls 1 to 3 read the prompt, 4 is the first wide pass, 5 comes after accepted tokens.
+            for bad in (4, 5):
+                calls = 0
+
+                def broken(model, inputs, cache=None, **options):
+                    nonlocal calls
+                    rows = call(model, inputs, cache=cache, **options)
+                    if ahead.current.get() is not None:
+                        calls += 1
+                        if calls == bad:
+                            return fault(rows, cache)
+                    return rows
+
+                with self.subTest(fault=fault.__name__, call=bad), contextlib.redirect_stderr(io.StringIO()) as errors:
+                    owner = self.owner()
+                    Model.__call__ = broken
+                    try:
+                        tokens, _ = self.ask(owner, prompt, gold)
+                    finally:
+                        Model.__call__ = call
+                    self.assertEqual(calls, bad)
+                    self.assertEqual(self.attempts, 2)
+                    self.assertEqual(tokens, gold)
+                    self.assertIn("copy-ahead replaying this reply with stock generation", errors.getvalue())
+                    # The next take starts from a sound cache.
+                    self.assertEqual(self.ask(owner, next_prompt, gold)[0], after)
+
+    def test_spare_buffers_are_returned_with_a_copied_reply(self):
+        prompt, gold = self.clean_copy()
+        clear, calls = mx.clear_cache, []
+        mx.clear_cache = lambda: calls.append(ahead.current.get() is not None) or clear()
+        try:
+            self.ask(self.owner(), prompt, gold)
+        finally:
+            mx.clear_cache = clear
+        # Three while the 40-token prompt is read in steps of 16, as stock does, and one for the reply.
+        self.assertEqual(self.attempts, 1)
+        self.assertEqual(calls, [True] * 4)
+
     def test_table_is_shared_between_requests(self):
         first, second = self.tokenizer.detokenizer, self.tokenizer.detokenizer
         self.assertIs(first.tokenmap, second.tokenmap)

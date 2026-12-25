@@ -22,15 +22,24 @@ The recording-start warm-up timeout applies only to the separate recording-start
 
 To restore the old launch behavior of checking for two similar readings 250 ms apart, set `VOICELAYER_STT_POLISH_LOADED_BASELINE` to `0`, `false`, `no` or `off` in the daemon environment. Case and surrounding whitespace are ignored. Unset, empty and unknown values keep the probe on.
 
-## Optional copy-ahead generation
+## Copy-ahead generation
 
-Set `VOICELAYER_STT_POLISH_COPY_AHEAD` in the daemon environment before the next managed server launch. Only `1`, `true`, `yes` and `on` enable it, ignoring case and surrounding whitespace. It defaults off and is independent of prefix warming. With it off the launch command is the original one, and none of this code is loaded.
+On by default, and independent of prefix warming. To turn it off, set `VOICELAYER_STT_POLISH_COPY_AHEAD=0` in the daemon environment before the next managed server launch. Unset, empty, `1`, `true`, `yes` and `on` leave it on, ignoring case and surrounding whitespace. Any other value turns it off, so a mistyped off switch still works. With it off the launch command is the original one, and none of this code is loaded.
 
 The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes two pairs, MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
 
 For seeded, greedy, non-streamed polish the launcher proposes up to 31 tokens from the cleaned input and checks them in one pass. The model supplies every token and the first disagreement ends the block. The reply is held until all output rows are checked. If the gap between the two highest log probabilities on any such row is below 2.0, the launcher discards the entire attempt and runs the original request through stock generation with the untouched prompt cache. A gap of exactly 2.0 passes. One-token probes, streamed replies, sampling and unsupported configurations use stock generation from the start.
 
 The same switch builds MLX-LM's id-to-text table once per tokenizer. MLX-LM 0.31.3 otherwise rebuilds it for every request.
+
+Just before each such reply leaves, the launcher returns MLX's spare buffers. The wide passes would otherwise leave memory that counts toward the daemon's restart limit, which is measured as soon as a reply arrives.
+
+What happens when something goes wrong:
+
+- **An error, a non-finite score or a close call while copying ahead:** the attempt is discarded, and the same request runs through stock generation. The client sees one normal reply.
+- **The server process dies during a take:** the take is delivered with its cleaned text, as for any polish failure. The daemon then launches the stock server, and keeps doing so until it restarts itself.
+- **The server process dies during startup:** the daemon launches the stock server at once.
+- **A wrong guess:** the check drops it. A reply that changes words is still refused by the usual polish guards.
 
 Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBar LaunchAgent it goes to `~/Library/Logs/voicelayer/voicebar-err.log`. None of them contains dictated text.
 
@@ -41,6 +50,7 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 | `copy-ahead replaying this reply with stock generation` | A close call or an error, this reply was generated again the normal way |
 | `copy-ahead unavailable, using stock generation` | The hook could not load, or one request did not fit it |
 | `copy-ahead unavailable, using stock launcher` | The server script could not be read or is not a Python script |
+| `copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts` | The server process ended without the daemon stopping it |
 
 ## Installed-app release gate
 

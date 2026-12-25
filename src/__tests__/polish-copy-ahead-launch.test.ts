@@ -1,0 +1,148 @@
+import { useFakePolishProbe } from "./setup/fake-polish-probe";
+import { sttTestPaths } from "./setup/stt-env";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { chmod } from "node:fs/promises";
+import { join } from "node:path";
+import {
+  ensureSTTPolishServer,
+  recoverDefaultSTTPolishServerAfterFailure,
+  resetSTTPolishServerManagerForTests,
+  stopSTTPolishServerAndWait,
+  type EnsureSTTPolishServerOptions,
+} from "../stt-polish-server";
+
+const isCopy = (command: string[]) => command[2]?.endsWith("/polish_copy_ahead.py") ?? false;
+
+describe("copy-ahead launch", () => {
+  useFakePolishProbe();
+  beforeEach(() => resetSTTPolishServerManagerForTests());
+  afterEach(() => resetSTTPolishServerManagerForTests());
+
+  it("is used on a fresh install for a listed version pair only, and the off switch wins", async () => {
+    // Stand-in packages beside the server script. The launcher reads their real
+    // metadata and patches their real modules; nothing about versions is mocked.
+    const dir = join(process.env.VOICELAYER_STATE_DIR!, "copy-ahead-install");
+    const binary = join(dir, "mlx_lm.server");
+    const files: Record<string, string> = {
+      "mlx_lm/__init__.py": "",
+      "mlx_lm/server.py": `class ResponseGenerator:
+    def _serve_single(self, item): pass
+class APIHandler:
+    def handle_chat_completions(self): pass
+`,
+      "mlx_lm/generate.py": "def generate_step(): pass\n",
+      "mlx_lm/tokenizer_utils.py": "class BPEStreamingDetokenizer:\n    def __init__(self, tokenizer): pass\n",
+      "mlx_lm/models/__init__.py": "",
+      "mlx_lm/models/cache.py": "class KVCache: pass\n",
+      "mlx_lm/models/qwen3.py": "class Model: pass\n",
+      "mlx/__init__.py": "",
+      "mlx/core.py": "",
+      "mlx_lm.server": `#!/usr/bin/python3
+import json, sys
+from mlx_lm import generate, server, tokenizer_utils
+hooks = [server.ResponseGenerator._serve_single, server.APIHandler.handle_chat_completions,
+         generate.generate_step, tokenizer_utils.BPEStreamingDetokenizer.__init__]
+print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in hooks], args=sys.argv[1:])))
+`,
+    };
+    for (const [name, text] of Object.entries(files)) await Bun.write(join(dir, name), text);
+    await chmod(binary, 0o755);
+
+    async function start(lm: string, mlx: string, value?: string) {
+      resetSTTPolishServerManagerForTests();
+      await Bun.write(join(dir, "mlx_lm-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx-lm\nVersion: ${lm}\n`);
+      await Bun.write(join(dir, "mlx-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx\nVersion: ${mlx}\n`);
+      let ready = false, launcher = false, out = "", err = "";
+      await ensureSTTPolishServer({
+        // No key for copy-ahead reaches the launch, as on a new install. The test preload names a polish socket, which would skip the launch.
+        env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: value },
+        findBinary: () => binary, probeCacheCaps: async () => true, isEndpointReady: async () => ready,
+        spawn: (args, { env }) => {
+          expect(env?.VOICELAYER_STT_POLISH_COPY_AHEAD).toBe(value);
+          launcher = isCopy(args);
+          const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+          out = child.stdout.toString();
+          err = child.stderr.toString().trim();
+          ready = true;
+          return { pid: 456, exited: new Promise(() => {}) };
+        },
+        appendEvent: () => {}, sleep: async () => {}, log: () => {},
+      });
+      expect(out, err).not.toBe("");
+      const { patched, args } = JSON.parse(out);
+      expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);
+      return { launcher, patched, err };
+    }
+    const all = [true, true, true, true], none = [false, false, false, false];
+    for (const mlx of ["0.31.2", "0.32.0"]) {
+      expect(await start("0.31.3", mlx)).toEqual({ launcher: true, patched: all, err: "copy-ahead installed" });
+      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: false, patched: none, err: "" });
+    }
+    for (const [lm, mlx] of [["0.31.3", "0.33.0"], ["0.31.2", "0.31.2"], ["0.32.0", "0.32.0"]] as const) {
+      expect(await start(lm, mlx)).toEqual({ launcher: true, patched: none,
+        err: `copy-ahead off: MLX-LM ${lm} with MLX ${mlx} is not a checked pair, using stock generation` });
+    }
+    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: false, patched: none, err: "" });
+  });
+
+  describe("when a server ends without being stopped", () => {
+    const crash = "[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts";
+
+    async function manager(diesOnStart: (command: string[]) => boolean) {
+      const binary = join(process.env.VOICELAYER_STATE_DIR!, "crash-fixture-mlx_lm.server");
+      await Bun.write(binary, "#!/usr/bin/python3\n");
+      const commands: string[][] = [], lines: string[] = [];
+      let exit = () => {};
+      let alive = false;
+      const options: EnsureSTTPolishServerOptions = {
+        env: sttTestPaths(), findBinary: () => binary, probeCacheCaps: async () => true,
+        isEndpointReady: async () => alive, isProcessAlive: () => alive,
+        findPortOwnerPids: () => alive ? [900 + commands.length] : [],
+        spawn: args => {
+          commands.push(args);
+          alive = !diesOnStart(args);
+          const exited = alive ? new Promise<number>(resolve => { exit = () => { alive = false; resolve(1); }; }) : Promise.resolve(1);
+          return { pid: 900 + commands.length, exited, kill: () => exit() };
+        },
+        appendEvent: () => {}, sleep: () => Bun.sleep(1), log: line => { lines.push(line); },
+      };
+      return { commands, options, exit: async () => { exit(); await Bun.sleep(1); }, crashes: () => lines.filter(line => line === crash).length };
+    }
+
+    it("launches the stock server for the next take and stays with it", async () => {
+      const { commands, options, exit, crashes } = await manager(() => false);
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      await exit();
+      // What the finalizer does after delivering a take whose polish lost its server.
+      const { env, ...rest } = options;
+      recoverDefaultSTTPolishServerAfterFailure(env, { ...rest, failureKind: "transport-error" });
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      await exit();
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      expect(commands.map(isCopy)).toEqual([true, false, false]);
+      expect(crashes()).toBe(1);
+    });
+
+    it("replaces one that dies during startup at once", async () => {
+      const { commands, options, crashes } = await manager(isCopy);
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready", pid: 902 });
+      expect(commands.map(isCopy)).toEqual([true, false]);
+      expect(crashes()).toBe(1);
+    });
+
+    it("tries the stock server only once when that dies too", async () => {
+      const { commands, options } = await manager(() => true);
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "launch-failed" });
+      expect(commands.map(isCopy)).toEqual([true, false]);
+    });
+
+    it("keeps copy-ahead after a planned stop", async () => {
+      const { commands, options, crashes } = await manager(() => false);
+      await ensureSTTPolishServer(options);
+      await stopSTTPolishServerAndWait();
+      await ensureSTTPolishServer(options);
+      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(crashes()).toBe(0);
+    });
+  });
+});

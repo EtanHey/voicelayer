@@ -16,7 +16,7 @@ import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 describe("stt-polish-server", () => {
   useFakePolishProbe();
 
-  it("launches copy-ahead only on explicit opt-in and probes the original server", async () => {
+  it("launches copy-ahead unless it is switched off and probes the original server", async () => {
     const binary = join(process.env.VOICELAYER_STATE_DIR!, "mlx_lm.server");
     const launcher = join(import.meta.dir, "../polish_copy_ahead.py");
     const stock = [binary, "--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit",
@@ -43,15 +43,15 @@ describe("stt-polish-server", () => {
       return command;
     }
     await Bun.write(binary, "#!/usr/bin/python3\n");
-    for (const off of [undefined, "", " ", "0", "off", "no", "false", "maybe"]) {
+    for (const off of ["0", "off", " No ", "FALSE", "maybe"]) {
       expect(await launch(off)).toEqual(stock);
     }
-    for (const on of ["1", " True ", "yes", "ON"]) {
+    for (const on of [undefined, "", " ", "1", " True ", "yes", "ON"]) {
       expect(await launch(on)).toEqual(["/usr/bin/python3", "-B", launcher, ...stock]);
     }
     expect(await Bun.file(launcher).exists()).toBe(true);
     await Bun.write(binary, "#!/bin/sh\n");
-    expect(await launch("yes")).toEqual(stock);
+    expect(await launch()).toEqual(stock);
     resetSTTPolishServerManagerForTests();
   });
 

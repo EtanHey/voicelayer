@@ -1,4 +1,4 @@
-"""Opt-in greedy decoding for VoiceLayer's installed mlx_lm.server."""
+"""Copy-ahead greedy decoding for VoiceLayer's installed mlx_lm.server."""
 from contextvars import ContextVar
 from copy import copy
 import importlib
@@ -194,8 +194,9 @@ current = ContextVar("polish_source", default=None)
 
 class BufferedReply:
     """Hold compact server responses, not full vocabulary tensors."""
-    def __init__(self, client):
+    def __init__(self, client, settle):
         self.client = client
+        self.settle = settle
         self.messages = []
         self.retry = False
 
@@ -209,12 +210,13 @@ class BufferedReply:
             return
         self.messages.append(message)
         if message is None:
+            self.settle()
             for packet in self.messages:
                 self.client.put(packet)
             self.messages.clear()
 
 
-def serve_single(single, owner, item):
+def serve_single(single, owner, item, settle):
     try:
         source = request_source(owner, item)
     except Exception:
@@ -224,7 +226,7 @@ def serve_single(single, owner, item):
         return single(owner, item)
 
     queue, request, args = item
-    reply = BufferedReply(queue)
+    reply = BufferedReply(queue, settle)
     token = current.set(source)
     try:
         single(owner, (reply, request, args))
@@ -232,6 +234,7 @@ def serve_single(single, owner, item):
         current.reset(token)
     if reply.retry:
         say("replaying this reply with stock generation")
+        settle()
         # fetch_nearest_cache returned a private copy. The failed attempt
         # never inserted it. Stock now reconstructs the prompt from the
         # untouched LRU and starts at output token zero with a fresh sampler.
@@ -275,8 +278,17 @@ def install():
         request._voicelayer_stream = getattr(handler, "stream", None)
         return request
 
+    def settle():
+        # MLX keeps the wide passes' buffers for reuse. The daemon measures this
+        # process as soon as a reply arrives and restarts it past a limit, so
+        # hand them back before the reply leaves.
+        try:
+            mx.clear_cache()
+        except Exception:
+            pass
+
     def serve(owner, item):
-        return serve_single(single, owner, item)
+        return serve_single(single, owner, item, settle)
 
     def step(prompt, model, **options):
         source = current.get()

@@ -174,7 +174,10 @@ class CopyAhead(unittest.TestCase):
                 queue.put(error)
 
         with patch.object(ahead, "request_source", return_value=([1], {9})):
-            ahead.serve_single(single, None, (client, None, None))
+            settled = []
+            ahead.serve_single(single, None, (client, None, None), lambda: settled.append(client.empty()))
+        # Once, and before anything reached the client.
+        self.assertEqual(settled, [True])
         retry = fail_after_first or gap < 2.0
         expected = stock if retry else candidate
         self.assertEqual(attempts, [True, False] if retry else [True])

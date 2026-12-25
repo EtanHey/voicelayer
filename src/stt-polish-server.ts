@@ -89,10 +89,15 @@ import { isDefaultVoiceBarSocketPath } from "./paths";
 const DEFAULT_POLISH_PORT = 8080;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
+// A copy-ahead server exited without being asked to: stock launches only, until this daemon restarts.
+let copyAheadCrashed = false;
+
+// On by default. The launcher itself runs the stock server on any version pair it does not list.
+// Any set value that is not a yes is a no, so a mistyped off switch still works.
 // Use the console script's own interpreter. A different python on PATH may
 // have a completely different MLX installation. Keep the script in argv for ps.
 function polishCommand(binary: string, env: STTPolishEnv, log: (message: string) => void): string[] {
-  if (!/^(1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
+  if (copyAheadCrashed || !/^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
   try {
     const launcher = join(import.meta.dir, "polish_copy_ahead.py");
     accessSync(launcher, constants.R_OK);
@@ -512,6 +517,7 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
 export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
   shuttingDown = false;
+  copyAheadCrashed = false;
   presenceWatchSpent = null;
   cacheCapSupport.clear();
   polishBaseline = null;
@@ -730,8 +736,10 @@ async function startAndWaitForPolishServer(
   const existingPid = existingPolishOwner(options);
   if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
 
+  const command = polishCommand(binary, env, log);
+  const copyAhead = command.length > 1;
   const args = [
-    ...polishCommand(binary, env, log),
+    ...command,
     "--model",
     DEFAULT_POLISH_MODEL,
     "--host",
@@ -771,6 +779,10 @@ async function startAndWaitForPolishServer(
   void proc.exited?.then(
     () => {
       exited = true;
+      if (copyAhead && polishProcess === proc && stoppingPolishProcess !== proc && !shuttingDown) {
+        copyAheadCrashed = true;
+        log("[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts");
+      }
       if (primed?.proc === proc) { primed.probe.abort(); primed = null; }
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
@@ -795,7 +807,11 @@ async function startAndWaitForPolishServer(
   let readinessChecks = 0;
   while (Date.now() < deadline) {
     if (cancelled()) return abandon();
-    if (exited) return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    if (exited) {
+      // It never served a take, so today's launch gets its turn at once. That one cannot come back here.
+      if (copyAhead && copyAheadCrashed) return startAndWaitForPolishServer(endpoint, { ...options, forceRestart: false }, generation, env);
+      return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    }
     readinessChecks++;
     if (
       (await isReady(endpoint, options)) &&
