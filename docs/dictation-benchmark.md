@@ -54,3 +54,25 @@ Product polish p90 was 11,039 ms (94% of total p90). Decode p90 was 694 / 719 / 
 The 12 GB watchdog stopped each measured pass once, after 27 and 88 observations. Each resumed once from its checkpoint with a fresh excluded primer. System-wide free memory readings before and after the warm-up, pass 1, its resume, pass 2 and its resume were 71→55%, 67→31%, 66→65%, 68→37% and 69→64%. The health check returned 401 at all ten boundaries. These are isolated replay results. The effect on live dictation remains unmeasured.
 
 Each condition had 4,438 reference and output words. All three had “two” → “2” 16 times and four other substitutions twice each (build → bill, before → for, strength → strengths, with → which). With polish off, the raw recognizer's “the next one went through” became “the next 1 went through” on all 14 occurrences. Both polish-on outputs preserved the pronoun. Including notation changes, that gives 24 added and 24 missing words in each polish-on condition (WER 0.54%) and 38 each with polish off (WER 0.86%).
+
+## Release to text, calm and busy, on either Mac
+
+`scripts/bench-release-to-text.ts` compares two arms, today's code and today's code plus a setting, clip by clip in one run. It answers "is this faster for him", also while other work keeps the Mac busy.
+
+```sh
+export VOICELAYER_BENCH_CORPUS_DIR=/path/to/the/40/clips   # only if they are not in the usual place
+B="scripts/bench-release-to-text.ts"
+bun --no-env-file $B check --dry --passes 1                 # stand-ins, about half a minute, no model
+heavy-run --limit-gb 12 --timeout-seconds 1500 -- bun --no-env-file $B my-run --level calm --new recognizer:NAME=value
+heavy-run --limit-gb 12 --timeout-seconds 1500 -- bun --no-env-file $B my-run --level loaded --new recognizer:NAME=value
+bun --no-env-file $B my-run --report
+```
+
+- **An arm is settings, not code.** `recognizer:NAME=value` reaches the Parakeet worker, `polish:NAME=value` the polish server, and `client:NAME=value` the daemon side of a take. Arms that agree on a process share it. `--today` changes the first arm too. With no setting, both arms are the same and the difference is the bench's own noise. A `VOICELAYER_` or `QA_VOICE_` name that nothing in `src/` reads is refused.
+- **The polish server is the one this checkout would launch.** The bench asks the daemon's own launch code for the command and only changes the port, so a setting that picks another server is measured too.
+- **Levels.** `calm` waits up to three minutes for 55% idle and refuses the pass below it (exit 75). `loaded` starts six busy workers, for at most ten minutes per run name over all its starts (then exit 77). They end with the bench, however it ends. A dictation stops either level (exit 76).
+- **Same words again continue the run.** Only complete passes enter the tables. Changed code, arms or clips need a new name.
+- **The table.** Medians per arm, the median of the differences clip by clip with its lowest and highest pass, where the slowest tenth starts (nearest-rank 90th percentile), and the clips whose text differs. Idle and load stand beside every pass.
+- `--beside` also times one polish while the recognizer works without a break, on clips up to 20 s.
+
+It does not run the capture loop. The wait after release is a sleep of the product's drain plus half a poll, so a change to the stop itself does not show here; `bench-dictation-m1.ts <name> realtime` runs that loop. Results stay in `docs.local/release-to-text/<name>/`: numbers, public clip ids and text hashes.
