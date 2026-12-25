@@ -25,6 +25,30 @@ final class TeleprompterPreparingHandoffTests: XCTestCase {
         XCTAssertLessThanOrEqual(Handoff.enterDelay + Handoff.enterDuration, 0.3, "the reader waits under 300 ms")
     }
 
+    /// Whichever side is arriving waits for the hold, already in the body that first sees the switch.
+    @MainActor
+    func testTheGateHoldsBackWhicheverSideIsArriving() async {
+        for toPreparing in [true, false] {
+            let name = toPreparing ? "text -> preparing" : "preparing -> text"
+            let gate = TeleprompterPreparingHandoffGate()
+            let (hold, endOfHold) = AsyncStream<Void>.makeStream()
+            gate.sleep = { _ in for await _ in hold { return } }
+            func arriving() -> Bool {
+                toPreparing ? gate.showsStatus(isPreparing: true) : gate.showsText(isPreparing: false)
+            }
+
+            gate.preparingChanged(to: !toPreparing, initial: true)
+            XCTAssertTrue(toPreparing ? gate.showsText(isPreparing: false) : gate.showsStatus(isPreparing: true), name)
+            XCTAssertFalse(arriving(), "\(name): held before the switch is registered")
+            gate.preparingChanged(to: toPreparing)
+            XCTAssertFalse(arriving(), "\(name): held while the other side leaves")
+
+            endOfHold.yield()
+            for _ in 0 ..< 1000 where gate.holdsIncoming { try? await Task.sleep(for: .milliseconds(1)) }
+            XCTAssertTrue(arriving(), "\(name): shown once it has left")
+        }
+    }
+
     /// The old symmetric 0.2 s crossfade, sampled the same way, overlapped for its whole duration.
     func testTheOldCrossfadeOverlapped() {
         let overlappingFrames = (1 ..< 12).filter { frame in
