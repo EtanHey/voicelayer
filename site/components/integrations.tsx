@@ -15,14 +15,14 @@ const CLIENTS = [
 ];
 
 const SETUP_STEPS = [
-  { num: "01", text: "Install from npm", cmd: "bun add -g voicelayer-mcp" },
-  { num: "02", text: "Launch VoiceBar", cmd: "voicelayer bar" },
-  { num: "03", text: "Press F6 and start talking", cmd: "Import F6 hotkey" },
+  { num: "01", text: "Install the CLI and MCP server", cmd: "brew install etanhey/layers/voicelayer" },
+  { num: "02", text: "Install the VoiceBar app", cmd: "brew install --cask etanhey/layers/voicebar" },
+  { num: "03", text: "Configure the hotkey and MCP", cmd: "voicelayer setup" },
 ];
 
 export function Integrations() {
   return (
-    <section id="setup" className="py-20 pb-24 text-center">
+    <section className="py-20 pb-24 text-center">
       <div className="mx-auto max-w-[960px] px-6">
         <div className="text-[11px] uppercase tracking-[0.12em] text-accent mb-3 font-medium">
           Works with
@@ -56,33 +56,39 @@ export function Integrations() {
           ))}
         </motion.div>
 
-        <div className="text-[11px] uppercase tracking-[0.12em] text-accent mb-3 font-medium mt-4">
-          Getting started
-        </div>
-        <h2 className="font-display text-[clamp(26px,3.5vw,36px)] font-semibold tracking-[-0.025em] mb-14 leading-[1.15]">
-          Three steps
-        </h2>
+        <div id="setup">
+          <div className="text-[11px] uppercase tracking-[0.12em] text-accent mb-3 font-medium mt-4">
+            Getting started
+          </div>
+          <h2 className="font-display text-[clamp(26px,3.5vw,36px)] font-semibold tracking-[-0.025em] mb-4 leading-[1.15]">
+            Set up VoiceBar on macOS
+          </h2>
+          <p className="mx-auto mb-8 max-w-[540px] text-sm text-text-secondary">
+            Start with the <a href="/docs" className="text-accent underline">setup guide</a>{" "}
+            to add the Homebrew tap. For local dictation, install whisper.cpp and
+            download a model before running setup.
+          </p>
 
-        <motion.div
-          initial={{ opacity: 0, y: 12 }}
-          whileInView={{ opacity: 1, y: 0 }}
-          viewport={{ once: true }}
-          className="grid grid-cols-1 md:grid-cols-3 gap-4 max-w-[780px] mx-auto"
-        >
-          {SETUP_STEPS.map((s) => (
-            <div key={s.num} className="text-left flex flex-col">
-              <div className="font-mono text-[13px] font-medium text-accent mb-2.5">
-                {s.num}
+          <div className="grid grid-cols-1 min-[900px]:grid-cols-3 gap-4">
+            {SETUP_STEPS.map((s) => (
+              <div key={s.num} className="min-w-0 text-left flex flex-col">
+                <div className="font-mono text-[13px] font-medium text-accent mb-2.5">
+                  {s.num}
+                </div>
+                <p className="text-sm text-text-secondary leading-[1.6] font-light mb-2.5">
+                  {s.text}
+                </p>
+                <div className="mt-auto">
+                  <CopyBlock text={s.cmd} fullWidth />
+                </div>
               </div>
-              <p className="text-sm text-text-secondary leading-[1.6] font-light mb-2.5">
-                {s.text}
-              </p>
-              <div className="mt-auto">
-                <CopyBlock text={s.cmd} fullWidth />
-              </div>
-            </div>
-          ))}
-        </motion.div>
+            ))}
+          </div>
+          <p className="mt-6 text-sm text-text-secondary">
+            Open VoiceBar and follow the permission prompts. Hold F5 to speak,
+            then release to transcribe into the active field.
+          </p>
+        </div>
       </div>
     </section>
   );

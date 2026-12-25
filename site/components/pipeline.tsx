@@ -6,12 +6,11 @@ const STEPS = [
   {
     icon: (
       <span className="inline-flex items-center justify-center px-2.5 py-1 bg-gradient-to-b from-[#2a2a30] to-[#1a1a1e] border border-[#3a3a40] rounded-md shadow-[0_2px_0_#111,inset_0_1px_0_rgba(255,255,255,0.05)] font-mono text-xs font-semibold text-accent">
-        F6
+        F5
       </span>
     ),
-    label: "Hold F6",
-    time: "0ms",
-    desc: "Karabiner hotkey triggers VoiceBar recording",
+    label: "Hold F5",
+    desc: "VoiceBar starts recording",
   },
   {
     icon: (
@@ -30,8 +29,7 @@ const STEPS = [
       </svg>
     ),
     label: "Speak",
-    time: "~3s",
-    desc: "Silero VAD detects speech & silence",
+    desc: "Release F5 when you finish",
   },
   {
     icon: (
@@ -50,7 +48,6 @@ const STEPS = [
       </svg>
     ),
     label: "Transcribe",
-    time: "~1.1s",
     desc: "whisper.cpp large-v3-turbo, on-device",
   },
   {
@@ -70,7 +67,6 @@ const STEPS = [
       </svg>
     ),
     label: "Paste",
-    time: "instant",
     desc: "Auto-pastes into your active field",
   },
 ];
@@ -100,7 +96,7 @@ export function Pipeline() {
           How it works
         </div>
         <h2 className="font-display text-[clamp(26px,3.5vw,36px)] font-semibold tracking-[-0.025em] text-center mb-14 leading-[1.15]">
-          F6 &rarr; text at your cursor in &lt;2 seconds
+          F5 &rarr; text at your cursor
         </h2>
 
         <motion.div
@@ -118,9 +114,6 @@ export function Pipeline() {
                 </div>
                 <div className="font-sans text-sm font-medium text-text mb-1">
                   {step.label}
-                </div>
-                <div className="font-mono text-xs text-accent font-medium">
-                  {step.time}
                 </div>
                 <div className="text-xs text-text-dim font-light max-w-[120px] mt-1 max-md:max-w-[200px]">
                   {step.desc}

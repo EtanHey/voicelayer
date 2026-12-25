@@ -36,8 +36,7 @@ const PRODUCT_LINKS: Record<
     },
     {
       label: "Docs",
-      href: "https://voicelayer.etanheyman.com/",
-      external: true,
+      href: "/docs",
     },
     {
       label: "npm",

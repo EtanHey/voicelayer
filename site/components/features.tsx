@@ -23,8 +23,8 @@ const CARDS = [
     description: (
       <>
         <code className="font-mono text-xs text-accent">whisper.cpp</code>{" "}
-        large-v3-turbo runs entirely on your Mac. Sub-1.5s transcription, Hebrew
-        + English in the same sentence. No cloud, no API key, no latency.
+        and Parakeet run locally. Parakeet can fall back to Whisper.
+        If configured, Wispr Flow can send audio to the cloud for transcription.
       </>
     ),
   },
@@ -47,7 +47,7 @@ const CARDS = [
     ),
     title: "VoiceBar",
     description:
-      "Native SwiftUI menu bar app. F6 push-to-talk via Karabiner, live waveform pill, real-time teleprompter. Collapses to a dot when idle. Draggable anywhere.",
+      "Native SwiftUI menu bar app. F5 push-to-talk, live waveform pill, real-time teleprompter. Sits in the notch, or a drawn notch on screens without one, and shrinks back into it when idle.",
   },
   {
     icon: (
@@ -111,6 +111,11 @@ export function Features() {
             </motion.div>
           ))}
         </div>
+        <p className="mx-auto mt-6 max-w-[640px] text-center text-sm text-text-secondary">
+          Spoken replies can use a local Qwen3 voice. Preset voices use
+          edge-tts, which sends text to an online service. VoiceLayer can
+          also fall back to edge-tts if a local voice is unavailable.
+        </p>
       </div>
     </section>
   );

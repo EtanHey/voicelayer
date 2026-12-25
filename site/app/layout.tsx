@@ -24,7 +24,7 @@ const jetbrainsMono = JetBrains_Mono({
 export const metadata: Metadata = {
   title: "VoiceLayer — Native Voice I/O for AI Coding Assistants",
   description:
-    "macOS menu bar app with F6 push-to-talk, on-device whisper.cpp transcription, Hebrew & English support. Works with Claude Code, Cursor, and any MCP client.",
+    "macOS menu bar app with F5 push-to-talk, on-device whisper.cpp transcription, Hebrew & English support. Works with Claude Code, Cursor, and any MCP client.",
   metadataBase: new URL("https://voicelayer.etanheyman.com"),
   alternates: {
     canonical: "/",
@@ -32,7 +32,7 @@ export const metadata: Metadata = {
   openGraph: {
     title: "VoiceLayer — Native Voice I/O for AI Coding Assistants",
     description:
-      "Press F6. Speak. Ship. On-device whisper.cpp STT, edge-tts cloud TTS, Qwen3-TTS cloned voices. Works with any MCP client.",
+      "Press F5. Speak. Ship. On-device whisper.cpp STT, edge-tts cloud TTS, Qwen3-TTS cloned voices. Works with any MCP client.",
     type: "website",
     url: "https://voicelayer.etanheyman.com",
     siteName: "VoiceLayer",
@@ -49,7 +49,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "VoiceLayer — Native Voice I/O for AI Coding Assistants",
     description:
-      "Press F6. Speak. Ship. On-device whisper.cpp STT, edge-tts cloud TTS. Works with any MCP client.",
+      "Press F5. Speak. Ship. On-device whisper.cpp STT, edge-tts cloud TTS. Works with any MCP client.",
     creator: "@EtanHey",
     images: ["/og.png"],
   },

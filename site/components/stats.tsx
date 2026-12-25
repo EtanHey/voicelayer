@@ -1,5 +1,5 @@
 const STATS = [
-  { value: "<1.5s", label: "transcription" },
+  { value: "F5", label: "push-to-talk" },
   { value: "150 WPM", label: "speech vs 40 typing" },
   { value: "HE + EN", label: "bilingual" },
   { value: "On-device", label: "whisper.cpp" },

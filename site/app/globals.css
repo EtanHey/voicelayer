@@ -8,7 +8,7 @@
   --color-border-hover: #38383f;
   --color-text: #fafaf9;
   --color-text-secondary: #a8a29e;
-  --color-text-dim: #6b6660;
+  --color-text-dim: #98938e;
   --color-accent: #38BDF8;
   --color-accent-bright: #7DD3FC;
   --color-accent-subtle: rgba(56, 189, 248, 0.08);
@@ -20,7 +20,17 @@
   --font-mono: var(--font-jetbrains-mono), 'SF Mono', Menlo, monospace;
 }
 
-html { scroll-behavior: smooth; overflow-x: hidden; }
+html { overflow-x: hidden; }
+html:has(nav) { scroll-padding-top: 76px; }
+
+@media (max-width: 767px) {
+  html:has(nav) { scroll-padding-top: 108px; }
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-accent-bright);
+  outline-offset: 3px;
+}
 
 body {
   background: var(--color-bg);
@@ -83,13 +93,16 @@ body::before {
 .dt-tool { color: var(--color-accent); font-weight: 500; }
 .dt-str { color: var(--color-accent-bright); }
 .dt-num { color: var(--color-teal); }
-.dt-dim { color: #4a4a52; }
+.dt-dim { color: #9999a2; }
 .dt-body { color: var(--color-text-secondary); }
 .dt-prompt { color: #6ec1e4; }
 .dt-recording { color: var(--color-accent); }
-.dt-sys { color: #78787f; font-style: italic; }
+.dt-sys { color: #9999a2; font-style: italic; }
+
+#demo[data-paused="true"] * { animation-play-state: paused !important; }
 
 /* Accessibility */
 @media (prefers-reduced-motion: reduce) {
+  .hero-fade { opacity: 1; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }

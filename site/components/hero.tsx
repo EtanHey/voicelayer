@@ -1,7 +1,5 @@
 "use client";
 
-import { CopyBlock } from "./shared/copy-block";
-
 const EQ_BARS = 25;
 const BAR_HEIGHTS = [
   25, 45, 70, 55, 90, 60, 40, 75, 50, 85, 35, 65, 95, 55, 80, 45, 70, 30, 50,
@@ -48,29 +46,31 @@ export function Hero() {
 
         <p className="text-[17px] text-text-secondary max-w-[520px] mx-auto mb-4 leading-[1.65] font-light hero-fade hero-fade-d1">
           You type 40 words per minute. You speak 150. VoiceLayer adds voice to
-          Claude Code, Cursor, and every MCP client. Press F6. Speak. Ship.
+          Claude Code, Cursor, and every MCP client. Hold F5 to dictate with VoiceBar.
         </p>
 
         <p className="text-[13px] text-text-dim tracking-[0.06em] uppercase mb-10 hero-fade hero-fade-d1">
-          free &middot; open source &middot; local-first &middot; no cloud
+          open source &middot; local and cloud voice options
         </p>
 
-        <div className="flex items-center justify-center gap-3 mb-14 hero-fade hero-fade-d2 flex-wrap">
-          <a
-            href="#setup"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium bg-text text-bg hover:shadow-[0_0_24px_rgba(250,250,249,0.15)] transition-all hover:scale-[1.03] active:scale-[0.98]"
-          >
-            Get started
-          </a>
-          <CopyBlock text="bun add -g voicelayer-mcp" />
-          <a
-            href="https://github.com/EtanHey/voicelayer"
-            target="_blank"
-            rel="noopener"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium text-text-secondary border border-border hover:text-text hover:border-border-hover transition-all hover:scale-[1.03] active:scale-[0.98]"
-          >
-            <GithubIcon /> View source
-          </a>
+        <div className="flex flex-col items-center gap-4 mb-14 hero-fade hero-fade-d2">
+          <div className="flex items-center justify-center gap-3">
+            <a
+              href="#setup"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium bg-text text-bg hover:shadow-[0_0_24px_rgba(250,250,249,0.15)] transition-all hover:scale-[1.03] active:scale-[0.98]"
+            >
+              Get started
+            </a>
+            <a
+              href="https://github.com/EtanHey/voicelayer"
+              target="_blank"
+              rel="noopener"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium text-text-secondary border border-border hover:text-text hover:border-border-hover transition-all hover:scale-[1.03] active:scale-[0.98]"
+            >
+              <GithubIcon /> View source
+            </a>
+          </div>
+          <a href="/docs" className="text-sm text-accent hover:underline">macOS setup guide</a>
         </div>
 
         {/* VoiceBar Mockup */}
@@ -132,7 +132,7 @@ function VoiceBarMockup() {
       {/* Transcript */}
       <div className="mt-7 text-center">
         <div className="font-mono text-[11px] text-text-dim uppercase tracking-[0.1em] mb-2.5">
-          Transcribed &middot; whisper.cpp &middot; 1.2s
+          Example &middot; whisper.cpp
         </div>
         <p className="font-sans text-[15px] text-text-secondary leading-[1.65] font-light max-w-[440px] mx-auto">
           Split the JWT validation into its own middleware function. Add refresh

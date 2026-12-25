@@ -85,6 +85,12 @@
     0 5px 12px rgb(0 0 0 / 20%);
 }
 
+/* Keep the full ring inside each button in the clipped glass wings. */
+.iconButton:focus-visible {
+  outline: 2px solid #a9c8ff;
+  outline-offset: -3px;
+}
+
 .hardwareCore:focus-visible {
   outline: 2px solid rgb(174 202 255 / 72%);
   outline-offset: -3px;
@@ -94,5 +100,22 @@
   .continuousGlass,
   .continuousGlass * {
     scroll-behavior: auto !important;
+  }
+}
+
+.auditStage {
+  container-type: inline-size;
+}
+
+/* Reserve both wings before sizing the core. The recording controls need
+   more room on the right than the timer needs on the left. */
+@container (width < 510px) {
+  .auditStage [data-state="recording"] {
+    width: min(var(--core-width), calc(100cqw - var(--left-wing-width) - var(--right-wing-width) - 16px));
+    left: calc(50% + (var(--left-wing-width) - var(--right-wing-width)) / 2);
+  }
+
+  .auditStage [data-state="teleprompter"] .script {
+    padding-inline: max(36px, calc((var(--panel-width) - 100cqw) / 2 + 16px));
   }
 }

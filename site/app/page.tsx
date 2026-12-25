@@ -14,7 +14,7 @@ const NAV_LINKS = [
   { label: "Features", href: "#features" },
   { label: "Demo", href: "#demo" },
   { label: "Setup", href: "#setup" },
-  { label: "Docs", href: "https://voicelayer.etanheyman.com/" },
+  { label: "Docs", href: "/docs" },
 ];
 
 function Divider() {
@@ -33,17 +33,19 @@ export default function Home() {
         links={NAV_LINKS}
         githubUrl="https://github.com/EtanHey/voicelayer"
       />
-      <Hero />
-      <Stats />
-      <Comparison />
-      <Features />
-      <Pipeline />
-      <VoiceDemoLoader />
-      <Divider />
-      <Integrations />
-      <Cta />
-      <Divider />
-      <VoiceBar />
+      <main>
+        <Hero />
+        <Stats />
+        <Comparison />
+        <Features />
+        <Pipeline />
+        <VoiceDemoLoader />
+        <Divider />
+        <Integrations />
+        <Cta />
+        <Divider />
+        <VoiceBar />
+      </main>
       <Footer product="voicelayer" />
     </>
   );

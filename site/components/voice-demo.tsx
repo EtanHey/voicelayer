@@ -57,7 +57,7 @@ function esc(s: string) {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+type Delay = (ms: number) => Promise<void>;
 
 /* ─── Equalizer ─── */
 
@@ -90,8 +90,33 @@ export function VoiceDemo() {
   const isInView = useInView(ref, { once: false, margin: "-15%" });
   const termRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const cancelledRef = useRef(false);
-  const startedRef = useRef(false);
+  const [reduced, setReduced] = useState(
+    () => window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+  );
+  const [playback, setPlayback] = useState<"playing" | "paused" | null>(null);
+  const showStill = reduced && playback === null;
+  const paused = playback === "paused";
+  const active = useRef(false);
+  const resume = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    active.current = isInView && !paused;
+    if (active.current) {
+      resume.current?.();
+      resume.current = null;
+    }
+  }, [isInView, paused]);
+
+  useEffect(() => {
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const onChange = () => {
+      setReduced(media.matches);
+      // Keep the current run mounted until the visitor resumes it.
+      setPlayback((current) => (current === "paused" ? current : null));
+    };
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
 
   const [eqActive, setEqActive] = useState(false);
   const [voiceLabel, setVoiceLabel] = useState("Idle");
@@ -110,21 +135,23 @@ export function VoiceDemo() {
     termRef.current.scrollTop = termRef.current.scrollHeight;
   }, []);
 
-  const typeTranscript = useCallback(async (text: string, speed: number) => {
-    if (!transcriptRef.current) return;
-    const cursor =
-      '<span class="inline-block w-0.5 h-[1em] bg-accent ml-px align-text-bottom" style="animation:blink 1s step-end infinite"></span>';
-    for (let i = 0; i <= text.length; i++) {
-      if (cancelledRef.current) return;
-      transcriptRef.current.innerHTML = esc(text.slice(0, i)) + cursor;
-      await sleep(speed + Math.random() * speed * 0.5);
-    }
-    await sleep(200);
-    if (transcriptRef.current) transcriptRef.current.innerHTML = esc(text);
-  }, []);
+  const typeTranscript = useCallback(
+    async (text: string, speed: number, sleep: Delay) => {
+      if (!transcriptRef.current) return;
+      const cursor =
+        '<span class="inline-block w-0.5 h-[1em] bg-accent ml-px align-text-bottom" style="animation:blink 1s step-end infinite"></span>';
+      for (let i = 0; i <= text.length; i++) {
+        transcriptRef.current.innerHTML = esc(text.slice(0, i)) + cursor;
+        await sleep(speed + Math.random() * speed * 0.5);
+      }
+      await sleep(200);
+      if (transcriptRef.current) transcriptRef.current.innerHTML = esc(text);
+    },
+    [],
+  );
 
   const runCycle = useCallback(
-    async (s: Scenario) => {
+    async (s: Scenario, sleep: Delay) => {
       if (!termRef.current || !transcriptRef.current) return;
 
       // Reset
@@ -140,7 +167,6 @@ export function VoiceDemo() {
       setEqActive(false);
 
       await sleep(600);
-      if (cancelledRef.current) return;
 
       // Phase 1: User prompt
       appendTerm(
@@ -156,15 +182,13 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(1500);
-      if (cancelledRef.current) return;
 
       // Phase 2: User responds by voice
       setVoiceLabel("\u{1F3A4} Recording");
       setTts("idle");
       setStt("listening");
-      await typeTranscript(s.userResponse, 35);
+      await typeTranscript(s.userResponse, 35, sleep);
       await sleep(300);
-      if (cancelledRef.current) return;
 
       // Phase 3: Transcription
       setEqActive(false);
@@ -173,7 +197,6 @@ export function VoiceDemo() {
       setLang(s.lang);
       setMeta(`whisper.cpp \u00b7 large-v3-turbo \u00b7 ${s.sttTime}`);
       await sleep(1200);
-      if (cancelledRef.current) return;
 
       // Phase 4: voice_ask result
       setVoiceLabel("Transcribed");
@@ -187,12 +210,10 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(800);
-      if (cancelledRef.current) return;
 
       // Phase 5: Agent processes
       appendTerm(`<span class="dt-body">${esc(s.agentReply)}</span>`, true);
       await sleep(1500);
-      if (cancelledRef.current) return;
 
       // Phase 6: voice_speak
       setTts("edge-tts");
@@ -209,7 +230,6 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(2500);
-      if (cancelledRef.current) return;
 
       // Phase 7: Done
       setEqActive(false);
@@ -226,117 +246,156 @@ export function VoiceDemo() {
   );
 
   useEffect(() => {
-    if (!isInView || startedRef.current) return;
-    startedRef.current = true;
-    cancelledRef.current = false;
+    if (showStill) return;
 
-    const prefersReduced = window.matchMedia(
-      "(prefers-reduced-motion: reduce)",
-    ).matches;
+    // Each run owns one timer. Clearing it leaves no continuation that can
+    // write into the next run after a preference change or unmount.
+    let timer: ReturnType<typeof setTimeout>;
+    const sleep: Delay = (ms) =>
+      new Promise((resolve) => {
+        timer = setTimeout(() => {
+          if (active.current) resolve();
+          else resume.current = resolve;
+        }, ms);
+      });
 
-    (async () => {
-      let i = 0;
-      while (!cancelledRef.current) {
-        await runCycle(SCENARIOS[i % SCENARIOS.length]);
-        if (prefersReduced || cancelledRef.current) break;
-        i = (i + 1) % SCENARIOS.length;
+    async function play() {
+      await sleep(0);
+      for (let i = 0; ; i = (i + 1) % SCENARIOS.length) {
+        await runCycle(SCENARIOS[i], sleep);
         await sleep(1000);
       }
-    })();
-
+    }
+    void play();
     return () => {
-      cancelledRef.current = true;
-      startedRef.current = false;
+      clearTimeout(timer);
+      resume.current = null;
     };
-  }, [isInView, runCycle]);
+  }, [runCycle, showStill]);
 
   return (
-    <section id="demo" className="py-20 overflow-x-hidden" ref={ref}>
+    <section
+      id="demo"
+      className="py-20 overflow-x-hidden"
+      data-paused={paused}
+      ref={ref}
+    >
       <div className="mx-auto max-w-[960px] px-6">
         <div className="text-[11px] uppercase tracking-[0.12em] text-accent mb-3 text-center font-medium">
-          Live demo
+          Scripted example
         </div>
-        <h2 className="font-display text-[clamp(26px,3.5vw,36px)] font-semibold tracking-[-0.025em] text-center mb-14 leading-[1.15]">
+        <h2 className="font-display text-[clamp(26px,3.5vw,36px)] font-semibold tracking-[-0.025em] text-center mb-4 leading-[1.15]">
           A voice conversation with your AI
         </h2>
+        <button
+          type="button"
+          className="mx-auto mb-8 block rounded-full border border-border px-4 py-2 text-sm text-accent hover:border-accent"
+          onClick={() =>
+            setPlayback(paused || showStill ? "playing" : "paused")
+          }
+        >
+          {showStill
+            ? "Play example"
+            : paused
+              ? "Resume example"
+              : "Pause example"}
+        </button>
       </div>
       <div className="mx-auto max-w-[1200px] px-6">
-        <Terminal maxWidth="820px">
-          <Terminal.TitleBar title="voicelayer — session">
-            <div className="flex gap-4 font-mono text-[11px] text-text-dim max-md:hidden">
-              <span>
-                stt:{" "}
-                <span
-                  className={
-                    stt !== "idle" && stt !== "done"
-                      ? "text-accent"
-                      : "text-text-secondary"
-                  }
-                >
-                  {stt}
+        {showStill ? (
+          <Terminal maxWidth="820px">
+            <Terminal.TitleBar title="voicelayer — example" />
+            <Terminal.Body>
+              <p>{SCENARIOS[0].userPrompt}</p>
+              <p>
+                <span className="dt-tool">voice_ask</span>{" "}
+                {SCENARIOS[0].askQuestion}
+              </p>
+              <p className="dt-body">{SCENARIOS[0].userResponse}</p>
+              <p>
+                <span className="dt-tool">voice_speak</span>{" "}
+                {SCENARIOS[0].speakText}
+              </p>
+            </Terminal.Body>
+          </Terminal>
+        ) : (
+          <Terminal maxWidth="820px">
+            <Terminal.TitleBar title="voicelayer — session">
+              <div className="flex gap-4 font-mono text-[11px] text-text-dim max-md:hidden">
+                <span>
+                  stt:{" "}
+                  <span
+                    className={
+                      stt !== "idle" && stt !== "done"
+                        ? "text-accent"
+                        : "text-text-secondary"
+                    }
+                  >
+                    {stt}
+                  </span>
                 </span>
-              </span>
-              <span>
-                tts:{" "}
-                <span
-                  className={
-                    tts !== "idle" && tts !== "done"
-                      ? "text-accent"
-                      : "text-text-secondary"
-                  }
-                >
-                  {tts}
+                <span>
+                  tts:{" "}
+                  <span
+                    className={
+                      tts !== "idle" && tts !== "done"
+                        ? "text-accent"
+                        : "text-text-secondary"
+                    }
+                  >
+                    {tts}
+                  </span>
                 </span>
-              </span>
-              <span>
-                lang:{" "}
-                <span
-                  className={
-                    lang !== "\u2014" ? "text-accent" : "text-text-secondary"
-                  }
-                >
-                  {lang}
+                <span>
+                  lang:{" "}
+                  <span
+                    className={
+                      lang !== "\u2014" ? "text-accent" : "text-text-secondary"
+                    }
+                  >
+                    {lang}
+                  </span>
                 </span>
-              </span>
-            </div>
-          </Terminal.TitleBar>
-
-          <div className="flex min-h-[320px] max-md:flex-col">
-            {/* Voice pane */}
-            <div className="w-[44%] max-md:w-full border-r max-md:border-r-0 max-md:border-b border-white/[0.05] flex flex-col items-center justify-center p-8 max-md:p-6 gap-5">
-              <div className="font-mono text-[11px] text-text-dim uppercase tracking-[0.1em]">
-                {voiceLabel}
               </div>
-              <Equalizer active={eqActive} />
+            </Terminal.TitleBar>
+
+            <div className="flex min-h-[320px] max-md:flex-col">
+              {/* Voice pane */}
+              <div className="w-[44%] max-md:w-full border-r max-md:border-r-0 max-md:border-b border-white/[0.05] flex flex-col items-center justify-center p-8 max-md:p-6 gap-5">
+                <div className="font-mono text-[11px] text-text-dim uppercase tracking-[0.1em]">
+                  {voiceLabel}
+                </div>
+                <Equalizer active={eqActive} />
+                <div
+                  ref={transcriptRef}
+                  className="font-sans text-sm text-text-secondary text-center leading-[1.6] max-w-[240px] min-h-[44px] font-light"
+                />
+                <div className="font-mono text-[10px] text-text-dim text-center">
+                  {meta}
+                </div>
+              </div>
+              {/* Terminal pane */}
               <div
-                ref={transcriptRef}
-                className="font-sans text-sm text-text-secondary text-center leading-[1.6] max-w-[240px] min-h-[44px] font-light"
+                ref={termRef}
+                className="flex-1 p-4 px-5 font-mono text-xs leading-[1.8] overflow-hidden max-md:min-h-[260px] max-md:text-[11px] max-md:p-3"
               />
-              <div className="font-mono text-[10px] text-text-dim text-center">
-                {meta}
-              </div>
             </div>
-            {/* Terminal pane */}
-            <div
-              ref={termRef}
-              className="flex-1 p-4 px-5 font-mono text-xs leading-[1.8] overflow-hidden max-md:min-h-[260px] max-md:text-[11px] max-md:p-3"
-            />
-          </div>
 
-          <Terminal.StatusBar>
-            <Terminal.StatusItem label="VoiceBar" value="connected" />
-            <Terminal.StatusSep />
-            <Terminal.StatusItem
-              label="mode"
-              value={mode}
-              active={mode !== "standby"}
-            />
-            <Terminal.StatusSep />
-            <Terminal.StatusItem label="buffer" value="20 slots" />
-            <Terminal.StatusSep />
-            <Terminal.StatusItem label="vad" value="silero" />
-          </Terminal.StatusBar>
-        </Terminal>
+            <Terminal.StatusBar>
+              <Terminal.StatusItem label="VoiceBar" value="connected" />
+              <Terminal.StatusSep />
+              <Terminal.StatusItem
+                label="mode"
+                value={mode}
+                active={mode !== "standby"}
+              />
+              <Terminal.StatusSep />
+              <Terminal.StatusItem label="buffer" value="20 slots" />
+              <Terminal.StatusSep />
+              <Terminal.StatusItem label="vad" value="silero" />
+            </Terminal.StatusBar>
+          </Terminal>
+        )}
       </div>
     </section>
   );
