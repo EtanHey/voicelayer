@@ -8,6 +8,12 @@ import os
 import runpy
 import sys
 
+try:
+    from polish_fast_start import begin
+except ImportError:  # Python was told not to look beside the script.
+    def begin(versions):
+        return lambda: None
+
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
 # Any other pair may score words differently, so it turns the whole feature off.
 CHECKED = ("0.31.3", "0.31.2"), ("0.31.3", "0.32.0")
@@ -323,8 +329,10 @@ def main():
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
+            attach_fast_start = begin(versions)
             install()
             say("installed")
+            attach_fast_start()
         else:
             say("off: MLX-LM {} with MLX {} is not a checked pair, using stock generation".format(*versions))
     except Exception:

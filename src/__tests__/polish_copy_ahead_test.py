@@ -23,13 +23,14 @@ class Layer:
 
 
 class CopyAhead(unittest.TestCase):
-    def launch(self, lm, mlx, error=None):
+    def launch(self, lm, mlx, error=None, begin=None):
         argv = ["launcher", "/fixture/mlx_lm.server", "--port", "0"]
         versions = {"mlx-lm": lm, "mlx": mlx}
         errors = io.StringIO()
         with patch.object(sys, "argv", argv), patch.object(sys, "path", ["/launcher", "/other"]), \
                 patch.object(ahead.importlib.metadata, "version", side_effect=versions.get), \
                 patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead.runpy, "run_path") as run, \
+                patch.object(ahead, "begin", begin or (lambda versions: lambda: None)), \
                 contextlib.redirect_stderr(errors):
             ahead.main()
             run.assert_called_once_with(argv[1], run_name="__main__")
@@ -55,6 +56,19 @@ class CopyAhead(unittest.TestCase):
                          ["copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"])
         self.assertEqual(self.launch("0.31.3", "0.32.0", RuntimeError())[2],
                          ["copy-ahead unavailable, using stock generation"])
+
+    def test_fast_start_belongs_to_checked_pairs_and_its_faults_change_nothing(self):
+        begun = []
+        for mlx in ("0.31.2", "0.32.0", "0.33.0"):
+            self.launch("0.31.3", mlx, begin=lambda versions: begun.append(versions) or (lambda: begun.append("attached")))
+        self.assertEqual(begun, [("0.31.3", "0.31.2"), "attached", ("0.31.3", "0.32.0"), "attached"])
+        fast = sys.modules["polish_fast_start"]
+        for broken in (patch.object(fast, "place", side_effect=OSError()), patch.object(fast.FastStart, "attach", side_effect=KeyError()),
+                       patch.object(fast, "FastStart", side_effect=RuntimeError())):
+            with broken:
+                count, path, lines = self.launch("0.31.3", "0.32.0", begin=ahead.begin)
+            self.assertEqual((count, path), (1, ["/fixture", "/other"]))
+            self.assertEqual([line for line in lines if line != "fast start unavailable"], ["copy-ahead installed"])
 
     def test_table_is_built_once_per_tokenizer(self):
         built = []

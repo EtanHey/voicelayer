@@ -72,6 +72,7 @@ import polish_copy_ahead as launcher
 mlx = sys.argv.pop(1)
 launcher.importlib.metadata.version = {"mlx-lm": "0.31.3", "mlx": mlx}.get
 launcher.install = lambda: None
+launcher.begin = lambda versions: lambda: None
 launcher.main()
 `, join(import.meta.dir, ".."), version, binary], { env: process.env, stderr: "pipe" });
       expect(await child.exited).toBe(0);

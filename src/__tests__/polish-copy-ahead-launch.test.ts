@@ -32,30 +32,34 @@ class APIHandler:
 `,
       "mlx_lm/generate.py": "def generate_step(): pass\n",
       "mlx_lm/tokenizer_utils.py": "class BPEStreamingDetokenizer:\n    def __init__(self, tokenizer): pass\n",
+      "mlx_lm/utils.py": "def _download(path): pass\n",
       "mlx_lm/models/__init__.py": "",
-      "mlx_lm/models/cache.py": "class KVCache: pass\n",
+      "mlx_lm/models/cache.py": "class KVCache: pass\nclass LRUPromptCache:\n    def fetch_nearest_cache(self, model, tokens): pass\n",
       "mlx_lm/models/qwen3.py": "class Model: pass\n",
       "mlx/__init__.py": "",
       "mlx/core.py": "",
       "mlx_lm.server": `#!/usr/bin/python3
 import json, sys
-from mlx_lm import generate, server, tokenizer_utils
+from mlx_lm import generate, server, tokenizer_utils, utils
+from mlx_lm.models.cache import LRUPromptCache
 hooks = [server.ResponseGenerator._serve_single, server.APIHandler.handle_chat_completions,
          generate.generate_step, tokenizer_utils.BPEStreamingDetokenizer.__init__]
-print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in hooks], args=sys.argv[1:])))
+ours = lambda *hooks: [not f.__module__.startswith("mlx_lm") for f in hooks]
+print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPromptCache.fetch_nearest_cache), args=sys.argv[1:])))
 `,
     };
     for (const [name, text] of Object.entries(files)) await Bun.write(join(dir, name), text);
     await chmod(binary, 0o755);
 
-    async function start(lm: string, mlx: string, value?: string) {
+    async function start(lm: string, mlx: string, value?: string, fastStart?: string) {
       resetSTTPolishServerManagerForTests();
       await Bun.write(join(dir, "mlx_lm-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx-lm\nVersion: ${lm}\n`);
       await Bun.write(join(dir, "mlx-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx\nVersion: ${mlx}\n`);
       let ready = false, launcher = false, out = "", err = "";
       await ensureSTTPolishServer({
         // No key for copy-ahead reaches the launch, as on a new install. The test preload names a polish socket, which would skip the launch.
-        env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: value },
+        env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: value,
+          VOICELAYER_STT_POLISH_FAST_START: fastStart },
         findBinary: () => binary, probeCacheCaps: async () => true, isEndpointReady: async () => ready,
         spawn: (args, { env }) => {
           expect(env?.VOICELAYER_STT_POLISH_COPY_AHEAD).toBe(value);
@@ -69,20 +73,22 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
         appendEvent: () => {}, sleep: async () => {}, log: () => {},
       });
       expect(out, err).not.toBe("");
-      const { patched, args } = JSON.parse(out);
+      const { patched, fast, args } = JSON.parse(out);
       expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);
-      return { launcher, patched, err };
+      expect(fast[0]).toBe(fast[1]);
+      return { launcher, patched, fast: fast[0], err };
     }
     const all = [true, true, true, true], none = [false, false, false, false];
     for (const mlx of ["0.31.2", "0.32.0"]) {
-      expect(await start("0.31.3", mlx)).toEqual({ launcher: true, patched: all, err: "copy-ahead installed" });
-      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: false, patched: none, err: "" });
+      expect(await start("0.31.3", mlx)).toEqual({ launcher: true, patched: all, fast: true, err: "copy-ahead installed" });
+      expect(await start("0.31.3", mlx, undefined, "0")).toEqual({ launcher: true, patched: all, fast: false, err: "copy-ahead installed" });
+      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: false, patched: none, fast: false, err: "" });
     }
     for (const [lm, mlx] of [["0.31.3", "0.33.0"], ["0.31.2", "0.31.2"], ["0.32.0", "0.32.0"]] as const) {
-      expect(await start(lm, mlx)).toEqual({ launcher: true, patched: none,
+      expect(await start(lm, mlx)).toEqual({ launcher: true, patched: none, fast: false,
         err: `copy-ahead off: MLX-LM ${lm} with MLX ${mlx} is not a checked pair, using stock generation` });
     }
-    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: false, patched: none, err: "" });
+    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: false, patched: none, fast: false, err: "" });
   });
 
   describe("when a server ends without being stopped", () => {

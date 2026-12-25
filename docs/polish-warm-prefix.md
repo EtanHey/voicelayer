@@ -60,6 +60,26 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 | `copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts` | The server process ended without the daemon stopping it |
 | `copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts` | Two starts in a row passed the 120 s limit |
 
+## Fast start
+
+Most of a polish server's start goes into reading the same 1,383 tokens of fixed instructions. The copy-ahead launcher keeps the model's state after them in one file, `polish-fast-start.bin` (about 195 MiB) in the VoiceLayer state folder. The next start gives that state to its first request, which then reads only what follows.
+
+On by default, as part of the copy-ahead launcher. `VOICELAYER_STT_POLISH_FAST_START=0` turns it off from the next launch, with the same values as the copy-ahead switch. With copy-ahead off, or on a version pair it does not list, the fast start is off too. Switching it off leaves the file where it is, and it can be deleted at any time.
+
+**Only the instructions are saved.** The file is made from the synthetic "Warm up." request, only when that is the first request of a server, and only up to the token where that text begins. A server whose first request is a take saves nothing. The state is copied from the memory the start has already filled, so a start from the file has the same bits as one that read the instructions, and the scores and words of later replies are the same.
+
+**It is used only if everything matches:** the format, MLX and MLX-LM versions, the chip, the macOS build, every model file (name, real path, size, time) and each instruction token of the actual request. The checksum of the whole file is compared before anything in it is looked at, and the content is plain numbers and JSON, so loading it cannot run code. The file must be a regular file of the same user that nobody else may read. In every other case the server reads the instructions as before, and replaces the file.
+
+**Writing** happens in the background once the server has been quiet for 2 s, and pauses while a request runs. The file is written under a private name and moved into place, so two servers cannot disturb each other. Each write replaces the last file and removes what a stopped writer left. Below 5 GiB of free disk space nothing is written.
+
+| Line after `[voicelayer-polish]` | Meaning |
+|---|---|
+| `fast start used` | The first request started from the file |
+| `fast start not used (…), reading the instructions` | An ordinary start: `none saved`, `damaged`, `not private`, `unreadable`, `made by another version` or `other instructions` |
+| `fast start saved for the next start` | The file was written |
+| `fast start not saved (…)` | Too little disk space, or an error. The next start is an ordinary one |
+| `fast start unavailable` | The hook could not load. Copy-ahead is not affected |
+
 ## Installed-app release gate
 
 The new default still requires installed-candidate proof before release. The independent counts switch also defaults off and accepts only `1`. Neither has a Settings toggle. The [VoiceBar daemon controller](../flow-bar/Sources/VoiceBar/VoiceBarDaemonController.swift) passes both keys through `sanitizedDaemonEnvironment`. [Processing settings](../src/processing-settings.ts) preserve inherited values.
