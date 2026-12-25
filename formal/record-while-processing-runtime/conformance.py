@@ -1,6 +1,8 @@
-import json,re
+import json,re,sys
 from pathlib import Path
 root=Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / "formal"))
+from graph_retention import reader_graph
 cache=root/".build.noindex/record-while-processing-runtime"
 def field(label, key):
     return re.search(rf'\b{key} \|-> "([^"]+)"', label)[1]
@@ -11,7 +13,7 @@ def stage(label):
 
 
 cases={0: {"state":"idle","outcome":"accept"}, 1: {"state":"transcribing","outcome":"accept"}}
-runtime = json.loads((root / ".build.noindex/record-while-processing-runtime/fixed-graph.json").read_text())
+runtime = json.loads(reader_graph("Fixed").read_text())
 cancels = {}
 drain_admissions = {}
 queued_cancels = {}

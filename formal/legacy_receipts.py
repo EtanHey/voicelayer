@@ -11,6 +11,7 @@ import re
 import subprocess
 import tempfile
 
+from graph_retention import handled_stops
 from receipt_support import tracked_files
 from tlc_support import tlc_jar
 
@@ -28,11 +29,21 @@ def record(directory, root, cache, manifest, write):
     with output.open('w') as saved:
         child = subprocess.Popen(command, cwd=root, env=os.environ, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
-        for line in child.stdout:
-            saved.write(line)
-            saved.flush()
-            print(line, end='', flush=True)
-        code = child.wait()
+        try:
+            with handled_stops():
+                for line in child.stdout:
+                    saved.write(line)
+                    saved.flush()
+                    print(line, end='', flush=True)
+                code = child.wait()
+        except BaseException:
+            # Let the runner delete its own graphs before this process goes.
+            child.terminate()
+            try:
+                child.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                child.kill()
+            raise
     if code:
         raise SystemExit(f'{directory.name}: original runner failed ({code}); no receipt written. See {output}')
     text = output.read_text()
