@@ -47,7 +47,7 @@ const CARDS = [
     ),
     title: "VoiceBar",
     description:
-      "Native SwiftUI menu bar app. F5 push-to-talk, live waveform pill, real-time teleprompter. Collapses to a dot when idle. Draggable anywhere.",
+      "Native SwiftUI menu bar app. F5 push-to-talk, live waveform pill, real-time teleprompter. Sits in the notch, or a drawn notch on screens without one, and shrinks back into it when idle.",
   },
   {
     icon: (
