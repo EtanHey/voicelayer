@@ -1425,6 +1425,9 @@ public final class VoiceState {
     public var clipboardTextReadHandler: (@escaping () -> Bool, @escaping (SelectionCaptureResult) -> Void) -> Void = { _, done in
         done(.captureFailed)
     }
+    /// Whether the selection capture that was started last is still wanted. F5 turns it false at once, and the
+    /// capture asks before it presses Copy. Set before `selectionTextCaptureHandler` runs.
+    @ObservationIgnored public private(set) var selectionCaptureIsWanted: () -> Bool = { false }
     private var selectionCaptureInFlight = false
     private var selectionCaptureCancelled = false
     private var selectionCaptureID: UUID?
@@ -1650,8 +1653,9 @@ public final class VoiceState {
         let isCurrent = { [weak self] in
             guard let self else { return false }
             return self.selectionCaptureID == captureID && !self.selectionCaptureCancelled
-                && self.isConnected && self.sendCommand != nil && self.selectionSpeechEpoch == speechEpoch
-                && self.mode != .disconnected && self.mode != .error
+                && self.sendCommand != nil && self.selectionSpeechEpoch == speechEpoch && self.mode != .disconnected
+                // Option+F5 also works while an error shows; the button does not.
+                && (!fromClipboard || (self.isConnected && self.mode != .error))
                 && VoiceBarPresentation.selectionBusyReason(mode: self.mode, hotkeyPhase: self.hotkeyPhase) == nil
         }
         let complete: (SelectionCaptureResult) -> Void = { [weak self] result in
@@ -1804,7 +1808,10 @@ public final class VoiceState {
             sendCommand?(command)
         }
         if fromClipboard { clipboardTextReadHandler(isCurrent, complete) }
-        else { selectionTextCaptureHandler(complete) }
+        else {
+            selectionCaptureIsWanted = isCurrent
+            selectionTextCaptureHandler(complete)
+        }
     }
 
     /// Callback when the pill's rendered size changes — used to resize the NSPanel.

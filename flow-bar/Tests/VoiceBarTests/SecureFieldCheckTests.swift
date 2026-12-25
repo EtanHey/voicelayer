@@ -235,7 +235,7 @@ final class SecureFieldCheckTests: XCTestCase {
                 board.clearContents()
                 board.setString("copied words", forType: .string)
                 return true
-            })
+            }, readCopiedString: copiedText(on: board))
         let done = expectation(description: "capture")
         var result = SelectionCaptureResult.captureFailed
         capture.capture { result = $0; done.fulfill() }

@@ -251,7 +251,7 @@ final class SpeakSelectionCaptureTests: XCTestCase {
         seed(board)
         let original = contents(board), generation = board.changeCount
         let text = String(repeating: "a1b2", count: 8)
-        let capture = makeCapture(snapshotReader: { XCTFail("AX must not snapshot"); return nil },
+        let capture = makeCapture(focusAX: clipboardFocus(), snapshotReader: { XCTFail("AX must not snapshot"); return nil },
             readAXSelection: { text }, pasteboard: board, postCopy: { XCTFail("Copy must be pinned"); return false })
         let done = expectation(description: "AX without source identity")
         capture.capture { result in
@@ -304,7 +304,7 @@ final class SpeakSelectionCaptureTests: XCTestCase {
                     board.setString("and the row should say Stopped", forType: .string)
                     if scenario == "race" { board.clearContents(); board.setString("newer user copy", forType: .string) }
                     return true
-                })
+                }, readCopiedString: copiedText(on: board))
                 let expected: SelectionCaptureResult = scenario == "focus" ? .captureFailed
                     : scenario == "secure" ? .secureField : scenario == "race" ? .clipboardChanged : .clipboardRestoreFailed
                 captureAndWait(capture, expectedResult: expected) { XCTAssertNil($0) }
@@ -411,6 +411,13 @@ final class SpeakSelectionCaptureTests: XCTestCase {
             isChromiumFamily: { _ in XCTFail("no Chromium exemption"); return false },
             setManualAccessibility: { _ in XCTFail("no AX recovery"); return .failure },
             sleep: { _ in XCTFail("no focus recovery retries") })
+    }
+
+    /// Copy needs an app to go to, so the captures below have one in front.
+    private func focusInFrontApp() -> SelectionFocusAX {
+        var ax = clipboardFocus()
+        ax.frontmostApp = { .init(pid: 42, startTime: 1) }
+        return ax
     }
 
     private func clipboardCapture(ax: SelectionFocusAX? = nil, generation: @escaping () -> Int = { 10 },
@@ -742,13 +749,15 @@ final class SpeakSelectionCaptureTests: XCTestCase {
         let polling = expectation(description: "polling yielded")
         let capture = makeCapture(readAXSelection: { nil }, pasteboard: board, postCopy: { true },
                                             schedule: { jobs.append(($0, $1)); polling.fulfill() }, now: { time })
-        capture.capture { result = $0.text }
+        let finished = expectation(description: "capture finished")
+        capture.capture { result = $0.text; finished.fulfill() }
         wait(for: [polling], timeout: 2)
         XCTAssertNil(result)
         XCTAssertEqual(jobs.count, 1, "polling must yield rather than block the hotkey/UI run loop")
         board.clearContents()
         board.setString("copied later", forType: .string)
         if let (delay, job) = jobs.first { time += delay; job() }
+        wait(for: [finished], timeout: 2)
         XCTAssertEqual(result, "copied later")
         XCTAssertEqual(contents(board), [])
     }
@@ -800,7 +809,7 @@ final class SpeakSelectionCaptureTests: XCTestCase {
                 board.clearContents()
                 board.setString(text, forType: .string)
                 return true
-            })
+            }, readCopiedString: { try SelectionPasteboardSnapshot.readTextInHelper(name: boardName, executable: executable) })
             let finished = expectation(description: "AX trace")
             capture.capture { result in
                 XCTAssertEqual(result.text, text)
@@ -841,16 +850,16 @@ final class SpeakSelectionCaptureTests: XCTestCase {
                              snapshotReader: (() -> SpeakSelectionCapture.Snapshot?)? = nil,
                              writeRestoredItems: (([NSPasteboardItem]) -> Bool)? = nil,
                              readAXSelection: @escaping () -> String?, pasteboard: NSPasteboard,
-                             postCopy: @escaping () -> Bool = { false }, readCopiedString: (() -> String?)? = nil,
+                             postCopy: @escaping () -> Bool = { false }, readCopiedString: (() throws -> String?)? = nil,
                              schedule: ((TimeInterval, @escaping () -> Void) -> Void)? = nil,
                              now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) -> SpeakSelectionCapture {
         let executable = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
             .appendingPathComponent("VoiceBar")
         let pasteboardName = pasteboard.name.rawValue
-        return SpeakSelectionCapture(canCapture: canCapture, focusAX: focusAX ?? clipboardFocus(), snapshotReader: snapshotReader ?? {
+        return SpeakSelectionCapture(canCapture: canCapture, focusAX: focusAX ?? focusInFrontApp(), snapshotReader: snapshotReader ?? {
             SelectionPasteboardSnapshot.readInHelper(name: pasteboardName, executable: executable)
         }, writeRestoredItems: writeRestoredItems, readAXSelection: readAXSelection, pasteboard: pasteboard,
-           postCopy: postCopy, readCopiedString: readCopiedString, schedule: schedule ?? {
+           postCopy: postCopy, readCopiedString: readCopiedString ?? copiedText(on: pasteboard), schedule: schedule ?? {
                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
            }, now: now)
     }

@@ -1687,12 +1687,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         voiceState.commandModeApplyHandler = { [commandModeAXHelper] text in
             commandModeAXHelper.applyReplacement(text)
         }
-        voiceState.selectionTextCaptureHandler = { completion in
-            SpeakSelectionCapture().capture(completion: completion)
-        }
-        voiceState.clipboardTextReadHandler = { isCurrent, completion in
-            SpeakSelectionCapture().readClipboard(isCurrent: isCurrent, completion: completion)
-        }
+        SpeakSelectionCapture.install(on: voiceState)
         RetainedRecordingPreview.urlProvider = {
             URL(fileURLWithPath: VoiceLayerPaths.retainedRecordingPath)
         }

@@ -626,7 +626,7 @@ final class SelectionFocusRecoveryTests: XCTestCase {
                     if outcome == "clipboard_changed" { board.clearContents() }
                 }
                 return true
-            }, schedule: { delay, work in time += delay; work() }, now: { time })
+            }, readCopiedString: copiedText(on: board), schedule: { delay, work in time += delay; work() }, now: { time })
             let details = run(capture).details
             XCTAssertEqual(details["outcome"], outcome)
             XCTAssertEqual(details["copy_attempted"], String(outcome != "capture_failed"))
@@ -667,7 +667,8 @@ final class SelectionFocusRecoveryTests: XCTestCase {
         return SpeakSelectionCapture(focusAX: ax, snapshotReader: {
             beforeSnapshot()
             return snapshot
-        }, readAXSelection: readAXSelection, pasteboard: pasteboard, postCopy: postCopy, schedule: {
+        }, readAXSelection: readAXSelection, pasteboard: pasteboard, postCopy: postCopy,
+           readCopiedString: copiedText(on: pasteboard), schedule: {
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
         })
     }

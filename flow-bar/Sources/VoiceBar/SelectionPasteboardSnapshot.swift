@@ -5,6 +5,7 @@ import Darwin
 /// AppKit reads use the child's main thread; the utility parent bounds promised-data IPC.
 enum SelectionPasteboardSnapshot {
     static let argument = "--selection-pasteboard-snapshot"
+    static let textArgument = "--selection-pasteboard-text"
     private static let maximumBytes = 8 * 1024 * 1024
     private static let readyMarker = Data([0x1E])
 
@@ -19,11 +20,12 @@ enum SelectionPasteboardSnapshot {
     }
 
     static func runIfRequested(arguments: [String] = CommandLine.arguments) -> Bool {
-        guard arguments.count == 3, arguments[1] == argument else { return false }
+        guard arguments.count == 3, [argument, textArgument].contains(arguments[1]) else { return false }
+        let read = arguments[1] == argument ? readOnMain : readTextOnMain
         do { try FileHandle.standardOutput.write(contentsOf: readyMarker) }
         catch { exit(EXIT_FAILURE) }
         var failure = ReadFailure.encodingFailed
-        guard let snapshot = readOnMain(name: arguments[2], onFailure: { failure = $0 }),
+        guard let snapshot = read(arguments[2], { failure = $0 }),
               let data = try? JSONEncoder().encode(snapshot.map { values in
                   values.map { Value(type: $0.0.rawValue, data: $0.1) }
               }) else {
@@ -61,6 +63,26 @@ enum SelectionPasteboardSnapshot {
         }
         guard board.changeCount == count else { onFailure(.generationChanged); return nil }
         return saved
+    }
+
+    /// Only the text, as an app reading a paste would ask for it: a Copy can offer other forms that cannot be read.
+    private static func readTextOnMain(name: String, onFailure: (ReadFailure) -> Void)
+        -> SpeakSelectionCapture.Snapshot? {
+        precondition(Thread.isMainThread)
+        guard let text = NSPasteboard(name: .init(name)).string(forType: .string) else { return [] }
+        let data = Data(text.utf8)
+        guard data.count <= maximumBytes else { onFailure(.maximumBytes); return nil }
+        return [[(.string, data)]]
+    }
+
+    struct TextUnavailable: Error {}
+
+    /// The text on the pasteboard now, nil if it holds none, within the same bounds as the snapshot.
+    static func readTextInHelper(name: String, executable: URL? = Bundle.main.executableURL) throws -> String? {
+        guard let items = readInHelper(name: name, executable: executable, arguments: [textArgument, name]) else {
+            throw TextUnavailable()
+        }
+        return items.first?.first.map { String(decoding: $0.1, as: UTF8.self) }
     }
 
     static func readInHelper(name: String, executable: URL? = Bundle.main.executableURL,
