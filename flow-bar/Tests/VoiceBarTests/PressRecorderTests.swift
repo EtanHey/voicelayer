@@ -233,9 +233,15 @@ final class PressRecorderTests: XCTestCase {
             _ = answered.wait(timeout: .now() + 0.3)
         }
         XCTAssertEqual(asked.wait(timeout: .now() + 5), .success)
-        reader?.readFrames()
-        XCTAssertTrue(wait(1) { !kept(recorder).isEmpty } || reader?.samples.first == 0, "his words are in neither place")
-        XCTAssertTrue(reader == nil || kept(recorder).isEmpty, "never in both")
+        if let reader {
+            // The daemon has it, so it goes on until Stop and arrives whole.
+            recorder.stop(takeID: "a")
+            XCTAssertEqual(reader.readFrames().reason, "stopped", "the limit took a take the daemon had")
+            XCTAssertEqual(reader.samples.first, 0)
+            XCTAssertTrue(kept(recorder).isEmpty, "never in both")
+        } else {
+            XCTAssertTrue(wait { kept(recorder).first?.samples.first == 0 }, "his words are in neither place")
+        }
     }
 
     func testAMicrophoneThatOpensSlowlyStillGivesItsTake() throws {
