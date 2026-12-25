@@ -430,6 +430,97 @@ import XCTest
         XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
     }
 
+    /// He lets go before the limit, so his own release starts it. Whoever had the voice line, he hears that it is saved.
+    func testAHoldHeHasEndedAndNobodyFetchedIsToldToo() throws {
+        for (label, answered, ask) in [("the daemon accepted and an Ask took the line", true, true),
+                                       ("the daemon accepted and never came", true, false), ("no answer at all", false, false)] {
+            sent = []
+            var limits = PressRecorder.Limits()
+            limits.ownerless = 0.5
+            let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+            play([(0, .down), (900, .up)], context)
+            runMain { !self.records.isEmpty }
+            if answered { try answerRecord(app, "accept") }
+            runMain { !self.stops.isEmpty }
+            if ask { app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "vad", "bar_owned": false]) }
+            try assertClosedAndKept(app, microphone, try XCTUnwrap(records.first?["take_id"] as? String), label)
+            if ask {
+                runMain(0.3)
+                XCTAssertTrue(app.voiceState.isAskCapture, "\(label): the bar still shows the Ask")
+                app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording"])
+            }
+            runMain(1) { app.voiceState.errorMessage != nil }
+            XCTAssertEqual(app.voiceState.errorMessage, Self.kept, label)
+            play([(200, .down), (900, .up)], context)
+            runMain(2) { self.records.count == 2 }
+            XCTAssertEqual(records.count, 2, "\(label): the next press is an ordinary one")
+        }
+    }
+
+    func testAnEndedWaitingTakeTheAskReplacedDoesNotRefuseEveryLaterPress() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 2
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        let first = try XCTUnwrap(RecorderReader(records.first?["recorder"]))
+        try answerRecord(app, "accept")
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil && app.voiceState.mode == .transcribing }
+        XCTAssertEqual(first.readFrames().reason, "stopped")
+        showJobs(app, "idle", microphone: nil) // The first one is done, so the second is asked for.
+        XCTAssertEqual(records.count, 2)
+        app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "vad", "bar_owned": false])
+        try answerRecord(app, "noop", "already recording")
+        runMain(3) { !app.voiceState.hasWaitingTake }
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertFalse(app.voiceState.hasWaitingTake, "nothing waits any more")
+        app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording"])
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
+        app.voiceState.dismissError()
+        play([(200, .down), (900, .up)], context)
+        runMain(2) { self.records.count == 3 }
+        XCTAssertEqual(records.count, 3, "the next press is an ordinary one")
+    }
+
+    /// The second take has just been asked for when the daemon goes away. The next daemon knows nothing of it.
+    func testATakeTheLostDaemonWasAskedForDoesNotRefuseTheNextPress() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil && app.voiceState.mode == .transcribing }
+        showJobs(app, "idle", microphone: nil)
+        XCTAssertEqual(records.count, 2)
+        app.voiceState.setConnectionStatus(false)
+        runMain(0.2)
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        app.voiceState.setConnectionStatus(true)
+        play([(200, .down), (900, .up)], context)
+        runMain(2) { self.records.count == 3 }
+        XCTAssertEqual(records.count, 3)
+        XCTAssertFalse(app.voiceState.hasWaitingTake)
+    }
+
+    /// He cancelled it himself. The sound is kept like every cancelled one, and the bar only goes back to idle.
+    func testAHoldHeCancelledAndNobodyFetchedIsKeptWithoutANotice() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 0.5
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+        play([(0, .down)], context)
+        runMain { !self.records.isEmpty }
+        let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 6400 }
+        app.voiceState.cancel()
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain(3) { !KeptFile.all(beside: path).isEmpty }
+        XCTAssertEqual(KeptFile.all(beside: path).first?.name.hasSuffix("-cancelled-\(takeID).wav"), true)
+        runMain(0.5)
+        XCTAssertNil(app.voiceState.errorMessage)
+        XCTAssertEqual(app.voiceState.mode, .idle)
+    }
+
     func testANewDaemonSaysHelloBeforeTheOneThatWasAskedIsGone() throws {
         let microphone = PacedMicrophone(), (app, context, takeID) = try startHandsFree(microphone)
         app.voiceState.prepareForCommandOwner(readsPressRecorder: true)

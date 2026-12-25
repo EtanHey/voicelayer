@@ -86,6 +86,7 @@ final class PressCapture: PressRecording {
     func keep(takeID: String, cancelled: Bool) { recorder?.keep(takeID: takeID, cancelled: cancelled) }
     func keepUnfetched() { recorder?.keepUnfetched() }
     func keepUnfetched(except awaited: Set<String>) -> [String: Bool] { recorder?.keepUnfetched(except: awaited) ?? [:] }
+    func holds(takeID: String) -> Bool { recorder?.holds(takeID: takeID) ?? false }
     func pause(takeID: String, _ paused: Bool) -> Int? { recorder?.pause(takeID: takeID, paused) }
     func undoPause(takeID: String) { recorder?.undoPause(takeID: takeID) }
 }

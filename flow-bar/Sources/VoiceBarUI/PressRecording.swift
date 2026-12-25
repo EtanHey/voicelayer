@@ -6,6 +6,10 @@ public enum PressRecordingEnd {
     case lost
     /// Nobody came for it in time. It is a file for the archive now.
     case kept
+    /// The same, but not one sample had come, so there is no file.
+    case silent
+    /// The same for a dictation he had cancelled. Its sound is a file too, and he is not told.
+    case cancelled
     /// The microphone never opened.
     case nothing
 }
@@ -24,6 +28,8 @@ public protocol PressRecording: AnyObject {
     func keepUnfetched()
     /// The same for every dictation still going on but these. Returns the kept ones, and whether each had any sound.
     func keepUnfetched(except awaited: Set<String>) -> [String: Bool]
+    /// The recorder still has this take, so it will say what becomes of it or the daemon reads it.
+    func holds(takeID: String) -> Bool
     /// Pause or Resume, now. Returns the samples recorded so far over all channels, which is where the daemon cuts too,
     /// or nil when this take is not VoiceBar's own recording. `undoPause` when the daemon refused it.
     func pause(takeID: String, _ paused: Bool) -> Int?

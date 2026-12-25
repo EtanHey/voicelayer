@@ -62,6 +62,7 @@ final class PressRecorder: @unchecked Sendable {
         var stopRequested = false
         /// He has ended it, also when it had yet to open.
         var isOver = false
+        var isCancelled = false
         /// Not yet sent.
         var chunks: [[Int16]] = []
         /// After `chunks`, in order.
@@ -256,12 +257,13 @@ final class PressRecorder: @unchecked Sendable {
         return ["path": socketPath, "token": take.token]
     }
 
-    /// Keeps the tail, then closes. The sound stays for the daemon, however late it is.
+    /// Keeps the tail, then closes; without a tail he has cancelled it. The sound stays for the daemon, however late it is.
     func stop(takeID: String, keepTail: Bool = true) {
         guard let take = find({ $0.takeID == takeID }) else { return }
         // A take the daemon has yet to open has no sound of its own to end; the daemon's stop reaches it here later.
         let first = lock.withLockUnchecked { () -> Bool in
             take.isOver = true
+            if !keepTail { take.isCancelled = true }
             guard take.wantsSound, !take.stopRequested else { return false }
             take.stopRequested = true
             return true
@@ -308,6 +310,8 @@ final class PressRecorder: @unchecked Sendable {
         lines.forEach { log("press_to_ready \($0) outcome=not-awaited") }
         return kept
     }
+
+    func holds(takeID: String) -> Bool { find { $0.takeID == takeID } != nil }
 
     /// Pause and Resume cut where he clicked, in the daemon's archive and in a file of ours alike. Returns that place:
     /// samples captured so far, over all channels. Nil when this take is not recorded here.
@@ -576,12 +580,13 @@ final class PressRecorder: @unchecked Sendable {
     /// step: a daemon that asks at this moment gets either the whole take or nothing, and then the file has it.
     private func expire(_ take: Take, after limit: TimeInterval, if ownerless: @escaping (Take) -> Bool) {
         queue.asyncAfter(deadline: .now() + limit) {
-            var line: String?
+            var line: String?, end = PressRecordingEnd.kept
             let expired = self.lock.withLockUnchecked { () -> Bool in
                 guard take.keptAs == nil, self.takes.contains(where: { $0 === take }), ownerless(take) else { return false }
                 if take.takeID == nil { self.forget(take) } else {
                     line = Self.summary(take)
-                    self.leave(take, as: .captured)
+                    end = take.isCancelled ? .cancelled : take.heldBytes > 0 ? .kept : .silent
+                    self.leave(take, as: take.isCancelled ? .cancelled : .captured)
                 }
                 return true
             }
@@ -590,7 +595,7 @@ final class PressRecorder: @unchecked Sendable {
                 self.closeIfUnused()
                 self.settle()
                 self.log("press_to_ready \(line) outcome=never-fetched")
-                if let takeID = take.takeID { self.onEnded(takeID, .kept) }
+                if let takeID = take.takeID { self.onEnded(takeID, end) }
             } else { self.finishForgotten([take]) }
         }
     }

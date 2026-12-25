@@ -3644,15 +3644,49 @@ public final class VoiceState {
                               recorder: request.recorder)
     }
 
-    /// VoiceBar's recorder ended a take by itself. One the daemon has been told about is the daemon's to report; the one
-    /// that still waits here is nobody else's.
+    /// VoiceBar's recorder ended a take by itself. The one that still waits here is nobody else's to report. One the
+    /// daemon was told about is the daemon's, until the recorder says that no daemon came for it.
     public func pressRecordingEnded(takeID: String, _ end: PressRecordingEnd) {
-        guard case let .queued(request) = deferredBarRecording, request.takeID == takeID else { return }
-        if end == .lost { return stop() } // What he said until then is transcribed as usual.
-        dropWaitingTake(request)
-        if end == .kept {
-            showRecordingNotice("Not transcribed. Audio saved. Re-transcribe it from History.", seconds: 10) // He spoke this one.
-        } else { showRecordingNotice("The microphone did not open. Nothing was recorded. Try again.") }
+        if case let .queued(request) = deferredBarRecording, request.takeID == takeID {
+            if end == .lost { return stop() } // What he said until then is transcribed as usual.
+            dropWaitingTake(request)
+            let notice = Self.keptNotice(hasSound: end == .kept)
+            return showRecordingNotice(notice.message, seconds: notice.seconds)
+        }
+        guard end != .lost, end != .nothing else { return keepDictationsNobodyAwaits() }
+        let hadTheBar = activeBarTakeID == takeID
+        forgetSentTake(takeID)
+        if end != .cancelled { keptDictationNotice = Self.keptNotice(hasSound: end == .kept) }
+        // The spinner was this one's, unless an earlier take or an Ask is at work.
+        if hadTheBar, mode == .recording || mode == .transcribing, microphoneTakeID == nil, processingTakeCount == 0,
+           !remoteOwnedRecording, !supersededRemoteTranscriptPending { enterIdleState(clearQueue: false) }
+        keepDictationsNobodyAwaits()
+        startQueuedRecordingIfCaptureReleased() // One that waited for this one to end.
+    }
+
+    private static func keptNotice(hasSound: Bool) -> (message: String, seconds: TimeInterval) {
+        hasSound ? ("Not transcribed. Audio saved. Re-transcribe it from History.", 10) // He spoke this one.
+            : ("The microphone did not open. Nothing was recorded. Try again.", 4)
+    }
+
+    /// The daemon was asked for this take and no daemon will come for it any more: nothing here waits for it.
+    private func forgetSentTake(_ takeID: String) {
+        locallyStartedDictationTakes.remove(takeID)
+        if case let .opening(request) = deferredBarRecording, request.takeID == takeID { deferredBarRecording = nil }
+        if acceptedTakeID == takeID { acceptedTakeID = nil }
+        if heldSoundTakeID == takeID {
+            heldSoundTakeID = nil
+            if pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
+        }
+        if stoppingBarTakeID == takeID, microphoneTakeID == nil {
+            stoppingBarTakeID = nil
+            isRecordingDrainPending = false
+        }
+        if activeBarTakeID == takeID {
+            activeBarTakeID = nil
+            barInitiatedRecording = false
+            barInitiatedTimeout?.cancel()
+        }
     }
 
     /// His dictations a daemon may still come for: one that waits for its turn, one whose `record` is unanswered or has
@@ -3669,20 +3703,14 @@ public final class VoiceState {
     /// and never came, and a new daemon before the old one is gone all end here, and so does the next such path.
     public func keepDictationsNobodyAwaits() {
         for (takeID, hasSound) in pressRecording?.keepUnfetched(except: awaitedDictationTakeIDs) ?? [:] {
-            locallyStartedDictationTakes.remove(takeID)
             if case let .queued(request) = deferredBarRecording, request.takeID == takeID { dropWaitingTake(request) }
-            if case let .opening(request) = deferredBarRecording, request.takeID == takeID { deferredBarRecording = nil }
-            if heldSoundTakeID == takeID {
-                heldSoundTakeID = nil
-                if pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
-            }
-            if activeBarTakeID == takeID {
-                activeBarTakeID = nil
-                barInitiatedRecording = false
-                barInitiatedTimeout?.cancel()
-            }
-            keptDictationNotice = hasSound ? ("Not transcribed. Audio saved. Re-transcribe it from History.", 10)
-                : ("The microphone did not open. Nothing was recorded. Try again.", 4)
+            forgetSentTake(takeID)
+            keptDictationNotice = Self.keptNotice(hasSound: hasSound)
+        }
+        // Asked for, but the recorder has nothing for a daemon to open: its microphone failed, or the daemon went away.
+        if case let .opening(request) = deferredBarRecording, request.recorder != nil,
+           !awaitedDictationTakeIDs.contains(request.takeID), pressRecording?.holds(takeID: request.takeID) != true {
+            forgetSentTake(request.takeID)
         }
         if isHidden { keptDictationNotice = nil }
         guard let notice = keptDictationNotice,
@@ -6442,7 +6470,8 @@ public final class VoiceState {
     }
 
     private func scheduleRecordStartAckTimeout(id: String) {
-        let timeout = heldSoundTakeID == nil ? recordStartAckTimeout : recordStartHeldSoundTimeout
+        // The recorder's own limit comes first and says that his sound is saved. This is for a take it no longer has.
+        let timeout = heldSoundTakeID == nil ? recordStartAckTimeout : recordStartHeldSoundTimeout + .seconds(2)
         recordStartAckTimeoutTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: timeout)
             guard let self,

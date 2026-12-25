@@ -174,6 +174,16 @@
       "role": "mutant",
       "target": "NobodyElseEnds",
       "kind": "temporal"
+    },
+    "SilentExpiryMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "StuckSlotMutant": {
+      "role": "mutant",
+      "target": "TheSlotIsFreed",
+      "kind": "temporal"
     }
   },
   "acceptance": [
@@ -196,6 +206,8 @@
     "TheBarStopsToo",
     "FilesReachTheArchive",
     "WaitingIsNeverCut",
-    "NobodyElseEnds"
+    "NobodyElseEnds",
+    "ExpiredIsTold",
+    "TheSlotIsFreed"
   ]
 }

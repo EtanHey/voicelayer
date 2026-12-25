@@ -93,6 +93,25 @@ final class PressRecorderTests: XCTestCase {
         XCTAssertTrue(logged.first?.contains("outcome=never-fetched") == true, "\(logged)")
     }
 
+    /// The bar says "saved" only for a file it can point to, and nothing for one he cancelled.
+    func testTheLimitSaysWhatBecameOfATake() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 0.3
+        for (keepsTail, hasSound, expected) in [(true, true, PressRecordingEnd.kept), (false, true, .cancelled), (true, false, .silent)] {
+            let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone, limits: limits)
+            var over: [PressRecordingEnd] = []
+            let lock = NSLock()
+            recorder.onEnded = { _, end in lock.withLock { over.append(end) } }
+            XCTAssertNotNil(recorder.claim(press: nil, takeID: "a", keepEarlySound: hasSound))
+            if hasSound { XCTAssertTrue(hear(100, recorder, "a")) }
+            recorder.stop(takeID: "a", keepTail: keepsTail)
+            XCTAssertTrue(wait { lock.withLock { over } == [expected] }, "\(expected): \(lock.withLock { over })")
+            let suffix: String? = expected == .silent ? nil : expected == .cancelled ? "-cancelled-a.wav" : "-captured-a.wav"
+            if let suffix { XCTAssertTrue(wait { kept(recorder).first?.name.hasSuffix(suffix) == true }, suffix) }
+            else { XCTAssertTrue(kept(recorder).isEmpty) }
+        }
+    }
+
     /// The daemon is still busy with the last take while he speaks into this one.
     func testATakeHeWasStillSpeakingIntoOutlivesTheLimitThatCountsFromItsEnd() throws {
         var limits = PressRecorder.Limits()

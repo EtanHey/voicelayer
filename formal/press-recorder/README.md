@@ -12,11 +12,14 @@ open or goes away, the memory limit (`Full`), Pause, a start without a header af
 (`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
 daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-A `record` can also be left without an answer while his key is down or locked on (`LeftAlone`): an Ask opened its
+A `record` can also be left without an answer, before or after he has ended the take (`LeftAlone`): an Ask opened its
 microphone first and the refusal is not heard, the daemon accepted and ended without fetching, or a new daemon came before
 the old one was gone. One rule on main ends every such take (`KeepAlone`; in the code
 `VoiceState.keepDictationsNobodyAwaits`): nobody has fetched it, he has not ended it and no daemon is awaited for it, so its
-microphone closes and it is kept. The first version of this model did not have this case, and neither had the code.
+microphone closes and it is kept. One he has ended is closed by its limit (`Expire`); then main tells him and stops waiting
+for it (`HearExpired`). `slot` is the one take the bar waits for: while it is taken the next press is refused, so every way a
+take can end must free it (`FreeSlot` for one the recorder no longer has). The first version of this model did not have the
+first case and the second did not have the others, and neither had the code.
 
 Status 2026-12-25: `results/run.json` is the receipt. It counts only if its hashes match these files; the shared checker says
 so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
@@ -63,6 +66,8 @@ Run: `bash formal/press-recorder/check.sh`.
 | NeverWrittenMutant (a kept take never becomes a file) | `KeptIsWritten` fails (temporal) |
 | SilentEndMutant (a take that ended by itself is still shown as recording) | `TheBarStopsToo` fails (temporal) |
 | NeverImportedMutant (nobody tries a file again) | `FilesReachTheArchive` fails (temporal) |
+| SilentExpiryMutant (the limit keeps a dictation he has ended, and nobody tells him) | `NothingFailsSilently` fails |
+| StuckSlotMutant (the bar goes on waiting for a take that is over, so every later press is refused) | `TheSlotIsFreed` fails (temporal) |
 | AskRaceMutant (no rule: only a refusal that is heard ends such a take) | `NobodyElseEnds` fails (temporal) |
 
 Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
