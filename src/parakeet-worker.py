@@ -5,6 +5,7 @@ model diagnostics go to stderr. Importing this file does not import MLX/load a m
 """
 import argparse
 import contextlib
+import ctypes
 import json
 import math
 import os
@@ -27,6 +28,27 @@ def watch_parent(pid):
     while os.getppid() == pid:
         time.sleep(0.5)
     os._exit(0)  # Never outlive the exact parent that supplied our private pipes.
+
+
+QOS_USER_INTERACTIVE = 0x21  # Apple's sys/qos.h
+QOS_NAMES = {0x21: "user-interactive", 0x19: "user-initiated", 0x15: "default", 0: "unspecified"}
+
+
+def decode_priority(env=os.environ):
+    """This thread's macOS QoS class, raised first when VOICELAYER_PARAKEET_PRIORITY asks for it.
+
+    Off by default. MLX prepares a decode's GPU work on the calling thread, so the thread that serves
+    requests is the one that waits for a core on a busy Mac. The class belongs to one thread and is not
+    inherited, so MLX's own threads keep theirs. It needs no root and ends with this process. It gives no
+    GPU priority: Metal has none to ask for. If macOS refuses, the priority stays as it was.
+    """
+    if sys.platform != "darwin":
+        return "unsupported"
+    system = ctypes.CDLL(None)
+    if env.get("VOICELAYER_PARAKEET_PRIORITY", "").strip().lower() in ("1", "true", "on", "yes"):
+        system.pthread_set_qos_class_self_np(ctypes.c_uint(QOS_USER_INTERACTIVE), ctypes.c_int(0))
+    system.qos_class_self.restype = ctypes.c_uint
+    return QOS_NAMES.get(system.qos_class_self(), "other")
 
 
 def read_pcm(path):
@@ -165,7 +187,7 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
     return value
 
 
-def serve(model, mx, np, source, output):
+def serve(model, mx, np, source, output, priority="unspecified"):
     for line in source:
         request_id = None
         fatal = False
@@ -178,7 +200,7 @@ def serve(model, mx, np, source, output):
                 raise ValueError("Invalid request id")
             op = request["op"]
             if op == "health":
-                value = {"ready": True, "protocol": 1, "pid": os.getpid()}
+                value = {"ready": True, "protocol": 1, "pid": os.getpid(), "decode_priority": priority}
             elif op == "transcribe":
                 budget_ms = request.get("budget_ms")
                 if budget_ms is not None and (type(budget_ms) is not int or not 0 < budget_ms <= 8000):
@@ -214,6 +236,7 @@ def main():
     if os.getppid() != args.parent_pid:
         return 1
     threading.Thread(target=watch_parent, args=(args.parent_pid,), daemon=True).start()
+    priority = decode_priority()  # This thread loads the model and serves every decode.
     model_path = Path(args.model).resolve(strict=True)
     # Local assets only: never treat a missing path as a Hub repo/download request.
     for name in ("config.json", "model.safetensors", "tokenizer.model"):
@@ -232,7 +255,7 @@ def main():
         if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
             raise ValueError("Expected the 16kHz Parakeet model")
         mx.synchronize()
-    return serve(model, mx, np, sys.stdin, sys.stdout)
+    return serve(model, mx, np, sys.stdin, sys.stdout, priority)
 
 
 if __name__ == "__main__":
