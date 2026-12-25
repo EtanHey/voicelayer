@@ -262,6 +262,9 @@ def main():
         from parakeet_merge_bridge import apply_parakeet_bridge
         apply_parakeet_bridge()
         from mlx_audio.stt.utils import load_model
+        # Buffers freed by a decode go back to macOS. MLX otherwise keeps up to
+        # 2.6 GiB of them after short takes.
+        mx.set_cache_limit(0)
         model = load_model(str(model_path))
         if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
             raise ValueError("Expected the 16kHz Parakeet model")

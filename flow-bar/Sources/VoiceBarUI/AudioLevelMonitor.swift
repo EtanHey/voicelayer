@@ -119,18 +119,38 @@ private final class AVAudioLevelMonitoringInputNode: AudioLevelMonitoringInputNo
     }
 }
 
+/// The waveform's own microphone client. Opening one takes 100 ms and more (w94: up to 212 ms on an M1), so by default
+/// every engine call runs on this monitor's serial queue: a press must reach the recorder without waiting for its
+/// waveform. Calls keep their order, and a start that a later stop overtook never opens the microphone.
 public final class AudioLevelMonitor {
     private let engine: AudioLevelMonitoringEngine
     private let onLevel: (Double?) -> Void
+    /// Nil runs every engine call on the caller's thread (tests that count calls).
+    private let queue: DispatchQueue?
+    private let lock = NSLock()
+    /// One meter session. Only a stop or a shutdown ends it: a second start (the press, then the daemon's
+    /// acknowledgement) belongs to the running one, whose tap keeps delivering. Guarded by `lock`.
+    private var session = 0
+    // Touched only by engine work, which `queue` serialises.
     private var inputNode: AudioLevelMonitoringInputNode?
     private var isPrepared = false
     private var isRunning = false
 
+    /// How long the final teardown waits for an engine call that is still inside CoreAudio.
+    /// Tests shorten it.
+    static var shutdownWait: TimeInterval = 2
+
+    public static func makeQueue() -> DispatchQueue {
+        DispatchQueue(label: "com.voicelayer.voicebar.level-meter", qos: .userInitiated)
+    }
+
     public init(
         engine: AudioLevelMonitoringEngine,
+        queue: DispatchQueue? = AudioLevelMonitor.makeQueue(),
         onLevel: @escaping (Double?) -> Void
     ) {
         self.engine = engine
+        self.queue = queue
         self.onLevel = onLevel
     }
 
@@ -138,7 +158,35 @@ public final class AudioLevelMonitor {
         self.init(engine: AVAudioLevelMonitoringEngine(), onLevel: onLevel)
     }
 
+    /// The pending work holds the monitor, so `deinit` never runs beside an engine call.
+    private func perform(_ work: @escaping () -> Void) {
+        if let queue { queue.async(execute: work) } else { work() }
+    }
+
+    private func currentSession() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return session
+    }
+
+    private func endSession() -> Int {
+        lock.lock(); defer { lock.unlock() }
+        session += 1
+        return session
+    }
+
+    /// A level from an ended session is dropped: it belongs to a take that already ended.
+    private func report(_ level: Double?, for session: Int) {
+        DispatchQueue.main.async {
+            guard self.currentSession() == session else { return }
+            self.onLevel(level)
+        }
+    }
+
     public func prepare() {
+        perform { self.prepareEngine() }
+    }
+
+    private func prepareEngine() {
         guard !isPrepared else { return }
         inputNode = engine.monitoringInputNode
         _ = inputNode?.inputFormat()
@@ -147,19 +195,23 @@ public final class AudioLevelMonitor {
     }
 
     public func start() {
+        let session = currentSession()
+        perform {
+            guard self.currentSession() == session else { return }
+            self.startEngine(session)
+        }
+    }
+
+    private func startEngine(_ session: Int) {
         guard !isRunning else { return }
-        prepare()
+        prepareEngine()
 
         guard let inputNode else { return }
         let format = inputNode.inputFormat()
 
         inputNode.removeTap()
         inputNode.installTap(bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            guard let self else { return }
-            let level = Self.level(from: buffer)
-            DispatchQueue.main.async {
-                self.onLevel(level)
-            }
+            self?.report(Self.level(from: buffer), for: session)
         }
 
         do {
@@ -168,39 +220,48 @@ public final class AudioLevelMonitor {
         } catch {
             inputNode.removeTap()
             engine.stop()
-            DispatchQueue.main.async {
-                self.onLevel(nil)
-            }
+            report(nil, for: session)
             NSLog("[VoiceBar] AudioLevelMonitor failed to start: %@", String(describing: error))
         }
     }
 
-    public func stop() {
-        guard isRunning else {
-            DispatchQueue.main.async {
-                self.onLevel(nil)
+    /// `closed` runs once the microphone client is really closed: on the main queue, or before this returns when the
+    /// monitor has no queue.
+    public func stop(closed: (() -> Void)? = nil) {
+        let session = endSession()
+        perform {
+            if self.isRunning {
+                self.inputNode?.removeTap()
+                self.engine.stop()
+                self.isRunning = false
             }
-            return
-        }
-
-        inputNode?.removeTap()
-        engine.stop()
-        isRunning = false
-        DispatchQueue.main.async {
-            self.onLevel(nil)
+            self.report(nil, for: session)
+            guard let closed else { return }
+            if self.queue == nil { closed() } else { DispatchQueue.main.async(execute: closed) }
         }
     }
 
-    /// Final teardown releases even a prepared-but-not-running input node.
-    public func shutdown() {
-        inputNode?.removeTap()
-        engine.stop()
-        inputNode = nil
-        isRunning = false
-        isPrepared = false
-        DispatchQueue.main.async {
-            self.onLevel(nil)
+    /// Final teardown releases even a prepared-but-not-running input node, before it returns. An engine call stuck in
+    /// CoreAudio cannot hold up a quit for longer than `shutdownWait`; the process exit closes the client then.
+    /// True only when the client is confirmed closed.
+    @discardableResult
+    public func shutdown() -> Bool {
+        let session = endSession()
+        let done = DispatchSemaphore(value: 0)
+        perform {
+            self.inputNode?.removeTap()
+            self.engine.stop()
+            self.inputNode = nil
+            self.isRunning = false
+            self.isPrepared = false
+            self.report(nil, for: session)
+            done.signal()
         }
+        guard done.wait(timeout: .now() + Self.shutdownWait) == .success else {
+            NSLog("[VoiceBar] AudioLevelMonitor was still busy at shutdown")
+            return false
+        }
+        return true
     }
 
     deinit {

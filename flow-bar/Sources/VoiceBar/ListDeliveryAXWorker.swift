@@ -47,19 +47,23 @@ final class ListDeliveryAXWorker {
         if focusReader == nil { AXUIElementSetMessagingTimeout(element, 0.25) }
         return element
     }
-    private func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+    private func read(_ element: AXUIElement, _ name: String) -> (AXError, CFTypeRef?) {
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
-        return value
+        let status = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+        return (status, value)
     }
     /// The same secure predicate as typing eligibility (subrole or AXProtectedContent)
-    /// plus a secure role: the value of such a field is never read.
+    /// plus a secure role: the value of such a field is never read, nor is the value of a field that
+    /// did not answer. List delivery then declines and plain typing makes its own check.
     private func isSecure(_ element: AXUIElement) -> Bool {
         let secure = kAXSecureTextFieldSubrole as String
-        let subrole = subroleReader.map { $0(element) } ?? attribute(element, kAXSubroleAttribute) as? String
-        let role = roleReader.map { $0(element) } ?? attribute(element, kAXRoleAttribute) as? String
-        let protected = protectedReader.map { $0(element) } ?? (attribute(element, "AXProtectedContent") as? Bool == true)
-        return subrole == secure || role == secure || protected
+        var evidence = SecureFieldEvidence()
+        if let subroleReader { evidence.subrole = subroleReader(element) }
+        else { evidence.readSubrole { read(element, $0) } }
+        if let protectedReader { evidence.protectedContent = protectedReader(element) }
+        else { evidence.readProtectedContent { read(element, $0) } }
+        let role = roleReader.map { $0(element) } ?? read(element, kAXRoleAttribute).1 as? String
+        return role == secure || evidence.isSecure || evidence.unresolvedError != nil
     }
     private func read(_ element: AXUIElement) -> String? {
         guard !isSecure(element) else { return nil }
