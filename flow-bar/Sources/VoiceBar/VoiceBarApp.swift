@@ -4126,7 +4126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     private func trackPressRecorderArming(_ recorder: PressRecorder) {
         withObservationTracking {
             recorder.armed = voiceState.isConnected && voiceState.readsPressRecorder && !voiceState.isHidden
-                && commandRouter.canStartRecording
+                && commandRouter.canStartRecording && !voiceState.daemonMicrophoneDrains
         } onChange: { [weak self, weak recorder] in
             DispatchQueue.main.async {
                 guard let self, let recorder else { return }

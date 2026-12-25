@@ -211,6 +211,21 @@ import XCTest
         XCTAssertEqual(first.readFrames().reason, "stopped")
     }
 
+    /// VoiceBar could not open the microphone, so the daemon recorded that take. Its tail still runs at the next press.
+    func testAPressDuringTheTailOfTheDaemonsOwnRecorderOpensNoSecondOne() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        microphone.refuses = true
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        XCTAssertEqual(records.count, 1)
+        XCTAssertNil(records.first?["recorder"], "the daemon opens its own")
+        microphone.refuses = false
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
+        runMain(0.9)
+        XCTAssertTrue(app.voiceState.hasWaitingTake)
+        XCTAssertEqual(microphone.opens, 0)
+    }
+
     func testAWaitingTakeIsKeptWhenTheDaemonGoesAway() throws {
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
         play([(0, .down), (300, .up)], context)

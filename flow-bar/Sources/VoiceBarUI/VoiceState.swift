@@ -1253,6 +1253,12 @@ public final class VoiceState {
     public private(set) var displayedProcessingTakeID: String?
     public private(set) var isRecordingDrainPending = false
     private var stoppingBarTakeID: String?
+    /// The last take the daemon was told to read from VoiceBar's recorder.
+    private var recorderTakeID: String?
+    /// The daemon's own recorder still has the last take's tail. VoiceBar opens no second one beside it.
+    public var daemonMicrophoneDrains: Bool {
+        isRecordingDrainPending && (stoppingBarTakeID ?? microphoneTakeID) != recorderTakeID
+    }
     private var processingJobIDs: [String] = []
     private var historyJobIDs: Set<String> = []
     private var ownedPasteOperations: [UUID: (takeID: String, deliveryID: String, path: String?, text: String)] = [:]
@@ -3585,7 +3591,7 @@ public final class VoiceState {
         activeBarTakeID = takeID
         locallyStartedDictationTakes.insert(takeID)
         let recorder = pressToTalk && isConnected && readsPressRecorder
-            ? pressRecording?.claim(takeID: takeID, keepsEarlySound: !wasSpeaking) : nil
+            ? pressRecording?.claim(takeID: takeID, keepsEarlySound: !wasSpeaking && !daemonMicrophoneDrains) : nil
         if queuesBehindDrain {
             deferredBarRecording = .queued(DeferredBarRecording(takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt, recorder: recorder))
         } else { sendBarRecordingStart(takeID: takeID, pressToTalk: pressToTalk, playbackElapsedMs: pressedAt, recorder: recorder) }
@@ -3602,6 +3608,7 @@ public final class VoiceState {
         if let playbackElapsedMs { recordPayload["playback_elapsed_ms"] = playbackElapsedMs }
         if let recorder { recordPayload["recorder"] = recorder }
         heldSoundTakeID = recorder == nil ? nil : takeID
+        recorderTakeID = heldSoundTakeID
         sendIntent(command: .record, payload: recordPayload)
     }
 
