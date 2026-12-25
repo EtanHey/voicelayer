@@ -8,6 +8,7 @@ import XCTest
 @MainActor final class PressCaptureTests: XCTestCase {
     private var sent: [[String: Any]] = []
     private var runner = HotkeyTapRunLoop()
+    private var daemons: [RecorderReader] = [] // Connections that stay open for the whole test.
 
     private func makeApp(microphone: PacedMicrophone, connected: Bool = true, limits: PressRecorder.Limits = .init(),
                          mayOpen: @escaping () -> Bool = { true }) throws -> (AppDelegate, TapContext) {
@@ -228,9 +229,10 @@ import XCTest
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
         play([(0, .down), (300, .up)], context)
         runMain { !self.stops.isEmpty }
-        // Unanswered, the first one would report "VoiceLayer is starting" ten seconds after its end.
+        // Unanswered or never fetched, the first one would be kept and announced ten seconds after its end.
         app.voiceState.handleEvent(["type": "ack", "command": "record", "outcome": "accept",
                                     "id": try XCTUnwrap(records.first?["id"])])
+        daemons.append(try XCTUnwrap(RecorderReader(records.first?["recorder"])))
         play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
         runMain { app.voiceState.queuedRecordingTakeID != nil && app.voiceState.mode == .transcribing }
         app.voiceState.pressRecordingEnded(takeID: try XCTUnwrap(app.voiceState.queuedRecordingTakeID), end)

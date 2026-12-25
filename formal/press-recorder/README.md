@@ -67,6 +67,7 @@ Run: `bash formal/press-recorder/check.sh`.
 | SilentEndMutant (a take that ended by itself is still shown as recording) | `TheBarStopsToo` fails (temporal) |
 | NeverImportedMutant (nobody tries a file again) | `FilesReachTheArchive` fails (temporal) |
 | SilentExpiryMutant (the limit keeps a dictation he has ended, and nobody tells him) | `NothingFailsSilently` fails |
+| UntoldExpiryMutant (the same mistake, against the rule that he is told in the end) | `ExpiredIsTold` fails (temporal) |
 | StuckSlotMutant (the bar goes on waiting for a take that is over, so every later press is refused) | `TheSlotIsFreed` fails (temporal) |
 | AskRaceMutant (no rule: only a refusal that is heard ends such a take) | `NobodyElseEnds` fails (temporal) |
 

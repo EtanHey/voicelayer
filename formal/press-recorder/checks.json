@@ -180,6 +180,11 @@
       "target": "NothingFailsSilently",
       "kind": "invariant"
     },
+    "UntoldExpiryMutant": {
+      "role": "mutant",
+      "target": "ExpiredIsTold",
+      "kind": "temporal"
+    },
     "StuckSlotMutant": {
       "role": "mutant",
       "target": "TheSlotIsFreed",
