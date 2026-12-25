@@ -20,7 +20,8 @@
 (* Sound before the device has opened and the 200 ms after a Pause click are  *)
 (* not modelled. The mutants are listed in README.md.                         *)
 EXTENDS Naturals, Integers
-CONSTANTS Takes, Sound, Limit, Mutant
+CONSTANTS Takes, Sound, Limit, Mutant,
+          Rare \* Which of "crash", "quit", "restart", "lose", "full", "refuse" and "pause" may happen.
 ASSUME Takes \subseteq Nat \ {0}
 VARIABLES st, wants, started, open, said, heard, hush, maybe, held, wire, got, mem, disk, arch, lost,
           left, due, stopping, ending, ended, paused, d, sox, recovery, bar, told, offer, quit, bad
@@ -140,7 +141,7 @@ Stop(t) == /\ Dictation(t) \/ st[t] = "plain"
            /\ left' = LimitFor({t}) /\ bar' = IF bar = t THEN 0 ELSE bar
            /\ UNCHANGED <<st, wants, device, inBar, onTheWay, due, ending, ended, paused, daemon, told, offer, quit, bad>>
 
-Pause(t) == /\ Dictation(t) /\ Hearing(t) /\ ~stopping[t] /\ d[t] = "reading"
+Pause(t) == /\ "pause" \in Rare /\ Dictation(t) /\ Hearing(t) /\ ~stopping[t] /\ d[t] = "reading"
             /\ paused' = [paused EXCEPT ![t] = ~@]
             /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, daemon, shown, quit, bad>>
 
@@ -154,13 +155,13 @@ NotFetched(t) == /\ st[t] = "claimed" /\ UNCHANGED <<due, stopping, ended, pause
                  /\ IF Mutant = "eraseUnfetched" THEN Wipe({t}, "gone") /\ UNCHANGED ending
                     ELSE Keep({t}) /\ UNCHANGED <<device, inBar, onTheWay>>
 
-Quit == /\ ~quit /\ quit' = TRUE
+Quit == /\ "quit" \in Rare /\ ~quit /\ quit' = TRUE
         /\ \A t \in Takes: st[t] # "pressed" \* Shutdown discards the presses first.
         /\ Keep({t \in Takes: Dictation(t)})
         /\ UNCHANGED <<device, inBar, onTheWay, due, stopping, ended, paused, daemon, shown, bad>>
 
 \* VoiceBar is gone without a word. macOS closes its device. What was only in its memory is lost: a known limit.
-Crash == /\ ~quit /\ quit' = TRUE
+Crash == /\ "crash" \in Rare /\ ~quit /\ quit' = TRUE
          /\ st' = [t \in Takes |-> IF st[t] \in {"pressed", "claimed", "fetched", "kept", "noMic"} THEN "gone" ELSE st[t]]
          /\ wants' = No /\ open' = FALSE /\ left' = [t \in Takes |-> -1] /\ bar' = 0
          /\ lost' = lost \union All(held) \union All(maybe) /\ held' = None /\ maybe' = None
@@ -178,7 +179,7 @@ Open == /\ ~quit /\ \E t \in Using: ~started[t]
 
 \* No permission, or the device refuses. There is no sound. A take that was offered already just fails. The recorder's
 \* queue opens them in the order of their presses.
-OpenFails(t) == /\ ~open /\ wants[t] /\ ~started[t] /\ (\A u \in Older(t): ~wants[u]) /\ Wipe({t}, IF st[t] = "pressed" THEN "noMic" ELSE "gone")
+OpenFails(t) == /\ "refuse" \in Rare /\ ~open /\ wants[t] /\ ~started[t] /\ (\A u \in Older(t): ~wants[u]) /\ Wipe({t}, IF st[t] = "pressed" THEN "noMic" ELSE "gone")
                 /\ UNCHANGED <<due, ends, paused, daemon, shown, quit, bad>>
 
 \* One dictation hears, the newest; a press nobody has decided about hears too, and the older take waits for that.
@@ -197,7 +198,7 @@ TailEnds(t) == /\ stopping[t] /\ wants[t]
                /\ UNCHANGED <<st, device, inBar, onTheWay, clock, stopping, ended, paused, daemon, shown, quit, bad>>
 
 \* The memory limit: the daemon has stopped reading. The take ends; what is held stays.
-Full(t) == /\ Dictation(t) /\ wants[t] /\ held[t] # {}
+Full(t) == /\ "full" \in Rare /\ Dictation(t) /\ wants[t] /\ held[t] # {}
            /\ wants' = [wants EXCEPT ![t] = FALSE] /\ ending' = [ending EXCEPT ![t] = TRUE] /\ left' = LimitFor({t})
            /\ UNCHANGED <<st, device, inBar, onTheWay, due, stopping, ended, paused, daemon, shown, quit, bad>>
 
@@ -218,7 +219,7 @@ Write(t) == /\ st[t] = "kept" /\ ended[t] /\ held[t] # {} /\ Mutant # "neverWrit
             /\ UNCHANGED <<st, wants, device, heard, hush, maybe, wire, got, mem, arch, lost, clock, ends, paused, daemon, shown, quit, bad>>
 
 \* The device goes away under every take that uses it.
-Lose == /\ open /\ open' = FALSE
+Lose == /\ "lose" \in Rare /\ open /\ open' = FALSE
         /\ ending' = [t \in Takes |-> ending[t] \/ Hearing(t)] /\ left' = LimitFor({t \in Takes: Hearing(t)})
         /\ wants' = [t \in Takes |-> wants[t] /\ ~started[t]]
         /\ UNCHANGED <<st, started, said, inBar, onTheWay, due, stopping, ended, paused, daemon, shown, quit, bad>>
@@ -326,7 +327,7 @@ SoxEnds(t) == /\ st[t] = "plain" /\ sox \in {0, t} /\ stopping[t]
 
 \* A restart or crash: every connection ends. What was not sent is kept, also what still waited to be asked for. What the
 \* daemon had only in its memory or on the line is lost, as with sox.
-DaemonGone == /\ \E t \in Takes: st[t] = "claimed" \/ d[t] \in {"asked", "reading", "late"} \/ sox = t
+DaemonGone == /\ "restart" \in Rare /\ \E t \in Takes: st[t] = "claimed" \/ d[t] \in {"asked", "reading", "late"} \/ sox = t
               /\ LET S == {t \in Takes: Dictation(t)} IN
                    /\ st' = [t \in Takes |-> IF t \in S THEN "kept" ELSE IF st[t] = "plain" THEN "done" ELSE st[t]]
                    /\ wants' = [t \in Takes |-> t \notin S /\ wants[t]]

@@ -1,6 +1,6 @@
 {
   "module": "PressRecorder",
-  "sourceBaseline": "d40e5c3f6d2ed68b781b36ad4b8157eccc33d97a",
+  "sourceBaseline": "d9b8ff88705c55aa7d752da299e0de6e6b419f78",
   "sources": [
     "flow-bar/Sources/VoiceBar/PressRecorder.swift",
     "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
@@ -16,6 +16,11 @@
   ],
   "checks": {
     "Complete": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "Overlap": {
       "role": "positive",
       "target": null,
       "kind": "pass"

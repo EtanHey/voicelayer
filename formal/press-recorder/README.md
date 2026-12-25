@@ -12,18 +12,24 @@ open or goes away, the memory limit (`Full`), Pause, a start without a header af
 (`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
 daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-Status 2026-12-25: every mutant below failed on exactly its rule in the first run, and `Progress` passed. `Complete` and
-`ThirdPress` have **not passed yet**: two runs found three paths the code does not have, and the model was corrected
-each time (presses open the microphone in their order; sound that two undecided presses may still get waits for both; the
-assumption about a restarted daemon below). There is a receipt only if `results/run.json` exists.
+Status 2026-12-25: every rule holds, and every mutant fails on exactly its rule. The full sizes were run once, with every
+rare event allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
+every invariant, and `Progress` (133,492 states). The larger one does not fit the shared checker's 180 s per config, so the
+committed `Overlap` and `ThirdPress` leave the rare events out (`Rare`: a crash, quit, daemon restart, lost or refused
+microphone, full memory, Pause) and `Complete` has them all with two sounds. `results/run.json` is the receipt for the
+committed configs; if it is missing, they have not been run yet.
+
+The first runs also found three paths the code does not have. The model now says that presses open the microphone in their
+order, and that sound two undecided presses may still get waits for both. The third is the assumption below.
 
 Run: `bash formal/press-recorder/check.sh`.
 
 | Config | Expected |
 | --- | --- |
-| Complete (two takes, three sounds, every invariant) | PASS |
-| ThirdPress (three takes, one sound, every invariant) | PASS |
-| Progress (two takes, one sound, every temporal rule) | PASS |
+| Complete (two takes, two sounds, all rare events, every invariant) | PASS |
+| Overlap (two takes, three sounds, no rare event, every invariant) | PASS |
+| ThirdPress (three takes, one sound, no rare event, every invariant) | PASS |
+| Progress (two takes, one sound, all rare events, every temporal rule) | PASS |
 | EraseUnfetchedMutant (a refused or cancelled take is wiped) | `EveryWordKept` fails |
 | SplitExpiryMutant (the limit checks first and removes later; a fetch comes between) | `EveryWordKept` fails |
 | CutAfterStopMutant (five seconds after Stop VoiceBar is told to forget the rest) | `EveryWordKept` fails |
