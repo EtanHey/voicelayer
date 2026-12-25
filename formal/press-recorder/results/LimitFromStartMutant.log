@@ -1,0 +1,14 @@
+{
+  "role": "mutant",
+  "kind": "invariant",
+  "target": "HeldIsNeverCut",
+  "status": "EXPECTED_FAIL",
+  "generated": 61,
+  "distinct": 38,
+  "trace": [
+    "/\\ bad = {}\n/\\ bar = 0\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<FALSE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ left = <<-1>>\n/\\ offer = <<0>>\n/\\ st = <<\"none\">>\n/\\ hush = <<{}>>\n/\\ due = <<FALSE>>\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>",
+    "/\\ bad = {}\n/\\ bar = 1\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<FALSE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ left = <<1>>\n/\\ offer = <<0>>\n/\\ st = <<\"claimed\">>\n/\\ hush = <<{}>>\n/\\ due = <<FALSE>>\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>",
+    "/\\ bad = {}\n/\\ bar = 1\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<FALSE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ left = <<0>>\n/\\ offer = <<0>>\n/\\ st = <<\"claimed\">>\n/\\ hush = <<{}>>\n/\\ due = <<FALSE>>\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>",
+    "/\\ bad = {\"cutWhileHeld\"}\n/\\ bar = 1\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<FALSE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ left = <<-1>>\n/\\ offer = <<0>>\n/\\ st = <<\"kept\">>\n/\\ hush = <<{}>>\n/\\ due = <<FALSE>>\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<TRUE>>\n/\\ ended = <<FALSE>>"
+  ]
+}
