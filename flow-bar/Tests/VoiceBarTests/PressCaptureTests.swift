@@ -175,7 +175,7 @@ import XCTest
         runMain { !self.stops.isEmpty }
         let first = try XCTUnwrap(RecorderReader(records.first?["recorder"]))
         XCTAssertTrue(app.voiceState.isRecordingDrainPending)
-        play([(0, .down)], context)
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context) // Sooner is a bouncing key, not a press.
         runMain { app.voiceState.queuedRecordingTakeID != nil }
         let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
         runMain { (app.pressCapture.capturedSamples(takeID: second) ?? 0) > 3200 }
