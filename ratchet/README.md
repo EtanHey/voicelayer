@@ -185,7 +185,16 @@ It fails when:
 - the models, the runtime (Bun, both Python environments, mlx-lm) or the processing switches
   differ from the pins, or the value is above the ceiling.
 
-**Policy:** against a base, a change is `INHERITED` (it passes without an M1 run) only when it
+**Policy:** the `Dictation ready` workflow judges the merge commit GitHub makes for a pull request
+against its first parent, the base. Do the same by hand (`--ref <merge> --base <merge>^1`): a branch
+from before this row has no row config of its own and fails when its head is judged alone. A receipt
+measured on the PR branch counts, because its measured commit is in the merge's history, but only
+while the merged closure is the one it measured. If the base changed a dictation file since, that
+receipt is STALE, and a pin or ceiling change then needs an updated branch and a new measurement.
+GitHub starts no run while a pull request has a merge conflict. It also starts none when
+the merge has no copy of the workflow, as on a base branch older than this row.
+
+Against a base, a change is `INHERITED` (it passes without an M1 run) only when it
 leaves both the closure and the row's policy files untouched. Those files are
 `dictation-ready.json` (ceiling and pins), `dictation_ready.py`, the `Dictation ready` workflow
 and `receipts/m1/`. Any other change is judged absolutely. A ceiling may never loosen against the
@@ -194,7 +203,7 @@ config fails, and so does a pinned config without the full typed pin set that `s
 writes. On main the check is absolute.
 
 A pull request that changes the pins, `ceiling_ms` or `ceiling_receipt` must carry a receipt
-measured on its own head's closure that passes: anything other than PASS (STALE included) fails it,
+measured on the merged closure that passes: anything other than PASS (STALE included) fails it,
 because a new limit has to rest on a measurement of the code it limits. A pull request that changes
 the checker, its tests (`test_dictation_ready.py`) or its workflow is judged by the base checker as
 any other change is, and the result carries `policy_review` and a `POLICY CHANGED` workflow warning:
@@ -202,11 +211,7 @@ the policy itself changed and needs a reviewer's eyes. There is no approval mech
 edits do not fail closed. This row guards against mistakes, not against its owner, who can change
 the checker in a reviewed PR anyway.
 
-The first landing is not blocked by this rule. The base branch has neither this workflow nor the
-checker: `pull_request_target` takes the workflow from the base, so the job does not start on that
-PR, and if it did, its step tests for `ratchet/dictation_ready.py` in the base checkout and passes
-with "nothing trusted to run". Run by hand against that base, the head checker reports this PR's pins and ceiling on a
-STALE receipt as a failure; from the next PR on, the rule applies.
+A base branch without the checker has nothing trusted to run: the job says so and passes.
 
 **Stale receipts:** a receipt measured on another closure, and sound in every other way, is
 `STALE`: exit 0, with a workflow warning naming the measured commit and the changed closure
@@ -230,9 +235,13 @@ are failures. Without it, inheritance is unchanged. Use it:
 receipt is a file that anyone with push access could write by hand. Nothing signs it, and no
 outside witness confirms that it was measured. The checks above make an honest run that went
 wrong fail loudly; they do not prove that a run happened. The `Dictation ready` workflow runs on
-`pull_request_target`: the workflow and the checker come from the base branch, and the PR head is
-fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
-Until the checker reaches the base branch, the job has nothing trusted to run, and says so.
+`pull_request`, read-only and without secrets. The checker comes from the base commit, and the merge
+is fetched as git objects and read as data only, so a PR cannot change the checker that judges it.
+It can change the workflow for its own run, because `pull_request` uses the PR's copy. If that copy
+still runs the base checker, the result says `POLICY CHANGED`; if it does not, nothing warns. So
+look for `dictation-ready.yml` in the diff, and when it is there, run the base checker on the merge
+by hand. `pull_request_target` would close that gap, but GitHub blocks it on public repositories by
+default, and this check is not a reason to relax that.
 
 **Ceiling:** 2,000 ms, set by the lead from the `w20-quiet-71c9c00b4` receipt (value 1,561 ms,
 pass medians 1,732 / 1,561 / 1,486 ms at 1-minute load 14 to 31). An explicit `ceiling_ms` is the

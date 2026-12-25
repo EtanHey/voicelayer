@@ -111,7 +111,7 @@ export const presenceDeps: PresenceDeps = {
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.modelResident(),
   cloneActivityUnknown: () => cloneEngineClient.activityUnknown(),
-  park, warm, warmPolish: () => warmSTTPolishForPresence(), log,
+  park, warm, warmPolish: retry => warmSTTPolishForPresence({ presenceRetry: retry }), log,
 };
 
 let timer: ReturnType<typeof setTimeout> | null = null;
