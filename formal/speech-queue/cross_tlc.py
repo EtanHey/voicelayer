@@ -11,7 +11,8 @@ import sys
 from f5_checks import temporal_failure
 
 child = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                         text=True, errors="replace", env=os.environ)
+                         text=True, errors="replace", env=os.environ,
+                         close_fds=False)  # TLC keeps the run live even if this wrapper is killed.
 violations = collections.Counter()
 temporal = False
 lines_seen = 0

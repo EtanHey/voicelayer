@@ -8,6 +8,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from graph_retention import done_with
+
 
 def speech_cases(run):
     cases, resumes, witnesses, counts = set(), set(), {}, {}
@@ -70,6 +73,8 @@ def mutant_copy(root, parent):
 def check_speech_data_runtime(run, runner):
     root = Path(__file__).resolve().parents[2]
     cases = speech_cases(run)
+    for name in ("F5PauseFixed", "F5PauseFixedTranscribing"):
+        done_with(run, name)
     cases_path = run / "speech-data-cases.json"
     cases_path.write_text(json.dumps(cases))
     env = {**os.environ, "VOICELAYER_SPEECH_CASES": str(cases_path),
