@@ -38,7 +38,7 @@ export function CopyBlock({
         type="button"
         aria-label={`Copy ${text}`}
         onClick={handleCopy}
-        className="flex min-h-24 w-full items-center gap-2 bg-bg-card border border-border rounded-[10px] px-3 py-3 font-mono text-sm text-text-secondary cursor-pointer transition-[border-color] duration-200 hover:border-accent focus-visible:border-accent"
+        className="flex min-h-24 w-full items-center gap-2 bg-bg-card border border-border rounded-[10px] px-3 py-3 font-mono text-sm text-text-secondary cursor-pointer transition-[border-color] duration-200 hover:border-accent"
       >
         <code className={`text-text flex-1 text-left min-w-0 text-[13px] [overflow-wrap:anywhere] ${status === "failed" ? "invisible" : ""}`}>
           {showDollar && <span className="text-text-dim">$ </span>}
