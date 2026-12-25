@@ -53,22 +53,24 @@ export function Hero() {
           open source &middot; local and cloud voice options
         </p>
 
-        <div className="flex items-center justify-center gap-3 mb-14 hero-fade hero-fade-d2 flex-wrap">
-          <a
-            href="#setup"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium bg-text text-bg hover:shadow-[0_0_24px_rgba(250,250,249,0.15)] transition-all hover:scale-[1.03] active:scale-[0.98]"
-          >
-            Get started
-          </a>
+        <div className="flex flex-col items-center gap-4 mb-14 hero-fade hero-fade-d2">
+          <div className="flex items-center justify-center gap-3">
+            <a
+              href="#setup"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium bg-text text-bg hover:shadow-[0_0_24px_rgba(250,250,249,0.15)] transition-all hover:scale-[1.03] active:scale-[0.98]"
+            >
+              Get started
+            </a>
+            <a
+              href="https://github.com/EtanHey/voicelayer"
+              target="_blank"
+              rel="noopener"
+              className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium text-text-secondary border border-border hover:text-text hover:border-border-hover transition-all hover:scale-[1.03] active:scale-[0.98]"
+            >
+              <GithubIcon /> View source
+            </a>
+          </div>
           <a href="/docs" className="text-sm text-accent hover:underline">macOS setup guide</a>
-          <a
-            href="https://github.com/EtanHey/voicelayer"
-            target="_blank"
-            rel="noopener"
-            className="inline-flex items-center gap-2 px-6 py-3 rounded-full text-sm font-medium text-text-secondary border border-border hover:text-text hover:border-border-hover transition-all hover:scale-[1.03] active:scale-[0.98]"
-          >
-            <GithubIcon /> View source
-          </a>
         </div>
 
         {/* VoiceBar Mockup */}
