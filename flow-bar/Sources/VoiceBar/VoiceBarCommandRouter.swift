@@ -80,7 +80,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
 
     /// P16: a parked read is silent, so it routes like idle: F5 records and the read stays parked.
     var canStartRecording: Bool {
-        !voiceState.hasWaitingTake && (voiceState.isRecordingDrainPending || voiceState.mode == .idle || voiceState.mode == .error ||
+        !voiceState.hasWaitingTake && (voiceState.canRecordBehindDrain || voiceState.mode == .idle || voiceState.mode == .error ||
             voiceState.isPlaybackPaused || (voiceState.mode == .transcribing && voiceState.canRecordDuringProcessing))
     }
 
@@ -200,7 +200,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
 
     private func startPressToTalk() {
         defer { physicalCaptureTakeID = voiceState.activeCaptureTakeID }
-        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
+        if voiceState.canRecordBehindDrain, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
         if voiceState.isPlaybackPaused {
             voiceState.record(pressToTalk: true)
             return
@@ -240,7 +240,7 @@ class VoiceBarCommandRouter: BarCommandRouting {
 
     func handleHotkeySingleTap() {
         hotkeyLocked = false
-        if voiceState.isRecordingDrainPending, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
+        if voiceState.canRecordBehindDrain, voiceState.queuedRecordingTakeID == nil { voiceState.record(pressToTalk: true); return }
         if voiceState.isPlaybackPaused { voiceState.record(pressToTalk: true); return }
         switch voiceState.mode {
         case .recording:

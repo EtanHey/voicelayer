@@ -636,6 +636,7 @@ import XCTest
                 act(app, context)
                 runMain(1) { self.stops.count > before }
                 XCTAssertEqual(stops.count, before + 1, label)
+                XCTAssertEqual(records.count, opening ? 2 : 1, "\(label): nothing new is recorded")
                 XCTAssertNil(stops.last?["take_id"], "\(label): it is meant for the Ask")
                 XCTAssertEqual(stops.last?["scope"] as? String, "capture", label)
                 XCTAssertEqual(app.voiceState.mode, .transcribing, "\(label): his answer")
@@ -666,6 +667,7 @@ import XCTest
             runMain(1.5) // He lets go in here.
             XCTAssertFalse(stops.contains { $0["take_id"] as? String != takeID }, "\(label): no stop is meant for the Ask")
             XCTAssertTrue(lost || stops.count == 1, label)
+            XCTAssertTrue(app.voiceState.isAskCapture, "\(label): the bar still shows the Ask")
             try assertClosedAndKept(app, microphone, takeID, label)
         }
     }
@@ -685,6 +687,7 @@ import XCTest
         XCTAssertTrue(stops.isEmpty)
         runMain(2) { !self.stops.isEmpty }
         XCTAssertEqual(stops.map { $0["take_id"] as? String }, [takeID], "letting go ends his own take")
+        XCTAssertTrue(app.voiceState.isAskCapture, "the bar still shows the Ask")
         app.commandRouter.handleStop()
         XCTAssertEqual(stops.map { $0["take_id"] as? String }, [takeID, nil], "the button ends the Ask")
         XCTAssertEqual(app.voiceState.mode, .transcribing)

@@ -1253,6 +1253,8 @@ public final class VoiceState {
     private var activeBarTakeID: String?
     public private(set) var displayedProcessingTakeID: String?
     public private(set) var isRecordingDrainPending = false
+    /// A new press waits behind the take that is finishing. Never while an Ask records: there a press means the Ask.
+    public var canRecordBehindDrain: Bool { isRecordingDrainPending && !isAskCapture }
     private var stoppingBarTakeID: String?
     /// The last take the daemon was told to read from VoiceBar's recorder.
     private var recorderTakeID: String?
@@ -2367,6 +2369,8 @@ public final class VoiceState {
 
     private func stop(physicalPress: Bool, theAsk: Bool) {
         supersedePendingSpeechSeek()
+        // His own take ends beside the Ask, which goes on and stays on screen.
+        let besideTheAsk = isAskCapture && !theAsk && (deferredRecordingTakeID ?? activeBarTakeID) != nil
         if !theAsk, let deferred = deferredBarRecording {
             // He let go now, whenever the daemon gets to this take.
             if let deferredRecordingTakeID { pressRecording?.finish(takeID: deferredRecordingTakeID, keepsTail: true) }
@@ -2379,7 +2383,7 @@ public final class VoiceState {
                 deferredBarRecording = .opening(request)
             }
             limitHeldSoundWait()
-            if mode == .recording { enterTranscribingMode() }
+            if mode == .recording, !besideTheAsk { enterTranscribingMode() }
             return
         }
         if selectionCaptureInFlight { selectionCaptureCancelled = true }
@@ -2393,7 +2397,7 @@ public final class VoiceState {
         let retainsReadQueue = stopRetainsReadQueue && shouldExitInterruptedPlayback && readQueueCount > 0
         var payload: [String: Any] = ["cmd": "stop"]
         if shouldShowTranscribing { payload["scope"] = "capture" }
-        if let takeID = theAsk ? microphoneTakeID : microphoneTakeID ?? activeBarTakeID {
+        if let takeID = theAsk ? microphoneTakeID : besideTheAsk ? activeBarTakeID : microphoneTakeID ?? activeBarTakeID {
             payload["take_id"] = takeID
             stoppingBarTakeID = takeID
             isRecordingDrainPending = true
@@ -2414,6 +2418,7 @@ public final class VoiceState {
         sendIntent(command: .stop, payload: payload,
                    retiresSelections: !retainsReadQueue && !keepsWaitingReadsThroughCapture && !keepsSelectionReadThroughCapture)
         limitHeldSoundWait()
+        if besideTheAsk { return }
         if shouldShowTranscribing {
             enterTranscribingMode()
         } else if shouldExitInterruptedPlayback {
@@ -3555,7 +3560,7 @@ public final class VoiceState {
             if deferredTakeHasEnded { showRecordingNotice("Not recording. Your last recording is still being saved. Try again in a moment.") }
             return
         }
-        let queuesBehindDrain = isRecordingDrainPending
+        let queuesBehindDrain = canRecordBehindDrain
         guard queuesBehindDrain || mode == .idle || mode == .error || mode == .speaking || isPlaybackPaused || (mode == .transcribing && canRecordDuringProcessing) else { return }
         guard queuesBehindDrain || pendingIntent?.command != .record else { return }
         quitAwaitingLegacyArchive = false
