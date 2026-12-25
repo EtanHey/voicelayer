@@ -1230,31 +1230,39 @@ export function archiveVoiceBarUntranscribedRecording(
   });
 }
 
+// How long sound that could be neither written nor archived waits in memory for the next try, as in VoiceBar.
+export const lateSoundRetry = { ms: 30_000 };
+
 // Sound that reached the daemon only after its take was over: kept as a recording of its own, untranscribed. VoiceBar
 // has let go of it, so it is a file first, and that file goes only once the archive has it (`src/kept-takes.ts`).
-function archiveLateSound(pcm: Uint8Array, silenceMode: SilenceMode, inputDevice?: RecordingInputDevice | null): void {
+// On a full disk neither may work: then it stays in memory, and both are tried again until one does.
+function archiveLateSound(
+  pcm: Uint8Array, silenceMode: SilenceMode, inputDevice?: RecordingInputDevice | null, createdAt = new Date(),
+): void {
   if (pcm.byteLength === 0) return;
   const durationMs = pcmDurationMs(pcm);
   const audioBytes = createWavBuffer(pcm);
-  let file: string | null = join(keptTakesDirectory(), `kept-${Date.now()}-captured-${randomBytes(8).toString("hex")}.wav`);
+  let file: string | null = join(keptTakesDirectory(), `kept-${createdAt.getTime()}-captured-${randomBytes(8).toString("hex")}.wav`);
   try {
     mkdirSync(keptTakesDirectory(), { recursive: true, mode: 0o700 });
     writeFileSync(`${file}.partial`, audioBytes, { mode: 0o600, flush: true });
     renameSync(`${file}.partial`, file);
   } catch (error) {
     console.error(`[voicelayer] Late sound could not be written before archiving: ${archiveDiagnosticReason(error)}`);
+    try { rmSync(`${file}.partial`, { force: true }); } catch { /* Its folder is not there either. */ }
     file = null;
   }
   try {
     const path = archiveVoiceBarUntranscribedRecording({
-      inputDevice, audioBytes, source: "voicebar", silenceMode, pushToEnd: true,
+      createdAt, inputDevice, audioBytes, source: "voicebar", silenceMode, pushToEnd: true,
       durationMs, backend: "not-transcribed", reason: "captured",
     });
     if (file) unlinkSync(file);
     console.error(`[voicelayer] Sound that arrived after its take had ended is kept as its own recording (${durationMs} ms)`);
     broadcast({ type: "archive_metadata_updated", recording_path: join(path, "audio.wav") });
   } catch (error) {
-    console.error(`[voicelayer] Sound that arrived after its take could not be archived${file ? " yet, its file stays" : ""} (${durationMs} ms): ${archiveDiagnosticReason(error)}`);
+    console.error(`[voicelayer] Sound that arrived after its take could not be archived yet, ${file ? "its file stays" : "it stays in memory"} (${durationMs} ms): ${archiveDiagnosticReason(error)}`);
+    if (!file) setTimeout(() => archiveLateSound(pcm, silenceMode, inputDevice, createdAt), lateSoundRetry.ms);
   }
 }
 

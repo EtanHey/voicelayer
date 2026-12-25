@@ -4,11 +4,11 @@ import { afterEach, expect, it, spyOn } from "bun:test";
 import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { testSocket } from "./setup/test-tmp";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import * as stt from "../stt";
-import { createWavBuffer } from "../input";
+import { createWavBuffer, lateSoundRetry } from "../input";
 import { openVoiceBarRecorder } from "../voicebar-recorder";
 import * as socketClient from "../socket-client";
 import * as trace from "../capture-lifecycle";
@@ -394,6 +394,65 @@ describe("VoiceBar's own recorder", () => {
       expect(same().map(take => take.metadata.transcription_status)).toEqual(["captured"]);
       expect(kept()).toEqual([]);
     }, 40_000);
+  }
+
+  for (const [name, archiveFailsToo] of [
+    ["the archive still gets it", false],
+    ["with the archive failing too, it stays in memory and is tried again until it is archived", true],
+  ] as const) {
+    it(`late sound whose file cannot be written: ${name}`, async () => {
+      const run = harness();
+      const state = process.env.VOICELAYER_STATE_DIR!, recordings = process.env.QA_VOICE_RECORDINGS_DIR!;
+      const bar = new FakeVoiceBar(nextSocket());
+      await record(run.take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.play(RATE, RATE);
+      await send({ cmd: "stop", take_id: run.take });
+      await until(() => run.lifecycle.some(row => row.event === "finish"), "gave up waiting", 10_000);
+      await until(() => archived(run.since).length === 1, "the first part is archived");
+      const same = () => archived(run.since).filter(take => take.pcm.equals(sound(0, 7001)));
+      // A full disk refuses both writes. Here a file stands where each folder has to be.
+      const folder = join(state, "kept-takes"), aside = join(state, "kept-takes-aside"), blocked = join(state, "not-a-folder");
+      mkdirSync(folder, { recursive: true });
+      renameSync(folder, aside);
+      writeFileSync(folder, "");
+      writeFileSync(blocked, "");
+      const retryMs = lateSoundRetry.ms;
+      lateSoundRetry.ms = 100;
+      const said: string[] = [];
+      const log = spyOn(console, "error").mockImplementation((...line) => { said.push(line.join(" ")); });
+      const refused = () => said.filter(line => line.includes("could not be archived")).length;
+      const cameAfter = Date.now();
+      let refusedBy = Infinity;
+      try {
+        if (archiveFailsToo) process.env.QA_VOICE_RECORDINGS_DIR = blocked;
+        bar.play(0, 7001); bar.end("stopped");
+        await settled();
+        if (archiveFailsToo) {
+          await until(() => refused() >= 1, "both writes refused", 3000);
+          refusedBy = Date.now();
+          expect(same()).toEqual([]);
+          await until(() => refused() >= 2, "tried again while the disk is still full", 3000);
+          process.env.QA_VOICE_RECORDINGS_DIR = recordings;
+        }
+        await until(() => same().length === 1, "archived", 3000);
+        const tries = refused();
+        await Bun.sleep(350);
+        expect([same().length, refused()]).toEqual([1, tries]); // Once, and then it is over.
+        expect(same()[0].metadata.transcription_status).toBe("captured");
+        // The time it came, not the time the disk had room again.
+        const createdAt = Date.parse(same()[0].metadata.created_at);
+        expect(createdAt).toBeGreaterThanOrEqual(cameAfter);
+        expect(createdAt).toBeLessThanOrEqual(refusedBy);
+      } finally {
+        lateSoundRetry.ms = retryMs;
+        log.mockRestore();
+        process.env.QA_VOICE_RECORDINGS_DIR = recordings;
+        rmSync(folder, { force: true });
+        rmSync(blocked, { force: true });
+        renameSync(aside, folder);
+      }
+    }, 30_000);
   }
 
   it("sound that trickles in for longer than five seconds after Stop belongs to the take", async () => {

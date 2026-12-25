@@ -71,6 +71,6 @@ Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to clo
 that, a daemon that dies and comes back at once could start sox a moment before the close (`Closing`).
 
 Outside the model: sound before the device has opened (measured, see the PR), the 200 ms kept after a Pause click, which
-press main claims and which key or button may end it (`PressCaptureTests`), a second archive failure on a full disk (late
-sound that can be neither written nor archived), and a press made before main has heard that the microphone did not open
+press main claims and which key or button may end it (`PressCaptureTests`), late sound on a full disk, which can be neither written nor
+archived (it stays in memory and is tried again, `voicebar-recorder.test.ts`), and a press made before main has heard that the microphone did not open
 for the last one. The Swift and TypeScript tests are the conformance check; no replay runs from the TLC graph.
