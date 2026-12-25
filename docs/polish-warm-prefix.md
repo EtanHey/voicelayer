@@ -44,7 +44,8 @@ What happens when something goes wrong:
 - **The server process dies during a take:** the take is delivered with its cleaned text, as for any polish failure. The daemon then launches the stock server, and keeps doing so until it restarts itself.
 - **The server process dies before it answers:** the daemon launches the stock server at once.
 - **It answers, then dies while the model loads:** nothing is launched at once. The next take starts the stock server and waits for its load.
-- **The daemon stops the server itself** (a planned stop, a start past the 120 s limit, a forced restart): that is not a crash. The next launch uses copy-ahead again.
+- **The daemon stops the server itself** (a planned stop, one start past the 120 s limit, a forced restart): that is not a crash. The next launch uses copy-ahead again.
+- **Two copy-ahead starts in a row pass the 120 s limit:** that counts like a crash. The daemon launches the stock server from then on, until it restarts itself. A server that became ready sets the count back to zero.
 - **A wrong guess:** the check drops it. A reply that changes words is still refused by the usual polish guards.
 
 Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBar LaunchAgent it goes to `~/Library/Logs/voicelayer/voicebar-err.log`. None of them contains dictated text.
@@ -57,6 +58,7 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 | `copy-ahead unavailable, using stock generation` | The hook could not load, or one request did not fit it |
 | `copy-ahead unavailable, using stock launcher` | The server script could not be read or is not a Python script |
 | `copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts` | The server process ended without the daemon stopping it |
+| `copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts` | Two starts in a row passed the 120 s limit |
 
 ## Installed-app release gate
 

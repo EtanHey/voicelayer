@@ -106,7 +106,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
         },
         appendEvent: () => {}, sleep: () => Bun.sleep(1), log: line => { lines.push(line); },
       };
-      return { commands, options, exit: async () => { exit(); await Bun.sleep(1); }, crashes: () => lines.filter(line => line === crash).length };
+      return { commands, options, lines, exit: async () => { exit(); await Bun.sleep(1); }, crashes: () => lines.filter(line => line === crash).length };
     }
 
     it("launches the stock server for the next take and stays with it", async () => {
@@ -152,6 +152,28 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
       expect(commands.map(isCopy)).toEqual([true, true]);
       expect(crashes()).toBe(0);
+    });
+
+    it("launches the stock server after two copy-ahead starts in a row passed the limit", async () => {
+      const { commands, options, lines } = await manager(() => false);
+      const slow = { ...options, isEndpointReady: async () => false, startupTimeoutMs: 20 };
+      for (let i = 0; i < 2; i++) expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      await stopSTTPolishServerAndWait();
+      await ensureSTTPolishServer(options);
+      expect(commands.map(isCopy)).toEqual([true, true, false, false]);
+      expect(lines.filter(line => line.includes("not ready in time twice in a row"))).toHaveLength(1);
+    });
+
+    it("counts slow starts from zero again once a server was ready", async () => {
+      const { commands, options } = await manager(() => false);
+      const slow = { ...options, isEndpointReady: async () => false, startupTimeoutMs: 20 };
+      expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      await stopSTTPolishServerAndWait();
+      expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
+      expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
+      expect(commands.map(isCopy)).toEqual([true, true, true, true]);
     });
 
     it("keeps copy-ahead after a forced restart of its own silent server", async () => {

@@ -89,8 +89,10 @@ import { isDefaultVoiceBarSocketPath } from "./paths";
 const DEFAULT_POLISH_PORT = 8080;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
-// A copy-ahead server exited without being asked to: stock launches only, until this daemon restarts.
+// A copy-ahead server exited without being asked to, or two starts in a row passed the limit:
+// stock launches only, until this daemon restarts.
 let copyAheadCrashed = false;
+let copyAheadSlowStarts = 0;
 // Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
 const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
 
@@ -520,6 +522,7 @@ export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
   shuttingDown = false;
   copyAheadCrashed = false;
+  copyAheadSlowStarts = 0;
   presenceWatchSpent = null;
   cacheCapSupport.clear();
   polishBaseline = null;
@@ -836,6 +839,7 @@ async function startAndWaitForPolishServer(
         },
         { topic: "voice.transcription" },
       );
+      if (copyAhead) copyAheadSlowStarts = 0;
       const ready = { status: "ready", pid: proc.pid } as const;
       if (probe) primed = { proc, probe, ready };
       return ready;
@@ -843,6 +847,11 @@ async function startAndWaitForPolishServer(
     await Promise.race([(options.sleep ?? Bun.sleep)(500), proc.exited ?? new Promise<never>(() => {})]);
   }
   if (cancelled()) return abandon();
+  // Once can be a busy Mac. A server that never gets ready must not keep polish away for good.
+  if (copyAhead && !copyAheadCrashed && ++copyAheadSlowStarts >= 2) {
+    copyAheadCrashed = true;
+    log("[voicelayer-polish] copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts");
+  }
 
   appendEvent(
     "transcription.polish_server_timeout",
