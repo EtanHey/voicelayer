@@ -1281,7 +1281,8 @@ describe("stt-polish", () => {
     expect(result.text).toContain("before the veldkora veldnora from the Velcpora-L, but");
     expect(result.text).toContain("veldbora is veldcora ant and");
     expect(result.text).toContain("velceora—there's a cc-velcdora");
-    expect(exactWords(result.text)).toBe(exactWords(cleanedText));
+    // Polish gives cleanup's pronoun "1 of them" its word back.
+    expect(exactWords(result.text)).toBe(exactWords(cleanedText.replaceAll(" 1 ", " one ")));
   });
 
   // T8A: invented commands, count preservation only; no spaced-slash allowance.
@@ -1442,13 +1443,13 @@ describe("stt-polish", () => {
     });
 
     // Before w43 the whole take came back raw. Now only the sentence whose
-    // "0" became "no" stays raw; the last sentence keeps its polish, "1" included.
+    // "0" became "no" stays raw; the last sentence keeps its polish, "one" included.
     expect(result).toMatchObject({
       status: "partial",
       polished: true,
       polishedText: polished,
       error: "polish response changed lexical content or order",
-      text: "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's 0 numbering and there's no corrections. The .at file seems to be 1 of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.",
+      text: "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's 0 numbering and there's no corrections. The .at file seems to be one of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.",
     });
   });
 
@@ -2026,6 +2027,12 @@ describe("stt-polish", () => {
     ["it took six seconds", "It took 6 seconds.", "It took six seconds."],
     ["twenty six people came", "26 people came.", "Twenty six people came."],
     ["pick this one please", "Pick this 1, please.", "Pick this one, please."],
+    ["but the next 1 went through", "But the next one went through.", "But the next one went through."],
+    ["we need 6 and the first 1 failed", "We need six, and the first one failed.", "We need 6, and the first one failed."],
+    ["open step 1 now", "Open step one now.", "Open step 1 now."],
+    ["1 of 3 failed", "One of three failed.", "1 of 3 failed."],
+    ["1, 2, and 3 failed", "One, two, and three failed.", "1, 2, and 3 failed."],
+    ["it takes 1 or 2 days", "It takes one or two days.", "It takes 1 or 2 days."],
     ["use the third option", "Use the 3rd option.", "Use the third option."],
     ["take the 21st train", "Take the twenty-first train.", "Take the 21st train."],
     ["1. Wait six seconds.\n2. Wait 6 more.", "1. Wait 6 seconds.\n2. Wait six more.", "1. Wait six seconds.\n2. Wait 6 more."],

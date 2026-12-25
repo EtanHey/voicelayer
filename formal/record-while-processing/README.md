@@ -11,7 +11,7 @@ bash formal/record-while-processing/conformance.sh
 ```
 
 Default checks run every exact-property mutant and the event-anchored witness
-queries, then generate both corpora. Logs and graphs stay in `.build.noindex/`;
+queries, then generate both corpora. Logs stay in `.build.noindex/`, graphs do not;
 `check.sh --record` explicitly refreshes normalized committed evidence and the
 checksum-bound corpus. The versioned TLC jar is verified against `formal/tlc.lock.json`.
 No positive graph is truncated by a state/depth constraint.

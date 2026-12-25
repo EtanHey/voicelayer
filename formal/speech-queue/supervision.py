@@ -1,7 +1,12 @@
 import os
+from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from graph_retention import held_fds
 
 
 class Supervisor:
@@ -39,6 +44,7 @@ class Supervisor:
         remaining = min(seconds, self.deadline - time.monotonic())
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, remaining)
+        kwargs.setdefault("pass_fds", held_fds())
         with log.open("wb", buffering=0) as output:
             child = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                      start_new_session=True, **kwargs)

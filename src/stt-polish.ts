@@ -1714,6 +1714,18 @@ function startsNumberSentence(text: string, start: number): boolean {
   return !prefix || /[!?]$/u.test(prefix) || text.slice(prefix.length, start).includes("\n");
 }
 
+// Cleanup writes most lone "one"s as 1, pronouns included ("the first 1").
+// When polish gives the word back it stays, except as a label's number or in
+// a number phrase, whose other number is restored too ("step 1", "1 of 3").
+function keepsProseOne(reply: string, spans: ReturnType<typeof numberSpans>, i: number): boolean {
+  if (!/^one$/iu.test(reply.slice(spans[i].start, spans[i].end))) return false;
+  if (/\b(?:number|step|version|tier|level|line|row|column|page|chapter|section|item|option|port|code|route)[ \t]+$/iu
+    .test(reply.slice(0, spans[i].start))) return false;
+  const joined = (a: number) => spans[a] && spans[a + 1] &&
+    /^(?:,|,?[ \t]+(?:or|and|to|through|in|of|out of|plus|minus|by|times))[ \t]+$/iu.test(reply.slice(spans[a].end, spans[a + 1].start));
+  return !joined(i - 1) && !joined(i);
+}
+
 // Project only equal values in order. Full lexical validation still runs on
 // the result, including pronoun protection, and polishedText keeps the reply.
 function restoreNumberForms(cleaned: string, reply: string): string {
@@ -1734,6 +1746,7 @@ function restoreNumberForms(cleaned: string, reply: string): string {
       uncertain++;
       continue;
     }
+    if (keepsProseOne(reply, target, i)) continue;
     let spelling = cleaned.slice(from.start, from.end);
     if (!from.digit && startsNumberSentence(reply, to.start)) {
       spelling = spelling[0].toUpperCase() + spelling.slice(1);

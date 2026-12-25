@@ -8,7 +8,7 @@ import VoiceBarUI
 final class UIE2ESafetyTests: XCTestCase {
     func testDeviceFreeLevelEngineExercisesMonitorWithoutConstructingAVAudioEngine() throws {
         let engine = UIE2ENoDeviceLevelEngine()
-        let monitor = AudioLevelMonitor(engine: engine) { _ in }
+        let monitor = AudioLevelMonitor(engine: engine, queue: nil) { _ in }
         monitor.start()
         XCTAssertEqual(engine.starts, 1)
         monitor.stop()
