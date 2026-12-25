@@ -33,12 +33,13 @@ export default function Docs() {
         role="region"
         aria-label="Homebrew installation commands"
         tabIndex={0}
-        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-sm whitespace-pre text-text"
+        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre text-text"
       >
         <code>{`brew tap etanhey/layers
 brew trust etanhey/layers
 brew install etanhey/layers/voicelayer
-brew install --cask etanhey/layers/voicebar`}</code>
+brew install --cask \\
+  etanhey/layers/voicebar`}</code>
       </pre>
 
       <h2 className="mt-10 mb-3 font-display text-2xl text-text">2. Prepare local transcription</h2>
@@ -50,11 +51,16 @@ brew install --cask etanhey/layers/voicebar`}</code>
         role="region"
         aria-label="Whisper model commands"
         tabIndex={0}
-        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-sm whitespace-pre text-text"
+        className="my-4 overflow-x-auto rounded-xl bg-bg-card p-4 font-mono text-[13px] sm:text-sm whitespace-pre text-text"
       >
         <code>{`brew install whisper-cpp
 mkdir -p ~/.cache/whisper
-curl -fL --no-clobber -o ~/.cache/whisper/ggml-large-v3-turbo.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin`}</code>
+curl -fL --no-clobber \\
+  -o ~/.cache/whisper/\\
+ggml-large-v3-turbo.bin \\
+  https://huggingface.co/ggerganov\\
+/whisper.cpp/resolve/main\\
+/ggml-large-v3-turbo.bin`}</code>
       </pre>
       <p>
         Whisper runs on your Mac. A configured Wispr Flow fallback sends audio
