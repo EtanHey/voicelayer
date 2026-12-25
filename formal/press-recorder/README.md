@@ -77,7 +77,8 @@ covers them (`PressCaptureTests`):
 - `HearExpired` never touches the bar of another take. In the code the message about an old take could take the bar from
   the next one, whose release was then ignored: `testTheNoticeForAnOldTakeDoesNotSwallowTheReleaseOfTheNextOne`, and
   `testTheNoticeForAnOldTakeIsShownAfterTheNextOnes` for a message that waits.
-- He cannot cancel after `record` was sent. In the code Escape on an Ask could cancel his own take beside it instead:
+- He cannot cancel after `record` was sent, and the model has no Ask to stop. In the code Escape or Stop on an Ask could
+  reach his own take beside it instead: `testStoppingTheAskBesideAnUnfetchedHoldEndsTheAsk`,
   `testCancellingTheAskDoesNotSilenceTheHoldItReplaced`, and `testCancellingTheAskLeavesTheTakeThatIsOpeningAlone` for a
   second take the daemon has only just been asked for.
 

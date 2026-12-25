@@ -2358,9 +2358,16 @@ public final class VoiceState {
         sendCommand?(["cmd": "health"])
     }
 
+    /// Ends what he sees. While an Ask records beside a take of his that nobody has fetched, that is the Ask. Only letting
+    /// go of the key (or the press that unlocks it) still means his own take, until that one has been stopped.
     public func stop(physicalPress: Bool = false) {
+        let hisHasStopped = deferredTakeHasEnded || (activeBarTakeID != nil && activeBarTakeID == stoppingBarTakeID)
+        stop(physicalPress: physicalPress, theAsk: isAskCapture && (!physicalPress || hisHasStopped))
+    }
+
+    private func stop(physicalPress: Bool, theAsk: Bool) {
         supersedePendingSpeechSeek()
-        if let deferred = deferredBarRecording {
+        if !theAsk, let deferred = deferredBarRecording {
             // He let go now, whenever the daemon gets to this take.
             if let deferredRecordingTakeID { pressRecording?.finish(takeID: deferredRecordingTakeID, keepsTail: true) }
             switch deferred {
@@ -2381,12 +2388,12 @@ public final class VoiceState {
         let shouldShowTranscribing = mode == .recording
         // Legacy/MCP Stop changes presentation immediately, before the daemon saves.
         // Owned takes already retain isRecordingDrainPending until archive settlement.
-        if shouldShowTranscribing, activeCaptureTakeID == nil { quitAwaitingLegacyArchive = true }
+        if shouldShowTranscribing, theAsk || activeCaptureTakeID == nil { quitAwaitingLegacyArchive = true }
         let shouldExitInterruptedPlayback = mode == .speaking
         let retainsReadQueue = stopRetainsReadQueue && shouldExitInterruptedPlayback && readQueueCount > 0
         var payload: [String: Any] = ["cmd": "stop"]
         if shouldShowTranscribing { payload["scope"] = "capture" }
-        if let takeID = microphoneTakeID ?? activeBarTakeID {
+        if let takeID = theAsk ? microphoneTakeID : microphoneTakeID ?? activeBarTakeID {
             payload["take_id"] = takeID
             stoppingBarTakeID = takeID
             isRecordingDrainPending = true
@@ -3655,7 +3662,7 @@ public final class VoiceState {
     /// daemon was told about is the daemon's, until the recorder says that no daemon came for it.
     public func pressRecordingEnded(takeID: String, _ end: PressRecordingEnd) {
         if case let .queued(request) = deferredBarRecording, request.takeID == takeID {
-            if end == .lost { return stop() } // What he said until then is transcribed as usual.
+            if end == .lost { return stop(physicalPress: false, theAsk: false) } // What he said until then is transcribed as usual.
             dropWaitingTake(request)
             let notice = Self.keptNotice(hasSound: end == .kept)
             return showRecordingNotice(notice.message, seconds: notice.seconds)
@@ -3756,7 +3763,7 @@ public final class VoiceState {
             event["type"] as? String == "audio_level"
         guard matchesTake, opened else { return }
         deferredBarRecording = nil
-        if request.stopOnOpen { stop(physicalPress: request.physicalStop) }
+        if request.stopOnOpen { stop(physicalPress: request.physicalStop, theAsk: false) }
     }
 
     /// Snapshots project all owners. A result's take identity never becomes the current capture.
