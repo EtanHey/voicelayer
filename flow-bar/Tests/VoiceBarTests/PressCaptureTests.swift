@@ -670,6 +670,32 @@ import XCTest
         }
     }
 
+    /// He lets go with the Ask on screen, then stops the Ask with the button: first his own take ends, then the Ask, each once.
+    func testStoppingTheAskAfterLettingGoOfTheHoldEndsEachOnce() throws {
+        var limits = PressRecorder.Limits()
+        limits.ownerless = 1.5
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+        showJobs(app, "idle", microphone: nil)
+        play([(0, .down), (1200, .up)], context)
+        runMain { !self.records.isEmpty }
+        let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+        try answerRecord(app, "accept")
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 6400 }
+        app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "vad", "bar_owned": false])
+        XCTAssertTrue(stops.isEmpty)
+        runMain(2) { !self.stops.isEmpty }
+        XCTAssertEqual(stops.map { $0["take_id"] as? String }, [takeID], "letting go ends his own take")
+        app.commandRouter.handleStop()
+        XCTAssertEqual(stops.map { $0["take_id"] as? String }, [takeID, nil], "the button ends the Ask")
+        XCTAssertEqual(app.voiceState.mode, .transcribing)
+        try assertClosedAndKept(app, microphone, takeID, "after both")
+        app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording"])
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
+        XCTAssertEqual(stops.count, 2, "neither ends twice")
+        XCTAssertFalse(sent.contains { $0["cmd"] as? String == "cancel" })
+    }
+
     func testStoppingAnAskWithNoHoldBesideItIsAsBefore() throws {
         for key in [false, true] {
             sent = []
