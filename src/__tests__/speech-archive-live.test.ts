@@ -78,6 +78,7 @@ test("capture Cancel preserves a queue-owned preparing archive", async () => {
 describe("10k terminal archive recovery", () => {
   const root = join(process.env.VOICELAYER_TEST_RUN_ROOT!, "ten-thousand-terminal");
   const day = join(root, "2026-10-26");
+  // Writing 10,000 folders took 5.4 s on a busy M4 (25 Dec): over Bun's 5 s hook default. The limit below is this setup's only.
   beforeAll(() => {
     mkdirSync(root, { mode: 0o700 });
     mkdirSync(day, { mode: 0o700 });
@@ -86,7 +87,7 @@ describe("10k terminal archive recovery", () => {
       mkdirSync(dir, { mode: 0o700 });
       writeFileSync(join(dir, "metadata.json"), '{"source":"speak","status":"completed"}', { mode: 0o600 });
     }
-  });
+  }, 60_000);
 
   test("startup recovery stays off the event loop with 10k terminal records", async () => {
     const original = process.env.QA_VOICE_RECORDINGS_DIR!;
