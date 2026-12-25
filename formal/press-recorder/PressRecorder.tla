@@ -175,8 +175,9 @@ Open == /\ ~quit /\ \E t \in Using: ~started[t]
         /\ open' = TRUE /\ started' = [t \in Takes |-> started[t] \/ wants[t]]
         /\ UNCHANGED <<st, said, inBar, onTheWay, due, stopping, ended, paused, daemon, shown, quit, bad>>
 
-\* No permission, or the device refuses. There is no sound. A take that was offered already just fails.
-OpenFails(t) == /\ ~open /\ wants[t] /\ ~started[t] /\ Wipe({t}, IF st[t] = "pressed" THEN "noMic" ELSE "gone")
+\* No permission, or the device refuses. There is no sound. A take that was offered already just fails. The recorder's
+\* queue opens them in the order of their presses.
+OpenFails(t) == /\ ~open /\ wants[t] /\ ~started[t] /\ (\A u \in Older(t): ~wants[u]) /\ Wipe({t}, IF st[t] = "pressed" THEN "noMic" ELSE "gone")
                 /\ UNCHANGED <<due, ends, paused, daemon, shown, quit, bad>>
 
 \* One dictation hears, the newest; a press nobody has decided about hears too, and the older take waits for that.

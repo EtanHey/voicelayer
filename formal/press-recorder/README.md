@@ -12,8 +12,10 @@ open or goes away, the memory limit (`Full`), Pause, a start without a header af
 (`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
 daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-Status 2026-12-25: written and parsed, **never model-checked**. The table lists what each config must show; none of it
-has been seen yet, and the size of the state space is not known. The run waits for PR #1117.
+Status 2026-12-25: first run. Every mutant below failed on exactly its rule and `Progress` passed (135,701 states).
+`Complete` and `ThirdPress` stopped on `OneMicrophone`, through a step the recorder cannot take: a second press failed
+to open before the first had tried, while the recorder's queue opens them in order. `OpenFails` now says so. The two
+have **not passed yet**, and there is no receipt yet.
 
 Run: `bash formal/press-recorder/check.sh`.
 
