@@ -190,6 +190,23 @@ class FastStarts(unittest.TestCase):
                     self.assertEqual(now, said)
                     self.assertEqual(after[0], whole - fixed)
 
+    def test_the_state_takes_no_more_room_than_after_an_ordinary_start(self):
+        def rooms():
+            with Start(self) as one:
+                one.ask(PROBE, 1)
+                key = one.owner.model_provider.model_key
+                entries = one.owner.prompt_cache._trie
+                layers = entries.get(key, entries.search(key, Start.tokenize(None, SimpleNamespace(
+                    request_type="chat", tools=None, messages=chat(PROBE)), SimpleNamespace(chat_template_kwargs=None))[0]).longer).prompt_cache
+                return one.lines[0], [(layer.keys.shape, layer.values.shape) for layer in layers]
+
+        with patch.object(fast, "write"):
+            slow = rooms()
+        self.save()
+        now = rooms()
+        self.assertEqual((slow[0][:8], now[0]), ("not used", "used"))
+        self.assertEqual(now[1], slow[1])
+
     def test_the_file_has_the_instructions_and_nothing_else(self):
         self.save()
         head, body = fast.read(self.path)

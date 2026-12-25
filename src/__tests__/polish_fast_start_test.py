@@ -1,6 +1,7 @@
 """Standard library only. The saved file by itself: what is written, what is refused, what is left behind."""
 import hashlib
 import json
+import mmap
 import os
 from pathlib import Path
 import stat
@@ -37,6 +38,8 @@ class SavedFile(unittest.TestCase):
         self.write()
         head, body = fast.read(self.path)
         self.assertEqual((head, bytes(body)), (WHO, b"".join(CHUNKS)))
+        # Memory from Python's own allocator stays with the process: 195 MiB more for the whole life of the server.
+        self.assertIs(type(body.obj), mmap.mmap)
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o600)
         self.assertEqual(self.names(), [fast.NAME])
 

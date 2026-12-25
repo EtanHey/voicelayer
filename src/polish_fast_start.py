@@ -10,6 +10,7 @@ import hashlib
 import itertools
 import json
 import math
+import mmap
 import os
 import re
 import shutil
@@ -65,7 +66,9 @@ def read(path):
             raise Refused("not private")
         if info.st_size > MAX_SIZE:
             raise Refused("over 1 GiB")
-        data = memoryview(file.read())
+        # A mapping of its own goes back to the system when it is let go. Python would keep the memory of a bytes object.
+        data = memoryview(mmap.mmap(-1, max(info.st_size, 1)))
+        file.readinto(data)
     body, seal = data[:-32], data[-32:]
     if hashlib.sha256(body).digest() != seal:
         raise Refused("damaged")
@@ -202,7 +205,8 @@ class FastStart:
         layers = []
         for state in zip(arrays[::2], arrays[1::2]):
             layers.append(self.KVCache())
-            layers[-1].state = state
+            # As a prefill does it: the same room, which the rest of the prompt still fits in.
+            layers[-1].update_and_fetch(*state)
         self.say("used")
         return layers, tokens[len(fixed):]
 
