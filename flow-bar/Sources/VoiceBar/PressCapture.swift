@@ -83,7 +83,7 @@ final class PressCapture: PressRecording {
     }
 
     func finish(takeID: String, keepsTail: Bool) { recorder?.stop(takeID: takeID, keepTail: keepsTail) }
-    func keep(takeID: String, cancelled: Bool) { recorder?.keep(takeID: takeID, cancelled: cancelled) }
+    func keep(takeID: String, cancelled: Bool) -> Bool? { recorder?.keep(takeID: takeID, cancelled: cancelled) }
     func keepUnfetched() { recorder?.keepUnfetched() }
     func keepUnfetched(except awaited: Set<String>) -> [String: Bool] { recorder?.keepUnfetched(except: awaited) ?? [:] }
     func holds(takeID: String) -> Bool { recorder?.holds(takeID: takeID) ?? false }

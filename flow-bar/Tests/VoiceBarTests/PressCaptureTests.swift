@@ -337,6 +337,67 @@ import XCTest
         XCTAssertFalse(microphone.isOpen)
     }
 
+    /// He let go of the first one before the daemon answered, and the daemon refuses it. No snapshot tells the bar that
+    /// nothing is left to finish. The next one is asked for once and is his as usual, whichever came first.
+    func testARefusedStartDoesNotHoldUpTheNextDictation() throws {
+        let again = GestureStateMachine.stopReleaseDebounceMs + 20
+        for handsFree in [false, true] {
+            for pressedBefore in [false, true] {
+                let label = "\(handsFree ? "hands-free" : "held"), pressed \(pressedBefore ? "before" : "after") the refusal"
+                sent = []
+                let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+                play([(0, .down), (400, .up)], context)
+                runMain { !self.stops.isEmpty }
+                let first = try XCTUnwrap(records.first), firstID = try XCTUnwrap(first["take_id"] as? String)
+                let next: [(at: Int, Edge)] = handsFree
+                    ? [(again, .down), (again + 70, .up), (again + 180, .down), (again + 240, .up)] : [(again, .down)]
+                let refuse = { app.voiceState.handleEvent(["type": "ack", "command": "record", "outcome": "reject",
+                                                           "reason": "busy", "id": first["id"] ?? ""]) }
+                if pressedBefore {
+                    play(next, context)
+                    runMain { app.voiceState.queuedRecordingTakeID != nil }
+                    runMain(0.5)
+                    XCTAssertEqual(records.count, 1, label)
+                    refuse()
+                    XCTAssertEqual(app.voiceState.mode, .recording, "\(label): the bar shows the one he speaks")
+                    XCTAssertNil(app.voiceState.errorMessage, label)
+                } else {
+                    refuse()
+                    XCTAssertEqual(app.voiceState.errorMessage, "busy", label)
+                    play(next, context)
+                    runMain(2) { self.records.count == 2 }
+                    runMain(0.5)
+                }
+                XCTAssertFalse(app.voiceState.isRecordingDrainPending, "\(label): nothing is left to finish")
+                XCTAssertEqual(records.count, 2, "\(label): asked for once")
+                guard records.count == 2, let secondID = records[1]["take_id"] as? String else { continue }
+                XCTAssertNotEqual(secondID, firstID, label)
+                try answerRecord(app, "accept")
+                let reader = try XCTUnwrap(RecorderReader(records[1]["recorder"]), label)
+                app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "ptt", "bar_owned": true, "take_id": secondID,
+                                            "mic_take_id": secondID, "recording_jobs": [["take_id": secondID, "kind": "live", "phase": "capturing"]]])
+                runMain(0.4)
+                XCTAssertTrue(microphone.isOpen, label)
+                play(handsFree ? [(0, .down), (70, .up)] : [(0, .up)], context)
+                runMain(2) { self.stops.contains { $0["take_id"] as? String == secondID } }
+                XCTAssertEqual(stops.compactMap { $0["take_id"] as? String }, [firstID, secondID], "\(label): each ends once")
+                XCTAssertEqual(reader.readFrames().reason, "stopped", "\(label): the daemon gets all of it")
+                XCTAssertGreaterThan(reader.samples.count, PacedMicrophone.rate / 2, label)
+                XCTAssertNil(PacedMicrophone.gap(in: reader.samples), label)
+                runMain(2) { !microphone.isOpen }
+                XCTAssertFalse(microphone.isOpen, label)
+                showJobs(app, "idle", microphone: nil)
+                let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+                runMain(2) { !KeptFile.all(beside: path).isEmpty }
+                XCTAssertEqual(KeptFile.all(beside: path).map { $0.name.hasSuffix("-captured-\(firstID).wav") }, [true], "\(label): only the first is a file")
+                if pressedBefore {
+                    runMain(1) { app.voiceState.errorMessage != nil }
+                    XCTAssertEqual(app.voiceState.errorMessage, Self.kept, "\(label): told once the bar is free")
+                }
+            }
+        }
+    }
+
     // MARK: A take no daemon will fetch, whatever took it away
 
     /// He is hands-free, so no key-up will ever close this microphone.

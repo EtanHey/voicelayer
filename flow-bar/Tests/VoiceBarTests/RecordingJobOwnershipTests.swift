@@ -36,6 +36,51 @@ final class RecordingJobOwnershipTests: XCTestCase {
             "recording_jobs": jobs.map { ["take_id": $0.0, "kind": $0.1, "phase": $0.2] }])
     }
 
+    /// The same without VoiceBar's own recorder, and through to the text. "Never sent" and "no answer in time" end a start
+    /// the way a refusal does. Nothing here tells the bar that the microphone is free.
+    func testAStartThatEndsEarlyLeavesTheNextDictationItsText() throws {
+        for end in ["refused", "never sent", "no answer"] {
+            for pressedBefore in [false, true] {
+                let label = "\(end), pressed \(pressedBefore ? "before" : "after")"
+                let state = makeState()
+                var commands: [[String: Any]] = []
+                var records: [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+                state.frontmostAppProvider = { nil }
+                state.sendCommand = { commands.append($0) }
+                state.recordStartAckTimeout = end == "no answer" ? .milliseconds(100) : .seconds(30)
+                state.record(pressToTalk: true)
+                let first = try XCTUnwrap(records.first)
+                state.stop()
+                if pressedBefore { state.record(pressToTalk: true) }
+                XCTAssertEqual(records.count, 1, label)
+                switch end {
+                case "refused":
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": first["id"] ?? ""])
+                case "never sent": state.handleCommandDeliveryFailure(first)
+                default:
+                    let limit = Date().addingTimeInterval(3)
+                    while state.errorMessage == nil, records.count == 1, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                }
+                state.recordStartAckTimeout = .seconds(30)
+                XCTAssertFalse(state.isRecordingDrainPending, label)
+                if !pressedBefore { state.record(pressToTalk: true) }
+                XCTAssertEqual(records.count, 2, label)
+                guard records.count == 2, let id = records[1]["take_id"] as? String else { continue }
+                XCTAssertEqual(state.mode, .recording, label)
+                XCTAssertNil(state.errorMessage, label)
+                state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records[1]["id"] ?? ""])
+                micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+                state.stop()
+                XCTAssertEqual(commands.last?["take_id"] as? String, id, label)
+                snapshot(state, jobs: [(id, "live", "processing")])
+                state.handleEvent(["type": "transcription", "take_id": id, "job_kind": "live", "delivery_id": id, "text": "Synthetic next one"])
+                XCTAssertEqual(state.recentTranscriptionEntries.first?.text, "Synthetic next one", label)
+                snapshot(state, jobs: [])
+                XCTAssertFalse(state.isRecordingDrainPending, label)
+            }
+        }
+    }
+
     func testOwnedLiveFinalKeepsPolishMetadataWithoutHistoryPartialOrDuplicateOverwrite() {
         let state = makeState()
         state.frontmostAppProvider = { nil }

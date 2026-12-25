@@ -3697,15 +3697,19 @@ public final class VoiceState {
             heldSoundTakeID = nil
             if pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
         }
-        if stoppingBarTakeID == takeID, microphoneTakeID == nil {
-            stoppingBarTakeID = nil
-            isRecordingDrainPending = false
-        }
+        endDrain(of: takeID)
         if activeBarTakeID == takeID {
             activeBarTakeID = nil
             barInitiatedRecording = false
             barInitiatedTimeout?.cancel()
         }
+    }
+
+    /// He has ended this take, and the daemon's microphone is not in it: nothing more has to finish before the next one.
+    private func endDrain(of takeID: String) {
+        guard stoppingBarTakeID == takeID, microphoneTakeID != takeID else { return }
+        stoppingBarTakeID = nil
+        isRecordingDrainPending = false
     }
 
     /// His dictations a daemon may still come for: one that waits for its turn, one whose `record` is unanswered or has
@@ -6433,7 +6437,7 @@ public final class VoiceState {
                 return
             }
             recordStartAckTimeoutTask?.cancel()
-            pendingIntent = PendingIntent(id: id, command: command)
+            pendingIntent = PendingIntent(id: id, command: command, takeID: command == .record ? payload["take_id"] as? String : nil)
             if command == .record {
                 if heldSoundTakeID == nil { scheduleRecordStartAckTimeout(id: id) } else if deferredTakeHasEnded { limitHeldSoundWait() }
             }
@@ -6743,12 +6747,24 @@ public final class VoiceState {
         }
 
         recordStartAckTimeoutTask?.cancel()
+        let askedFor = pendingIntent?.takeID
         pendingIntent = nil
         if ack.command == .record {
             if ack.outcome == .accept { awaitFetch() }
+            var hadSound: Bool?
             // This one also when he has ended it, at once. `keepDictationsNobodyAwaits` has the rest.
-            if ack.outcome == .reject, let heldSoundTakeID { pressRecording?.keep(takeID: heldSoundTakeID, cancelled: false) }
+            if ack.outcome == .reject, let heldSoundTakeID { hadSound = pressRecording?.keep(takeID: heldSoundTakeID, cancelled: false) }
             heldSoundTakeID = nil
+            if ack.outcome == .reject, let askedFor {
+                endDrain(of: askedFor)
+                if queuedRecordingTakeID != nil {
+                    // The next one is already being recorded. It has the bar, and its turn comes now.
+                    forgetSentTake(askedFor)
+                    if let hadSound { keptDictationNotice = Self.keptNotice(hasSound: hadSound) }
+                    else { showConfirmation(ack.reason ?? "Unable to start recording", duration: 4) }
+                    return startQueuedRecordingIfCaptureReleased()
+                }
+            }
         }
 
         if ack.command == .retranscribeLast {

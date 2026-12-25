@@ -273,13 +273,16 @@ final class PressRecorder: @unchecked Sendable {
     }
 
     /// The daemon refused the take, or it was never sent: the microphone closes and what was said becomes a file.
-    func keep(takeID: String, cancelled: Bool) {
-        let found = lock.withLockUnchecked { () -> Bool in
-            guard let take = takes.first(where: { $0.takeID == takeID && $0.keptAs == nil }) else { return false }
+    @discardableResult
+    func keep(takeID: String, cancelled: Bool) -> Bool? {
+        let hadSound = lock.withLockUnchecked { () -> Bool? in
+            guard let take = takes.first(where: { $0.takeID == takeID && $0.keptAs == nil }) else { return nil }
+            let hadSound = take.heldBytes > 0
             leave(take, as: cancelled ? .cancelled : .captured)
-            return true
+            return hadSound
         }
-        if found { queue.async { self.closeIfUnused(); self.settle() } }
+        if hadSound != nil { queue.async { self.closeIfUnused(); self.settle() } }
+        return hadSound
     }
 
     /// The daemon is gone. Nobody will fetch what it had not fetched yet.

@@ -23,7 +23,9 @@ public protocol PressRecording: AnyObject {
     /// The microphone closes (after the usual tail); what was said stays for the daemon.
     func finish(takeID: String, keepsTail: Bool)
     /// The daemon will not ask for this sound. What was said still reaches the archive, as a file.
-    func keep(takeID: String, cancelled: Bool)
+    /// Returns whether it had any sound, or nil when there was nothing here to keep.
+    @discardableResult
+    func keep(takeID: String, cancelled: Bool) -> Bool?
     /// The daemon is gone: every dictation it had not fetched ends here and is kept.
     func keepUnfetched()
     /// The same for every dictation still going on but these. Returns the kept ones, and whether each had any sound.
