@@ -36,18 +36,21 @@ class CopyAhead(unittest.TestCase):
             self.assertEqual(sys.argv, argv[1:])
             return install.call_count, sys.path[:], errors.getvalue().splitlines()
 
-    def test_only_the_checked_pair_installs(self):
-        for lm, mlx, count in [("0.31.3", "0.32.0", 1), ("0.31.3", "0.31.2", 0), ("0.31.3", "0.32.1", 0),
-                               ("0.31.3", "0.33.0", 0), ("0.32.2", "0.32.0", 0), ("unknown", "unknown", 0)]:
+    def test_only_checked_pairs_install(self):
+        for lm, mlx, count in [("0.31.3", "0.31.2", 1), ("0.31.3", "0.32.0", 1),
+                               ("0.31.3", "0.31.1", 0), ("0.31.3", "0.31.3", 0), ("0.31.3", "0.32.1", 0),
+                               ("0.31.3", "0.33.0", 0), ("0.31.2", "0.31.2", 0), ("0.32.2", "0.32.0", 0),
+                               ("0.31.2", "0.31.3", 0), ("unknown", "unknown", 0), (None, None, 0)]:
             with self.subTest(lm=lm, mlx=mlx):
                 self.assertEqual(self.launch(lm, mlx)[0], count)
 
     def test_console_import_path(self):
-        for mlx in ("0.32.0", "unknown"):
+        for mlx in ("0.31.2", "0.32.0", "unknown"):
             self.assertEqual(self.launch("0.31.3", mlx)[1], ["/fixture", "/other"])
 
     def test_startup_message(self):
-        self.assertEqual(self.launch("0.31.3", "0.32.0")[2], ["copy-ahead installed"])
+        for mlx in ("0.31.2", "0.32.0"):
+            self.assertEqual(self.launch("0.31.3", mlx)[2], ["copy-ahead installed"])
         self.assertEqual(self.launch("0.31.3", "0.33.0")[2],
                          ["copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"])
         self.assertEqual(self.launch("0.31.3", "0.32.0", RuntimeError())[2],

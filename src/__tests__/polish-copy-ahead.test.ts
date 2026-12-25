@@ -15,17 +15,17 @@ it("verifies greedy rows and cache rollback without loading MLX", () => {
 });
 
 // The real MLX-LM server code, with a tiny random model on the CPU. It needs
-// the one interpreter that has the checked MLX-LM and MLX pair.
-const binary = "/opt/homebrew/bin/mlx_lm.server";
-const python = existsSync(binary) ? /^#!(\S+)/.exec(readFileSync(binary, "utf8"))?.[1] : undefined;
+// an interpreter that has a checked MLX-LM and MLX pair.
+const binary = ["/Library/Frameworks/Python.framework/Versions/3.13/bin/mlx_lm.server", "/opt/homebrew/bin/mlx_lm.server"].find(path => existsSync(path));
+const python = binary && /^#!(\S+)/.exec(readFileSync(binary, "utf8"))?.[1];
 const checked = python && Bun.spawnSync([python, "-B", "-c", `
 import sys
 from importlib.metadata import version
 sys.path.insert(0, sys.argv[1])
 import polish_copy_ahead
-sys.exit((version("mlx-lm"), version("mlx")) != polish_copy_ahead.CHECKED)
+sys.exit((version("mlx-lm"), version("mlx")) not in polish_copy_ahead.CHECKED)
 `, join(import.meta.dir, "..")], { env: process.env, stderr: "ignore" }).exitCode === 0;
-if (!checked) console.warn("SKIP polish copy-ahead against real MLX-LM: the checked MLX pair is not installed");
+if (!checked) console.warn("SKIP polish copy-ahead against real MLX-LM: no checked MLX pair is installed");
 
 it.skipIf(!checked)("gives stock replies and caches through the real MLX-LM server code", () => {
   run(python!, "polish_copy_ahead_real_test.py");

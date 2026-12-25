@@ -59,6 +59,7 @@ describe("stt-polish-server", () => {
     const binary = join(process.env.VOICELAYER_STATE_DIR!, "fixture-mlx_lm.server");
     await Bun.write(binary, "#!/usr/bin/python3\n# No server or model in this fixture.\n");
     for (const [version, expected] of [
+      ["0.31.2", "copy-ahead installed"],
       ["0.32.0", "copy-ahead installed"],
       ["0.33.0", "copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"],
     ]) {

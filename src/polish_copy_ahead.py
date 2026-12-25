@@ -8,9 +8,9 @@ import os
 import runpy
 import sys
 
-# MLX-LM and MLX, as checked token for token against stock generation. Any
-# other pair may score words differently, so it turns the whole feature off.
-CHECKED = "0.31.3", "0.32.0"
+# MLX-LM and MLX pairs, each checked token for token against stock generation.
+# Any other pair may score words differently, so it turns the whole feature off.
+CHECKED = ("0.31.3", "0.31.2"), ("0.31.3", "0.32.0")
 
 
 def propose(source, output, cursor, width):
@@ -310,7 +310,7 @@ def main():
         sys.path[0] = os.path.dirname(os.path.realpath(sys.argv[0]))
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
-        if versions == CHECKED:
+        if versions in CHECKED:
             install()
             say("installed")
         else:

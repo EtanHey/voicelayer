@@ -26,7 +26,7 @@ To restore the old launch behavior of checking for two similar readings 250 ms a
 
 Set `VOICELAYER_STT_POLISH_COPY_AHEAD` in the daemon environment before the next managed server launch. Only `1`, `true`, `yes` and `on` enable it, ignoring case and surrounding whitespace. It defaults off and is independent of prefix warming. With it off the launch command is the original one, and none of this code is loaded.
 
-The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes one pair, MLX-LM 0.31.3 with MLX 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
+The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes two pairs, MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
 
 For seeded, greedy, non-streamed polish the launcher proposes up to 31 tokens from the cleaned input and checks them in one pass. The model supplies every token and the first disagreement ends the block. The reply is held until all output rows are checked. If the gap between the two highest log probabilities on any such row is below 2.0, the launcher discards the entire attempt and runs the original request through stock generation with the untouched prompt cache. A gap of exactly 2.0 passes. One-token probes, streamed replies, sampling and unsupported configurations use stock generation from the start.
 

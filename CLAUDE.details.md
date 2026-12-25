@@ -1,7 +1,7 @@
 # VoiceLayer Details
 
 ## Architecture
-- Managed polish can opt into [copy-ahead generation](docs/polish-warm-prefix.md#optional-copy-ahead-generation) with `VOICELAYER_STT_POLISH_COPY_AHEAD=1` at launch (default off, no Settings toggle). It applies only to MLX-LM 0.31.3 with MLX 0.32.0 and to seeded, greedy, non-streamed requests. Any other version turns it off and logs that. A top-two gap below 2.0 triggers a full stock replay. The same switch builds MLX-LM's id-to-text table once instead of per request.
+- Managed polish can opt into [copy-ahead generation](docs/polish-warm-prefix.md#optional-copy-ahead-generation) with `VOICELAYER_STT_POLISH_COPY_AHEAD=1` at launch (default off, no Settings toggle). It applies only to MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0 and to seeded, greedy, non-streamed requests. Any other version turns it off and logs that. A top-two gap below 2.0 triggers a full stock replay. The same switch builds MLX-LM's id-to-text table once instead of per request.
 - MCP server exposes `voice_speak` (non-blocking TTS), `voice_ask` (blocking record + transcribe), and `voice_ask_results` (read-only retained answers).
 - TTS routing: Qwen3-TTS daemon (cloned voices) -> edge-tts (preset) -> text-only fallback.
 - Voice Bar is a persistent server on `/tmp/voicelayer.sock` (POSIX sockets + GCD). MCP servers connect as clients.
