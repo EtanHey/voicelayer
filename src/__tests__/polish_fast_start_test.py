@@ -72,13 +72,13 @@ class SavedFile(unittest.TestCase):
         part = "0123456789abcdef" * 2
         old = time.time() - 2 * 3600
         private = lambda pid, tail="": f"polish-fast-start.{pid}-{part}.writing{tail}"
-        gone = [private(ended.pid), private(os.getppid())]
+        gone = [private(ended.pid)]
         kept = ["recording-state.json", fast.NAME + ".backup", fast.NAME + ".999999", "polish-fast-start.backup", "polish-fast-start.1.writing",
-                private(ended.pid, ".backup"), "my " + private(ended.pid), private(os.getpid())]
+                private(ended.pid, ".backup"), "my " + private(ended.pid), private(os.getpid()), private(os.getppid())]
         for name in gone + kept:
             Path(self.folder.name, name).write_bytes(b"content")
-            if name != private(os.getpid()):
-                os.utime(Path(self.folder.name, name), (old, old))
+            # A writer that is alive keeps its file at any age.
+            os.utime(Path(self.folder.name, name), (old, old))
         Path(self.folder.name, private(ended.pid).replace("0", "1")).mkdir()
         os.symlink("recording-state.json", Path(self.folder.name, private(ended.pid).replace("0", "2")))
         kept += [private(ended.pid).replace("0", "1"), private(ended.pid).replace("0", "2")]
@@ -129,6 +129,14 @@ class SavedFile(unittest.TestCase):
         self.assertRaises(OSError, self.write, WHO, broken())
         self.assertEqual(fast.read(self.path)[0], WHO)
         self.assertEqual(self.names(), [fast.NAME])
+
+    def test_a_file_this_writer_did_not_make_stays(self):
+        with patch.object(fast.uuid, "uuid4", return_value=SimpleNamespace(hex="0" * 32)):
+            taken = Path(self.folder.name, f"polish-fast-start.{os.getpid()}-{'0' * 32}.writing")
+            taken.write_bytes(b"another writer")
+            self.assertRaises(FileExistsError, self.write)
+        self.assertEqual(taken.read_bytes(), b"another writer")
+        self.assertEqual(self.names(), [taken.name])
 
     def test_nothing_is_written_under_5_gib_free(self):
         for free, names in ((5 * 2**30 - 1, []), (5 * 2**30, [fast.NAME])):

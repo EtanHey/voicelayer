@@ -36,6 +36,8 @@ SECRET = "so um the parrot sings at noon"
 PROBE = TAKE.format("Warm up.")
 TAKES = SECRET, "שלום parrot", "1 2 3"
 VERSIONS = "0.31.3", "0.32.0"
+# The fields of the daemon's request. polish-fast-start.test.ts compares the module's list with a real one.
+FIELDS = dict(model="tiny", temperature=0, seed=0, top_p=1, top_k=0, max_tokens=1, repetition_penalty=0, stream=False, stop=[])
 
 
 def chat(content, system=SYSTEM):
@@ -46,7 +48,7 @@ class Letters:
     """One character per token."""
     vocab = {c: i for i, c in enumerate(ALPHABET)}
     eos_token_id = len(ALPHABET)
-    chat_template = None
+    chat_template = "letters"
     clean_up_tokenization_spaces = False
 
     def get_vocab(self):
@@ -102,11 +104,15 @@ class Start:
         for where, name, value in self.undo:
             setattr(where, name, value)
 
-    def ask(self, content, limit=24, system=SYSTEM, messages=None, tools=None, template=None, kind="chat"):
+    def ask(self, content, limit=24, system=SYSTEM, messages=None, kind="chat", **more):
         """Every token of the reply with its score."""
-        request = SimpleNamespace(request_type=kind, _voicelayer_stream=False, prompt=content, tools=tools, messages=messages or chat(content, system))
+        # The server's own step from the body to the request, with the hooks on it.
+        handler = SimpleNamespace(stream=False, body={**FIELDS, "messages": messages or chat(content, system), "prompt": content, **more})
+        if kind == "chat":
+            del handler.body["prompt"]
+        request = getattr(server.APIHandler, f"handle_{kind}_completions")(handler)
         args = SimpleNamespace(
-            chat_template_kwargs=template,
+            chat_template_kwargs=more.get("chat_template_kwargs"),
             seed=0, max_tokens=limit, stop_words=[], num_draft_tokens=0, top_logprobs=0,
             sampling=SimpleNamespace(temperature=0, top_p=1.0, top_k=0, min_p=0.0, xtc_probability=0.0, xtc_threshold=0.0),
             logits=SimpleNamespace(logit_bias=None, repetition_penalty=0.0, repetition_context_size=20, presence_penalty=0.0,
@@ -119,6 +125,13 @@ class Start:
         context = [m for m in messages if isinstance(m, server.GenerationContext)][0]
         self.prefilled.append(len(context.prompt) - context.prompt_cache_count)
         return [(m.token, m.logprob) for m in messages if isinstance(m, server.Response)]
+
+    @contextlib.contextmanager
+    def saving_nothing(self):
+        """The writer is never even started."""
+        with patch.object(threading, "Thread") as writer:
+            yield
+        writer.assert_not_called()
 
     def settled(self):
         """The writer's last word."""
@@ -224,18 +237,50 @@ class FastStarts(unittest.TestCase):
             "another role": dict(messages=[system, {**probe, "role": "tool"}]),
             "a turn after it": dict(messages=[system, probe, *earlier]),
             "tools": dict(tools=[SECRET]),
-            "a template setting": dict(template={"more": SECRET}),
+            "a template setting": dict(chat_template_kwargs={"more": SECRET}),
             "plain text": dict(kind="text"),
             "a dictation": dict(content=TAKE.format(SECRET)),
             "a dictation that starts like it": dict(content=TAKE.format("Warm up. " + SECRET)),
         }
         for name, first in cases.items():
             with self.subTest(name), Start(self) as one:
-                one.ask(**{"content": PROBE, "limit": 1, **first})
-                one.ask(PROBE, 1)
-                time.sleep(.1)
+                with one.saving_nothing():
+                    one.ask(**{"content": PROBE, "limit": 1, **first})
+                    one.ask(PROBE, 1)
                 self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
-                self.assertEqual(os.listdir(self.folder), ["model"])
+
+    def test_a_request_with_more_fields_than_the_daemons_neither_saves_nor_loads(self):
+        # Even where the tokens come out the same: a field nobody knows may shape the prompt in a later version.
+        fields = dict(role_mapping={"user": SECRET}, tools=[], chat_template_kwargs={}, adapters=None, draft_model="other", never_heard_of=1)
+        for name, value in fields.items():
+            with self.subTest(name, file="none"), Start(self) as one:
+                with one.saving_nothing():
+                    one.ask(PROBE, 1, **{name: value})
+                self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
+        self.save()
+        for name, value in fields.items():
+            with self.subTest(name, file="saved"), Start(self) as one:
+                with one.saving_nothing():
+                    one.ask(PROBE, 1, **{name: value})
+                self.assertEqual(one.lines, ["not used (other instructions), reading the instructions"])
+
+    def test_a_tokenizer_without_a_chat_template_neither_saves_nor_loads(self):
+        def plain(tokenizer, request, args):
+            return Letters().encode(server.convert_chat(request.messages, request.role_mapping)), None, None, None
+
+        mapping = {"system": "", "user": SECRET, "stop": "\n"}
+        with patch.object(Letters, "chat_template", None):
+            for more in ({}, {"role_mapping": mapping}):
+                with self.subTest(**more), Start(self) as one:
+                    one.owner._tokenize = plain
+                    with one.saving_nothing():
+                        one.ask(PROBE, 1, **more)
+                    self.assertEqual(one.lines, ["not used (none saved), reading the instructions"])
+        self.save()
+        with patch.object(Letters, "chat_template", None), Start(self) as one:
+            with one.saving_nothing():
+                one.ask(PROBE, 1)
+            self.assertEqual(one.lines, ["not used (other instructions), reading the instructions"])
 
     def test_a_file_made_from_other_messages_is_never_used(self):
         # A right checksum, this very model, and tokens the request really starts with.
@@ -259,11 +304,10 @@ class FastStarts(unittest.TestCase):
     def test_without_usable_warm_up_messages_nothing_is_saved_or_used(self):
         self.save()
         for warmup in ([], chat(PROBE)[1:], [1, 2], "text", None, chat("no such words")):
-            with self.subTest(str(warmup)[:20]), patch.object(fast, "write") as write, Start(self, warmup=warmup) as one:
-                one.ask(PROBE, 1)
-                time.sleep(.05)
+            with self.subTest(str(warmup)[:20]), Start(self, warmup=warmup) as one:
+                with one.saving_nothing():
+                    one.ask(PROBE, 1)
                 self.assertEqual(one.lines, ["not used (other instructions), reading the instructions"])
-                write.assert_not_called()
 
     def test_one_server_saves_once(self):
         with Start(self) as one:

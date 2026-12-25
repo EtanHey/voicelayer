@@ -25,6 +25,8 @@ it("tells the launcher the exact messages the daemon sends at a launch", async (
   }, { preconnect: globalThis.fetch.preconnect })));
   await requestPolishWarmupOverHttp("http://127.0.0.1:9/v1/chat/completions", sttTestPaths(), 1_000, new AbortController().signal);
   expect(sent?.messages).toEqual(polishWarmupMessages(sttTestPaths()));
+  const fields = python("python3", "-c", "import sys; sys.path.insert(0, sys.argv[1]); import polish_fast_start as f; print(*sorted(f.FIELDS))", join(import.meta.dir, ".."));
+  expect(Object.keys(sent!).sort()).toEqual(fields.trim().split(" "));
   expect(sent?.messages.map(({ role }) => role)).toEqual(["system", "user"]);
   // The launcher finds the end of the fixed text by these words.
   expect(sent?.messages[0]!.content).not.toContain("Warm up.");

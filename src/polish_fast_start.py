@@ -6,7 +6,6 @@ exact warm-up messages along. The file is only ever made from a first request th
 for token, and only up to where its text ("Warm up.") begins. Anything unexpected means an ordinary start.
 """
 from concurrent.futures import ThreadPoolExecutor
-from copy import copy
 import hashlib
 import itertools
 import json
@@ -18,13 +17,15 @@ import stat
 import sys
 import threading
 import time
+from types import SimpleNamespace
 import uuid
 
 FORMAT = 2
 NAME = "polish-fast-start.bin"
 # Unfinished files of this module, and nothing else: writer's process ID, random part.
 PRIVATE = re.compile(r"polish-fast-start\.(\d+)-[0-9a-f]{32}\.writing")
-STALE_SECONDS = 3600
+# The fields of the daemon's request. One with any other field, known or not, neither saves nor loads.
+FIELDS = frozenset("model messages temperature seed top_p top_k max_tokens repetition_penalty stream stop".split())
 MIN_FREE = 5 * 2**30
 MAX_SIZE = 2**30
 QUIET_SECONDS = 2
@@ -76,17 +77,13 @@ def clear_unfinished(folder):
     """Removes what servers left that were stopped while writing, never a live writer's file."""
     for entry in list(os.scandir(folder)):
         name = PRIVATE.fullmatch(entry.name)
-        if not name or not entry.is_file(follow_symlinks=False):
-            continue
-        try:
-            os.kill(int(name[1]), 0)
-            stale = time.time() - entry.stat().st_mtime > STALE_SECONDS  # The process ID has a new owner.
-        except ProcessLookupError:
-            stale = True
-        except (OSError, OverflowError):
-            stale = False
-        if stale:
-            os.unlink(entry.path)
+        if name and entry.is_file(follow_symlinks=False):
+            try:
+                os.kill(int(name[1]), 0)
+            except ProcessLookupError:
+                os.unlink(entry.path)
+            except (OSError, OverflowError):
+                pass
 
 
 def write(path, head, chunks):
@@ -96,8 +93,9 @@ def write(path, head, chunks):
     if shutil.disk_usage(folder).free < MIN_FREE:
         raise Refused("less than 5 GiB free")
     private = os.path.join(folder, f"polish-fast-start.{os.getpid()}-{uuid.uuid4().hex}.writing")
+    file = os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb")
     try:
-        with os.fdopen(os.open(private, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as file:
+        with file:
             seal = hashlib.sha256()
             text = json.dumps(head).encode()
             for data in itertools.chain((len(text).to_bytes(4, "big"), text), chunks):
@@ -160,6 +158,14 @@ class FastStart:
                 self.models.append(None)
             return folder
 
+        chat = server.APIHandler.handle_chat_completions
+
+        def asked(handler):
+            request = chat(handler)
+            request._voicelayer_fields = frozenset(handler.body)
+            return request
+
+        server.APIHandler.handle_chat_completions = asked
         utils._download = downloaded
         LRUPromptCache.fetch_nearest_cache = lambda cache, model, tokens: self.fetch(fetch, cache, model, tokens)
         server.ResponseGenerator._serve_single = lambda owner, item: self.serve(single, owner, item)
@@ -206,7 +212,7 @@ class FastStart:
         self.busy = True
         try:
             if first:
-                self.expect(owner, *item[1:])
+                self.expect(owner, item[1])
             single(owner, item)
             if first and self.missed and self.exact and self.known(owner.model_provider.model_key):
                 self.keep(owner)
@@ -214,15 +220,18 @@ class FastStart:
             self.last = time.monotonic()
             self.busy = False
 
-    def expect(self, owner, request, args):
-        """The tokens of the daemon's own warm-up, whatever the request says, and those of its instructions."""
+    def expect(self, owner, request):
+        """The tokens of the daemon's own warm-up and of its instructions, with nothing taken from the request."""
         try:
+            tokenizer = owner.model_provider.tokenizer
+            if not tokenizer.has_chat_template or not request._voicelayer_fields <= FIELDS:
+                return
+
             def tokens(text):
-                ours, plain = copy(request), copy(args)
-                ours.tools = plain.chat_template_kwargs = None
                 system, user = self.messages
-                ours.messages = [dict(system), {**user, "content": user["content"].replace("Warm up.", text, 1)}]
-                return owner._tokenize(owner.model_provider.tokenizer, ours, plain)[0]
+                messages = [dict(system), {**user, "content": user["content"].replace("Warm up.", text, 1)}]
+                ours = SimpleNamespace(request_type="chat", messages=messages, tools=None, role_mapping=None)
+                return owner._tokenize(tokenizer, ours, SimpleNamespace(chat_template_kwargs=None))[0]
 
             warmup, changed = tokens("Warm up."), tokens("-")
             # The instructions end where another text gives another token.
