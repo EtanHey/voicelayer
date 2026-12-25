@@ -41,11 +41,11 @@ export interface DecodeRow {
   /** The wake-up's second of silence, not a take. */
   silent: boolean;
   audio_ms: number;
-  /** From the request to the moment the worker got it: the queue, and a load if one was needed. */
+  /** From the request's arrival at the recognizer to the moment the worker got it: other takes, and any load. */
   waited_ms: number;
   /** The model's own time. */
   inference_ms: number;
-  /** The worker's memory macOS had compressed or swapped out when the decode began; null when unknown. */
+  /** The worker's graphics memory, where the model lives, that macOS had compressed when the decode began; null when unknown. */
   pushed_out_mb: number | null;
   /** What was decompressed, and what came back from swap, during the decode. */
   decompressed_mb: number | null;
@@ -427,8 +427,8 @@ export class ParakeetServer {
     } finally { this.wakes.delete(wanted); }
   }
 
-  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
-    const asked = performance.now();
+  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal },
+    requestedAt = performance.now()): Promise<ParakeetResponse> { // Earlier than now if the take already waited somewhere.
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
       this.throwSharedLoadFailure();
@@ -440,7 +440,7 @@ export class ParakeetServer {
       const budgetMs = background && Math.floor(background.deadline - performance.now());
       if (budgetMs !== undefined && budgetMs <= 0) throw new Error("Parakeet file decode budget exhausted");
       try {
-        const waitedMs = performance.now() - asked;
+        const waitedMs = performance.now() - requestedAt;
         const result = await this.command(child, {
           op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
         }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);

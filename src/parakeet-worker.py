@@ -32,12 +32,26 @@ def watch_parent(pid):
 
 
 TASK_VM_INFO, TASK_VM_INFO_WORDS, WORDS_WITH_SWAPINS = 22, 93, 89  # mach/task_info.h, in 32-bit words
+# Where each number sits in struct task_vm_info (packed to 4 bytes): (offset, struct format).
+# Not the plain `compressed` at 120: the model lives in graphics memory, and that count stays high after the
+# model is back and awake (measured: 2.4 GB "compressed" while 0 MB of the graphics memory was).
+TASK_VM_INFO_FIELDS = {
+    "page_size": (12, "<i"),
+    "ledger_tag_graphics_footprint_compressed": (280, "<q"),
+    "decompressions": (344, "<i"),
+    "ledger_swapins": (348, "<q"),
+}
+
+
+def memory_fields(info):
+    """The task_vm_info numbers we use, by their names in Apple's header."""
+    return {name: struct.unpack_from(kind, info, offset)[0] for name, (offset, kind) in TASK_VM_INFO_FIELDS.items()}
 
 
 def memory_counts():
-    """This process's bytes: pushed out now, ever decompressed, ever read back from swap. None if unknown.
+    """This process's bytes: graphics memory compressed now, ever decompressed, ever read back from swap. None if unknown.
 
-    macOS compresses a resting model and then moves it to swap. Bringing it back counts as neither a page-in
+    macOS compresses a resting model and may then move it to swap. Bringing it back counts as neither a page-in
     nor a disk read of this process; only the kernel's own task numbers show it. Reading them needs no root.
     """
     if sys.platform != "darwin":
@@ -48,16 +62,14 @@ def memory_counts():
         refused = system.task_info(ctypes.c_uint.in_dll(system, "mach_task_self_"), TASK_VM_INFO, info, ctypes.byref(words))
         if refused or words.value < WORDS_WITH_SWAPINS:  # An older macOS does not count these.
             return None
-        page_size, = struct.unpack_from("<i", info, 12)
-        pushed_out, = struct.unpack_from("<Q", info, 120)
-        decompressions, swapped_in = struct.unpack_from("<iq", info, 344)
-        return pushed_out, decompressions * page_size, swapped_in
+        now = memory_fields(info)
+        return now["ledger_tag_graphics_footprint_compressed"], now["decompressions"] * now["page_size"], now["ledger_swapins"]
     except Exception:
         return None  # A number we cannot read never costs a transcript.
 
 
 def memory_cost(before, after):
-    """What was pushed out when a decode began, and what came back during it."""
+    """How much of the model was pushed out when a decode began, and what came back during it."""
     if before is None or after is None:
         return None
     return {"pushed_out_mb": before[0] >> 20, "decompressed_mb": (after[1] - before[1]) >> 20,
