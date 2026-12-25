@@ -72,7 +72,8 @@ curl -fL --no-clobber -o ~/.cache/whisper/ggml-large-v3-turbo.bin https://huggin
       </p>
       <p className="mt-4">
         If F5 does nothing, check the permissions in System Settings under
-        Privacy &amp; Security and restart the F5 listener in VoiceBar Settings.
+        Privacy &amp; Security, then use Restart dictation listener in VoiceBar
+        Settings under General.
         If recording works but transcription fails, check that the model
         download finished and that the filename matches the command above.
       </p>
