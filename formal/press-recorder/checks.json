@@ -30,7 +30,37 @@
       "target": null,
       "kind": "pass"
     },
-    "Progress": {
+    "ProgressCrashQuitRestart": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressQuitFullPause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressRestartLosePause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressQuitLoseRefuse": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressCrashRefusePause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressCrashLoseFull": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressRestartFullRefuse": {
       "role": "positive",
       "target": null,
       "kind": "pass"
@@ -214,5 +244,8 @@
     "NobodyElseEnds",
     "ExpiredIsTold",
     "TheSlotIsFreed"
+  ],
+  "unusedConfigs": [
+    "by-hand/ProgressWhole.cfg"
   ]
 }

@@ -33,12 +33,34 @@ order, and that sound two undecided presses may still get waits for both. The th
 
 Run: `bash formal/press-recorder/check.sh`.
 
+## What the seven `Progress` configs cover, and what they do not
+
+`Progress` used to be one config with all seven rare events. With the rules of 25 December it no longer fits the 180 s per
+config. The seven configs keep every temporal rule and split the rare events in threes, so that every single event and every
+pair of events is checked. Each of the seven broken variants of these rules is caught in each of the seven groups.
+
+No committed config checks the temporal rules with four or more kinds of rare event in one run, or with these threes:
+crash + quit + lose; crash + quit + full; crash + quit + refuse; crash + quit + pause; crash + restart + lose; crash + restart + full; crash + restart + refuse; crash + restart + pause; crash + lose + refuse; crash + lose + pause; crash + full + refuse; crash + full + pause; quit + restart + lose; quit + restart + full; quit + restart + refuse; quit + restart + pause; quit + lose + full; quit + lose + pause; quit + full + refuse; quit + refuse + pause; restart + lose + full; restart + lose + refuse; restart + full + pause; restart + refuse + pause; lose + full + refuse; lose + full + pause; lose + refuse + pause; full + refuse + pause.
+The invariants are not affected: `Complete` has all seven events together.
+
+The whole config was run once by hand on 25 December 2026 with the model as in commit `6342e638e`: 231,322 states, every rule holds.
+It is `by-hand/ProgressWhole.cfg`, listed under `unusedConfigs`, and takes about six minutes. After a change to the model,
+run it again from this folder:
+
+    bash ../tlc.sh -workers 1 -metadir ../../.build.noindex/press-recorder/whole -config by-hand/ProgressWhole.cfg PressRecorder.tla
+
 | Config | Expected |
 | --- | --- |
 | Complete (two takes, two sounds, all rare events, every invariant) | PASS |
 | Overlap (two takes, three sounds, no rare event, every invariant) | PASS |
 | ThirdPress (three takes, one sound, no rare event, every invariant) | PASS |
-| Progress (two takes, one sound, all rare events but a take left alone, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressCrashQuitRestart (two takes, one sound, crash, quit and restart, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressQuitFullPause (two takes, one sound, quit, full and pause, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressRestartLosePause (two takes, one sound, restart, lose and pause, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressQuitLoseRefuse (two takes, one sound, quit, lose and refuse, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressCrashRefusePause (two takes, one sound, crash, refuse and pause, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressCrashLoseFull (two takes, one sound, crash, lose and full, every temporal rule but `NobodyElseEnds`) | PASS |
+| ProgressRestartFullRefuse (two takes, one sound, restart, full and refuse, every temporal rule but `NobodyElseEnds`) | PASS |
 | LeftAlone (two takes, one sound, a take left alone and a daemon restart, every temporal rule) | PASS |
 | EraseUnfetchedMutant (a refused or cancelled take is wiped) | `EveryWordKept` fails |
 | SplitExpiryMutant (the limit checks first and removes later; a fetch comes between) | `EveryWordKept` fails |
