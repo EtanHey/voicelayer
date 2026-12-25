@@ -39,9 +39,12 @@ module.exports = async function docsCommands(page) {
     // A shell joins a backslash line break; only whole arguments may sit either side of one.
     assert.deepEqual(box.text.replace(/ \\\n {2}/g, " ").split("\n"), BOXES[i].commands);
   }
+  // html and body both hide sideways overflow, so too-wide content is clipped rather than scrolled;
+  // body is then its own scroll container and its scrollWidth still counts what was clipped.
   const layout = await page.evaluate(() => ({
-    overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    html: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    body: document.body.scrollWidth - document.body.clientWidth,
     scrollX: window.scrollX,
   }));
-  assert.deepEqual(layout, { overflow: 0, scrollX: 0 }, "the Docs page overflows sideways");
+  assert.deepEqual(layout, { html: 0, body: 0, scrollX: 0 }, "the Docs page overflows sideways");
 };
