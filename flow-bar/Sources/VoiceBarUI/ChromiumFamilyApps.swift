@@ -5,9 +5,14 @@ import Foundation
 /// One detector serves both Speak Selection's AX preflight (whose unreadable-focus Copy
 /// exemption relies on Chromium's secure-input behaviour) and dictation delivery.
 /// An Electron app may rename its framework (ChatGPT.app, `com.openai.codex`, ships
-/// "Codex Framework.framework"). Such a bundle counts only when a regular-file
-/// `Resources/app.asar` is corroborated by a framework carrying Chromium's own runtime
-/// data; an archive resource alone is not evidence of Chromium (PASTE2 R1).
+/// "Codex Framework.framework"), and so may a browser (Helium ships "Helium Framework.framework").
+/// Such a bundle counts only when one framework carries Chromium's own runtime data, plus either
+/// that framework's V8 startup snapshot or a regular-file `Resources/app.asar`; an archive
+/// resource alone is not evidence of Chromium (PASTE2 R1).
+///
+/// Being in this family does not mean the app accepts AXManualAccessibility. That attribute is
+/// Electron's: Chrome and Helium answer kAXErrorAttributeUnsupported (-25205) and need the app-role
+/// read in `SelectionFocusAX.enableManualAccessibility` instead.
 public enum ChromiumFamilyApps {
     private static let copyPreferredBrowserBundleIDs = [
         "net.imput.helium", "com.google.Chrome", "company.thebrowser.Browser",
@@ -27,6 +32,8 @@ public enum ChromiumFamilyApps {
 
     /// Files every Chromium runtime loads from its framework's Resources.
     static let chromiumRuntimeData = ["icudtl.dat", "resources.pak"]
+    /// The V8 startup snapshot's exact names; a build ships one of them.
+    static let v8Snapshots = ["v8_context_snapshot.bin", "v8_context_snapshot.arm64.bin", "v8_context_snapshot.x86_64.bin"]
 
     public static func contains(bundleURL: URL?) -> Bool {
         guard let contents = bundleURL?.appendingPathComponent("Contents") else { return false }
@@ -37,14 +44,15 @@ public enum ChromiumFamilyApps {
         }) {
             return true
         }
-        guard isRegularFile(contents.appendingPathComponent("Resources/app.asar")),
-              let embedded = try? fileManager.contentsOfDirectory(atPath: frameworkDirectory.path) else {
+        guard let embedded = try? fileManager.contentsOfDirectory(atPath: frameworkDirectory.path) else {
             return false
         }
+        let hasArchive = isRegularFile(contents.appendingPathComponent("Resources/app.asar"))
         return embedded.contains { name in
-            name.hasSuffix(" Framework.framework") && chromiumRuntimeData.allSatisfy {
-                isRegularFile(frameworkDirectory.appendingPathComponent("\(name)/Resources/\($0)"))
-            }
+            guard name.hasSuffix(" Framework.framework") else { return false }
+            let resources = frameworkDirectory.appendingPathComponent("\(name)/Resources")
+            return chromiumRuntimeData.allSatisfy { isRegularFile(resources.appendingPathComponent($0)) }
+                && (hasArchive || v8Snapshots.contains { isRegularFile(resources.appendingPathComponent($0)) })
         }
     }
 
