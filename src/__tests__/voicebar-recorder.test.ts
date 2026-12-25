@@ -214,9 +214,11 @@ describe("VoiceBar's own recorder", () => {
     });
   }
 
-  for (const [name, end, sample] of [
-    ["he stops it", "stopped", false], ["VoiceBar gives up on a microphone it cannot use", "no-usable-sound", false],
-    ["he cancels it", "stopped", false], ["he paused all of it", "stopped", true],
+  for (const [name, end, message] of [
+    ["he stops it", "stopped", "no sound arrived yet. Try again."],
+    ["VoiceBar gives up on a microphone it cannot use", "no-usable-sound", "the microphone gave no sound. Check the microphone."],
+    ["the microphone disappears", "device-lost", "the microphone gave no sound. Check the microphone."],
+    ["he cancels it", "stopped", null], ["he paused all of it", "stopped", null],
   ] as const) {
     it(`a take without any sound says so (${name})`, async () => {
       const run = harness();
@@ -224,7 +226,7 @@ describe("VoiceBar's own recorder", () => {
       bar.onMessage = (command) => { if (command === "stop") bar.end(end); };
       await record(run.take, bar);
       await until(() => captureID(run.events) !== undefined, "capture state");
-      if (sample) {
+      if (name === "he paused all of it") {
         await send({ cmd: "set_recording_pause", paused: true, capture_id: captureID(run.events), recorder_samples: 0 });
         bar.play(0, RATE);
         await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sound arrived");
@@ -233,7 +235,7 @@ describe("VoiceBar's own recorder", () => {
       else bar.end(end);
       await settled();
       expect(run.events.filter(event => event.type === "error").map(event => (event as any).message)).toEqual(
-        name === "he cancels it" || sample ? [] : ["Recording failed: the microphone gave no sound. Check the microphone."]);
+        message ? [`Recording failed: ${message}`] : []);
       expect(run.recorders()).toEqual(["voicebar"]);
       expect(recordingJobsSnapshot().mic_take_id).toBeNull();
     });

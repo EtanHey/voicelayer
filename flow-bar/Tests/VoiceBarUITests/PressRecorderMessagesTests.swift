@@ -23,6 +23,7 @@ final class PressRecorderMessagesTests: XCTestCase {
         "microphone-closed": "The microphone did not open. Nothing was recorded. Try again.",
         "no-answer": "Recording failed: the microphone did not answer in time. Try again.",
         "no-sound": "Recording failed: the microphone gave no sound. Check the microphone.",
+        "no-sound-yet": "Recording failed: no sound arrived yet. Try again.",
         "not-there": "Recording failed: VoiceBar no longer has it. Check History, then try again.",
         "not-sent": "Recording failed: VoiceBar did not send it. Check History, then try again.",
     ]
