@@ -71,6 +71,16 @@ Run: `bash formal/press-recorder/check.sh`.
 | StuckSlotMutant (the bar goes on waiting for a take that is over, so every later press is refused) | `TheSlotIsFreed` fails (temporal) |
 | AskRaceMutant (no rule: only a refusal that is heard ends such a take) | `NobodyElseEnds` fails (temporal) |
 
+Two places where the model says less than `VoiceState.swift`. It would pass with either fault in the code, so only a test
+covers them (`PressCaptureTests`):
+
+- `HearExpired` never touches the bar of another take. In the code the message about an old take could take the bar from
+  the next one, whose release was then ignored: `testTheNoticeForAnOldTakeDoesNotSwallowTheReleaseOfTheNextOne`, and
+  `testTheNoticeForAnOldTakeIsShownAfterTheNextOnes` for a message that waits.
+- He cannot cancel after `record` was sent. In the code Escape on an Ask could cancel his own take beside it instead:
+  `testCancellingTheAskDoesNotSilenceTheHoldItReplaced`, and `testCancellingTheAskLeavesTheTakeThatIsOpeningAlone` for a
+  second take the daemon has only just been asked for.
+
 Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
 
 Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses. Without

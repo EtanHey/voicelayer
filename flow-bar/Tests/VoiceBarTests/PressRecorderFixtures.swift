@@ -14,6 +14,8 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     private var opened = 0, open = false
     /// The device cannot be opened.
     var refuses = false
+    /// How long the device takes to close.
+    var closeDelay: TimeInterval = 0
     private var onLost: ((String) -> Void)?
     /// One per opening, so a test can deliver a report that comes late.
     private(set) var lossReports: [(String) -> Void] = []
@@ -55,6 +57,7 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     func stop() {
         let done = lock.withLock { () -> DispatchSemaphore? in stopping = true; defer { running = nil }; return running }
         _ = done?.wait(timeout: .now() + 2)
+        if done != nil { Thread.sleep(forTimeInterval: closeDelay) }
         lock.withLock { open = false; onLost = nil }
     }
 

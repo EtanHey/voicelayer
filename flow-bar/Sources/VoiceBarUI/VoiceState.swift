@@ -2472,20 +2472,26 @@ public final class VoiceState {
             onModeChange?(mode)
             return // This local B has not been sent. Never cancel A's physical drain.
         }
-        if let takeID = deferredRecordingTakeID ?? microphoneTakeID ?? activeBarTakeID {
+        // While an Ask records, the Ask is what he sees and cancels. His own take beside it goes on, and ends by its own rule.
+        let capture = remoteOwnedRecording ? microphoneTakeID : deferredRecordingTakeID ?? microphoneTakeID ?? activeBarTakeID
+        let waitsBesideTheAsk = remoteOwnedRecording &&
+            (deferredRecordingTakeID ?? activeBarTakeID).map { pressRecording?.holds(takeID: $0) == true } ?? false
+        if let takeID = capture {
             // The microphone closes now. A cancelled recording is still archived, so the daemon keeps what was said.
             pressRecording?.finish(takeID: takeID, keepsTail: false)
             limitHeldSoundWait()
         }
-        if case let .opening(request) = deferredBarRecording {
+        if !waitsBesideTheAsk, case let .opening(request) = deferredBarRecording {
             deferredBarRecording = nil
             recordStartAckTimeoutTask?.cancel()
             if pendingIntent?.command == .record { pendingIntent = nil }
-            sendCommand?(["cmd": "cancel", "take_id": request.takeID, "id": UUID().uuidString])
-            return
+            if !remoteOwnedRecording {
+                sendCommand?(["cmd": "cancel", "take_id": request.takeID, "id": UUID().uuidString])
+                return
+            }
         }
         if supportsRecordingJobs {
-            if let takeID = microphoneTakeID ?? activeBarTakeID {
+            if let takeID = capture {
                 sendCommand?(["cmd": "cancel", "take_id": takeID, "id": UUID().uuidString])
                 return
             }
@@ -2507,9 +2513,11 @@ public final class VoiceState {
         let cancelledTranscription = mode == .transcribing
         // Legacy cancellation has no owned-job snapshot to retire its local drain.
         // Owned captures return above and keep their fence until the backend settles.
-        activeBarTakeID = nil
-        stoppingBarTakeID = nil
-        isRecordingDrainPending = false
+        if !waitsBesideTheAsk {
+            activeBarTakeID = nil
+            stoppingBarTakeID = nil
+            isRecordingDrainPending = false
+        }
         barInitiatedRecording = false
         releaseRemoteCaptureOwnership(preservingPossibleTranscript: true)
         barInitiatedTimeout?.cancel()
@@ -3544,7 +3552,6 @@ public final class VoiceState {
         guard queuesBehindDrain || mode == .idle || mode == .error || mode == .speaking || isPlaybackPaused || (mode == .transcribing && canRecordDuringProcessing) else { return }
         guard queuesBehindDrain || pendingIntent?.command != .record else { return }
         quitAwaitingLegacyArchive = false
-        keptDictationNotice = nil // It would read as a word about this one.
         let wasSpeaking = mode == .speaking
         let pressedAt = wasSpeaking ? playbackElapsedMilliseconds() : nil
         if mode == .speaking { pendingPauseEpoch = playbackEpoch }
@@ -3714,8 +3721,8 @@ public final class VoiceState {
         }
         if isHidden { keptDictationNotice = nil }
         guard let notice = keptDictationNotice,
-              mode == .idle || (mode == .recording && microphoneTakeID == nil && !remoteOwnedRecording && deferredBarRecording == nil)
-        else { return }
+              mode == .idle || (mode == .recording && activeCaptureTakeID == nil && !remoteOwnedRecording)
+        else { return } // It waits: over a take of his it would hide that one, and its release would end nothing.
         keptDictationNotice = nil
         showRecordingNotice(notice.message, seconds: notice.seconds)
     }
@@ -4781,7 +4788,11 @@ public final class VoiceState {
         if !connected {
             // The bar says disconnected, so nothing records: what he said becomes a file for the archive.
             pressRecording?.keepUnfetched()
-            if case let .queued(request) = deferredBarRecording, request.recorder != nil { dropWaitingTake(request) }
+            switch deferredBarRecording {
+            case let .queued(request) where request.recorder != nil: dropWaitingTake(request)
+            case let .opening(request) where request.recorder != nil: forgetSentTake(request.takeID)
+            default: break
+            }
             heldSoundTakeID = nil
             acceptedTakeID = nil
         }
