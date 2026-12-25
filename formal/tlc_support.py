@@ -6,8 +6,12 @@ from pathlib import Path
 import shutil
 import tempfile
 
+from graph_retention import sweep_worktree
+
 
 def tlc_jar():
+    # Every model asks for the jar before it runs, including those with their own runner.
+    sweep_worktree(Path(__file__).resolve().parents[1])
     lock = json.loads(Path(__file__).with_name("tlc.lock.json").read_text())
     source = Path(__file__).parent / lock["path"]
     matches = lambda file: hashlib.sha256(file.read_bytes()).hexdigest() == lock["sha256"]

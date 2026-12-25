@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SPEC = ROOT / "formal/speech-queue"
 sys.path.insert(0, str(ROOT / "formal"))
 from tlc_support import tlc_jar
-from graph_retention import graph_run
+from graph_retention import done_with, graph_run
 
 
 def check(runner, f5_only=False, receipt=False):
@@ -93,6 +93,8 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
         module = "F5Pause" if name.startswith("F5Pause") else "QueueAdmission" if name.startswith("QueueAdmission") else "Admission" if name.startswith("Admission") else "History" if name in {"History", "MutableTerminal"} else "SpeechQueue"
         status = runner.run([*cmd, str(SPEC / f"{module}.tla")], RUN / f"{name}.log", ISOLATED_CASE_SECONDS, cwd=ROOT,
                             env=os.environ)
+        # TLC writes this next to the graph; no reader opens it.
+        (RUN / f"{name}_liveness.dot").unlink(missing_ok=True)
         output = (RUN / f"{name}.log").read_text()
         if config == configs[0]:
             jar_version = next(line for line in output.splitlines() if line.startswith("TLC2 Version"))
@@ -150,6 +152,7 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
                 edges.append(edge.groups())
             elif node:
                 nodes[node[1]] = json.loads('"' + node[2] + '"')
+        done_with(RUN, name)
         assert nodes and edges, "TLC graph cannot be empty"
         initial, = [key for key, label in nodes.items() if re.search(r"steps = 0(?:\n|$)", label)]
         paths, adjacent, todo = {initial: []}, collections.defaultdict(list), collections.deque([initial])
