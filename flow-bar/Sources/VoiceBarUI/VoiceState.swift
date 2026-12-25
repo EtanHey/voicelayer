@@ -4788,11 +4788,7 @@ public final class VoiceState {
         if !connected {
             // The bar says disconnected, so nothing records: what he said becomes a file for the archive.
             pressRecording?.keepUnfetched()
-            switch deferredBarRecording {
-            case let .queued(request) where request.recorder != nil: dropWaitingTake(request)
-            case let .opening(request) where request.recorder != nil: forgetSentTake(request.takeID)
-            default: break
-            }
+            if case let .queued(request) = deferredBarRecording, request.recorder != nil { dropWaitingTake(request) }
             heldSoundTakeID = nil
             acceptedTakeID = nil
         }

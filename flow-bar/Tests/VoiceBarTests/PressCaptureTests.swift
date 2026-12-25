@@ -361,7 +361,8 @@ import XCTest
                                     "recording_jobs": takeID.map { [["take_id": $0, "kind": "live", "phase": "capturing"]] } ?? []])
     }
 
-    private func assertClosedAndKept(_ app: AppDelegate, _ microphone: PacedMicrophone, _ takeID: String, _ label: String) throws {
+    private func assertClosedAndKept(_ app: AppDelegate, _ microphone: PacedMicrophone, _ takeID: String, _ label: String,
+                                     sharesTheTail: Bool = false) throws {
         let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
         runMain(3) { !microphone.isOpen && !KeptFile.all(beside: path).isEmpty }
         XCTAssertFalse(microphone.isOpen, "\(label): the microphone")
@@ -369,7 +370,8 @@ import XCTest
         XCTAssertEqual(files.count, 1, label)
         XCTAssertTrue(files.first?.name.hasSuffix("-captured-\(takeID).wav") ?? false, "\(label): \(files.first?.name ?? "no file")")
         XCTAssertGreaterThan(files.first?.samples.count ?? 0, 6400, label)
-        XCTAssertEqual(files.first?.samples.first, 0, label)
+        // One that began in the last take's tail shares its open microphone, so it does not begin at the first sample.
+        if !sharesTheTail { XCTAssertEqual(files.first?.samples.first, 0, label) }
         XCTAssertNil(PacedMicrophone.gap(in: files.first?.samples ?? []), label)
     }
 
@@ -505,7 +507,7 @@ import XCTest
         XCTAssertFalse(app.voiceState.hasWaitingTake)
     }
 
-    /// The microphone is still closing when the next daemon is there and he presses again.
+    /// The place is free at once, however long the microphone takes to close: it is still closing when the next daemon is there and he presses again.
     func testAPressWhileTheLostDaemonsMicrophoneIsStillClosing() throws {
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
         microphone.closeDelay = 1.5
@@ -585,7 +587,8 @@ import XCTest
         runMain(0.3)
         let cancel = try XCTUnwrap(sent.last { $0["cmd"] as? String == "cancel" })
         XCTAssertNil(cancel["take_id"], "it is meant for the Ask")
-        try assertClosedAndKept(app, microphone, try XCTUnwrap(records.last?["take_id"] as? String), "Escape on the Ask")
+        try assertClosedAndKept(app, microphone, try XCTUnwrap(records.last?["take_id"] as? String), "Escape on the Ask",
+                                sharesTheTail: true)
         app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording"])
         runMain(1) { app.voiceState.errorMessage != nil }
         XCTAssertEqual(app.voiceState.errorMessage, Self.kept)
