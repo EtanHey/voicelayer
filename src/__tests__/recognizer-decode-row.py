@@ -17,6 +17,7 @@ def fields(kind, names):
 class TaskVMInfo(ctypes.Structure):
     """struct task_vm_info, copied in order from Apple's mach/task_info.h."""
     _pack_ = 4
+    _layout_ = "ms"  # Named since Python 3.14, which warns without it; older versions ignore it.
     _fields_ = (fields(ctypes.c_uint64, "virtual_size") + fields(ctypes.c_int32, "region_count page_size")
                 + fields(ctypes.c_uint64, """resident_size resident_size_peak device device_peak internal internal_peak
                     external external_peak reusable reusable_peak purgeable_volatile_pmap purgeable_volatile_resident
