@@ -64,14 +64,15 @@ Init == /\ st = [t \in Takes |-> "none"] /\ wants = No /\ started = No /\ open =
         /\ bar = 0 /\ told = {} /\ offer = [t \in Takes |-> 0] /\ quit = FALSE /\ bad = {}
 
 (* ---- steps several actions share ---- *)
-\* The takes in S are wiped. What an older take shared with such a press is the older one's again.
+\* The takes in S are wiped. What an older take shared with such a press is the older one's again, unless another
+\* undecided press may still get it.
 Wipe(S, as) ==
   /\ st' = [t \in Takes |-> IF t \in S THEN as ELSE st[t]]
   /\ wants' = [t \in Takes |-> t \notin S /\ wants[t]]
   /\ left' = [t \in Takes |-> IF t \in S THEN -1 ELSE left[t]]
-  /\ LET back(t) == \E u \in S: t < u IN
-       /\ held' = [t \in Takes |-> IF t \in S THEN {} ELSE IF back(t) THEN held[t] \union maybe[t] ELSE held[t]]
-       /\ maybe' = [t \in Takes |-> IF t \in S \/ back(t) THEN {} ELSE maybe[t]]
+  /\ LET others(t) == UNION {held[u] \union maybe[u]: u \in {v \in Takes \ S: t < v /\ st[v] = "pressed"}} IN
+       /\ held' = [t \in Takes |-> IF t \in S THEN {} ELSE held[t] \union (maybe[t] \ others(t))]
+       /\ maybe' = [t \in Takes |-> IF t \in S THEN {} ELSE maybe[t] \cap others(t)]
   \* A press was no dictation, so nothing is owed. A wiped dictation still is.
   /\ heard' = [t \in Takes |-> IF t \in S /\ st[t] = "pressed" THEN {} ELSE heard[t]]
   /\ open' = (open /\ (Mutant # "closeAlways" \/ S = {}))
@@ -311,7 +312,10 @@ Import(t) == /\ disk[t] # {} /\ Mutant # "neverImported" /\ disk' = [disk EXCEPT
              /\ UNCHANGED <<st, wants, device, inBar, wire, got, mem, lost, clock, ends, paused, daemon, shown, quit, bad>>
 
 \* Only for a take VoiceBar never offered. The mutant also uses it when an offered one does not come.
-SoxStarts(t) == /\ \/ st[t] = "plain" /\ ~stopping[t] /\ Free(t) /\ \A u \in Older(t): st[u] \notin {"claimed", "fetched"}
+\* Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses.
+Closing == open /\ Using = {} /\ \E u \in Takes: st[u] = "kept"
+SoxStarts(t) == /\ \/ /\ st[t] = "plain" /\ ~stopping[t] /\ Free(t) /\ ~Closing
+                      /\ \A u \in Older(t): st[u] \notin {"claimed", "fetched"}
                    \/ Mutant = "soxFallback" /\ sox = 0 /\ d[t] = "asked" /\ (Over(t) \/ ~started[t])
                 /\ sox' = t
                 /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, d, recovery, shown, quit, bad>>

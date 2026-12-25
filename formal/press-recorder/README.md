@@ -12,10 +12,10 @@ open or goes away, the memory limit (`Full`), Pause, a start without a header af
 (`HeaderLimit`), five silent seconds after Stop (`StopLimit`), a failed archive write and its retry (`Import`), the
 daemon's own sox for a take VoiceBar never offered (`SoxStarts`), a daemon restart, VoiceBar's shutdown and its crash.
 
-Status 2026-12-25: first run. Every mutant below failed on exactly its rule and `Progress` passed (135,701 states).
-`Complete` and `ThirdPress` stopped on `OneMicrophone`, through a step the recorder cannot take: a second press failed
-to open before the first had tried, while the recorder's queue opens them in order. `OpenFails` now says so. The two
-have **not passed yet**, and there is no receipt yet.
+Status 2026-12-25: every mutant below failed on exactly its rule in the first run, and `Progress` passed. `Complete` and
+`ThirdPress` have **not passed yet**: two runs found three paths the code does not have, and the model was corrected
+each time (presses open the microphone in their order; sound that two undecided presses may still get waits for both; the
+assumption about a restarted daemon below). There is a receipt only if `results/run.json` exists.
 
 Run: `bash formal/press-recorder/check.sh`.
 
@@ -51,6 +51,9 @@ Run: `bash formal/press-recorder/check.sh`.
 | NeverImportedMutant (nobody tries a file again) | `FilesReachTheArchive` fails (temporal) |
 
 Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
+
+Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses. Without
+that, a daemon that dies and comes back at once could start sox a moment before the close (`Closing`).
 
 Outside the model: sound before the device has opened (measured, see the PR), the 200 ms kept after a Pause click, which
 press main claims and which key or button may end it (`PressCaptureTests`), a second archive failure on a full disk (late
