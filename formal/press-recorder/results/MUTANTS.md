@@ -9,6 +9,7 @@
 | KeptIsWritten | NeverWrittenMutant |
 | NeverCutByAnother | CloseAlwaysMutant |
 | NoHole | ComeBackMutant |
+| NobodyElseEnds | AskRaceMutant |
 | NothingFailsSilently | SilentThirdMutant, ThirdRecordsMutant, SilentFailureMutant |
 | OneMicrophone | SoxFallbackMutant, BesideSoxMutant |
 | OnlyDictationsLeave | ServeUnclaimedMutant |
@@ -18,3 +19,4 @@
 | RecoveryIsItsOwn | AnyRecoveryMutant |
 | TheBarStopsToo | SilentEndMutant |
 | TwoTakesShareNothing | ShareTailMutant |
+| WaitingIsNeverCut | CutWaitingMutant |
