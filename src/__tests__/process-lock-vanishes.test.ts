@@ -70,6 +70,31 @@ describe("process lock file deleted under a live owner", () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it("a starting process judges an owner that appears after it saw no file, and does not overwrite it", () => {
+    const other = otherOwner();
+    // The start stamps its record after it saw no file and before it creates one: the other owner lands there.
+    const stamp = spyOn(Date.prototype, "toISOString").mockImplementationOnce(() => {
+      writeFileSync(path, other, { flag: "wx" });
+      return "stamp";
+    });
+    try {
+      const result = acquireProcessLock(path, { killAlive: false });
+      expect(stamp).toHaveBeenCalledTimes(1);
+      expect(result).toEqual({ acquired: false, killedStale: false, stalePid: JSON.parse(other).pid });
+      expect(readFileSync(path, "utf-8")).toBe(other);
+      expect(isCurrentProcessLockOwner(path)).toBe(false);
+    } finally {
+      stamp.mockRestore();
+    }
+  });
+
+  it("a start that finds its own PID in the file holds the lock too", () => {
+    writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: "earlier" }));
+    expect(acquireProcessLock(path).acquired).toBe(true);
+    unlinkSync(path);
+    expect(isCurrentProcessLockOwner(path)).toBe(true);
+  });
+
   it("release ends the claim, with the file present, already gone, or taken over", () => {
     for (const state of ["present", "gone", "taken over"]) {
       acquireProcessLock(path);
