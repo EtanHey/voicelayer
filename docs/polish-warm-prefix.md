@@ -22,6 +22,26 @@ The recording-start warm-up timeout applies only to the separate recording-start
 
 To restore the old launch behavior of checking for two similar readings 250 ms apart, set `VOICELAYER_STT_POLISH_LOADED_BASELINE` to `0`, `false`, `no` or `off` in the daemon environment. Case and surrounding whitespace are ignored. Unset, empty and unknown values keep the probe on.
 
+## Optional copy-ahead generation
+
+Set `VOICELAYER_STT_POLISH_COPY_AHEAD` in the daemon environment before the next managed server launch. Only `1`, `true`, `yes` and `on` enable it, ignoring case and surrounding whitespace. It defaults off and is independent of prefix warming. With it off the launch command is the original one, and none of this code is loaded.
+
+The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes one pair, MLX-LM 0.31.3 with MLX 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
+
+For seeded, greedy, non-streamed polish the launcher proposes up to 31 tokens from the cleaned input and checks them in one pass. The model supplies every token and the first disagreement ends the block. The reply is held until all output rows are checked. If the gap between the two highest log probabilities on any such row is below 2.0, the launcher discards the entire attempt and runs the original request through stock generation with the untouched prompt cache. A gap of exactly 2.0 passes. One-token probes, streamed replies, sampling and unsupported configurations use stock generation from the start.
+
+The same switch builds MLX-LM's id-to-text table once per tokenizer. MLX-LM 0.31.3 otherwise rebuilds it for every request.
+
+Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBar LaunchAgent it goes to `~/Library/Logs/voicelayer/voicebar-err.log`. None of them contains dictated text.
+
+| Line | Meaning |
+|---|---|
+| `copy-ahead installed` | The hook loaded |
+| `copy-ahead off: MLX-LM … with MLX … is not a checked pair, using stock generation` | Unknown versions, nothing was changed |
+| `copy-ahead replaying this reply with stock generation` | A close call or an error, this reply was generated again the normal way |
+| `copy-ahead unavailable, using stock generation` | The hook could not load, or one request did not fit it |
+| `copy-ahead unavailable, using stock launcher` | The server script could not be read or is not a Python script |
+
 ## Installed-app release gate
 
 The new default still requires installed-candidate proof before release. The independent counts switch also defaults off and accepts only `1`. Neither has a Settings toggle. The [VoiceBar daemon controller](../flow-bar/Sources/VoiceBar/VoiceBarDaemonController.swift) passes both keys through `sanitizedDaemonEnvironment`. [Processing settings](../src/processing-settings.ts) preserve inherited values.

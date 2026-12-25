@@ -4,7 +4,8 @@ import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
-import { accessSync, constants } from "fs";
+import { accessSync, closeSync, constants, openSync, readSync } from "fs";
+import { join } from "node:path";
 import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
 import { processingEnv } from "./processing-settings";
@@ -87,6 +88,27 @@ import { isDefaultVoiceBarSocketPath } from "./paths";
 
 const DEFAULT_POLISH_PORT = 8080;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
+
+// Use the console script's own interpreter. A different python on PATH may
+// have a completely different MLX installation. Keep the script in argv for ps.
+function polishCommand(binary: string, env: STTPolishEnv, log: (message: string) => void): string[] {
+  if (!/^(1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
+  try {
+    const launcher = join(import.meta.dir, "polish_copy_ahead.py");
+    accessSync(launcher, constants.R_OK);
+    const fd = openSync(binary, "r");
+    try {
+      const header = Buffer.alloc(512);
+      readSync(fd, header);
+      const python = /^#!(\/[^\s]*\/python[\d.]*)\r?\n/.exec(header.toString())?.[1];
+      if (python && isExecutableFile(python)) return [python, "-B", launcher, binary];
+    } finally {
+      closeSync(fd);
+    }
+  } catch { /* Missing launcher or unreadable script. Keep stock startup. */ }
+  log("[voicelayer-polish] copy-ahead unavailable, using stock launcher");
+  return [binary];
+}
 
 /**
  * c8-M2 (round 2): what actually bounds the polish server's memory.
@@ -709,7 +731,7 @@ async function startAndWaitForPolishServer(
   if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
 
   const args = [
-    binary,
+    ...polishCommand(binary, env, log),
     "--model",
     DEFAULT_POLISH_MODEL,
     "--host",
