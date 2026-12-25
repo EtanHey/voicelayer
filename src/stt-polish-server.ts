@@ -581,10 +581,16 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
       const env = options.env ?? processingEnv();
       if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) ||
           getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT || modelIdlePolicy(env).unload_when_idle) return true;
-      const admitted = await withFreshAsyncVoiceAdmission(() => {
-        if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
+      const gateOpen = () => {
         try { return readInstallerGateState().kind === "OPEN"; }
         catch { return false; }
+      };
+      // After an update the installer opens the gate once it has checked this daemon. Look every 100 ms, as the
+      // recognizer does, instead of on the next 3 s tick. A park or a stop ends the wait.
+      for (let i = 0; i < 1_200 && !gateOpen() && presenceStart === start; i++) await (options.sleep ?? Bun.sleep)(100);
+      const admitted = await withFreshAsyncVoiceAdmission(() => {
+        if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
+        return gateOpen();
       }, { maxWaitMs: 0 });
       // A contended gate lock runs the check on a later turn. A park in between
       // bumped the generation, and this start must not capture the new one.

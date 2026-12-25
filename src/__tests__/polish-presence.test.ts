@@ -2,6 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { existsSync, readdirSync } from "fs";
 import { updateGateFilePath } from "../paths";
 import * as admission from "../update-gate-admission";
+import * as storage from "../update-gate-storage";
 import { sttTestPaths } from "./setup/stt-env";
 import { presenceDeps, startPresenceResidency, stopPresenceResidency } from "../presence-daemon";
 import { PresenceResidency } from "../presence-residency";
@@ -283,6 +284,32 @@ test("w45 N1: the presence launch checks the update gate but holds no admission 
   await b.controller.settled();
   expect(f.children()).toBe(1);
   expect(admissionsHeld()).toBe(0);
+});
+
+test.each(["opens", "stays closed while he leaves"])("w162: a start held by an update gate that %s", async end => {
+  const f = fixture();
+  let state = "COMMITTED", looks = 0;
+  spies.push(spyOn(storage, "readInstallerGateState").mockImplementation((() => { looks++; return { kind: state }; }) as never));
+  const b = boot(f);
+  await Bun.sleep(250);
+  expect(f.children()).toBe(0);
+  expect(looks).toBeGreaterThan(1);
+  if (end === "opens") {
+    state = "OPEN";
+    f.gate.resolve();
+    await b.controller.settled();
+    expect([f.children(), b.controller.isWarmOwed]).toEqual([1, false]);
+  } else {
+    b.setIdle(500);
+    expect(await b.controller.tick()).toBe("parked");
+    state = "OPEN";
+    await b.controller.settled();
+    expect(f.children()).toBe(0);
+    looks = 0;
+    await Bun.sleep(250);
+    expect(looks).toBe(0);
+  }
+  expect(b.counts()[0]).toBe(1); // no second start, no waiting for a tick
 });
 
 test("w45 N4: a park while the start waits for the gate lock launches nothing", async () => {
