@@ -257,7 +257,7 @@ describe("VoiceBar's own recorder", () => {
       expect(run.recorders()).toEqual([]);
       await settled();
       expect(run.events.filter(event => event.type === "error").map(event => (event as any).message)).toEqual([
-        name === "nothing listens" ? "Recording failed: VoiceBar's recorder could not be reached" : "Recording failed: VoiceBar no longer has this take"]);
+        name === "nothing listens" ? "Recording failed: VoiceBar did not send it. Check History, then try again." : "Recording failed: VoiceBar no longer has it. Check History, then try again."]);
       expect(recordingJobsSnapshot().mic_take_id).toBeNull();
     });
   }
@@ -301,8 +301,8 @@ describe("VoiceBar's own recorder", () => {
     expect(run.recorders()).toEqual([]);
     // The microphone may still be open there, so nothing else may open one.
     expect(await send({ cmd: "record", take_id: randomUUID(), press_to_talk: true })).toMatchObject({ outcome: "reject" });
-    expect(shown()).toEqual(["Recording failed: The microphone did not answer in time."]);
-    expect(recordingJobsSnapshot().capture_error).toBe("Recording failed: The microphone did not answer in time. Recorder exit unconfirmed.");
+    expect(shown()).toEqual(["Recording failed: the microphone did not answer in time. Try again."]);
+    expect(recordingJobsSnapshot().capture_error).toBe("Recording failed: the microphone did not answer in time. Try again. Recorder exit unconfirmed.");
     bar.answer(RATE);
     bar.play(0, RATE);
     bar.end("stopped");

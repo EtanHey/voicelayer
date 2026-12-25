@@ -41,7 +41,7 @@ export interface VoiceBarRecorder {
 // `late` is the take if it still comes, or null once VoiceBar has closed without one.
 export class VoiceBarRecorderStuckError extends Error {
   constructor(readonly exited: Promise<number>, readonly late: Promise<VoiceBarRecorder | null>) {
-    super("The microphone did not answer in time");
+    super("the microphone did not answer in time. Try again.");
   }
 }
 
@@ -67,7 +67,7 @@ export function openVoiceBarRecorder(
     let pending: Buffer = Buffer.alloc(0);
     let opened = false, ended = false, stopped = false, late = false;
     let reason: string | null = null;
-    let failure = new Error("VoiceBar no longer has this take");
+    let failure = new Error("VoiceBar no longer has it. Check History, then try again.");
     let sound!: ReadableStreamDefaultController<Uint8Array>;
     const stdout = new ReadableStream<Uint8Array>({ start: (controller) => { sound = controller; } });
 
@@ -135,7 +135,7 @@ export function openVoiceBarRecorder(
     };
     socket.on("connect", () => send({ token: source.token }));
     socket.on("data", onData);
-    socket.on("error", () => { if (!opened) failure = new Error("VoiceBar's recorder could not be reached"); });
+    socket.on("error", () => { if (!opened) failure = new Error("VoiceBar did not send it. Check History, then try again."); });
     // The other end is gone, so its microphone client is too: macOS closes a dead process's device.
     socket.on("close", () => {
       clearTimeout(timer);

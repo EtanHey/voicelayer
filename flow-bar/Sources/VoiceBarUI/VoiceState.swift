@@ -1249,6 +1249,7 @@ public final class VoiceState {
         case nil: return false
         }
     }
+    private var recordingNotice: String?
     private var activeBarTakeID: String?
     public private(set) var displayedProcessingTakeID: String?
     public private(set) var isRecordingDrainPending = false
@@ -2417,6 +2418,11 @@ public final class VoiceState {
     }
 
     public func dismissError() {
+        if mode == .error, errorMessage != nil, errorMessage == recordingNotice,
+           deferredTakeHasEnded || isRecordingDrainPending || processingTakeCount > 0 {
+            errorMessage = nil
+            return enterTranscribingMode() // An earlier take is still at work.
+        }
         pendingIntent = nil
         errorMessage = nil
         pendingIdleAfterAutoPasteCompletion = false
@@ -3524,7 +3530,7 @@ public final class VoiceState {
         guard !isHidden else { return }
         guard case nil = deferredBarRecording else {
             // B is still recording: this is no new press of his. Once B has ended, he must see that this one is not heard.
-            if deferredTakeHasEnded { showRecordingNotice("Not recording. Your last recording is still being saved.") }
+            if deferredTakeHasEnded { showRecordingNotice("Not recording. Your last recording is still being saved. Try again in a moment.") }
             return
         }
         let queuesBehindDrain = isRecordingDrainPending
@@ -3635,7 +3641,9 @@ public final class VoiceState {
         guard case let .queued(request) = deferredBarRecording, request.takeID == takeID else { return }
         if end == .lost { return stop() } // What he said until then is transcribed as usual.
         dropWaitingTake(request)
-        showRecordingNotice(end == .kept ? "Recording saved in History. Not transcribed." : "The microphone did not open. Nothing was recorded.")
+        if end == .kept {
+            showRecordingNotice("Not transcribed. Audio saved. Re-transcribe it from History.", seconds: 10) // He spoke this one.
+        } else { showRecordingNotice("The microphone did not open. Nothing was recorded. Try again.") }
     }
 
     private func dropWaitingTake(_ request: DeferredBarRecording) {
@@ -3646,18 +3654,16 @@ public final class VoiceState {
         barInitiatedTimeout?.cancel()
     }
 
-    /// Says that nothing is being recorded now, for a moment, without touching any take.
-    private func showRecordingNotice(_ message: String) {
+    /// Says that nothing is being recorded now, for a moment, without touching any take. Its ✕ does what its timer does.
+    private func showRecordingNotice(_ message: String, seconds: TimeInterval = 4) {
+        recordingNotice = message
         mode = .error
         errorMessage = message
         onModeChange?(.error)
         expandFromCollapse()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
             guard let self, mode == .error, errorMessage == message else { return }
-            if deferredTakeHasEnded || isRecordingDrainPending || processingTakeCount > 0 {
-                errorMessage = nil
-                enterTranscribingMode()
-            } else { dismissError() }
+            dismissError()
         }
     }
 

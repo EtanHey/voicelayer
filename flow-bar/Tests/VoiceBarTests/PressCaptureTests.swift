@@ -196,19 +196,72 @@ import XCTest
         let opens = microphone.opens
         play([(200, .down), (600, .up)], context)
         runMain { app.voiceState.mode == .error }
-        XCTAssertEqual(app.voiceState.errorMessage, "Not recording. Your last recording is still being saved.")
+        XCTAssertEqual(app.voiceState.errorMessage, "Not recording. Your last recording is still being saved. Try again in a moment.")
         XCTAssertEqual([microphone.opens, records.count], [opens, 1])
 
         let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
         runMain { app.voiceState.queuedRecordingTakeID == nil }
         XCTAssertNil(app.voiceState.queuedRecordingTakeID)
-        XCTAssertEqual(app.voiceState.errorMessage, "Recording saved in History. Not transcribed.")
+        XCTAssertEqual(app.voiceState.errorMessage, "Not transcribed. Audio saved. Re-transcribe it from History.")
         runMain { !KeptFile.all(beside: path).isEmpty }
         let file = try XCTUnwrap(KeptFile.all(beside: path).first)
         XCTAssertGreaterThan(file.samples.count, PacedMicrophone.rate * 14 / 10)
         XCTAssertNil(PacedMicrophone.gap(in: file.samples))
         XCTAssertEqual([microphone.opens, records.count], [opens, 1])
         XCTAssertEqual(first.readFrames().reason, "stopped")
+    }
+
+    func testAWaitingTakeWhoseMicrophoneNeverOpenedSaysSo() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        app.voiceState.pressRecordingEnded(takeID: try XCTUnwrap(app.voiceState.queuedRecordingTakeID), .nothing)
+        XCTAssertEqual(app.voiceState.mode, .error)
+        XCTAssertEqual(app.voiceState.errorMessage, "The microphone did not open. Nothing was recorded. Try again.")
+    }
+
+    /// The first take is still with the daemon; a second one, already ended, waits here and gets `end`.
+    private func endWaitingTake(_ end: PressRecordingEnd) throws -> AppDelegate {
+        sent = []
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        // Unanswered, the first one would report "VoiceLayer is starting" ten seconds after its end.
+        app.voiceState.handleEvent(["type": "ack", "command": "record", "outcome": "accept",
+                                    "id": try XCTUnwrap(records.first?["id"])])
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down), (700, .up)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil && app.voiceState.mode == .transcribing }
+        app.voiceState.pressRecordingEnded(takeID: try XCTUnwrap(app.voiceState.queuedRecordingTakeID), end)
+        XCTAssertEqual(app.voiceState.mode, .error)
+        XCTAssertTrue(app.voiceState.isRecordingDrainPending)
+        return app
+    }
+
+    func testADictationWithoutTextIsAnnouncedForTenSecondsAndTheOtherNoticesForFour() throws {
+        for (end, seconds) in [(PressRecordingEnd.nothing, 4.0), (.kept, 10)] {
+            let app = try endWaitingTake(end), began = Date()
+            runMain(seconds + 3) { app.voiceState.mode != .error }
+            XCTAssertEqual(Date().timeIntervalSince(began), seconds, accuracy: 0.8, "\(end), now: \(app.voiceState.errorMessage ?? "-")")
+            XCTAssertEqual(app.voiceState.mode, .transcribing, "the first one is still at work")
+        }
+    }
+
+    func testClosingANoticeGoesBackToTheSpinnerWhileAnEarlierTakeIsAtWork() throws {
+        for end in [PressRecordingEnd.nothing, .kept] {
+            let app = try endWaitingTake(end)
+            app.voiceState.dismissError()
+            XCTAssertEqual(app.voiceState.mode, .transcribing, "\(end)")
+            XCTAssertNil(app.voiceState.errorMessage)
+        }
+        // With nothing left at work it closes to idle, as before.
+        let app = try endWaitingTake(.kept)
+        app.voiceState.handleEvent(["type": "state", "state": "idle", "source": "recording", "mic_take_id": NSNull(),
+                                    "recording_jobs": [[String: Any]]()])
+        XCTAssertEqual(app.voiceState.mode, .error, "the notice stays")
+        app.voiceState.dismissError()
+        XCTAssertEqual(app.voiceState.mode, .idle)
     }
 
     /// VoiceBar could not open the microphone, so the daemon recorded that take. Its tail still runs at the next press.
