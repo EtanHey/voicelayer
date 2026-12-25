@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { createHash } from "crypto";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { ParakeetBackend } from "../parakeet-backend";
-import { ParakeetServer, type ParakeetServerOptions } from "../parakeet-server";
+import { ParakeetServer, parakeetServer, registerParakeetDaemonOwner, type ParakeetServerOptions } from "../parakeet-server";
 import { acquireProcessLock, isCurrentProcessLockOwner, releaseProcessLock } from "../process-lock";
 import { testTmp } from "./setup/test-tmp";
 
@@ -74,6 +74,29 @@ test("the nightly cleaner deletes the lock file and the next dictation still use
   expect(whisperCalls()).toBe(0);
   expect(parakeet.pid).toBe(child);
   expect(JSON.parse(readFileSync(pidPath, "utf8")).pid).toBe(process.pid);
+});
+
+test("a daemon that could not confirm its lock at registration uses Parakeet once it can", () => {
+  const model = `${root}/model`;
+  mkdirSync(model, { recursive: true });
+  for (const name of ["config.json", "model.safetensors", "tokenizer.model"]) writeFileSync(`${model}/${name}`, "");
+  const env = { QA_VOICE_MCP_PID_PATH: pidPath, VOICEBAR_PARENT_PID: String(process.ppid),
+    VOICELAYER_PARAKEET_MODEL: model, VOICELAYER_PARAKEET_PYTHON: process.execPath };
+  const saved = Object.keys(env).map(key => [key, process.env[key]] as const);
+  Object.assign(process.env, env);
+  try {
+    unlinkSync(pidPath);
+    chmodSync(root, 0o500); // the file cannot be put back right now
+    expect(registerParakeetDaemonOwner()).toBe(false);
+    expect(parakeetServer.isAvailable()).toBe(false);
+    chmodSync(root, 0o700);
+    expect(parakeetServer.isAvailable()).toBe(true);
+    releaseProcessLock(pidPath);
+    expect(parakeetServer.isAvailable()).toBe(false);
+  } finally {
+    chmodSync(root, 0o700);
+    for (const [key, value] of saved) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+  }
 });
 
 test("another daemon's lock file still sends the dictation to Whisper", async () => {

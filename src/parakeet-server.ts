@@ -379,9 +379,10 @@ export const parakeetOwnerShutdownSignal = ownerShutdown.signal;
 /** Called only after mcp-server-daemon's parent and singleton-lock admission. */
 export function registerParakeetDaemonOwner(): boolean {
   const expected = process.env.VOICEBAR_PARENT_PID;
-  if (!expected || !/^[1-9][0-9]*$/.test(expected) || Number(expected) <= 1 || Number(expected) !== process.ppid || !isCurrentProcessLockOwner()) return false;
+  if (!expected || !/^[1-9][0-9]*$/.test(expected) || Number(expected) <= 1 || Number(expected) !== process.ppid) return false;
+  // Kept even if the lock cannot be confirmed at this instant: this runs once, and every launch checks the lock again.
   daemonParent = Number(expected);
-  return true;
+  return isCurrentProcessLockOwner();
 }
 
 export const parakeetServer = new ParakeetServer({ canLaunch: () => daemonParent !== null && process.ppid === daemonParent && isCurrentProcessLockOwner(),
