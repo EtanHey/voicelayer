@@ -115,10 +115,18 @@ async function main() {
   // Every try is a new process that reads the code again, so an edit during the run would mix two versions too.
   const unchanged = () => { if (JSON.stringify(identity()) !== JSON.stringify(mine)) { console.log("Stopped: the code or the clips changed during the run"); process.exit(1); } };
   const began = Date.now(), LAST = Date.parse(option("--until") ?? "9999-01-01");
-  if (!dry && began > LAST) { console.log("No start after --until"); process.exit(LATE); }
+  if (Number.isNaN(LAST)) throw new Error("--until takes a date and time");
+  if (began > LAST) { console.log("No start after --until"); process.exit(LATE); }
+  const end = Math.min(LAST, began + 21 * 60_000);
   const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
   let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
-  process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); });
+  let helper: ReturnType<typeof Bun.spawn> | undefined;
+  const endHelper = () => {  // It leads its own process group, so what it started ends with it.
+    const group = helper?.pid;
+    helper = undefined;
+    if (group) try { process.kill(-group, "SIGTERM"); Bun.sleepSync(500); process.kill(-group, "SIGKILL"); } catch { /* All of it is gone. */ }
+  };
+  process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); endHelper(); });
   process.on("SIGTERM", () => process.exit(143)); process.on("SIGINT", () => process.exit(130));
   const standIn = join(import.meta.dir, "release-to-text-standin.py"), shim = join(scratch, "standin-python");
   if (dry) { writeFileSync(shim, `#!/bin/sh\nexec /usr/bin/python3 "${standIn}" recognizer "${join(import.meta.dir, "dictation-manifest.json")}"\n`); chmodSync(shim, 0o755); }
@@ -126,9 +134,16 @@ async function main() {
   const recording = dry ? join(out, "recording") : undefined, look = jobs.some(missing) ? await yieldToDictation(recording) : async () => {};
   for (const job of jobs) {
     if (!missing(job)) continue;
-    if (Date.now() - began > 21 * 60_000 || (!dry && Date.now() > LAST)) { console.log("Time is up before", job); process.exit(LATE); }
-    const between = option("--between");  // Something else's turn, while no try of this run is under way.
-    if (between) await Bun.spawn(["/bin/bash", between], { env: process.env, stdout: "ignore", stderr: "ignore" }).exited;
+    const inTime = () => { if (Date.now() >= end) { console.log("Time is up before", job); process.exit(LATE); } };
+    inTime();
+    const between = option("--between");  // Something else's turn, while no try of this run is under way. It gets the time that is left.
+    if (between) {
+      helper = Bun.spawn(["/bin/bash", between], { env: process.env, stdout: "ignore", stderr: "ignore", detached: true });
+      const limit = setTimeout(endHelper, end - Date.now());
+      await helper.exited;
+      clearTimeout(limit); helper = undefined;
+      inTime();
+    }
     if (job.state === "graphics" && !polish) {
       const home = mkdtempSync(join(scratch, "polish-"));
       Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });

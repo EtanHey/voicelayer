@@ -60,6 +60,35 @@ test("a dictation keeps the first try from starting", async () => {
   expect([code, text.trim(), existsSync(join(out, "dry-rows.jsonl"))]).toEqual([76, "Stopped: a dictation is running", false]);
 }, 60_000);
 
+/** A helper that would take a minute, with a child of its own that ignores a polite stop. */
+function helper(root: string) {
+  const script = join(root, "between.sh"), log = join(root, "pids");
+  writeFileSync(script, `/bin/bash -c 'trap "" TERM; echo $$ >> "${log}"; for i in $(seq 600); do sleep 0.1; done' &\necho $$ >> "${log}"\nwait\n`);
+  const pids = () => existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").map(Number) : [];
+  return { script, pids, alive: () => pids().filter(pid => { try { process.kill(pid, 0); return true; } catch { return false; } }) };
+}
+async function until(done: () => boolean) {
+  for (const end = Date.now() + 10_000; !done(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("It never came to that");
+}
+
+test("the helper between two tries ends with the time that is left, and no try starts after it", async () => {
+  const { here, out, run } = bench("late"), fixes = checkout("late-fix", "// one"), between = helper(here);
+  const began = Date.now(), { code, text } = await run(fixes, "--dry", "--until", new Date(began + 4_000).toISOString(), "--between", between.script);
+  expect([code, text.includes("Time is up"), existsSync(join(out, "dry-rows.jsonl"))]).toEqual([75, true, false]);
+  expect(between.pids().length).toBe(2);
+  await until(() => !between.alive().length);
+  expect(Date.now() - began).toBeLessThan(15_000);
+}, 90_000);
+
+test("the helper and what it started end with the run", async () => {
+  const { here, out, start } = bench("stopped"), fixes = checkout("stopped-fix", "// one"), between = helper(here);
+  const child = start(fixes, "--dry", "--between", between.script);
+  await until(() => between.pids().length === 2);
+  writeFileSync(join(out, "recording"), "");
+  expect(await child.exited).toBe(76);
+  await until(() => !between.alive().length);
+}, 90_000);
+
 test("saved rows never decide for other code, other clips or other settings", async () => {
   const { here, corpus, out, run } = bench("bound"), first = checkout("first-fix", "// one"), other = checkout("other-fix", "// two");
   // A run that is over before its first row still says what its rows belong to.
