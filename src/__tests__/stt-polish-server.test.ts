@@ -4,6 +4,7 @@ import { describe, expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
 import {
   ensureSTTPolishServer,
+  polishLaunchSpec,
   onSTTPolishServerStatus,
   recoverDefaultSTTPolishServerAfterFailure,
   resetSTTPolishServerManagerForTests,
@@ -44,14 +45,14 @@ describe("stt-polish-server", () => {
     }
     await Bun.write(binary, "#!/usr/bin/python3\n");
     for (const off of ["0", "off", " No ", "FALSE", "maybe"]) {
-      expect(await launch(off)).toEqual(stock);
+      expect(await launch(off)).toEqual(["/usr/bin/python3", "-B", launcher, ...stock]);
     }
     for (const on of [undefined, "", " ", "1", " True ", "yes", "ON"]) {
       expect(await launch(on)).toEqual(["/usr/bin/python3", "-B", launcher, ...stock]);
     }
     expect(await Bun.file(launcher).exists()).toBe(true);
     await Bun.write(binary, "#!/bin/sh\n");
-    expect(await launch()).toEqual(stock);
+    expect(await polishLaunchSpec(binary, 0, {}, {})).toBeNull();
     resetSTTPolishServerManagerForTests();
   });
 
@@ -72,6 +73,9 @@ import polish_copy_ahead as launcher
 mlx = sys.argv.pop(1)
 launcher.importlib.metadata.version = {"mlx-lm": "0.31.3", "mlx": mlx}.get
 launcher.install = lambda: None
+launcher.start_server = lambda credential: None
+import os, secrets
+os.environ["VOICELAYER_POLISH_CREDENTIAL"] = secrets.token_hex()
 launcher.main()
 `, join(import.meta.dir, ".."), version, binary], { env: process.env, stderr: "pipe" });
       expect(await child.exited).toBe(0);
@@ -566,7 +570,7 @@ launcher.main()
     expect(result).toMatchObject({ status: "ready", pid: 456 });
     expect(spawnCalls).toHaveLength(1);
     expect(spawnCalls[0]).toEqual([
-      "/tmp/mlx_lm.server",
+      "python3", "-B", join(import.meta.dir, "../polish_copy_ahead.py"), "/tmp/mlx_lm.server",
       "--model",
       "mlx-community/Qwen3-4B-Instruct-2507-4bit",
       "--host",

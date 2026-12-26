@@ -8,6 +8,7 @@ function run(python: string, file: string) {
     stderr: "pipe",
   });
   expect(result.exitCode, result.stderr.toString()).toBe(0);
+  if (file === "polish_request_test.py") console.log(result.stdout.toString().trim());
 }
 
 it("verifies greedy rows and cache rollback without loading MLX", () => {
@@ -29,4 +30,8 @@ if (!checked) console.warn("SKIP polish copy-ahead against real MLX-LM: no check
 
 it.skipIf(!checked)("gives stock replies and caches through the real MLX-LM server code", () => {
   run(python!, "polish_copy_ahead_real_test.py");
+}, 60_000);
+
+it.skipIf(!checked)("admits only launch requests and retains the tiny model replies", () => {
+  run(python!, "polish_request_test.py");
 }, 60_000);
