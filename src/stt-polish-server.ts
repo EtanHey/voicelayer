@@ -40,6 +40,7 @@ type StderrTail = {
 type SpawnPolishProcess = (
   args: string[],
   options: {
+    stdin: "pipe";
     stdout: "pipe";
     stderr: "pipe";
     env: Record<string, string>;
@@ -1142,10 +1143,9 @@ function spawnPolishServer(
   options: EnsureSTTPolishServerOptions,
   env: Record<string, string>,
 ): ManagedPolishProcess {
-  return (
-    options.spawn?.(args, { stdout: "pipe", stderr: "pipe", env }) ??
-    Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env })
-  );
+  // Keep the stdin writer open for this child's lifetime. It carries no data.
+  const pipes = { stdin: "pipe", stdout: "pipe", stderr: "pipe", env } as const;
+  return options.spawn?.(args, pipes) ?? Bun.spawn(args, pipes);
 }
 
 function drainPolishServerLogs(

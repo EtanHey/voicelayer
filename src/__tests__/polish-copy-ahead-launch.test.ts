@@ -59,21 +59,28 @@ raise AssertionError("expected module entrypoint")
       await Bun.write(join(dir, "mlx_lm-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx-lm\nVersion: ${lm}\n`);
       await Bun.write(join(dir, "mlx-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx\nVersion: ${mlx}\n`);
       let ready = false, launcher = false, out = "", err = "";
+      let finished: Promise<void> | undefined;
       await ensureSTTPolishServer({
         // No key for copy-ahead reaches the launch, as on a new install. The test preload names a polish socket, which would skip the launch.
         env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: value },
         findBinary: () => binary, probeCacheCaps: async () => true, isEndpointReady: async () => ready,
-        spawn: (args, { env }) => {
+        spawn: (args, pipes) => {
+          const { env } = pipes;
           expect(env?.VOICELAYER_STT_POLISH_COPY_AHEAD).toBe(value);
           launcher = isLauncher(args);
-          const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
-          out = child.stdout.toString();
-          err = child.stderr.toString().trim();
+          const child = Bun.spawn(args, { ...pipes, env: { ...process.env, ...env } });
+          finished = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
+            .then(([stdout, stderr, code]) => {
+              expect(code).toBe(0);
+              out = stdout;
+              err = stderr.trim();
+            });
           ready = true;
           return { pid: 456, exited: new Promise(() => {}) };
         },
         appendEvent: () => {}, sleep: async () => {}, log: () => {},
       });
+      await finished;
       expect(out, err).not.toBe("");
       const { patched, args } = JSON.parse(out);
       expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);

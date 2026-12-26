@@ -9,6 +9,7 @@ import hmac
 import io
 import json
 import sys
+import threading
 
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
 # Any other pair may score words differently, so it turns the whole feature off.
@@ -406,5 +407,14 @@ def main():
     start_server(credential)
 
 
+def watch_daemon():
+    try:
+        while os.read(0, 1):
+            pass
+    finally:
+        os._exit(0)
+
+
 if __name__ == "__main__":
+    threading.Thread(target=watch_daemon, daemon=True).start()
     main()
