@@ -10,6 +10,10 @@
         <string>/Applications/VoiceBar.app/Contents/MacOS/VoiceBar</string>
     </array>
 
+    <!-- Keep dictation responsive. VoiceBar's speech workers inherit its CPU and I/O limits. -->
+    <key>ProcessType</key>
+    <string>Interactive</string>
+
     <key>RunAtLoad</key>
     <true/>
 
