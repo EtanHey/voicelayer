@@ -134,6 +134,13 @@ The pill’s right-click and the bare notch’s click share one menu. The order 
 - The NDJSON ratchet waits for both large-frame markers, measures the existing 0.5 s no-read stall, then starts its 10 s handled-frame window. All phases run under the same 45 s daemon cap.
 - `publish.yml` runs the full Bun suite after the release gate. See `docs/voicebar-release-runbook.md` under **Release-only branch pushes and PRs**.
 
+## Not testing the same thing twice (w151)
+- **Push hook, Swift.** Unless a push can reach the Swift suite, the hook starts `run_tests.sh --without-swift` (`scripts/pre_push_swift_scope.py`) and prints one `[pre-push] SWIFT SUITE SKIPPED` or `Swift suite RUNS: <why>` line. Bun always runs, and GitHub's required `Swift (VoiceBar)` job runs Swift on every PR. The whole branch is judged, from its merge base with the push destination's current main, so fetch before pushing: a main that is not in the checkout runs everything. So do `flow-bar`, `formal`, `launchd`, the hook and its scripts, any area not listed, a tag, a deletion, a rename, a changed file mode, an empty diff, a dirty tree and a commit that is not HEAD.
+- Some Swift tests read or execute files in `src`, `docs`, `scripts` and `tests`; `REACHES_SWIFT` lists them. `src/__tests__/pre-push-swift-scope.test.ts` finds them again on every Bun run, follows their imports, and fails if one is missing. Add the file to the list, or to `REVIEWED` in the test if the Swift test only mentions the name.
+- The shared Git hook runs the root checkout's `.githooks/pre-push` with the pushing worktree's scripts. A hook change works after the root checkout is updated; a worktree without the rule script runs everything.
+- **GitHub, after a merge.** The `tested` job in `ci.yml`, `formal.yml` and `e2e-2.4.yml` is named after the commit its run tests (`Tested commit <sha>`; GitHub fills it in). On a push to main the same job runs `scripts/main_tree_proven.py`, taken from main before the merge. Swift, the models and E2E are then skipped (grey, not green) only if the newest PR run of the same workflow file was green in each of those jobs, on exactly the file tree now on main. Red, cancelled, unfinished, missing, release-only or unreadable runs, a changed workflow file, a squash and a direct push run everything. A PR never skips anything through this rule.
+- `test` (Bun), `ratchet` and `publish.yml` do not use it.
+
 ## Use Modes
 - QA mode: schema `src/schemas/checklist.ts`, categories `src/schemas/qa-categories.ts`, report `src/report.ts`.
 - Discovery mode: schema `src/schemas/discovery.ts`, categories `src/schemas/discovery-categories.ts`, brief `src/brief.ts`.

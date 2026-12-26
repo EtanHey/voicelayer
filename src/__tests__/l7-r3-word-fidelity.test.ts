@@ -12,7 +12,7 @@ const filler = "The amber project keeps every spoken thought and every repeated 
 /** The user message ends with the exact text the model is asked to return. */
 const subject = (prompt: string) => prompt.split("text to fix:\n").pop()!;
 async function withModel<T>(reply: (text: string) => string, run: (endpoint: string) => Promise<T>): Promise<T> {
-  const server = Bun.serve({ port: 0, fetch: async request => {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
     if (request.method !== "POST") return Response.json({ data: [{ id: "fixture" }] });
     const body = await request.json() as { messages: Array<{ content: string }> };
     return Response.json({ choices: [{ message: { content: reply(subject(body.messages.at(-1)!.content)) } }] });
