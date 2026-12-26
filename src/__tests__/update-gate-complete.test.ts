@@ -86,7 +86,26 @@ test.each(["verified", "exit", "sha", "dead"])("G5 controller child lifecycle: %
   writeFileSync(f.gate, JSON.stringify({ version: 1, kind: "OPEN", generation: 0, released: null }));
   const { unlinkSync } = await import("node:fs"); unlinkSync(f.gate + ".controller");
   const completion = { ready: fault !== "dead", installedSha: (fault === "sha" ? "b" : "a").repeat(40) };
-  const child = Bun.spawn([process.execPath, "src/update-gate-installer.ts", process.execPath, "-e",
+  const args: string[] = [];
+  if (fault === "dead") {
+    // Only this controller advances time, and only after the installer wrote its proof.
+    const preload = f.gate + ".clock.ts";
+    writeFileSync(preload, `
+      import { readFileSync } from "node:fs";
+      const now = performance.now.bind(performance), sleep = Bun.sleep;
+      let elapsed = 0;
+      const completing = () => JSON.parse(readFileSync(${JSON.stringify(f.gate + ".proof")}, "utf8")).completion?.ready === false;
+      performance.now = () => completing() ? elapsed : now();
+      Bun.sleep = async ms => {
+        if (!completing()) return sleep(ms);
+        elapsed += ms;
+      };
+      process.on("exit", () => console.error("completion ms:", elapsed));
+    `);
+    args.push("--preload", preload);
+  }
+  const started = performance.now();
+  const child = Bun.spawn([process.execPath, ...args, "src/update-gate-installer.ts", process.execPath, "-e",
     `await Bun.write(process.env.VOICELAYER_TEST_INSTALL_PROOF!,JSON.stringify({phase:'idle',ready:true,completion:${JSON.stringify(completion)}}));process.exit(${fault === "exit" ? 7 : 0});`], {
     env: { ...process.env, VOICELAYER_UPDATE_TARGET_SHA: lease.targetSha, VOICELAYER_INSTALL_OPERATION: "" }, stdout: "pipe", stderr: "pipe",
   });
@@ -98,6 +117,14 @@ test.each(["verified", "exit", "sha", "dead"])("G5 controller child lifecycle: %
   const releasedLease = state.released ?? state.lease;
   expect(releasedLease.targetSha).toBe(lease.targetSha);
   expect(existsSync(f.gate + `.recovery-${releasedLease.operationId}.json`)).toBe(fault !== "verified");
+  if (fault === "dead") {
+    expect(performance.now() - started).toBeLessThan(10_000);
+    expect(error.match(/Successor readiness attempt \d+ failed: Error: new participants not verified/g)).toHaveLength(63);
+    expect(error).toContain("completion ms: 60000");
+    const receipt = JSON.parse(readFileSync(f.gate + `.recovery-${releasedLease.operationId}.json`, "utf8"));
+    expect(receipt.lease).toEqual(releasedLease);
+    expect(receipt.reason).toContain("successor readiness deadline passed");
+  }
   if (fault === "verified") expect(error).toContain("admission OPEN");
   else expect(error).toContain("recover an abandoned COMMITTED lease automatically");
 }, 70_000);
