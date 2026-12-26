@@ -43,7 +43,7 @@ Run: `bash formal/press-recorder/check.sh`.
 ## What the seven `Progress` configs cover, and what they do not
 
 `Progress` used to be one config with all seven rare events. With the rules of 25 December it no longer fitted the 180 s per
-config. The seven configs keep every temporal rule and split the rare events in threes, so that every single event and every
+config. This folder has 600 s since 26 December, for GitHub's slower Macs; the whole config would still be too slow there. The seven configs keep every temporal rule and split the rare events in threes, so that every single event and every
 pair of events is checked. Each of the eight broken variants of these rules is caught in each of the seven groups:
 `by-hand/GROUPS.md` has the table and the hash of the model it was made from, `by-hand/groups.py` makes it again.
 
