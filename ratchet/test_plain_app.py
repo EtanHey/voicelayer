@@ -65,7 +65,7 @@ class PlainAppTests(unittest.TestCase):
 
         def scenario(run, row):
             with lock:
-                self.ran.append((row, run.root, harness.file_sha256(run.binary)))
+                self.ran.append((row, run.root, hashlib.sha256(run.binary.read_bytes()).hexdigest()))
             subprocess.run([str(run.binary)], check=True)
             faults = run.source / "faults"
             return int(faults.exists() and row in faults.read_text().split())
@@ -103,9 +103,7 @@ class PlainAppTests(unittest.TestCase):
         return (self.root / name / (row + ".build.log")).read_text()
 
     def shared(self):
-        folder = self.root / "shared"
-        folder.mkdir(mode=0o700)
-        return folder
+        return Path(tempfile.mkdtemp(prefix="shared-", dir=self.root))
 
     def assert_five_rows_from_three_builds(self, rows, already_built=0):
         self.assertEqual(self.builds() - already_built, 3)
@@ -183,7 +181,6 @@ class PlainAppTests(unittest.TestCase):
         for name, (damage, reason) in damages.items():
             with self.subTest(name):
                 folder = self.shared()
-                self.addCleanup(shutil.rmtree, folder, True)
                 before = self.builds()
                 _, first = self.call(name + "-1", "--row", NDJSON, "--plain-app", str(folder))
                 damage(folder)
@@ -195,7 +192,6 @@ class PlainAppTests(unittest.TestCase):
                 self.assertEqual(self.builds() - before, 2)
                 self.assertNotEqual(first[NDJSON]["app_binary_sha256"], second[HISTORY]["app_binary_sha256"])
                 self.assertEqual(second[HISTORY]["app_binary_sha256"], third[LOCK]["app_binary_sha256"])
-                shutil.rmtree(folder)
 
     def test_other_commit_toolchain_flags_or_environment_build_again(self):
         def commit():
@@ -209,7 +205,6 @@ class PlainAppTests(unittest.TestCase):
         for name, (change, during) in changes.items():
             with self.subTest(name):
                 folder = self.shared()
-                self.addCleanup(shutil.rmtree, folder, True)
                 before = self.builds()
                 self.call(name + "-1", "--row", NDJSON, "--plain-app", str(folder))
                 ref = change()
@@ -217,7 +212,6 @@ class PlainAppTests(unittest.TestCase):
                     code, _ = self.call(name + "-2", "--row", HISTORY, "--plain-app", str(folder), ref=ref)
                 self.assertEqual((code, self.builds() - before), (0, 2))
                 self.assertIn("the kept app has a different " + name, self.log(name + "-2", HISTORY))
-                shutil.rmtree(folder)
 
     def test_app_with_changed_inputs_is_neither_taken_nor_kept(self):
         for name, builds in (("dirty-checkout", 5), ("change-inputs", 5)):
