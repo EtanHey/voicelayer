@@ -25,12 +25,13 @@ const installScript = join(
 
 function expectValidPlist(path: string) {
   const result = spawnSync("python3", ["-c",
-    "import plistlib,sys; plistlib.load(open(sys.argv[1],'rb'))", path], {
+    "import json,plistlib,sys; print(json.dumps(plistlib.load(open(sys.argv[1],'rb'))))", path], {
     encoding: "utf8",
     env: process.env,
   });
   expect(result.error).toBeUndefined();
   expect(result.status, `${path}: ${result.stderr}`).toBe(0);
+  return JSON.parse(result.stdout);
 }
 
 const launchdDir = join(import.meta.dir, "../../launchd");
@@ -221,6 +222,23 @@ describe("install-voicebar-autostart.sh quarantine release", () => {
         ),
       ),
     ).toBe(true);
+  });
+
+  test("gated reload replaces a legacy plist and loads Interactive scheduling", async () => {
+    const workspace = makeWorkspace({ printLoaded: 1 });
+    const agents = join(workspace.home, "Library", "LaunchAgents");
+    mkdirSync(agents, { recursive: true });
+    const plist = join(agents, "com.voicelayer.voicebar.plist");
+    writeFileSync(plist, "<plist><dict/></plist>");
+
+    expect(runInstaller(workspace, ["--reload"]).status).toBe(0);
+    const lines = await readLog(workspace);
+    const bootout = lines.findIndex(line => line.startsWith("launchctl bootout "));
+    const [bootstrap] = bootstrapIndexes(lines);
+    expect(bootout).toBeGreaterThanOrEqual(0);
+    expect(bootstrap).toBeGreaterThan(bootout);
+    expect(lines[bootstrap]).toEndWith(plist);
+    expect(expectValidPlist(plist).ProcessType).toBe("Interactive");
   });
 
   test("strips com.apple.quarantine before the --reload bootstrap", async () => {

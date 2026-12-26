@@ -27,7 +27,9 @@ SETTINGS = {
     "NotchThresholdMotionTests", "NotchTabMotionTests", "DictionaryDisclosureStateTests",
     "LegacySubtitleParityTests",
 }
-RESULT = re.compile(r"^Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ", re.M)
+# A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
+# Both patterns therefore match anywhere in a line.
+RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
 def partition(cases):
@@ -90,7 +92,7 @@ def run(cases, execute):
 
 
 SILENCE = 600
-START = re.compile(r"^Test Case '-\[([\w.]+) (\w+)\]' started")
+START = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' started")
 
 
 def stream(name, command):
@@ -109,7 +111,7 @@ def stream(name, command):
             pending = lines.pop() if chunk else b""
             for raw in lines:
                 line = raw.decode(errors="replace")
-                if match := START.match(line):
+                if match := START.search(line):
                     last = "/".join(match.groups())
                 if line:
                     print(f"[{name}] {line}", flush=True)

@@ -30,7 +30,7 @@ class SwiftGroups(unittest.TestCase):
             def stand_in(args, **kwargs):
                 case = args[3].replace("/", " ")
                 command = f"""import time
-print("Test Case '-[{case}]' started.", flush=True)
+print("frame=17 t=0.283Test Case '-[{case}]' started.", flush=True)
 time.sleep(2)
 print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
 """
@@ -40,7 +40,7 @@ print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
                     patch.object(runner, "SILENCE", 0.5, create=True), contextlib.redirect_stdout(log):
                 self.assertEqual(runner.main(), 1)
             for group, case in zip(("notch", "settings", "rest"), self.cases):
-                self.assertIn(f"[{group}] Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
+                self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
             self.assertNotIn("passed (2 seconds)", log.getvalue())
 
@@ -62,6 +62,10 @@ print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
             if method == "testA":
                 if change == "failed-with-zero":
                     result = result.replace("passed", "failed")
+                if change == "glued-failure":
+                    result = result.replace("passed", "failed")
+                if change.startswith("glued"):
+                    result = "frame=17 t=0.283" + result
                 if change == "missing":
                     result = ""
                 if change == "double":
@@ -78,6 +82,14 @@ print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
 
     def test_complete_including_skip_and_new_class(self):
         self.assertEqual(self.run_groups()[0], 0)
+
+    def test_result_glued_to_a_tests_own_output(self):
+        self.assertEqual(self.run_groups("glued")[0], 0)
+
+    def test_failure_glued_to_a_tests_own_output(self):
+        code, log = self.run_groups("glued-failure")
+        self.assertNotEqual(code, 0)
+        self.assertIn("failed " + self.cases[0], log.splitlines()[-1])
 
     def test_missing(self):
         code, log = self.run_groups("missing")
