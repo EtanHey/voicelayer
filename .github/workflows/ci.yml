@@ -136,6 +136,14 @@ jobs:
           python-version: '3.13'
         if: needs.changes.outputs.release_only != 'true'
 
+      - name: Verify VoiceBar release compile reuse
+        run: python3 -B tests/test_release_compiles.py
+        if: needs.changes.outputs.release_only != 'true'
+
+      - name: Verify Swift test group accounting
+        run: python3 -B tests/test_swift_groups.py
+        if: needs.changes.outputs.release_only != 'true'
+
       - name: Install daemon test dependencies
         run: python3 -m pip install -r tests/requirements-tts-daemon.txt
         if: needs.changes.outputs.release_only != 'true'
@@ -173,6 +181,9 @@ jobs:
     runs-on: ${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}
     # 30 was exceeded by candidate 8's suite (2,533 UI + 798 core tests; cancelled at 30m, PR #903).
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
       - name: Release-only PR, required job passes without running
         if: needs.changes.outputs.release_only == 'true'
@@ -181,6 +192,68 @@ jobs:
 
       - uses: actions/checkout@v4
         if: needs.changes.outputs.release_only != 'true'
+        with:
+          fetch-depth: 3
+          persist-credentials: false
+
+      # No PR scripts before the decision or the release builds. The runner records
+      # this step name in the jobs API. Missing or unresolved names cannot prove a hit.
+      - name: Identify release toolchain
+        id: tools
+        if: needs.changes.outputs.release_only != 'true'
+        continue-on-error: true
+        shell: bash
+        run: |
+          : "${ImageOS:?}" "${ImageVersion:?}"
+          {
+            printf '%s\n' "$ImageOS" "$ImageVersion"
+            uname -m
+            sw_vers
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-build-version
+            swift --version
+          } > "$RUNNER_TEMP/release-tools"
+          shasum -a 256 "$RUNNER_TEMP/release-tools" | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
+
+      - name: Release toolchain ${{ steps.tools.outputs.digest }}
+        if: needs.changes.outputs.release_only != 'true' && steps.tools.outcome == 'success'
+        run: echo "Recorded release toolchain"
+
+      - name: Did main compile these release inputs?
+        id: release
+        if: needs.changes.outputs.release_only != 'true' && github.event_name == 'pull_request' && github.base_ref == 'main' && steps.tools.outcome == 'success'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          DIGEST: ${{ steps.tools.outputs.digest }}
+        run: |
+          trusted="$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")"
+          for rule in main_tree_proven release_compiles; do
+            git show "$BASE:scripts/$rule.py" > "$trusted/$rule.py" || { echo "Build all three configurations. Base rule unavailable."; exit 1; }
+          done
+          python3 -I -B -c 'import sys; sys.path.insert(0, sys.argv[1]); import release_compiles; release_compiles.main()' "$trusted"
+
+      - name: Explain full release builds
+        if: needs.changes.outputs.release_only != 'true' && steps.release.outcome != 'success'
+        run: echo "Building release, hide1 and gate2246. Only PRs into main with a successful toolchain and base lookup can reuse builds."
+
+      # Etan ruling 2: the QA probes are dev/CI-only. The release configuration must compile
+      # them out; this is the same check build-app.sh and release-voicebar.sh run.
+      - name: Release build carries no QA probes
+        run: |
+          swift build -c release --package-path flow-bar --product VoiceBar
+          bash scripts/check-voicebar-qa-free.sh "$(swift build -c release --package-path flow-bar --show-bin-path)/VoiceBar"
+        if: needs.changes.outputs.release_only != 'true' && (steps.release.outcome != 'success' || steps.release.outputs.reuse != 'true')
+
+      # #416 C1: nothing compiled the QA-only UIE2E sources, so they could stop building
+      # unnoticed. Same flags as `VOICEBAR_QA_BUILD=1 VOICEBAR_UIE2E_GATE2245=1 build-app.sh`.
+      # Runs after the QA-free check above, so the release binary it checked is not this one.
+      - name: QA-only UIE2E sources compile (hide1, gate2246)
+        run: bash scripts/check-voicebar-qa-compile.sh
+        if: needs.changes.outputs.release_only != 'true' && (steps.release.outcome != 'success' || steps.release.outputs.reuse != 'true')
 
       - name: Corpus verifier cleanup with synthetic fixtures
         if: needs.changes.outputs.release_only != 'true'
@@ -194,21 +267,6 @@ jobs:
 
       - name: Build VoiceBar
         run: swift build --package-path flow-bar --product VoiceBar
-        if: needs.changes.outputs.release_only != 'true'
-
-      # Etan ruling 2: the QA probes are dev/CI-only. The release configuration must compile
-      # them out; this is the same check build-app.sh and release-voicebar.sh run.
-      - name: Release build carries no QA probes
-        run: |
-          swift build -c release --package-path flow-bar --product VoiceBar
-          bash scripts/check-voicebar-qa-free.sh "$(swift build -c release --package-path flow-bar --show-bin-path)/VoiceBar"
-        if: needs.changes.outputs.release_only != 'true'
-
-      # #416 C1: nothing compiled the QA-only UIE2E sources, so they could stop building
-      # unnoticed. Same flags as `VOICEBAR_QA_BUILD=1 VOICEBAR_UIE2E_GATE2245=1 build-app.sh`.
-      # Runs after the QA-free check above, so the release binary it checked is not this one.
-      - name: QA-only UIE2E sources compile (hide1, gate2246)
-        run: bash scripts/check-voicebar-qa-compile.sh
         if: needs.changes.outputs.release_only != 'true'
 
       - uses: oven-sh/setup-bun@v2
@@ -229,7 +287,7 @@ jobs:
           VOICELAYER_NATIVE_READ_FIXTURE="$helper" bun test src/__tests__/native-read-seek.test.ts
 
       - name: Swift tests
-        run: swift test --package-path flow-bar
+        run: python3 -B scripts/swift_groups.py
         if: needs.changes.outputs.release_only != 'true'
 
       # Lane c10-K: hosted xctest died twice with signal 11 and left nothing to read. On failure,

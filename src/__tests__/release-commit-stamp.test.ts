@@ -85,13 +85,39 @@ test("workflow stamps the selected commit, verifies and publishes the same archi
   const stampIndex = workflow.indexOf("release-commit-stamp.py stamp");
   const packIndex = workflow.indexOf("npm pack --pack-destination");
   const verifyIndex = workflow.indexOf('release-commit-stamp.py verify --archive "$pack_dir/$archive"');
-  const publishIndex = workflow.indexOf('npm publish "$pack_archive"');
+  const publishIndex = workflow.indexOf("npm publish ./package/package.tgz");
   expect(stampIndex).toBeGreaterThan(0);
   expect(packIndex).toBeGreaterThan(stampIndex);
   expect(verifyIndex).toBeGreaterThan(packIndex);
   expect(publishIndex).toBeGreaterThan(verifyIndex);
   expect(workflow).toContain('export GITHUB_SHA="$release_commit"');
-  expect(workflow).toContain('echo "pack_archive=$pack_dir/$archive" >> "$GITHUB_ENV"');
+  const { jobs } = Bun.YAML.parse(workflow) as {
+    jobs: Record<string, { steps: { id?: string; name?: string; run?: string }[] }>;
+  };
+  const pack = jobs.build.steps.find(step => step.id === "pack")!.run!;
+  const start = pack.indexOf('mv "$pack_dir/$archive"');
+  expect(start).toBeGreaterThan(pack.indexOf("release-commit-stamp.py verify"));
+  const handoff = pack.slice(start);
+  const dir = fixture();
+  const archive = "fixture.tgz";
+  writeFileSync(join(dir, archive), "fixture bytes");
+  const output = join(dir, "output");
+  const result = run(["bash", "-ec", handoff], dir, {
+    ...process.env, pack_dir: dir, archive, RUNNER_TEMP: dir, GITHUB_OUTPUT: output,
+  });
+  expect(result.exitCode).toBe(0);
+  const checksum = readFileSync(output, "utf8").trim();
+  expect(checksum).toMatch(/^sha256=[a-f0-9]{64}$/);
+  mkdirSync(join(dir, "package"));
+  const downloaded = join(dir, "package/package.tgz");
+  cpSync(join(dir, "package.tgz"), downloaded);
+  const verify = jobs.publish.steps.find(step => step.name === "Verify package checksum")!.run!;
+  const check = () => run(["bash", "-ec", verify], dir, {
+    ...process.env, EXPECTED_SHA256: checksum.slice("sha256=".length),
+  });
+  expect(check().exitCode).toBe(0);
+  writeFileSync(downloaded, "different fixture bytes");
+  expect(check().exitCode).not.toBe(0);
 });
 
 test("generated build-info.json is ignored by git", () => {
