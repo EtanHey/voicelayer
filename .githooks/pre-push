@@ -53,9 +53,14 @@ if [ ! -f "$history_script" ]; then
 fi
 if [ -f "$history_script" ]; then
   VOICELAYER_PUSH_RANGE="$(printf '%s\n' "$refs_input" | python3 -B "$history_script" check "${2:-}")" || exit 1
+  if [ "$VOICELAYER_PUSH_RANGE" = remote-timeout ]; then
+    echo "[pre-push] git ls-remote timed out. Running both suites." >&2
+    remote_timeout=1
+    VOICELAYER_PUSH_RANGE=""
+  fi
   export VOICELAYER_PUSH_RANGE
 fi
-if [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; then
+if [ "$remote_timeout" -eq 0 ] && [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; then
   if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_release_only.py "${1:-}" "${2:-}"; then
     exit 0
   elif [ "$?" -eq 2 ]; then

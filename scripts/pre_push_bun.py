@@ -95,6 +95,11 @@ def history(action, args=(), add=None):
         if action == "check":
             try:
                 span = push_range(args[0])
+            except subprocess.TimeoutExpired:
+                require(not any(len(row["hits"]) == 2 for row in rows.values()),
+                        "git ls-remote timed out, cannot verify the required repair")
+                print("remote-timeout")
+                return
             except (Refuse, ValueError):
                 span = None
             for name, row in rows.items():

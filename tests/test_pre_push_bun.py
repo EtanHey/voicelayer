@@ -28,7 +28,7 @@ class Hook(unittest.TestCase):
     def git(self, *args):
         return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True).strip()
 
-    def setup_repo(self, body=TEST, count=1, change="notes", start=True, broken=False):
+    def setup_repo(self, body=TEST, count=1, change="notes", start=True, broken=False, prerequisites=False):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.root = root = Path(folder.name)
@@ -65,6 +65,10 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         for name in ["queue-heavy-suite.py", "pre_push_release_only.py", "release_only_diff.py",
                      "pre_push_swift_scope.py", "pre_push_bun.py", "push-imports.ts"]:
             (root / "scripts" / name).write_text(source("scripts/" + name))
+        if prerequisites:
+            helper = "scripts/pre_push_prerequisites.py"
+            (root / helper).write_text(source(helper))
+            (root / "package.json").write_text("{}")
         # Keep the real Bun stage. No daemon, fixtures, Swift, sockets or live hook installation.
         stage = source("scripts/run_tests.sh").split("== Bun tests ==")[1].split("\n", 1)[1].split('record_status "bun test"')[0]
         (root / "scripts/run_tests.sh").write_text(
@@ -118,7 +122,13 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         return (self.root / f".git/{i}.test.ts").read_text().count("run")
 
     def test_first_only(self):
-        self.setup_repo()
+        self.setup_repo(prerequisites=not self.old)
+        if not self.old:
+            (self.root / "node_modules").unlink()
+            self.assertNotEqual(self.push(), 0)
+            self.assertIn("node_modules is missing", self.output)
+            self.assertFalse((self.root / ".git/settings").exists())
+            (self.root / "node_modules").symlink_to(ROOT / "node_modules", target_is_directory=True)
         self.assertEqual(self.push(), 0, self.output)
         self.assertEqual(self.runs(), 2)
         initial, alone = map(json.loads, (self.root / ".git/settings").read_text().splitlines())

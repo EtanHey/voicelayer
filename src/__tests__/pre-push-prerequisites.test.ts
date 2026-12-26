@@ -25,7 +25,11 @@ beforeEach(() => {
   put("bin/java", "#!/bin/sh\necho unexpected > java-called\nexit 1\n");
   put("bin/git", `#!/bin/sh
 case "$1" in
-  rev-parse) [ "$2" = --local-env-vars ] || echo abc ;;
+  rev-parse) case "$2" in
+    --local-env-vars) ;;
+    --git-common-dir) echo . ;;
+    *) echo abc ;;
+  esac ;;
   ls-remote) echo attempt >> attempts; exec sleep 12 ;;
   status) exit 0 ;;
   *) exit 1 ;;
@@ -104,6 +108,7 @@ test("older checkout without the helper keeps its runner", () => {
 
 for (const old of ["0", "1"]) {
   test(`hanging ls-remote runs everything once (old tip starts with ${old})`, () => {
+    if (old === "1") put("bun-alone.json", "{}");
     const result = hook("refs/heads/topic", old.repeat(40));
     expect(result.ran).toBe("all");
     expect(result.ms).toBeLessThan(9000);
