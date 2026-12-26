@@ -80,52 +80,8 @@ jobs:
         run: python3 -B formal/test_graph_cleanup.py
       - id: runners
         run: |
-          python3 - <<'PYTHON'
-          import glob, json, math, os
-          from pathlib import Path
-          # Fresh-HOME M4 wall seconds, including each job's explicit replay steps.
-          seconds = {
-              # E7 local wall seconds, measured with the Homebrew JDK on 2026-11-08.
-              "list-delivery": 142.279,  # M1 Pro, 2026-11-14 (Homebrew JDK)
-              "ask-delivery": 11.0,  # M1 Pro, 2026-11-17 (Homebrew JDK)
-              "clone-engine": 2.27,
-              "speech-word-seek": 1.611,
-              "teleprompter-a-seek": 2.155,
-              "teleprompter-a-handle": 2.048,
-              "f5-gesture-preview": 3.9,
-              "history-pull": 2.724,
-              "history-row-refresh": 0.808,
-              "idle-wings": 0.872,
-              "native-autopaste": 3.143,
-              "notch-presentation": 69.442,
-              "notch-surface": 1.98,
-              "notch-surfaces": 1.713,
-              "notch-tab-morph": 0.934,
-              "parakeet-residency": 8.592,
-              "playback-session": 83.293,
-              "ptt-silence-timeout": 51.319,
-              "ready-time-paste": 1.075,
-              "record-while-processing": 261.621,
-              "record-while-processing-runtime": 76.201,
-              "selection-snapshot-startup": 1.549,
-              "speech-queue": 732.794,
-              "teleprompter-handoff": 19.257,
-              # M1 Pro wall seconds with the Homebrew JDK, 2026-11-14.
-              "ui-mode-switch": 4.632,
-              "update-gate": 10.201,
-              "update-gate-cancel": 0.566,
-              "voice-ask-no-answer": 2.077,
-              "wing-entry": 0.648,
-          }
-          found = {Path(path).parent.name for path in glob.glob("formal/*/check.sh")}
-          assert found == seconds.keys(), "Every formal runner needs a measured budget"
-          # Allow the extra four minutes of Liveness headroom on the full playback job.
-          minimum_minutes = {"playback-session": 20}
-          matrix = {"include": [{"runner": name, "minutes": max(minimum_minutes.get(name, 15), math.ceil(wall * 3.6 * 1.5 / 60))}
-                                for name, wall in sorted(seconds.items())]}
-          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write("matrix=" + json.dumps(matrix) + "\n")
-          PYTHON
+          python3 -B scripts/test_formal_groups.py
+          python3 -B scripts/formal_groups.py matrix
   formal:
     needs: runners
     # Stated, because the default condition would also look at `tested`, behind `runners`.
@@ -134,12 +90,11 @@ jobs:
       fail-fast: false
       max-parallel: 3
       matrix: ${{ fromJSON(needs.runners.outputs.matrix) }}
-    name: TLC and conformance (${{ matrix.runner }})
+    name: TLC and conformance (${{ matrix.group }})
     runs-on: macos-26
     timeout-minutes: ${{ matrix.minutes }}
     env:
       TLC: ${{ github.workspace }}/formal/tlc.sh
-      FORMAL_RUNNER: ${{ matrix.runner }}
       PYTHONDONTWRITEBYTECODE: '1'
     steps:
       - uses: actions/checkout@v4
@@ -163,10 +118,12 @@ jobs:
       - name: Verify checksum-pinned TLC
         run: python3 -B formal/setup-tlc.py
       - uses: actions/cache@v4
+        if: matrix.swift
         with:
           path: .build.noindex/swift
-          key: formal-swift-${{ runner.os }}-${{ matrix.runner }}-${{ hashFiles('flow-bar/Package.swift', 'flow-bar/Sources/**', 'flow-bar/Tests/**') }}
+          key: formal-swift-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('flow-bar/Package.swift', 'flow-bar/Sources/**', 'flow-bar/Tests/**') }}
       - name: Install dependencies and legacy speech-queue timeout
+        id: setup
         run: |
           bun install --frozen-lockfile
           if ! command -v timeout >/dev/null; then
@@ -175,19 +132,134 @@ jobs:
             ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$HOME/.local/bin/timeout"
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           fi
-      - name: Check formal runner, including exact-property mutants
-        run: bash "formal/$FORMAL_RUNNER/check.sh"
-      - name: Replay Current and Fixed against real Swift code (no skip gate)
-        if: matrix.runner == 'notch-presentation'
-        run: bash formal/notch-presentation/conformance.sh
-      - name: Replay Current and Fixed against real daemon admission and cancel
-        if: matrix.runner == 'record-while-processing'
-        run: bash formal/record-while-processing/conformance.sh
+      # Keep a separate result in the jobs API for each model. Continue after sibling failures.
+      - name: Check speech-queue
+        id: speech-queue
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'speech-queue') }}
+        run: python3 -B scripts/formal_groups.py speech-queue
+      - name: Check record-while-processing
+        id: record-while-processing
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'record-while-processing') }}
+        run: python3 -B scripts/formal_groups.py record-while-processing
+      - name: Check list-delivery
+        id: list-delivery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'list-delivery') }}
+        run: python3 -B scripts/formal_groups.py list-delivery
+      - name: Check playback-session
+        id: playback-session
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'playback-session') }}
+        run: python3 -B scripts/formal_groups.py playback-session
+      - name: Check record-while-processing-runtime
+        id: record-while-processing-runtime
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'record-while-processing-runtime') }}
+        run: python3 -B scripts/formal_groups.py record-while-processing-runtime
+      - name: Check notch-presentation
+        id: notch-presentation
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'notch-presentation') }}
+        run: python3 -B scripts/formal_groups.py notch-presentation
+      - name: Check ptt-silence-timeout
+        id: ptt-silence-timeout
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'ptt-silence-timeout') }}
+        run: python3 -B scripts/formal_groups.py ptt-silence-timeout
+      - name: Check ask-delivery
+        id: ask-delivery
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'ask-delivery') }}
+        run: python3 -B scripts/formal_groups.py ask-delivery
+      - name: Check clone-engine
+        id: clone-engine
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'clone-engine') }}
+        run: python3 -B scripts/formal_groups.py clone-engine
+      - name: Check speech-word-seek
+        id: speech-word-seek
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'speech-word-seek') }}
+        run: python3 -B scripts/formal_groups.py speech-word-seek
+      - name: Check teleprompter-a-seek
+        id: teleprompter-a-seek
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'teleprompter-a-seek') }}
+        run: python3 -B scripts/formal_groups.py teleprompter-a-seek
+      - name: Check teleprompter-a-handle
+        id: teleprompter-a-handle
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'teleprompter-a-handle') }}
+        run: python3 -B scripts/formal_groups.py teleprompter-a-handle
+      - name: Check f5-gesture-preview
+        id: f5-gesture-preview
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'f5-gesture-preview') }}
+        run: python3 -B scripts/formal_groups.py f5-gesture-preview
+      - name: Check history-pull
+        id: history-pull
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'history-pull') }}
+        run: python3 -B scripts/formal_groups.py history-pull
+      - name: Check history-row-refresh
+        id: history-row-refresh
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'history-row-refresh') }}
+        run: python3 -B scripts/formal_groups.py history-row-refresh
+      - name: Check idle-wings
+        id: idle-wings
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'idle-wings') }}
+        run: python3 -B scripts/formal_groups.py idle-wings
+      - name: Check native-autopaste
+        id: native-autopaste
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'native-autopaste') }}
+        run: python3 -B scripts/formal_groups.py native-autopaste
+      - name: Check notch-surface
+        id: notch-surface
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'notch-surface') }}
+        run: python3 -B scripts/formal_groups.py notch-surface
+      - name: Check notch-surfaces
+        id: notch-surfaces
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'notch-surfaces') }}
+        run: python3 -B scripts/formal_groups.py notch-surfaces
+      - name: Check notch-tab-morph
+        id: notch-tab-morph
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'notch-tab-morph') }}
+        run: python3 -B scripts/formal_groups.py notch-tab-morph
+      - name: Check parakeet-residency
+        id: parakeet-residency
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'parakeet-residency') }}
+        run: python3 -B scripts/formal_groups.py parakeet-residency
+      - name: Check ready-time-paste
+        id: ready-time-paste
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'ready-time-paste') }}
+        run: python3 -B scripts/formal_groups.py ready-time-paste
+      - name: Check selection-snapshot-startup
+        id: selection-snapshot-startup
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'selection-snapshot-startup') }}
+        run: python3 -B scripts/formal_groups.py selection-snapshot-startup
+      - name: Check teleprompter-handoff
+        id: teleprompter-handoff
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'teleprompter-handoff') }}
+        run: python3 -B scripts/formal_groups.py teleprompter-handoff
+      - name: Check ui-mode-switch
+        id: ui-mode-switch
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'ui-mode-switch') }}
+        run: python3 -B scripts/formal_groups.py ui-mode-switch
+      - name: Check update-gate
+        id: update-gate
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'update-gate') }}
+        run: python3 -B scripts/formal_groups.py update-gate
+      - name: Check update-gate-cancel
+        id: update-gate-cancel
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'update-gate-cancel') }}
+        run: python3 -B scripts/formal_groups.py update-gate-cancel
+      - name: Check voice-ask-no-answer
+        id: voice-ask-no-answer
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'voice-ask-no-answer') }}
+        run: python3 -B scripts/formal_groups.py voice-ask-no-answer
+      - name: Check wing-entry
+        id: wing-entry
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'wing-entry') }}
+        run: python3 -B scripts/formal_groups.py wing-entry
+      - name: Verify every model ran
+        if: ${{ !cancelled() }}
+        env:
+          MODELS: ${{ toJSON(matrix.models) }}
+          STEP_RESULTS: ${{ toJSON(steps) }}
+        run: python3 -B scripts/formal_groups.py verify
       - name: Preserve raw TLC and replay diagnostics
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: formal-diagnostics-${{ matrix.runner }}
+          name: formal-diagnostics-${{ matrix.group }}
           path: |
             .build.noindex/*/*.log
             .build.noindex/formal-speech-queue/**/*.log
