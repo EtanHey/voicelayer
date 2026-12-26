@@ -176,10 +176,12 @@ export class ParakeetBackend implements STTBackend {
   }
 
   async transcribe(audioPath: string, options?: STTTranscribeOptions): Promise<STTResult> {
-    const result = this.queue.then(() => {
+    // Held from the call, so no silent wake-up starts while this request waits here or runs. A background file's
+    // hold ends when it is cancelled, not when the queue reaches it.
+    const result = parakeetServer.foreground(() => this.queue.then(() => {
       if (options?.backgroundFile) options.signal?.throwIfAborted();
       return this.transcribeReserved(audioPath, options);
-    });
+    }), options?.backgroundFile ? options.signal : undefined);
     this.queue = result.catch(() => {});
     return result;
   }
