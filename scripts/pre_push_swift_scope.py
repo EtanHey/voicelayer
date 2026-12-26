@@ -79,6 +79,8 @@ REACHES_SWIFT = frozenset({
     "scripts/pre_push_prerequisites.py",
     "scripts/pre_push_release_only.py",
     "scripts/pre_push_bun.py",
+    "scripts/pre_push_parts.py",
+    "scripts/bun-seconds.json",
     "scripts/push-imports.ts",
     "scripts/pre_push_swift_scope.py",
     "scripts/queue-heavy-suite.py",

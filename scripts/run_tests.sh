@@ -208,6 +208,41 @@ fi
 record_status "hidutil F5 relay plist" "$hidutil_plist_status"
 
 printf '\n== Bun tests ==\n'
+if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ] && [ "${VOICELAYER_BUN_PARTS:-}" != 1 ]; then
+  # Bash defers traps during a foreground command. wait lets the hook forward
+  # cancellation even when only the shell received the signal.
+  cancel_parts() {
+    if [ -z "$parts_pid" ]; then
+      pending_signal=$1
+      return
+    fi
+    trap '' HUP INT TERM
+    kill -TERM "$parts_pid" 2>/dev/null
+    wait "$parts_pid" 2>/dev/null
+    exit "$1"
+  }
+  parts_pid=""
+  pending_signal=""
+  trap 'cancel_parts 129' HUP
+  trap 'cancel_parts 130' INT
+  trap 'cancel_parts 143' TERM
+  (
+    cd "$ROOT_DIR" || exit 2
+    export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
+    exec python3 -B scripts/pre_push_parts.py "$RUN_DIR"
+  ) &
+  parts_pid=$!
+  [ -z "$pending_signal" ] || cancel_parts "$pending_signal"
+  wait "$parts_pid"
+  bun_status=$?
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ "$bun_status" = 10 ]; then
+    (cd "$ROOT_DIR" && VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" python3 -B scripts/pre_push_bun.py retry "$RUN_DIR/bun.xml")
+    bun_status=$?
+  fi
+else
 (
   cd "$ROOT_DIR" || exit 1
   # Bun 1.3.9 has no discovery-ignore option. Explicit directories retain all
@@ -220,6 +255,8 @@ printf '\n== Bun tests ==\n'
     codes=("${PIPESTATUS[@]}")
     [ "${codes[1]}" = 0 ] || exit 1
     result=${codes[0]}
+    [ "$result" -le 1 ] || exit "$result"
+    python3 -B scripts/pre_push_parts.py whole "$report" "$result" || exit 2
     # Signals and runner errors must never become an ordinary test failure.
     [ "$result" = 1 ] || exit "$result"
     python3 -B scripts/pre_push_bun.py retry "$report"
@@ -228,6 +265,7 @@ printf '\n== Bun tests ==\n'
   fi
 )
 bun_status=$?
+fi
 
 if [ "${VOICELAYER_RUN_TESTS_FORCE_BUN_FAIL:-0}" = "1" ]; then
   printf '[forced] VOICELAYER_RUN_TESTS_FORCE_BUN_FAIL=1\n'

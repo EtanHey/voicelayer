@@ -66,13 +66,16 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         scripts = ["queue-heavy-suite.py", "pre_push_release_only.py", "release_only_diff.py",
                    "pre_push_swift_scope.py"]
         if not self.old:
-            scripts.extend(["pre_push_bun.py", "push-imports.ts"])
+            scripts.extend(["pre_push_bun.py", "pre_push_parts.py", "push-imports.ts"])
+            self.env["VOICELAYER_BUN_PARTS"] = "1"
+            (root / "package.json").write_text(json.dumps({"scripts": {"test": "bun test ./src ./tests ./site ./formal"}}))
         for name in scripts:
             (root / "scripts" / name).write_text(source("scripts/" + name))
         if prerequisites:
             helper = "scripts/pre_push_prerequisites.py"
             (root / helper).write_text(source(helper))
-            (root / "package.json").write_text("{}")
+            if self.old:
+                (root / "package.json").write_text("{}")
         # Keep the real Bun stage. No daemon, fixtures, Swift, sockets or live hook installation.
         stage = source("scripts/run_tests.sh").split("== Bun tests ==")[1].split("\n", 1)[1].split('record_status "bun test"')[0]
         (root / "scripts/run_tests.sh").write_text(
