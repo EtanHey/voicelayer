@@ -52,6 +52,9 @@ cleanup() {
     exit 1
   fi
   # Opt in to retaining logs/state for debugging; never retain processes.
+  if [ -s "$RUN_DIR/alone-summary" ]; then
+    cat "$RUN_DIR/alone-summary" || exit 1
+  fi
   if [ "${VOICELAYER_RUN_TESTS_KEEP_RUN_DIR:-0}" != "1" ]; then
     rm -rf "$RUN_DIR"
   fi
@@ -213,8 +216,10 @@ printf '\n== Bun tests ==\n'
   if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ]; then
     export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
     report="$RUN_DIR/bun.xml"
-    bun test ./src ./tests ./site ./formal --reporter=junit --reporter-outfile="$report"
-    result=$?
+    bun test ./src ./tests ./site ./formal --reporter=junit --reporter-outfile="$report" 2>&1 | tee "$RUN_DIR/bun.log"
+    codes=("${PIPESTATUS[@]}")
+    [ "${codes[1]}" = 0 ] || exit 1
+    result=${codes[0]}
     # Signals and runner errors must never become an ordinary test failure.
     [ "$result" = 1 ] || exit "$result"
     python3 -B scripts/pre_push_bun.py retry "$report"

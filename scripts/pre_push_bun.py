@@ -32,32 +32,104 @@ def push_range(destination):
                 and sha == head and re.fullmatch("[0-9a-f]{40}", old), "requires a branch push of HEAD")
     base = merge_base_with_main(destination, refs[0][2], head)
     require(base != head, "empty branch diff")
-    print(base, head)
+    return base, head
 
 
-def history(add=(), clear=None):
+def changes(base, head):
+    return set(subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z",
+                                        base, head]).decode().split("\0")[:-1])
+
+
+def repair(name, commit, hit, scope):
+    require(re.fullmatch("[0-9a-f]{40}", commit), "give a full commit on destination main")
+    # Use the push URL, which may differ from the fetch URL. Verify the fetched commit locally.
+    url = git("remote", "get-url", "--push", "origin")
+    main = git("ls-remote", "--", url, "refs/heads/main") if url else None
+    tip = main.split()[0] if main else None
+    require(tip and git("merge-base", "--is-ancestor", commit, tip) == "",
+            "repair must be on destination main (fetch origin main first)")
+    require(int(git("show", "-s", "--format=%ct", commit)) > hit, "repair must postdate the second hit")
+    require(changes(commit + "^1", commit).intersection(scope), f"repair must change {name} or a dependency")
+
+
+def evidence(folder, name, report):
+    parts = []
+    # Some Bun versions omit stack frames in XML. Use the console only for
+    # display context after JUnit has already identified the failed cases.
+    lines = report.with_name("bun.log").read_text(errors="replace").splitlines()
+    for case in ET.parse(report).iter("testcase"):
+        if case.get("file") != name:
+            continue
+        for failure in case.findall("failure"):
+            parts.extend([case.attrib["name"], failure.get("message", ""), "".join(failure.itertext())])
+            for i, line in enumerate(lines):
+                if "(fail)" in line and case.attrib["name"] in line:
+                    parts.extend(lines[max(0, i - 24):i + 1])
+                    break
+    with tempfile.NamedTemporaryFile("w", dir=folder, prefix="bun-failure-", suffix=".txt", delete=False) as log:
+        print(*parts, sep="\n", file=log)
+    for old in sorted(folder.glob("bun-failure-*.txt"), key=lambda p: p.stat().st_mtime_ns)[:-20]:
+        old.unlink()
+    return log.name
+
+
+def history(action, args=(), add=None):
     common = git("rev-parse", "--git-common-dir")
     require(common, "cannot locate shared git folder")
-    path = Path(common) / "bun-alone.json"
+    path = Path(common).resolve() / "bun-alone.json"
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        rows = json.loads(path.read_text()) if path.exists() else {}
-        now = int(time.time())
-        if clear is not None:
-            del rows[clear]
-        for name, commit in add:
-            rows[name] = [r for r in rows.get(name, []) if now - r[0] <= WEEK]
-            rows[name].append([now, commit])
-        if add or clear is not None:
-            with tempfile.NamedTemporaryFile("w", dir=common, delete=False) as tmp:
-                json.dump(rows, tmp, indent=2)
-            os.replace(tmp.name, path)
-        # The second occurrence stops subsequent pushes even after the week expires.
-        if not add and clear is None:
-            for name, hits in rows.items():
-                if len(hits) >= 2:
+        if action == "start":
+            with path.open("x") as out:
+                out.write("{}")
+            return
+        if action == "check" and not os.path.lexists(path):
+            return  # A fresh clone runs the ordinary gate with no retries.
+        require(not path.is_symlink() and path.is_file(), "missing or invalid retry record")
+        with path.open("r+") as record:
+            rows = json.load(record)
+        for name, row in rows.items():
+            hits = row["hits"]
+            require(len(hits) in (1, 2) and all(type(t) is int and re.fullmatch("[0-9a-f]{40}", c)
+                    for t, c in hits) and name in row["scope"], "invalid retry record")
+        if action == "check":
+            try:
+                span = push_range(args[0])
+            except (Refuse, ValueError):
+                span = None
+            for name, row in rows.items():
+                hits = row["hits"]
+                if len(hits) == 2 and not (span and changes(*span).intersection(row["scope"])):
                     raise Refuse(f"{name} passed only alone twice: {hits[0][1]} and {hits[1][1]}. "
-                                 f"After repair run python3 -B scripts/pre_push_bun.py clear {name}")
+                                 f"After repair run python3 -B scripts/pre_push_bun.py clear {name} <commit>")
+            # Only record recoveries for the destination clear can verify.
+            if span and args[0] == git("remote", "get-url", "--push", "origin") and not any(
+                    len(r["hits"]) == 2 for r in rows.values()):
+                print(*span)
+            return
+        if action == "clear":
+            require(len(args) == 2, "clear requires a test and a merged repair commit")
+            name, commit = args
+            row = rows[name]
+            require(len(row["hits"]) == 2, "no second hit")
+            repair(name, commit, row["hits"][1][0], row["scope"])
+            del rows[name]
+        elif add:
+            name, commit, scope, report = add
+            now = int(time.time())
+            hits = rows.get(name, {}).get("hits", [])
+            require(len(hits) < 2, "repair required")
+            recent = [h for h in hits if now - h[0] <= WEEK] + [[now, commit]]
+            rows[name] = dict(scope=scope if len(recent) == 2 else [name], hits=recent)
+            log = evidence(path.parent, name, report)
+        else:
+            raise Refuse("unknown action")
+        with tempfile.NamedTemporaryFile("w", dir=common, delete=False) as tmp:
+            json.dump(rows, tmp, indent=2)
+        os.replace(tmp.name, path)
+        if add:
+            with report.with_name("alone-summary").open("a") as out:
+                print(f"[pre-push] PASSED ONLY ALONE: {name}\n[pre-push] First failure: {log}", file=out)
 
 
 def results(report):
@@ -97,18 +169,18 @@ def retry(report):
     require(changes and all(kind in ("A", "M") for kind in changes[::2]), "removed or renamed dependency")
     changed = changes[1::2]
     require(not set(changed).intersection(failed), "branch changed a failed test")
-    subprocess.run(["bun", "scripts/push-imports.ts", *failed], input=json.dumps(changed),
-                   text=True, check=True)
-    history()
+    scopes = json.loads(subprocess.check_output(["bun", "scripts/push-imports.ts", *failed],
+                                               input=json.dumps(changed), text=True))
     passed = []
     for i, name in enumerate(failed):
+        require(git("rev-parse", "HEAD") == head and git("status", "--porcelain") == "", "checkout changed")
         out = report.with_name(f"alone-{i}.xml")
         result = subprocess.run(["bun", "test", "./" + name, "--reporter=junit", f"--reporter-outfile={out}"])
         if result.returncode:
             continue
         alone, failures = results(out)
         if not failures and set(alone) == {name} and not (run[name] - alone[name]):
-            history([(name, head)])
+            history("add", add=(name, head, scopes[name], report))
             print(f"[pre-push] PASSED ONLY ALONE: {name}", flush=True)
             passed.append(name)
     require(len(passed) == len(failed), "isolated run failed or missed tests")
@@ -117,16 +189,10 @@ def retry(report):
 if __name__ == "__main__":
     try:
         action = sys.argv[1]
-        if action == "check":
-            history()
-        elif action == "clear":
-            history(clear=sys.argv[2])
-        elif action == "range":
-            push_range(sys.argv[2])
-        elif action == "retry":
+        if action == "retry":
             retry(Path(sys.argv[2]))
         else:
-            raise Refuse("unknown action")
+            history(action, sys.argv[2:])
     except (Refuse, OSError, KeyError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
         print(f"[pre-push] Bun retry refused: {error}", file=sys.stderr)
         sys.exit(1)
