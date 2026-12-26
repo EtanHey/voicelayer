@@ -1,11 +1,12 @@
 // Makes slow recognitions happen on purpose, one cause at a time, with today's code and with the fixes.
-//   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
+//   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--name NAME] [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
 // State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
 // State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
 import { sleep } from "bun";
+import { bindRun, settingsHash, sha256, sourceTree } from "./bench-run";
 
 export type Side = "today" | "fixes";
 interface Decode { clip: string; ms: number; by: string; out_mb: number | null; back_mb: number | null }
@@ -103,14 +104,22 @@ async function main() {
   const dry = Bun.argv.includes("--dry"), fixes = option("--fixes"), corpus = option("--corpus"), here = resolve(import.meta.dir, "..");
   if (!fixes || !existsSync(join(fixes, "src/recognizer-wake.ts"))) throw new Error("--fixes needs a checkout with the fixes");
   if (!corpus || CLIPS.some(clip => !existsSync(join(corpus, clip.id + ".wav")))) throw new Error("--corpus needs the folder of prepared clips");
+  const name = option("--name") ?? "rows";
+  if (!/^[a-z0-9-]{1,48}$/.test(name)) throw new Error("--name takes small letters, digits and dashes");
+  const out = join(here, "docs.local/slow-map"), scratch = join(here, ".build.noindex/map");
+  mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
+  const file = join(out, (dry ? "dry-" : "") + name + ".jsonl");
+  if (dry && existsSync(file)) unlinkSync(file);
+  const settings = settingsHash(), identity = () => ({ today: sourceTree(here, "src", "scripts"), fixes: sourceTree(resolve(fixes), "src"),
+    clips: Object.fromEntries(CLIPS.map(clip => [clip.id, sha256(readFileSync(join(corpus, clip.id + ".wav")))])), settings, bun: Bun.version });
+  const mine = identity();
+  bindRun(file.replace(/jsonl$/, "run.json"), file, mine);
+  // Every try is a new process that reads the code again, so an edit during the run would mix two versions too.
+  const unchanged = () => { if (JSON.stringify(identity()) !== JSON.stringify(mine)) { console.log("Stopped: the code or the clips changed during the run"); process.exit(1); } };
   const began = Date.now(), LAST = Date.parse(option("--until") ?? "9999-01-01");
   if (!dry && began > LAST) { console.log("No start after --until"); process.exit(LATE); }
   if (await dictating()) process.exit(DICTATION);
   yieldToHim();
-  const out = join(here, "docs.local/slow-map"), scratch = join(here, ".build.noindex/map");
-  mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
-  const file = join(out, dry ? "dry.jsonl" : "rows.jsonl");
-  if (dry && existsSync(file)) unlinkSync(file);
   const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
   let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
   process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); });
@@ -132,6 +141,7 @@ async function main() {
       if (dry) launch.args.splice(0, launch.args.length, standIn, "polish");
       polish = await startPrivateMLX(home, model, [], { log: false, launch });
     }
+    unchanged();
     const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
@@ -141,6 +151,7 @@ async function main() {
       VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
     const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));
     if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); process.exit(code || 1); }
+    unchanged();
     appendFileSync(file, line.slice(4) + "\n");
     const row = JSON.parse(line.slice(4)) as Row;
     console.log(new Date().toTimeString().slice(0, 8), row.state, row.side, row.n, "load", row.load_ms, "fresh", row.fresh.ms, "out", row.fresh.out_mb, "quiet", row.quiet.map(d => d.ms), "tries", row.tries.map(d => [d.ms, d.by]), "graphics", row.graphics_pct, "polishes", row.polishes);

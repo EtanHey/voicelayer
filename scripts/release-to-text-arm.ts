@@ -11,6 +11,7 @@ import { cpus, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { frozenPCM, type Clip } from "./dictation-corpus";
 import { startPrivateMLX } from "./dictation-arm";
+import { sourceTree, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
 import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Take } from "./release-to-text";
 
@@ -23,6 +24,8 @@ export interface Task {
   directory: string; clips: Clip[]; arms: Record<ArmName, ArmSettings>;
   // The checkout whose src/ each arm runs.
   code: Record<ArmName, string>;
+  // What the saved rows say those checkouts hold; "new" only when it has its own.
+  trees: { today: SourceTree; new?: SourceTree };
   // One mlx_lm.server for both arms, instead of the one the app would find on this Mac.
   polishServer?: string;
   level: Level; passes: number; beside: boolean; dry: boolean; calmWaitMs: number;
@@ -165,6 +168,9 @@ export async function releaseToTextArm() {
       }
       arms[name] = { product: own, recognizer: recognizers.get(r)!, polish: polishers.get(p)!, client: settings.client };
     }
+    // Everything both arms run is in memory now. An edit since the run was named would be another version under its name.
+    const now = { today: sourceTree(task.code.today, "src", "scripts"), ...(task.trees.new ? { new: sourceTree(task.code.new, "src") } : {}) };
+    if (JSON.stringify(now) !== JSON.stringify(task.trees)) throw new Error("The code changed while it was loading");
     console.log("Loaded", recognizers.size, "recognizer(s) and", polishers.size, "polish server(s):",
       [...polishers.values()].map(p => p.launched).join(", "));
 

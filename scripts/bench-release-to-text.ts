@@ -18,6 +18,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { isolatedWorker } from "./bench-dictation-m1";
+import { sourceTree, treeName } from "./bench-run";
 import { corpus } from "./dictation-corpus";
 import { LEVELS, parseSettings, readLines, report, TARGETS, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
 import { STOPPED, type Task } from "./release-to-text-arm";
@@ -51,9 +52,6 @@ export function unknownSettings(arms: Record<string, ArmSettings>, sources: stri
   return [...names].filter(name => /^(VOICELAYER|QA_VOICE)_/.test(name) && !sources.some(source => source.includes(name)));
 }
 
-const git = (root: string, ...args: string[]) => execFileSync("git", args, { cwd: root }).toString().trim();
-const version = (root: string, ...paths: string[]) => ({ sha: git(root, "rev-parse", "HEAD"), dirty: git(root, "status", "--porcelain", "--", ...paths) !== "" });
-
 async function main() {
   const options = parseArgs(process.argv.slice(2));
   const directory = join(project, "docs.local/release-to-text", options.name);
@@ -61,11 +59,10 @@ async function main() {
   const saved = <T>(name: string) => existsSync(file(name)) ? readLines<T>(readFileSync(file(name), "utf8")) : [];
   const show = () => {
     const config = JSON.parse(readFileSync(file("config.json"), "utf8"));
-    const named = (code: { sha: string; dirty: boolean }) => code.sha.slice(0, 12) + (code.dirty ? " with uncommitted changes" : "");
     const arm = (settings: ArmSettings) => TARGETS.flatMap(target => Object.entries(settings[target]).map(([k, v]) => `${target}:${k}=${v}`)).join(" ") || "no setting";
     const text = report({ pairs: saved<Pair>("pairs.jsonl"), loads: saved<PassLoad>("loads.jsonl"), clips: config.clips, header: [
       `# Release to text: ${options.name}${config.dry ? " (DRY: stand-ins, no real time in here)" : ""}`, "",
-      `${config.cpu}, commit ${named(config)}. Today: ${arm(config.arms.today)}. New: ${config.newCode ? `the code of ${named(config.newCode)}, ` : ""}${arm(config.arms.new)}.`,
+      `${config.cpu}, commit ${treeName(config)}. Today: ${arm(config.arms.today)}. New: ${config.newCode ? `the code of ${treeName(config.newCode)}, ` : ""}${arm(config.arms.new)}.`,
       ...(config.polishServer ? [`Both arms use the polish server ${config.polishServer.replace(homedir(), "~")}.`] : []),
       ...new Set(saved<{ arm: string; mlx_lm: string; mlx: string; log?: string }>("servers.jsonl")
         .map(s => `Polish server first started for the ${s.arm} arm, by its own start: MLX-LM ${s.mlx_lm} with MLX ${s.mlx}${s.log ? `, "${s.log}"` : ""}.`)),
@@ -80,8 +77,9 @@ async function main() {
   const sources = Object.values(code).flatMap(root => [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(root, "src") })].map(name => readFileSync(join(root, "src", name), "utf8")));
   const unknown = unknownSettings(options.arms, sources);
   if (unknown.length) throw new Error("This checkout does not read " + unknown.join(", ") + ", so both arms would be the same");
-  const clips = (await corpus(root)).map(({ id, seconds }) => ({ id, seconds }));
-  const config = JSON.stringify({ ...version(project, "src", "scripts"), ...(options.newCode ? { newCode: version(options.newCode, "src") } : {}), ...(options.polishServer ? { polishServer: options.polishServer } : {}),
+  const clips = (await corpus(root)).map(({ id, seconds, sha256 }) => ({ id, seconds, sha256 }));
+  const trees = { today: sourceTree(project, "src", "scripts"), ...(options.newCode ? { new: sourceTree(options.newCode, "src") } : {}) };
+  const config = JSON.stringify({ ...trees.today, ...(trees.new ? { newCode: trees.new } : {}), ...(options.polishServer ? { polishServer: options.polishServer } : {}),
     cpu: execFileSync("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim(), bun: Bun.version,
     arms: options.arms, beside: options.beside, dry: options.dry, clips }, null, 2);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -92,7 +90,7 @@ async function main() {
     VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000",
     ...(options.dry ? { DRY_MS: "20" } : {}),
   }, { processing: false });
-  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, polishServer: options.polishServer, level: options.level, passes: options.passes,
+  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, trees, polishServer: options.polishServer, level: options.level, passes: options.passes,
     beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.

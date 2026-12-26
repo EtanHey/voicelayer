@@ -1,0 +1,68 @@
+// The "release to text" bench started for real in a throwaway checkout and home folder, with its --dry stand-ins:
+// no model, no microphone, no live path. Every clip is the same two seconds of tracked speech.
+import { beforeAll, describe, expect, it } from "bun:test";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import { testTmp } from "../src/__tests__/setup/test-tmp";
+
+const project = resolve(import.meta.dir, ".."), base = testTmp("release-to-text"), here = join(base, "checkout"), home = join(base, "home");
+const input = join(here, "src/input.ts");
+const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: here, env: process.env });
+/** A Python that notes each start beside itself; the version files are what the bench asks a polish server for. */
+function python(name: string): string {
+  const path = join(home, name);
+  writeFileSync(path, `#!/bin/sh\necho started >> "$0.log"\nPYTHONPATH="${join(home, "packages")}" exec /usr/bin/python3 "$@"\n`);
+  chmodSync(path, 0o755);
+  return path;
+}
+const starts = (path: string) => existsSync(path + ".log") ? readFileSync(path + ".log", "utf8").trim().split("\n").length : 0;
+let polishServer = "";
+
+function setUp() {
+  const speech = readFileSync(join(project, "src/__tests__/fixtures/golden-punctuation.wav"));
+  const clip = { reference: "The library opens at nine", voice: "x", seconds: (speech.length - 44) / 32_000, sha256: new Bun.CryptoHasher("sha256").update(speech).digest("hex") };
+  const clips = Array.from({ length: 40 }, (_, i) => ({ id: "synthetic-" + i, ...clip }));
+  for (const folder of ["corpus", "home/packages/mlx_lm-1.dist-info", "home/packages/mlx-2.dist-info", "home/.local/state/voicelayer", "home/.cache/voicelayer/models/parakeet-tdt-0.6b-v3"]) mkdirSync(join(base, folder), { recursive: true });
+  for (const { id } of clips) writeFileSync(join(base, "corpus", id + ".wav"), speech);
+  writeFileSync(join(home, "packages/mlx_lm-1.dist-info/METADATA"), "Name: mlx-lm\nVersion: 1\n");
+  writeFileSync(join(home, "packages/mlx-2.dist-info/METADATA"), "Name: mlx\nVersion: 2\n");
+  for (const file of ["config.json", "model.safetensors", "tokenizer.model"]) writeFileSync(join(home, ".cache/voicelayer/models/parakeet-tdt-0.6b-v3", file), "x");
+  writeFileSync(join(home, ".local/state/voicelayer/stt-settings.json"), JSON.stringify({ version: 1, recognizer: "parakeet" }));
+  writeFileSync(join(home, ".local/state/voicelayer/parakeet-runtime.json"), JSON.stringify({ version: 1, python: python("python-saved") }));
+  polishServer = join(home, "mlx_lm.server");
+  writeFileSync(polishServer, `#!${python("python-polish")}\n`);
+  chmodSync(polishServer, 0o755);
+  cpSync(join(project, "src"), join(here, "src"), { recursive: true, filter: from => !from.endsWith("__tests__") });
+  for (const name of ["scripts", "models", "package.json", ".gitignore"]) cpSync(join(project, name), join(here, name), { recursive: true });
+  writeFileSync(join(here, "scripts/dictation-manifest.json"), JSON.stringify(clips));
+  git("init", "-q"); git("add", "src", "scripts", "package.json", ".gitignore"); git("commit", "-q", "-m", "x");
+}
+
+function start(name: string, ...more: string[]) {
+  const child = Bun.spawn([process.execPath, "--no-env-file", join(here, "scripts/bench-release-to-text.ts"), name, "--dry", "--passes", "1", "--polish-server", polishServer, ...more],
+    { cwd: here, env: { ...process.env, HOME: home, VOICELAYER_BENCH_CORPUS_DIR: join(base, "corpus") }, stdout: "pipe", stderr: "pipe" });
+  const file = (name_: string) => join(here, "docs.local/release-to-text", name, name_);
+  const text = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]).then(parts => parts.join(""));
+  const lines = (name_: string) => existsSync(file(name_)) ? readFileSync(file(name_), "utf8").trim().split("\n").filter(Boolean) : [];
+  return { child, file, lines, text, end: async () => ({ code: await child.exited, text: await text }) };
+}
+
+describe.skipIf(process.platform !== "darwin")("a run", () => {
+  beforeAll(setUp, 60_000);
+
+  it("belongs to one edit of the code, not to 'uncommitted changes'", async () => {
+    const source = readFileSync(input, "utf8");
+    const saved = join(home, ".local/state/voicelayer/parakeet-runtime.json"), runtime = readFileSync(saved, "utf8");
+    // No recognizer to load: the run is named, then ends before its first clip.
+    writeFileSync(saved, JSON.stringify({ version: 1, python: join(home, "missing") }));
+    try {
+      writeFileSync(input, source + "\n// one edit");
+      const first = await start("edits").end();
+      expect(first.text).not.toContain("Use a new name");
+      expect((await start("edits").end()).text).not.toContain("Use a new name");
+      writeFileSync(input, source + "\n// two edits");
+      expect((await start("edits").end()).text).toContain("Use a new name");
+    } finally { writeFileSync(input, source); writeFileSync(saved, runtime); }
+  }, 60_000);
+});

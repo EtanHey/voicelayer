@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import manifest from "../scripts/dictation-manifest.json";
 import { jobs, median, verdict } from "../scripts/slow-map";
+import { testTmp } from "../src/__tests__/setup/test-tmp";
 
 test("half of the tries over a second explains a state; a fix needs all of them under it and a fast median", () => {
   expect(verdict([1_200, 1_100, 300, 200], "today")).toBe("explains");
@@ -19,3 +24,60 @@ test("both sides get the same tries: 5 with the lock file gone, 10 with the grap
     expect(tries("graphics", side)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   }
 });
+
+// The real script in a throwaway checkout, so its rows are not this checkout's. No model: either every row is
+// already there, or the run ends before the first one.
+const git = (root: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", ...args], { cwd: root, env: process.env });
+function checkout(name: string, source: string): string {
+  const root = testTmp("slow-map", name);
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src/recognizer-wake.ts"), source);
+  git(root, "init", "-q"); git(root, "add", "src"); git(root, "commit", "-q", "-m", "x");
+  return root;
+}
+function bench(name: string) {
+  const here = checkout(name, "// today");
+  cpSync(resolve(import.meta.dir, "../scripts"), join(here, "scripts"), { recursive: true });
+  const corpus = join(here, "clips"), out = join(here, "docs.local/slow-map");
+  mkdirSync(corpus); mkdirSync(out, { recursive: true });
+  for (const clip of manifest) writeFileSync(join(corpus, clip.id + ".wav"), clip.id);
+  const start = (fixes: string, ...more: string[]) => Bun.spawn([process.execPath, "--no-env-file", join(here, "scripts/slow-map.ts"), "--fixes", fixes, "--corpus", corpus, ...more],
+    { env: process.env, stdout: "pipe", stderr: "pipe" });
+  const run = async (fixes: string, ...more: string[]) => {
+    const child = start(fixes, ...more);
+    const [out, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { code, text: out + error };
+  };
+  return { here, corpus, out, start, run };
+}
+const finished = jobs.map(job => JSON.stringify({ state: job.state, side: job.side, n: job.from, load_ms: 1, fresh: { ms: 1 }, quiet: [{ ms: 100 }, { ms: 100 }],
+  tries: Array.from({ length: Math.max(2, job.to - job.from) }, () => ({ ms: job.side === "today" ? 2_000 : 90 })), graphics_pct: null, polishes: 0 }) + "\n").join("");
+
+test("saved rows never decide for other code, other clips or other settings", async () => {
+  const { here, corpus, out, run } = bench("bound"), first = checkout("first-fix", "// one"), other = checkout("other-fix", "// two");
+  // A run that is over before its first row still says what its rows belong to.
+  expect((await run(first, "--until", "2020-01-01T00:00")).code).toBe(75);
+  writeFileSync(join(out, "rows.jsonl"), finished);
+  const same = await run(first);
+  expect(same.text).toContain("| lock file gone, first | fixes | 5 | 90 | 90 | 0 | fixes |");
+  expect(same.code).toBe(0);
+  const refused = async (what: string, result: Promise<{ code: number; text: string }>) => {
+    const { code, text } = await result;
+    expect({ what, code: code !== 0, verdict: text.includes("| Verdict |"), why: text.includes("belong to another run") }).toEqual({ what, code: true, verdict: false, why: true });
+  };
+  await refused("another checkout", run(other));
+  writeFileSync(join(first, "src/recognizer-wake.ts"), "// one, edited");
+  await refused("the same commit, edited", run(first));
+  git(first, "checkout", "-q", "--", "src");
+  writeFileSync(join(here, "src/recognizer-wake.ts"), "// today, edited");
+  await refused("this checkout, edited", run(first));
+  git(here, "checkout", "-q", "--", "src");
+  const clip = manifest.find(clip => clip.seconds >= 5 && clip.seconds <= 10)!.id + ".wav";
+  writeFileSync(join(corpus, clip), "other sound");
+  await refused("another clip", run(first));
+  writeFileSync(join(corpus, clip), clip.slice(0, -4));
+  process.env.VOICELAYER_PARAKEET_PYTHON_FOR_THIS_TEST = "x";
+  try { await refused("another setting", run(first)); } finally { delete process.env.VOICELAYER_PARAKEET_PYTHON_FOR_THIS_TEST; }
+  expect((await run(first)).code).toBe(0);
+  expect(readFileSync(join(out, "rows.jsonl"), "utf8")).toBe(finished);
+}, 60_000);
