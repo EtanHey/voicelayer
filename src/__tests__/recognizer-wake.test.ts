@@ -78,6 +78,9 @@ const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(
 
 describe("wake the recognizer at recording start", () => {
   test("a recording after a break wakes it once; the next one leaves the warm recognizer alone", async () => {
+    // Model use keeps the greatest timestamp even after setSystemTime() resets.
+    // End both simulated idle intervals at the present so later requests can advance it.
+    later(-2 * WAKE_AFTER_IDLE_MS);
     const server = make();
     expect((await decode(server)).text).toBe("His words after 0 wakes.");
     later(WAKE_AFTER_IDLE_MS + 1000);
@@ -358,7 +361,7 @@ describe("wake the recognizer at recording start", () => {
     const server = make("slow-wake");
     await server.start();
     const before = lastModelUseMs();
-    later(3_600_000); // past every clock the earlier tests set
+    later(3_600_000); // a wake must not count as a future voice request
     const wake = press(server);
     await until(anyModelInUse);
     expect(await server.unloadForMemoryPressure()).toBe(false);

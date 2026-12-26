@@ -28,7 +28,7 @@ REACHES_ORPHAN = frozenset({
     "scripts/apply-voicebar-f5-hidutil.sh", "scripts/pre_push_prerequisites.py",
     "scripts/pre_push_release_only.py", "scripts/release_only_diff.py", "scripts/t3-optf5-proof.ts",
     "scripts/pre_push_swift_scope.py", "scripts/pre_push_bun.py", "scripts/pre_push_parts.py",
-    "scripts/bun-seconds.json", "scripts/push-imports.ts",
+    "scripts/bun-seconds.json", "scripts/push-imports.ts", "scripts/swift_groups.py",
     # Harness, senders and preloads.
     ORPHAN, "tests/test_hook_orphan_daemon.sh", "tests/check_hook_process_snapshot.py",
     "tests/pre-push-orphan-scope.test.ts", "tests/test_pre_push_orphan.py",
