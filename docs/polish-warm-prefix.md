@@ -60,6 +60,10 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 | `copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts` | The server process ended without the daemon stopping it |
 | `copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts` | Two starts in a row passed the 120 s limit |
 
+The journal event `transcription.polish_server_ready` carries `copy_ahead`: true only if that server printed `copy-ahead installed`. A server that was already running and is taken over writes no ready event.
+
+The daemon always gives the launcher both prompt cache limits. The launcher looks for them in the text of the installed `mlx_lm/server.py` at every launch and drops an option that is not there, or both if it cannot read the file. A stock launch instead asks `mlx_lm.server --help`, which takes about a second, and asks again when the installed script changes.
+
 ## Fast start
 
 Most of a polish server's start goes into reading the same 1,383 tokens of fixed instructions. The copy-ahead launcher keeps the model's state after them in one file, `polish-fast-start.bin` (about 195 MiB) in the VoiceLayer state folder. The next start gives that state to its first request, which then reads only what follows.
