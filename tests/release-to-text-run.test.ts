@@ -18,7 +18,7 @@ function python(name: string): string {
 }
 /** Every process a stand-in Python was started as, so far. */
 const started = (name: string) => existsSync(join(home, name + ".log")) ? readFileSync(join(home, name + ".log"), "utf8").trim().split("\n").map(Number) : [];
-const everything = () => [...started("python-saved"), ...started("python-polish")];
+const everything = () => [...started("python-saved"), ...started("python3")];
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 async function until(done: () => boolean) {
   for (const end = Date.now() + 20_000; !done(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("It never came to that");
@@ -37,7 +37,7 @@ function setUp() {
   writeFileSync(join(home, ".local/state/voicelayer/stt-settings.json"), JSON.stringify({ version: 1, recognizer: "parakeet" }));
   writeFileSync(join(home, ".local/state/voicelayer/parakeet-runtime.json"), JSON.stringify({ version: 1, python: python("python-saved") }));
   polishServer = join(home, "mlx_lm.server");
-  writeFileSync(polishServer, `#!${python("python-polish")}\n`);
+  writeFileSync(polishServer, `#!${python("python3")}\n`);
   chmodSync(polishServer, 0o755);
   cpSync(join(project, "src"), join(here, "src"), { recursive: true, filter: from => !from.endsWith("__tests__") });
   for (const name of ["scripts", "models", "package.json", ".gitignore"]) cpSync(join(project, name), join(here, name), { recursive: true });
@@ -56,6 +56,15 @@ function start(name: string, ...more: string[]) {
 
 describe.skipIf(process.platform !== "darwin")("a run", () => {
   beforeAll(setUp, 60_000);
+
+  it("finishes a pass when each polish server requires its own launch credential", async () => {
+    const run = start("credentials", "--today", "polish:VOICELAYER_STT_POLISH_COPY_AHEAD=0",
+      "--new", "polish:VOICELAYER_STT_POLISH_COPY_AHEAD=1");
+    const { code } = await run.end();
+    expect(code).toBe(0);
+    expect(run.lines("servers.jsonl").map(line => JSON.parse(line).generation)).toEqual(["stock", "copy"]);
+    expect(run.lines("pairs.jsonl")).toHaveLength(40);
+  }, 90_000);
 
   it("belongs to one edit of the code, not to 'uncommitted changes'", async () => {
     const source = readFileSync(input, "utf8");

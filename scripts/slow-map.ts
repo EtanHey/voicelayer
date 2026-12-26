@@ -35,6 +35,8 @@ const LATE = 75;
 
 // ---- one side's own process: the daemon's recognizer path of that checkout, with a private lock file ----
 async function child() {
+  const credential = process.env.VOICELAYER_POLISH_CREDENTIAL;
+  delete process.env.VOICELAYER_POLISH_CREDENTIAL;
   const { root, corpus, state, side, from, to, dry, recording }: Job & { root: string; corpus: string; dry: boolean; recording?: string } = JSON.parse(process.env.SLOW_MAP_JOB!);
   const load = (name: string) => import(join(root, "src", name + ".ts"));
   const parent = process.ppid;
@@ -80,7 +82,8 @@ async function child() {
     const stop = new AbortController();
     const text = "So we should move the meeting to Thursday, and ask Dana to bring the drawings for the new kitchen, because the old ones show the wrong wall. ".repeat(6);
     loop = (async () => { while (busy) {
-      const answer = await fetch(process.env.SLOW_MAP_POLISH!, { method: "POST", signal: stop.signal, headers: { "Content-Type": "application/json" },
+      const answer = await fetch(process.env.SLOW_MAP_POLISH!, { method: "POST", signal: stop.signal, redirect: "error",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + credential },
         body: JSON.stringify({ model: process.env.SLOW_MAP_MODEL, temperature: 0, max_tokens: 600, messages: [{ role: "user", content: `Rewrite this in three long paragraphs, attempt ${polishes}:\n${text}` }] }) });
       if (!answer.ok) throw new Error("The polish server answered " + answer.status);
       await answer.json(); polishes++;
@@ -125,6 +128,7 @@ async function main() {
   const end = Math.min(LAST, began + 21 * 60_000);
   const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
   let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
+  let credential: string | undefined;
   let helper: ReturnType<typeof Bun.spawn> | undefined;
   const endHelper = () => {  // It leads its own process group, so what it started ends with it.
     const group = helper?.pid;
@@ -153,12 +157,11 @@ async function main() {
     if (job.state === "graphics" && !polish) {
       const home = mkdtempSync(join(scratch, "polish-"));
       Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });
-      const { startPrivateMLX } = await import("./dictation-arm");
-      const { polishLaunch } = await import("./release-to-text-arm");
+      const { startPrivateMLX, polishLaunch } = await import("./dictation-arm");
       model = (await import("../src/stt-polish")).DEFAULT_POLISH_MODEL;
       const launch = await polishLaunch({});  // The daemon's own command, on a free private port.
-      if (dry) launch.args.splice(0, launch.args.length, standIn, "polish");
-      polish = await startPrivateMLX(home, model, [], { log: false, launch });
+      polish = await startPrivateMLX(home, { log: false, launch, standIn: dry ? standIn : undefined });
+      credential = launch.childEnv.VOICELAYER_POLISH_CREDENTIAL;
     }
     unchanged();
     const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
@@ -166,7 +169,7 @@ async function main() {
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
     inTime();  // The polish server's start and the hashing take time too.
     const proc = running = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
-      SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model } : {}),
+      SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model, VOICELAYER_POLISH_CREDENTIAL: credential } : {}),
       ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),
       VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
     const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));

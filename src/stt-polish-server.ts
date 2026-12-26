@@ -1097,7 +1097,7 @@ async function escalatePolishProcessExit(proc: ManagedPolishProcess, timeoutMs: 
   return wait();
 }
 
-function findPolishServerBinary(): string | null {
+export function findPolishServerBinary(): string | null {
   const knownCandidates = [
     "/Library/Frameworks/Python.framework/Versions/3.13/bin/mlx_lm.server",
     "/opt/homebrew/bin/mlx_lm.server",
