@@ -4,8 +4,8 @@
   "hashes": {
     "formal/parakeet-residency/ResidentRecognizer.tla": "f1281c67b6b11a7f1d9f89b4bd6508c2558b8e43bdb1135e530d39e4daf3640b",
     "formal/parakeet-residency/checks.json": "f667ee96a8fef93711e25bb1041a309e643740cf6d1e5ea7ee80c2f034f35e86",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/parakeet-residency/FixedSetupCancel.cfg": "c14059653bb2ced7d767558b2f793dc732691df28463aefd4a1901172677c428",
     "formal/parakeet-residency/FixedReadyReselect.cfg": "9cb3e1f776400832612450dc68ce9a0c3f6b16bdaed4175a34b45235f8bcee59",
     "formal/parakeet-residency/OldSetupCancel.cfg": "5daa51ddf8c25aa76ba96dd044d1225192a0efe07c37c7532c7aef548c4f61cb",
@@ -21,7 +21,7 @@
     "formal/parakeet-residency/OldReadyReselect.cfg": "246adb98dbf344550be97b3125a9d344df647e01a4379d7a1ec0ea09fae72d6f",
     "formal/parakeet-residency/FixedArchiveGate.cfg": "abaa3f2c650e4486fc5255d22e4314274f8e53c8c784e6f8f68bb1a1bdd81ced",
     "formal/parakeet-residency/Fixed.cfg": "e674b9dee4b1de8a722786ca1a6f53ca69f6eaef7bd62015d508feecda5acda6",
-    "formal/legacy_receipts.py": "83fae1948d340e3e253cbd19aac05814ee2457664397616ffce0de4b502998f0",
+    "formal/legacy_receipts.py": "e0fce0938bd33c92f7ba417c231b821c35cbd74b8066dca9fd81bac33b36ce39",
     "formal/parakeet-residency/ArchiveGateEvidence.tla": "43a155ab45e49fdaca9b8b129ec119e0c10797e7c757f62d18b05008e085bb79",
     "formal/parakeet-residency/MemoryPressure.tla": "1389dcafbea73f4e806b138cd87ab9056da52d919bda78e376caac8f070c2114",
     "formal/parakeet-residency/RuntimeSetup.tla": "263bc84f05eb4c0dfb8415de95c1c71999794274d747b6587e0c2298da646025",
@@ -54,7 +54,7 @@
     "formal/parakeet-residency/tlc_result.py": "4e6fe83459788bdc60ce34d3557d77762ab51e564d62aa5d24d113f02314cd50",
     "formal/setup-tlc.py": "ada6a1d5fa6376d4abd8eb8309900bde02e757f53ee2a97e6614aeaee134c391",
     "formal/tlc.lock.json": "3e37914f1398c6073444c37c6c8df70eb3030c14d269e808791e1d1b25467d34",
-    "formal/tlc_support.py": "8c5dad35602a3a631acc61b07ed2246eeb40ef2b3a6b3a9c72c5b207c95386ec",
+    "formal/tlc_support.py": "949e373ef7cd513ba3a3250d70b752eaa6f7fc67d28cb9ddfc289a2bd8feed20",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

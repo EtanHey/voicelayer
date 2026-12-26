@@ -29,6 +29,14 @@ enum VoiceLayerPaths {
         return value.isEmpty ? nil : value
     }
 
+    /// The way back to the daemon's own sox recorder (w99).
+    static var recordsWithSox: Bool { environmentValue("VOICELAYER_RECORDER") == "sox" }
+
+    /// Either flag file means no microphone, as `MIC_DISABLED_FILE` and `VOICE_DISABLED_FILE` do for the daemon.
+    static var isMicrophoneDisabled: Bool {
+        [".claude_mic_disabled", ".claude_voice_disabled"].contains { FileManager.default.fileExists(atPath: tmpPath($0)) }
+    }
+
     static func voiceDisabledFlagPath() -> String {
         environmentValue(disableFlagOverrideEnvironmentVariable) ?? tmpPath(".voicelayer-daemon-disabled")
     }

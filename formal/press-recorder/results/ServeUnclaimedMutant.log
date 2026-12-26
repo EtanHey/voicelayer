@@ -1,0 +1,13 @@
+{
+  "role": "mutant",
+  "kind": "invariant",
+  "target": "OnlyDictationsLeave",
+  "status": "EXPECTED_FAIL",
+  "generated": 11,
+  "distinct": 8,
+  "trace": [
+    "/\\ bad = {}\n/\\ bar = 0\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<FALSE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ slot = 0\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ news = {}\n/\\ left = <<-1>>\n/\\ offer = <<0>>\n/\\ st = <<\"none\">>\n/\\ hush = <<{}>>\n/\\ alone = {}\n/\\ due = <<FALSE>>\n/\\ drain = {}\n/\\ expired = {}\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>",
+    "/\\ bad = {}\n/\\ bar = 0\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<TRUE>>\n/\\ d = <<\"none\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ slot = 0\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ news = {}\n/\\ left = <<1>>\n/\\ offer = <<0>>\n/\\ st = <<\"pressed\">>\n/\\ hush = <<{}>>\n/\\ alone = {}\n/\\ due = <<FALSE>>\n/\\ drain = {}\n/\\ expired = {}\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>",
+    "/\\ bad = {\"leaked\"}\n/\\ bar = 0\n/\\ paused = <<FALSE>>\n/\\ recovery = -1\n/\\ wire = <<{}>>\n/\\ said = 0\n/\\ wants = <<TRUE>>\n/\\ d = <<\"asked\">>\n/\\ arch = <<{}>>\n/\\ heard = <<{}>>\n/\\ stopping = <<FALSE>>\n/\\ slot = 0\n/\\ disk = <<{}>>\n/\\ told = {}\n/\\ open = FALSE\n/\\ maybe = <<{}>>\n/\\ news = {}\n/\\ left = <<-1>>\n/\\ offer = <<0>>\n/\\ st = <<\"fetched\">>\n/\\ hush = <<{}>>\n/\\ alone = {}\n/\\ due = <<FALSE>>\n/\\ drain = {}\n/\\ expired = {}\n/\\ lost = {}\n/\\ got = <<{}>>\n/\\ sox = 0\n/\\ started = <<FALSE>>\n/\\ quit = FALSE\n/\\ held = <<{}>>\n/\\ mem = <<{}>>\n/\\ ending = <<FALSE>>\n/\\ ended = <<FALSE>>"
+  ]
+}

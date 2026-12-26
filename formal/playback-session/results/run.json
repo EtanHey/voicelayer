@@ -4,8 +4,8 @@
   "hashes": {
     "formal/playback-session/PlaybackSession.tla": "a29c40d8265386a1d41e50c5074fecb9c3494bcf3d9127ea8a7dfdda90993ab0",
     "formal/playback-session/checks.json": "0e6f2313138e58a3a86e312e79cfb51f5430aae1fd530bf804a068d8e2ce06b6",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/playback-session/ZombieMutant.cfg": "6db2541826eb6e63989404e8d0b60bd62f02378ebe7f904688d5c009af3432da",
     "formal/playback-session/AskClearsQueueMutant.cfg": "c52c09fec38dec786995ad9f33ac8c136601bac5dcf4ba5612f3341d1336c000",
     "formal/playback-session/RecorderWaitMutant.cfg": "9b0b07d552bcf2d30d2ef87856508d18ed024bb15dfebe6114a7b8e55e70911c",
@@ -33,11 +33,11 @@
     "src/playback/ledger.ts": "1882ab3872f3bb2a1c076a4cd1446112f128d63f06b2dc5bfa16d38f57aad165",
     "src/__tests__/playback-session.test.ts": "17b75406021a2e56ccc54496432f13166e005a6315c4d2b968023aa573d5193c",
     "src/tts.ts": "af78770e2e4c4d19ff3a96245d49545305eef76f662101526b2bb195fc4f9f15",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "3dfe822e65140850e75e418011f218caa378559c658858f4af16a8f6ce89cec6",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
     "src/ask-prompt-interruption.ts": "ae5fe55a32db24b0264a95b8ce8649350736de102d89e529e9cb191b64c3c6cc",
     "src/handlers.ts": "fb0066481d14a924c66d76f0c0ab9836d2d803727140aefc32bb123efd250fef",
     "src/f5-capture.ts": "3f445b9fd24ea92d9eb176c39f06f3bfd9a37eeca9ab537326aaa5540ded8740",
-    "src/socket-handlers.ts": "1661715474c9e172abbff70ea5103b561eebf848cf6d51f219b9f06122a5b17b",
+    "src/socket-handlers.ts": "73ae9dd1e20470410e0fb26a17e72f65ad0c62d556357531cecf25e2fa644595",
     "src/__tests__/pause-ask.test.ts": "0731518dfe4014c1e22bcd98231172b62d1f767e4f462acc646ad9653066c119",
     "flow-bar/Tests/VoiceBarUITests/VoiceStateRecoveryTests.swift": "799f66b92a08d5c9e318169720f640171c590406599c17786b8e8cd52465801e",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
@@ -216,8 +216,8 @@
       "kind": "temporal",
       "target": "ParkedEventuallyReleased",
       "status": "EXPECTED_FAIL",
-      "generated": 138818,
-      "distinct": 45275
+      "generated": 187893,
+      "distinct": 60174
     },
     "AskCancelsReadMutant": {
       "role": "mutant",

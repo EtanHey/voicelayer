@@ -247,6 +247,11 @@ export function retainedRecordingFilePath(
   );
 }
 
+/** Dictations that are not in the archive yet, one WAV each. `src/kept-takes.ts` archives and removes them. */
+export function keptTakesDirectory(): string {
+  return join(getStateDir(), "kept-takes");
+}
+
 /** Polish-surface metadata bound to the retained WAV. */
 export function retainedRecordingMetadataFilePath(
   env: NodeJS.ProcessEnv = process.env,

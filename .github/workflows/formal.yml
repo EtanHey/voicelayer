@@ -103,6 +103,7 @@ jobs:
               "notch-tab-morph": 0.934,
               "parakeet-residency": 8.592,
               "playback-session": 83.293,
+              "press-recorder": 841.0,  # M4, 2026-12-26 (Homebrew JDK): 11 configurations, 32 broken variants
               "ptt-silence-timeout": 51.319,
               "ready-time-paste": 1.075,
               "record-while-processing": 261.621,

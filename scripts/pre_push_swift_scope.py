@@ -72,6 +72,7 @@ REACHES_SWIFT = frozenset({
     "src/update-gate-owner.ts",
     "src/update-gate-storage.ts",
     "src/update-gate.ts",
+    "src/voicebar-recorder.ts",
     # The hook and the runner.
     "scripts/guard-no-docslocal.sh",
     "scripts/guard-no-personal-device-names.sh",

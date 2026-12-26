@@ -871,6 +871,24 @@ final class SocketServerTests: XCTestCase {
         XCTAssertEqual(state.errorMessage, "VoiceLayer is starting")
     }
 
+    func testTheDaemonsHelloSaysWhetherItReadsVoiceBarsRecorder() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let socketURL = directory.appendingPathComponent("v.sock")
+        let state = VoiceState(), server = SocketServer(state: state, socketPath: socketURL.path)
+        server.start()
+        defer { server.stop() }
+        XCTAssertTrue(waitForSocket(at: socketURL.path))
+        let daemon = try connectUnixSocket(path: socketURL.path)
+        try writeLine(#"{"type":"client_hello","role":"mcp-daemon","pid":222,"accepts_commands":true,"press_recorder":1}"#, to: daemon)
+        XCTAssertTrue(waitForConnectionStatus(state, connected: true, timeout: 1))
+        XCTAssertTrue(state.readsPressRecorder)
+        close(daemon)
+        XCTAssertTrue(waitForConnectionStatus(state, connected: false, timeout: 1))
+        XCTAssertFalse(state.readsPressRecorder)
+    }
+
     /// UXP-1: the daemon's `vocab_list` reply is over 8 KiB and carries the bundled rows' Hebrew variants, so a
     /// socket read can end inside a multi-byte character. Each read chunk used to be decoded on its own, a split
     /// chunk decoded to nil and was dropped, and the reply arrived as "Bad JSON" — Settings read "Included terms (0)".
@@ -894,6 +912,7 @@ final class SocketServerTests: XCTestCase {
             to: daemon
         )
         XCTAssertTrue(waitForConnectionStatus(state, connected: true, timeout: 1))
+        XCTAssertFalse(state.readsPressRecorder, "this hello does not offer it")
 
         // Synthetic rows only. "אבג" is three 2-byte characters; the split lands inside the first one.
         let reply = #"{"type":"vocab_list","entries":[],"display_entries":["#

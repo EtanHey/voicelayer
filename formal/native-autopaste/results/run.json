@@ -4,8 +4,8 @@
   "hashes": {
     "formal/native-autopaste/NativeAutoPaste.tla": "6c14a172fc6434ca3b35fd76a2788ea98144d36ae482881406cb21de6458fa83",
     "formal/native-autopaste/checks.json": "41f5bf70665e895bc0773b97b5ddba47eb9f7c950dd706bcc6d7be8ed8aa3065",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/native-autopaste/Mutant.cfg": "aaace393bffeaccf809599210d5eedbc05324b03b9aedc944f30b9be05ce7864",
     "formal/native-autopaste/MutantFallbackElement.cfg": "bf238ef4d36865f93ca06ce193531c2c516011634136394222b0fb62c8aa500c",
     "formal/native-autopaste/MutantWrongApp.cfg": "e4dabf827f85ca36bfada2d5e8822ae124e43ff656a19530e4bd2dd58c98ee01",
@@ -18,11 +18,11 @@
     "formal/native-autopaste/MutantAXElement.cfg": "3a0d7d3bec8376d27ed7b0e0e431cf34680d38fc89c792a42aee7c1a87c482e8",
     "formal/native-autopaste/MutantRetention.cfg": "56862633d6afa4d90a2f05c381ca363819c8ed4aed9f1b0d0a9d204f75c5f7dd",
     "formal/native-autopaste/Fixed.cfg": "12d795c8253f250b7a6a54149ae1a2695fd730f29df7f837bbe2e815f573f21f",
-    "formal/legacy_receipts.py": "83fae1948d340e3e253cbd19aac05814ee2457664397616ffce0de4b502998f0",
+    "formal/legacy_receipts.py": "e0fce0938bd33c92f7ba417c231b821c35cbd74b8066dca9fd81bac33b36ce39",
     "formal/native-autopaste/check.sh": "04e11523db97d8b9b49d48fdb16253069a87f49f9367e23079e6b14e57b99837",
     "formal/setup-tlc.py": "ada6a1d5fa6376d4abd8eb8309900bde02e757f53ee2a97e6614aeaee134c391",
     "formal/tlc.lock.json": "3e37914f1398c6073444c37c6c8df70eb3030c14d269e808791e1d1b25467d34",
-    "formal/tlc_support.py": "8c5dad35602a3a631acc61b07ed2246eeb40ef2b3a6b3a9c72c5b207c95386ec",
+    "formal/tlc_support.py": "949e373ef7cd513ba3a3250d70b752eaa6f7fc67d28cb9ddfc289a2bd8feed20",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

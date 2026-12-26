@@ -78,6 +78,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
     final class SpyCommandRouter: VoiceBarCommandRouter {
         var handledURLs: [URL] = []
         var holdStartCount = 0
+        var physicalHoldStarts = 0
         var holdEndCount = 0
         var doubleTapCount = 0
 
@@ -89,8 +90,9 @@ final class VoiceBarCommandRouterTests: XCTestCase {
             handledURLs.append(url)
         }
 
-        override func handleHotkeyHoldStart() {
+        override func handleHotkeyHoldStart(physical: Bool = false) {
             holdStartCount += 1
+            if physical { physicalHoldStarts += 1 }
         }
 
         override func handleHotkeyHoldEnd(holdDuration: TimeInterval) {
@@ -724,18 +726,22 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(spyRouter.handledURLs.map(\.absoluteString), ["voicebar://stop-recording"])
     }
 
-    func testAppDelegateSuppressesLaunchGraceNativeHotkeyStarts() {
+    /// W44: his own key reaches the router during the launch grace window, marked physical.
+    func testLaunchGraceNativeKeyReachesHoldStartAsPhysical() {
         let app = AppDelegate()
         let spyRouter = SpyCommandRouter()
         app.commandRouter = spyRouter
         app.externalStartCommandGraceDeadline = CFAbsoluteTimeGetCurrent() + 60
-        app.voiceState.hotkeyEnabled = true
-        app.voiceState.setHotkeyPhase(.holding)
+        app.hotkeyEnabled = true
+        app.configureHotkeyCallbacksForTesting()
 
-        app.handleHotkeyHoldStart()
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { spyRouter.holdStartCount == 1 })
+        app.handleHotkeyKeyUp(from: .native)
 
-        XCTAssertEqual(spyRouter.holdStartCount, 0)
-        XCTAssertEqual(app.voiceState.hotkeyPhase, .idle)
+        XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(spyRouter.physicalHoldStarts, 1)
+        XCTAssertEqual(spyRouter.holdEndCount, 1)
     }
 
     func testAppDelegateRoutesHotkeyCallbacksThroughInjectedRouterWithoutDirectStateMutation() {

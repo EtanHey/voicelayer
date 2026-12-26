@@ -4,8 +4,8 @@
   "hashes": {
     "formal/ptt-silence-timeout/PttSilenceTimeout.tla": "c99139d46b32e75499b5a92e745995aab8608a3bf50be5622e61ed1f085cc854",
     "formal/ptt-silence-timeout/checks.json": "240c59f55cb234741af7408c9d742ecf9ff73767959801da1629c06c12451a22",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/ptt-silence-timeout/StallMutant.cfg": "b4efb53c3296eb89a6a359b31e1ec4a09c2840c2740b34768ba95755cb7f1439",
     "formal/ptt-silence-timeout/PauseCountsTowardTimeoutMutant.cfg": "383940d32c63d607c6aee6e44ea9a128b545c33002ecc10595fd94d979a06e47",
     "formal/ptt-silence-timeout/ClipAtPauseMutant.cfg": "0fccf59ac2a1fa7c180ea37a28ad2ae7c3c0c8c2d34735730bf779d75c5ae402",
@@ -23,11 +23,11 @@
     "formal/ptt-silence-timeout/NoRenewalMutant.cfg": "8086bcbf5f618d61bab9ba9946a7009d172548f64f5d7deff4a5b8b8846c05fd",
     "formal/ptt-silence-timeout/AppendWhilePausedMutant.cfg": "703863d43d6decfc4cedd9455c98c8593c749b9bc32f70193913edbc9a2893c2",
     "formal/ptt-silence-timeout/Fixed.cfg": "e31cf7a878a931cee158e890f87c6ea42673471eb986e7838e199ee1351284bf",
-    "src/input.ts": "97213c995f758e47934a26c09e613861184b0262cba27005623ce1e34b613e77",
+    "src/input.ts": "5416b44dd24c8f1298b058f02b8c85fec1778cb6190eea32d69de6db2265f596",
     "src/__tests__/input-durability.test.ts": "251949448dc5256db52dab1c4a78110a32cc92398016bfa54d1b8c918609f7ff",
-    "src/socket-handlers.ts": "1661715474c9e172abbff70ea5103b561eebf848cf6d51f219b9f06122a5b17b",
+    "src/socket-handlers.ts": "73ae9dd1e20470410e0fb26a17e72f65ad0c62d556357531cecf25e2fa644595",
     "src/f5-capture.ts": "3f445b9fd24ea92d9eb176c39f06f3bfd9a37eeca9ab537326aaa5540ded8740",
-    "src/recording-pause.ts": "210914f612dcf9363f33a6175809ef2563118cd89efdb1490b653225ad2251be",
+    "src/recording-pause.ts": "61962d35010dffc5cf19914aede1df671e2d1d1868e7845bad26bbde3e301380",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -115,8 +115,8 @@
       "kind": "temporal",
       "target": "SettlesAfterSilence",
       "status": "EXPECTED_FAIL",
-      "generated": 448999,
-      "distinct": 84202
+      "generated": 617281,
+      "distinct": 111967
     },
     "NoRenewalMutant": {
       "role": "mutant",

@@ -50,10 +50,13 @@ public enum IntentOutcome: String {
 public struct PendingIntent {
     public let id: String
     public let command: IntentCommand
+    /// The dictation a `record` asked for.
+    public let takeID: String?
 
-    public init(id: String, command: IntentCommand) {
+    public init(id: String, command: IntentCommand, takeID: String? = nil) {
         self.id = id
         self.command = command
+        self.takeID = takeID
     }
 }
 

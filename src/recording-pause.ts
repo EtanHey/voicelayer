@@ -25,16 +25,34 @@ export interface RecordingPauseSpan {
   dropped_ms: number;
 }
 
+// Resume names a moment VoiceBar has captured and the daemon may already have read past, by a scheduling delay.
+const RECLAIM_BYTES = 30 * SAMPLE_RATE * BYTES_PER_SAMPLE;
+
 const toMs = (bytes: number) => Math.round(bytes / BYTES_PER_MS);
 
+interface Cut {
+  startMs: number;
+  endMs: number | null;
+  // The dropped stretch in the recorder's own bytes: after the click tail, up to where Resume was clicked.
+  from: number;
+  to: number;
+  keptAtBytes: number | null;
+  droppedBytes: number;
+}
+
+interface Dropped { chunk: Uint8Array; at: number; sourceBytes: number }
+
+// Cuts where he clicked, in the recorder's own bytes. VoiceBar says how much it had captured at the click, because
+// the daemon may be seconds behind and must not drop words from before it. sox says nothing: then the click is where
+// the daemon has read to.
 export class RecordingPauseGate {
-  private paused = false;
-  private tailLeftBytes = 0;
+  private seenBytes = 0;
   private admittedBytes = 0;
   private pausedAtMs: number | null = null;
   private pausedTotalMs = 0;
-  private open: { startMs: number; cutAtBytes: number | null; droppedBytes: number } | null = null;
-  private readonly closed: RecordingPauseSpan[] = [];
+  private readonly cuts: Cut[] = [];
+  // The last seconds an open pause dropped, in memory only.
+  private recent: Dropped[] = [];
 
   constructor(
     private readonly startedAtMs: number,
@@ -42,67 +60,94 @@ export class RecordingPauseGate {
   ) {}
 
   isPaused(): boolean {
-    return this.paused;
+    return this.pausedAtMs !== null;
   }
 
-  /** True once the click tail is spent: from here on the take gets no audio until resume. */
+  // True once the click tail is spent: from here on the take gets no audio until resume.
   isDropping(): boolean {
-    return this.paused && this.tailLeftBytes <= 0;
+    return this.isPaused() && this.seenBytes >= this.cuts.at(-1)!.from;
   }
 
-  pause(nowMs: number): boolean {
-    if (this.paused) return false;
-    this.paused = true;
-    this.tailLeftBytes = this.tailBytes;
+  pause(nowMs: number, atBytes = this.seenBytes): boolean {
+    if (this.isPaused()) return false;
     this.pausedAtMs = nowMs;
-    this.open = { startMs: nowMs, cutAtBytes: null, droppedBytes: 0 };
+    this.cuts.push({ startMs: nowMs, endMs: null, from: atBytes + this.tailBytes, to: Infinity, keptAtBytes: null, droppedBytes: 0 });
     return true;
   }
 
-  resume(nowMs: number): boolean {
-    if (!this.paused) return false;
-    this.closeSpan(nowMs);
-    this.paused = false;
-    this.tailLeftBytes = 0;
+  resume(nowMs: number, atBytes = this.seenBytes): boolean {
+    if (!this.isPaused()) return false;
+    this.close(nowMs, atBytes);
     return true;
   }
 
-  /** Whether a normalized PCM chunk joins the take. Called in capture order, once per chunk. */
-  admit(bytes: number): boolean {
-    if (!this.paused || this.tailLeftBytes > 0) {
-      if (this.paused) this.tailLeftBytes -= bytes;
-      this.admittedBytes += bytes;
-      return true;
+  // Once, right after resume: sound from after the click that was already dropped. It belongs to the take.
+  reclaim(): Uint8Array[] {
+    const cut = this.cuts.at(-1);
+    const parts = this.recent.splice(0).flatMap(({ chunk, at, sourceBytes }) => {
+      const part = chunk.slice(offsetIn(chunk, at, sourceBytes, cut!.to));
+      return part.byteLength > 0 ? [part] : [];
+    });
+    for (const part of parts) {
+      cut!.droppedBytes -= part.byteLength;
+      this.admittedBytes += part.byteLength;
     }
-    if (this.open) {
-      this.open.cutAtBytes ??= this.admittedBytes;
-      this.open.droppedBytes += bytes;
-    }
-    return false;
+    return parts;
   }
 
-  /** Wall time minus time spent paused; it stands still during a pause. Silence deadlines use this clock. */
+  // The part of a normalized PCM chunk that joins the take, or null. Called in capture order, once per chunk.
+  // `sourceBytes` is the same stretch before resampling. The click tail ends on a whole chunk; a resume may fall
+  // inside one, and every sample after it stays.
+  admit(chunk: Uint8Array, sourceBytes = chunk.byteLength): Uint8Array | null {
+    const at = this.seenBytes;
+    this.seenBytes += sourceBytes;
+    let from = at;
+    for (const cut of this.cuts) {
+      if (from < cut.from && at < cut.to) continue;
+      cut.keptAtBytes ??= this.admittedBytes;
+      const before = offsetIn(chunk, at, sourceBytes, from);
+      from = Math.max(from, Math.min(cut.to, this.seenBytes));
+      cut.droppedBytes += offsetIn(chunk, at, sourceBytes, from) - before;
+    }
+    const part = chunk.slice(offsetIn(chunk, at, sourceBytes, from));
+    if (part.byteLength === 0 && this.isPaused()) {
+      this.recent.push({ chunk, at, sourceBytes });
+      while (this.recent.length * chunk.byteLength > RECLAIM_BYTES) this.recent.shift();
+    }
+    this.admittedBytes += part.byteLength;
+    return part.byteLength > 0 ? part : null;
+  }
+
+  // Wall time minus time spent paused; it stands still during a pause. Silence deadlines use this clock.
   activeNow(nowMs: number): number {
     const current = this.pausedAtMs === null ? 0 : Math.max(0, nowMs - this.pausedAtMs);
     return nowMs - this.pausedTotalMs - current;
   }
 
-  /** Every span, an open one closed at `nowMs` (a take that ends while paused). */
+  // Every span, an open one closed at `nowMs` (a take that ends while paused). Nothing is admitted after this.
   spans(nowMs: number): RecordingPauseSpan[] {
-    if (this.open) this.closeSpan(nowMs);
-    return [...this.closed];
+    if (this.isPaused()) this.close(nowMs, Infinity);
+    return this.cuts.map((cut) => ({
+      start_ms: Math.max(0, cut.startMs - this.startedAtMs),
+      end_ms: Math.max(0, cut.endMs! - this.startedAtMs),
+      audio_offset_ms: toMs(cut.keptAtBytes ?? this.admittedBytes),
+      dropped_ms: toMs(cut.droppedBytes),
+    }));
   }
 
-  private closeSpan(nowMs: number): void {
-    if (this.pausedAtMs !== null) this.pausedTotalMs += Math.max(0, nowMs - this.pausedAtMs);
+  private close(nowMs: number, atBytes: number): void {
+    const cut = this.cuts.at(-1)!;
+    this.pausedTotalMs += Math.max(0, nowMs - this.pausedAtMs!);
     this.pausedAtMs = null;
-    if (!this.open) return;
-    this.closed.push({
-      start_ms: Math.max(0, this.open.startMs - this.startedAtMs),
-      end_ms: Math.max(0, nowMs - this.startedAtMs),
-      audio_offset_ms: toMs(this.open.cutAtBytes ?? this.admittedBytes),
-      dropped_ms: toMs(this.open.droppedBytes),
-    });
-    this.open = null;
+    cut.endMs = nowMs;
+    cut.to = atBytes;
+    if (this.seenBytes >= cut.to) cut.keptAtBytes ??= this.admittedBytes;
   }
+}
+
+// Where a moment, counted in the recorder's own bytes, falls inside a normalized chunk: whole samples.
+function offsetIn(chunk: Uint8Array, at: number, sourceBytes: number, moment: number): number {
+  if (moment <= at) return 0;
+  if (moment >= at + sourceBytes) return chunk.byteLength;
+  return Math.floor(((chunk.byteLength / BYTES_PER_SAMPLE) * (moment - at)) / sourceBytes) * BYTES_PER_SAMPLE;
 }

@@ -12,6 +12,9 @@ const deliveryOptions = new WeakMap<RecordingTake<string>, { expectsAck: boolean
 /** BARE-STOP: live takes whose client named them (VoiceBar). Their mic admission is scoped, so an id-less stop spares it. */
 const clientNamedTakes = new WeakSet<RecordingTake<string>>();
 let newestCapture: RecordingTake<string> | undefined;
+// What a failed take tells him, and whose sound the one recovery file holds: only that take may offer it.
+const failures = new WeakMap<RecordingTake<string>, string>();
+let retainedCapture: RecordingTake<string> | undefined;
 const pendingDeliveries = new Map<string, { event: TranscriptionEvent; resolve: () => void; mark: (outcome: "unverified" | "not_inserted") => void }>();
 const queue = new RecordingTakeQueue<string>(publishRecordingJobs);
 
@@ -20,8 +23,18 @@ export function recordingJobsSnapshot() {
   const microphone = queue.jobs.find(({ phase }) => phase === "capturing" || phase === "draining");
   return { recording_jobs: jobs, processing_count: queue.snapshot.processingCount,
     mic_take_id: microphone?.take.id ?? null,
-    ...(queue.snapshot.microphone === "blocked" ? { capture_error: "Recording failed. Recorder exit unconfirmed. Audio recovery: " + retainedRecordingFilePath() } : {}) };
+    ...(queue.snapshot.microphone === "blocked" ? { capture_error: blockedReason() } : {}) };
 }
+
+function blockedReason(): string {
+  const take = queue.jobs.find(({ phase }) => phase === "failed")?.take;
+  return ((take && failures.get(take)) ?? "Recording failed.") + " Recorder exit unconfirmed." + recoveryHint(take);
+}
+function recoveryHint(take: RecordingTake<string> | undefined): string {
+  return take && take === retainedCapture ? " Audio recovery: " + retainedRecordingFilePath() : "";
+}
+// The recovery file was just written, by the take that runs here or by none.
+export function noteRetainedCapture(): void { retainedCapture = ownership.getStore(); }
 
 function projectedState(): RecordingState {
   return ["capturing", "draining"].includes(queue.snapshot.microphone) ? "recording"
@@ -76,10 +89,14 @@ export async function runBarCapture(id: string, work: () => Promise<string | nul
   deliveryOptions.set(take, { expectsAck: options.expectsAck ?? true, timeoutMs: options.ackTimeoutMs ?? 30_000 });
   if (options.clientNamed === true) clientNamedTakes.add(take);
   try { return await ownership.run(take, work); }
+  catch (error) {
+    failures.set(take, `Recording failed: ${(error instanceof Error ? error.message : String(error)).replace(/\.$/, "")}.`);
+    throw error;
+  }
   finally {
     if (queue.ownsCapture(take)) {
       const settling = queue.failCapture(take, exitProofs.get(take) ?? Promise.resolve(), options.failureSettlementMs ?? 5000);
-      broadcast({ type: "error", message: "Recording failed. Audio recovery: " + retainedRecordingFilePath(),
+      broadcast({ type: "error", message: (failures.get(take) ?? "Recording failed.") + recoveryHint(take),
         recoverable: true, take_id: take.id, job_kind: "live" });
       await settling;
     }

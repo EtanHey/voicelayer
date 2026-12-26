@@ -1,0 +1,263 @@
+{
+  "module": "PressRecorder",
+  "sourceBaseline": "d9b8ff88705c55aa7d752da299e0de6e6b419f78",
+  "sources": [
+    "flow-bar/Sources/VoiceBar/PressRecorder.swift",
+    "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
+    "flow-bar/Sources/VoiceBar/PressCapture.swift",
+    "flow-bar/Sources/VoiceBar/KeptTakes.swift",
+    "src/voicebar-recorder.ts",
+    "src/kept-takes.ts",
+    "src/input.ts",
+    "src/recording-jobs.ts",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift",
+    "src/recording-pause.ts",
+    "flow-bar/Sources/VoiceBar/HotkeyManager.swift"
+  ],
+  "checks": {
+    "Complete": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "Overlap": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ThirdPress": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressCrashQuitRestart": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressQuitFullPause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressRestartLosePause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressQuitLoseRefuse": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressCrashRefusePause": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressCrashLoseFull": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ProgressRestartFullRefuse": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "LeftAlone": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "EraseUnfetchedMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "SplitExpiryMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "CutAfterStopMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "LateWithoutFileMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "DropOnFailureMutant": {
+      "role": "mutant",
+      "target": "EveryWordKept",
+      "kind": "invariant"
+    },
+    "ShareTailMutant": {
+      "role": "mutant",
+      "target": "TwoTakesShareNothing",
+      "kind": "invariant"
+    },
+    "ComeBackMutant": {
+      "role": "mutant",
+      "target": "NoHole",
+      "kind": "invariant"
+    },
+    "PausedInFileMutant": {
+      "role": "mutant",
+      "target": "PausedNeverReachesTheDisk",
+      "kind": "invariant"
+    },
+    "SoxFallbackMutant": {
+      "role": "mutant",
+      "target": "OneMicrophone",
+      "kind": "invariant"
+    },
+    "BesideSoxMutant": {
+      "role": "mutant",
+      "target": "OneMicrophone",
+      "kind": "invariant"
+    },
+    "LimitFromStartMutant": {
+      "role": "mutant",
+      "target": "HeldIsNeverCut",
+      "kind": "invariant"
+    },
+    "NoLimitMutant": {
+      "role": "mutant",
+      "target": "OwnedOrLimited",
+      "kind": "invariant"
+    },
+    "SilentThirdMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "ThirdRecordsMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "SilentFailureMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "AnyRecoveryMutant": {
+      "role": "mutant",
+      "target": "RecoveryIsItsOwn",
+      "kind": "invariant"
+    },
+    "EndFirstMutant": {
+      "role": "mutant",
+      "target": "EndMeansClosed",
+      "kind": "invariant"
+    },
+    "CloseAlwaysMutant": {
+      "role": "mutant",
+      "target": "NeverCutByAnother",
+      "kind": "invariant"
+    },
+    "LateDiscardMutant": {
+      "role": "mutant",
+      "target": "ClaimedIsNeverDiscarded",
+      "kind": "invariant"
+    },
+    "ServeUnclaimedMutant": {
+      "role": "mutant",
+      "target": "OnlyDictationsLeave",
+      "kind": "invariant"
+    },
+    "NoLimitForeverMutant": {
+      "role": "mutant",
+      "target": "OwnerlessEnds",
+      "kind": "temporal"
+    },
+    "NeverCloseMutant": {
+      "role": "mutant",
+      "target": "ClosesUnused",
+      "kind": "temporal"
+    },
+    "NeverWrittenMutant": {
+      "role": "mutant",
+      "target": "KeptIsWritten",
+      "kind": "temporal"
+    },
+    "SilentEndMutant": {
+      "role": "mutant",
+      "target": "TheBarStopsToo",
+      "kind": "temporal"
+    },
+    "NeverImportedMutant": {
+      "role": "mutant",
+      "target": "FilesReachTheArchive",
+      "kind": "temporal"
+    },
+    "CutWaitingMutant": {
+      "role": "mutant",
+      "target": "WaitingIsNeverCut",
+      "kind": "invariant"
+    },
+    "RefusalTakesTheBarMutant": {
+      "role": "mutant",
+      "target": "HisTakeIsShown",
+      "kind": "invariant"
+    },
+    "AskRaceMutant": {
+      "role": "mutant",
+      "target": "NobodyElseEnds",
+      "kind": "temporal"
+    },
+    "SilentExpiryMutant": {
+      "role": "mutant",
+      "target": "NothingFailsSilently",
+      "kind": "invariant"
+    },
+    "UntoldExpiryMutant": {
+      "role": "mutant",
+      "target": "ExpiredIsTold",
+      "kind": "temporal"
+    },
+    "StuckSlotMutant": {
+      "role": "mutant",
+      "target": "TheSlotIsFreed",
+      "kind": "temporal"
+    },
+    "StuckDrainMutant": {
+      "role": "mutant",
+      "target": "TheDrainEnds",
+      "kind": "temporal"
+    }
+  },
+  "acceptance": [
+    "EveryWordKept",
+    "TwoTakesShareNothing",
+    "NoHole",
+    "PausedNeverReachesTheDisk",
+    "OneMicrophone",
+    "HeldIsNeverCut",
+    "OwnedOrLimited",
+    "NothingFailsSilently",
+    "RecoveryIsItsOwn",
+    "EndMeansClosed",
+    "NeverCutByAnother",
+    "ClaimedIsNeverDiscarded",
+    "OnlyDictationsLeave",
+    "OwnerlessEnds",
+    "ClosesUnused",
+    "KeptIsWritten",
+    "TheBarStopsToo",
+    "FilesReachTheArchive",
+    "WaitingIsNeverCut",
+    "NobodyElseEnds",
+    "ExpiredIsTold",
+    "TheSlotIsFreed",
+    "HisTakeIsShown",
+    "TheDrainEnds"
+  ],
+  "unusedConfigs": [
+    "by-hand/ProgressWhole.cfg"
+  ]
+}
