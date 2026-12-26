@@ -45,6 +45,27 @@ function callFunction(command: string, env: Record<string, string> = {}) {
 }
 
 describe("verify-voicebar-hotkey-health.sh", () => {
+  test("VoiceBar priority warns on throttling without failing health", () => {
+    for (const priority of [" 20", "31", "47", "unavailable"]) {
+      const result = callFunction(`
+        ps() {
+          [[ "$*" == "-p 42 -o pri=" ]] || return 2
+          [[ "$PRIORITY" != unavailable ]] || return 1
+          echo "$PRIORITY"
+        }
+        voicebar_check_priority 42
+      `, { PRIORITY: priority });
+      expect(result.status).toBe(0);
+      if (priority === " 20") {
+        expect(result.stderr).toContain("WARNING: VoiceBar PID 42 is throttled (priority 20)");
+      } else if (priority === "unavailable") {
+        expect(result.stderr).toContain("priority unavailable");
+      } else {
+        expect(result.stderr).toBe("");
+      }
+    }
+  });
+
   test("limits fallback bundle discovery to targeted and current-user temp roots", async () => {
     const body = await healthScriptBody;
 

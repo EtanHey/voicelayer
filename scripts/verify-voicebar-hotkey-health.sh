@@ -84,6 +84,17 @@ noncanonical_launchd_definitions() {
     done <<<"$definitions"
 }
 
+# Sample only the canonical PID. Scheduling varies with load, so this is advisory.
+voicebar_check_priority() {
+    local pid="$1" priority
+    if ! priority="$(ps -p "$pid" -o pri= 2>/dev/null)" ||
+        [[ ! "$priority" =~ ^[[:space:]]*([0-9]+)[[:space:]]*$ ]]; then
+        echo "WARNING: VoiceBar PID $pid priority unavailable" >&2
+    elif (( 10#${BASH_REMATCH[1]} <= 20 )); then
+        echo "WARNING: VoiceBar PID $pid is throttled (priority ${BASH_REMATCH[1]}). Check the loaded LaunchAgent for ProcessType=Interactive." >&2
+    fi
+}
+
 voicebar_process_rows() {
     local ps_output="$1"
 
@@ -271,6 +282,7 @@ if [[ "$ALLOW_STOPPED" -eq 0 ]]; then
     process_command="$(printf '%s\n' "$process_rows" | awk 'NR == 1 { $1=""; sub(/^[[:space:]]+/, ""); print }')"
     [[ "$process_command" = "$CANONICAL_APP/Contents/MacOS/VoiceBar"* ]] \
         || fail "running VoiceBar is not canonical: $process_command"
+    voicebar_check_priority "$voicebar_pid"
 
     agent_stderr_path="$(
         "$PLIST_BUDDY" -c 'Print :StandardErrorPath' \
