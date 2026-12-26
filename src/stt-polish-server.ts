@@ -4,7 +4,7 @@ import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
-import { accessSync, closeSync, constants, openSync, readSync } from "fs";
+import { accessSync, closeSync, constants, openSync, readSync, statSync } from "fs";
 import { join } from "node:path";
 import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
@@ -80,7 +80,7 @@ export interface EnsureSTTPolishServerOptions {
   presenceRetry?: boolean;
   /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
   ownerWatchChecks?: number;
-  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
+  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help`, for a stock launch only. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
 
@@ -141,7 +141,8 @@ export const POLISH_CACHE_GROWTH_BUDGET_BYTES = 768 * 1024 * 1024;
 type CacheCapSupport = { size: boolean; bytes: boolean };
 const cacheCapSupport = new Map<string, Promise<CacheCapSupport>>();
 
-/** Older mlx_lm builds reject unknown flags and would never start, so ask the binary first. */
+// Older mlx_lm builds reject unknown flags and would never start, so ask the binary before a stock launch.
+// That takes over a second. The copy-ahead launcher looks into the installed package itself instead.
 async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport> {
   try {
     const proc = Bun.spawn([binary, "--help"], { stdout: "pipe", stderr: "pipe", env: process.env });
@@ -167,8 +168,11 @@ async function polishCacheCapArgs(binary: string, options: EnsureSTTPolishServer
   if (options.probeCacheCaps) {
     support = options.probeCacheCaps(binary).then(value => typeof value === "boolean" ? { size: value, bytes: value } : value);
   } else {
-    support = cacheCapSupport.get(binary) ?? binarySupportsCacheCaps(binary);
-    cacheCapSupport.set(binary, support);
+    // A package update writes the script anew: ask again then.
+    let key = binary;
+    try { key += `:${statSync(binary).ctimeMs}`; } catch { /* The question itself fails too. */ }
+    support = cacheCapSupport.get(key) ?? binarySupportsCacheCaps(binary);
+    cacheCapSupport.set(key, support);
   }
   return polishCacheArgs(await support);
 }
@@ -778,7 +782,7 @@ async function startAndWaitForPolishServer(
     DEFAULT_POLISH_HOST,
     "--port",
     String(DEFAULT_POLISH_PORT),
-    ...(await polishCacheCapArgs(binary, options)),
+    ...(copyAhead && !options.probeCacheCaps ? polishCacheArgs({ size: true, bytes: true }) : await polishCacheCapArgs(binary, options)),
   ];
   if (cancelled()) return { status: "disabled" };
   appendEvent(

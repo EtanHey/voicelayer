@@ -45,6 +45,13 @@ class CopyAhead(unittest.TestCase):
             with self.subTest(lm=lm, mlx=mlx):
                 self.assertEqual(self.launch(lm, mlx)[0], count)
 
+    def test_limits_go_when_the_package_cannot_be_read(self):
+        for missing in (None, SimpleNamespace(submodule_search_locations=["/nowhere"])):
+            args = ["server", "--prompt-cache-size", "1", "--port", "0", "--prompt-cache-bytes", "5"]
+            with patch.object(ahead.importlib.util, "find_spec", return_value=missing):
+                ahead.drop_unknown_limits(args)
+            self.assertEqual(args, ["server", "--port", "0"])
+
     def test_console_import_path(self):
         for mlx in ("0.31.2", "0.32.0", "unknown"):
             self.assertEqual(self.launch("0.31.3", mlx)[1], ["/fixture", "/other"])

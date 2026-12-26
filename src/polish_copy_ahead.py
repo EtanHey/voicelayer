@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from copy import copy
 import importlib
 import importlib.metadata
+import importlib.util
 import math
 import os
 import runpy
@@ -321,11 +322,29 @@ def install():
     gen.generate_step = step
 
 
+def drop_unknown_limits(args):
+    """The daemon always passes both. An option MLX-LM does not know would end the server.
+
+    Read from the package this launch will run, so an update leaves no old answer.
+    """
+    try:
+        folder = importlib.util.find_spec("mlx_lm").submodule_search_locations[0]
+        with open(os.path.join(folder, "server.py"), encoding="utf-8") as file:
+            source = file.read()
+    except Exception:
+        source = ""
+    for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
+        if option in args and option not in source:
+            at = args.index(option)
+            del args[at:at+2]
+
+
 def main():
     sys.argv = sys.argv[1:]
     # Match direct execution of the console script before importing MLX.
     if not getattr(sys.flags, "safe_path", False):
         sys.path[0] = os.path.dirname(os.path.realpath(sys.argv[0]))
+    drop_unknown_limits(sys.argv)
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:

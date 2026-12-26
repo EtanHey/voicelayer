@@ -1,6 +1,7 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { existsSync, readFileSync } from "node:fs";
 import { chmod } from "node:fs/promises";
 import { join } from "node:path";
 import { polishWarmupMessages } from "../stt-polish";
@@ -91,6 +92,68 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
         err: `copy-ahead off: MLX-LM ${lm} with MLX ${mlx} is not a checked pair, using stock generation` });
     }
     expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: false, patched: none, fast: false, err: "" });
+  });
+
+  it("asks nothing before a copy-ahead launch and keeps no answer past a package update", async () => {
+    const dir = join(process.env.VOICELAYER_STATE_DIR!, "limits-install");
+    const binary = join(dir, "mlx_lm.server"), asked = join(dir, "asked");
+    const size = "--prompt-cache-size", bytes = "--prompt-cache-bytes";
+    // A package that knows these options and, like argparse, ends on any other.
+    async function install(...options: string[]) {
+      await Bun.write(join(dir, "mlx_lm/__init__.py"), "");
+      await Bun.write(join(dir, "mlx_lm/server.py"), `OPTIONS = ${JSON.stringify(options)}\n`);
+      await Bun.write(binary, `#!/usr/bin/python3
+import sys
+from mlx_lm.server import OPTIONS
+if "--help" in sys.argv:
+    open(${JSON.stringify(asked)}, "a").write("x")
+    print(*OPTIONS)
+    sys.exit()
+if {a for a in sys.argv if a.startswith("--prompt")} - set(OPTIONS):
+    sys.exit("unknown option")
+print("limits", *sys.argv[sys.argv.index("--port") + 2:])
+`);
+      await chmod(binary, 0o755);
+    }
+    // One daemon all the way through. Only its server is stopped in between.
+    async function launch(copyAhead: string) {
+      let ready = false, out = "";
+      await ensureSTTPolishServer({
+        env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: copyAhead,
+          PYTHONDONTWRITEBYTECODE: "1" },
+        findBinary: () => binary, isEndpointReady: async () => ready, findPortOwnerPids: () => ready ? [456] : [],
+        spawn: (args, { env }) => {
+          expect(isCopy(args)).toBe(copyAhead === "1");
+          const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
+          out = child.stdout.toString().trim() || child.stderr.toString();
+          ready = true;
+          let exit = (_: number) => {};
+          return { pid: 456, exited: new Promise<number>(resolve => { exit = resolve; }), kill: () => exit(0) };
+        },
+        appendEvent: () => {}, sleep: async () => {}, log: () => {},
+      });
+      await stopSTTPolishServerAndWait();
+      return out;
+    }
+    const questions = () => existsSync(asked) ? readFileSync(asked, "utf8").length : 0;
+    const both = `limits ${size} 1 ${bytes} 805306368`;
+
+    await install(size, bytes);
+    expect(await launch("1")).toBe(both);
+    await install(size);
+    expect(await launch("1")).toBe(`limits ${size} 1`);
+    await install();
+    expect(await launch("1")).toBe("limits");
+    await install(size, bytes);
+    expect(await launch("1")).toBe(both);
+    expect(questions()).toBe(0);
+
+    // A stock launch asks, once per installed script.
+    for (let i = 0; i < 2; i++) expect(await launch("0")).toBe(both);
+    expect(questions()).toBe(1);
+    await install(size);
+    expect(await launch("0")).toBe(`limits ${size} 1`);
+    expect(questions()).toBe(2);
   });
 
   describe("when a server ends without being stopped", () => {
