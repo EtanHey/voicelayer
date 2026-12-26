@@ -965,7 +965,7 @@ function splitAtQuestionBoundaries(text: string, indices: number[]): string[] {
   return segments.filter(Boolean);
 }
 
-function deterministicRunOnPunctuationFloor(cleanedText: string): string {
+function deterministicRunOnPunctuationFloor(cleanedText: string, openEnd = false): string {
   const words = countWords(cleanedText);
   const compactText = cleanedText.trim().replace(/\s+/gu, " ");
   const boundaryIndices = questionBoundaryIndices(compactText);
@@ -981,7 +981,7 @@ function deterministicRunOnPunctuationFloor(cleanedText: string): string {
     boundaryIndices.length < MIN_QUESTION_BOUNDARY_TRANSITIONS
   ) {
     return words >= SINGLE_NARRATIVE_PUNCTUATION_FLOOR_MIN_WORDS
-      ? withTerminalPunctuation(compactText, ".")
+      ? withTerminalPunctuation(compactText, ".", openEnd)
       : cleanedText;
   }
 
@@ -992,10 +992,10 @@ function deterministicRunOnPunctuationFloor(cleanedText: string): string {
   );
 
   return questionSegments
-    .map((segment) => {
-      const normalizedSegment = segment
-        .replace(/\s+([,.?!])/gu, "$1")
-        .replace(/,+$/u, "");
+    .map((segment, index) => {
+      const spaced = segment.replace(/\s+([,.?!])/gu, "$1");
+      if (openEnd && index === questionSegments.length - 1) return capitalizeRunOnSegmentStart(spaced);
+      const normalizedSegment = spaced.replace(/,+$/u, "");
       const sentence = capitalizeRunOnSegmentStart(normalizedSegment);
       const fallback = QUESTION_STARTER_PATTERN.test(normalizedSegment)
         ? "?"
@@ -1005,16 +1005,18 @@ function deterministicRunOnPunctuationFloor(cleanedText: string): string {
     .join(" ");
 }
 
+/** `openEnd`: his sentence goes on after this text, so its end gains no mark. */
 function punctuationFloorFallbackText(
   cleanedText: string,
   rejectedCandidateText?: string,
+  openEnd = false,
 ): string {
   const projected = rejectedCandidateText
     ? projectRejectedCandidatePunctuation(cleanedText, rejectedCandidateText)
     : cleanedText;
   return projected === cleanedText
-    ? deterministicRunOnPunctuationFloor(cleanedText)
-    : withTerminalPunctuation(projected, ".");
+    ? deterministicRunOnPunctuationFloor(cleanedText, openEnd)
+    : withTerminalPunctuation(projected, ".", openEnd);
 }
 
 function protectedCodePunctuationCounts(text: string): Map<string, number> {
@@ -1451,9 +1453,9 @@ function hasUngroundedContent(cleanedText: string, candidate: string): boolean {
   return false;
 }
 
-function withTerminalPunctuation(text: string, fallback: string): string {
+function withTerminalPunctuation(text: string, fallback: string, openEnd = false): string {
   const trimmed = text.trim().replace(/\s+([,.?!])/gu, "$1");
-  return /[.?!](?:["')\]]*)$/u.test(trimmed)
+  return openEnd || /[.?!](?:["')\]]*)$/u.test(trimmed)
     ? trimmed
     : `${trimmed}${fallback || "."}`;
 }
@@ -2038,7 +2040,8 @@ export function salvageRejectedPolish(
       cleanedText,
       result.polishedText,
       (cleaned, candidate) => acceptPolishSpan(cleaned, candidate, env, commands),
-      (cleaned, candidate) => punctuationFloorFallbackText(cleaned, candidate),
+      // A span cut at his comma, semicolon or colon stops mid-sentence.
+      (cleaned, candidate, last) => punctuationFloorFallbackText(cleaned, candidate, !last && /[,;:]$/u.test(cleaned)),
       () => now() - startedAt >= limitMs,
     );
     if (!pieces) return result;

@@ -104,7 +104,8 @@ export function salvageCuts(cleaned: string, candidate: string): SalvageCut[] {
 
 /**
  * Bisect between seams: a span that `accept` passes keeps its polish, a failing
- * span is split again, and a span with no inner seam left gets `fallback`.
+ * span is split again, and a span with no inner seam left gets `fallback`
+ * (`last` marks the span that ends the text).
  * `expired` is checked before each span: once it holds, every span not yet
  * checked keeps his cleaned text. Returns null when there is no seam or no
  * accepted span changed anything.
@@ -113,7 +114,7 @@ export function salvageSpans(
   cleaned: string,
   candidate: string,
   accept: (cleaned: string, candidate: string) => string | null,
-  fallback: (cleaned: string, candidate: string) => string,
+  fallback: (cleaned: string, candidate: string, last: boolean) => string,
   expired: () => boolean = () => false,
 ): SalvagePiece[] | null {
   const cuts = salvageCuts(cleaned, candidate);
@@ -139,7 +140,7 @@ export function salvageSpans(
       return;
     }
     if (hi - lo === 1) {
-      pieces.push({ text: fallback(c.trimEnd(), p.trimEnd()) + space, kind: "raw" });
+      pieces.push({ text: fallback(c.trimEnd(), p.trimEnd(), hi === cuts.length - 1) + space, kind: "raw" });
       return;
     }
     const mid = (lo + hi) >> 1;
