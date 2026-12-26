@@ -7,8 +7,8 @@ with --without-swift. Exit 1 = run everything. Bun always runs. GitHub's require
 `Swift (VoiceBar)` job still runs the Swift suite on every PR before it can merge.
 
 The question is asked about the whole branch, never about the last push: the diff goes from the
-merge base with the destination's CURRENT main to the pushed commit. A branch that touched Swift
-once therefore runs Swift on every push, and a force-update cannot hide anything.
+merge base with the destination's CURRENT main to the pushed commit. Only the net diff counts. Swift changes
+that have been fully reverted or are already on main need not trigger Swift again.
 
 Swift is skipped only if every changed path is an added or modified regular file in an area listed
 below AND is not one of the files the Swift tests read. Everything else runs everything: a tag, a
@@ -20,6 +20,7 @@ run and fails if one of them names a file that REACHES_SWIFT misses.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,6 +76,7 @@ REACHES_SWIFT = frozenset({
     # The hook and the runner.
     "scripts/guard-no-docslocal.sh",
     "scripts/guard-no-personal-device-names.sh",
+    "scripts/pre_push_prerequisites.py",
     "scripts/pre_push_release_only.py",
     "scripts/pre_push_bun.py",
     "scripts/push-imports.ts",
@@ -140,6 +142,9 @@ def main(argv: list[str]) -> int:
         if git("status", "--porcelain", "--untracked-files=no") != "":
             raise Refuse("tracked files are modified (or git status failed)")
         reasons = [check_ref(destination, *fields[:3], head) for fields in lines]
+    except subprocess.TimeoutExpired:
+        print("[pre-push] Swift suite RUNS: git ls-remote timed out", file=sys.stderr)
+        return 1
     except (Refuse, OSError, RuntimeError, ValueError) as why:
         print(f"[pre-push] Swift suite RUNS: {why}", file=sys.stderr)
         return 1

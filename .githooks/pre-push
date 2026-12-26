@@ -41,6 +41,7 @@ fi
 # tests nothing new, so it skips the Swift + bun suites below. This is a hook rule, never
 # --no-verify, and it fails closed: any tag, other path, deleted ref, dirty tree or gate refusal
 # runs the full suites as before. It prints one loud line saying why.
+remote_timeout=0
 refs_input=""
 [ -t 0 ] || refs_input="$(cat)"
 unset VOICELAYER_PUSH_RANGE
@@ -57,14 +58,22 @@ fi
 if [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; then
   if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_release_only.py "${1:-}" "${2:-}"; then
     exit 0
+  elif [ "$?" -eq 2 ]; then
+    # A timed-out main lookup rules out both shortcuts. Do not retry it.
+    remote_timeout=1
   fi
+fi
+
+# Older worktrees may have the runner but no prerequisite check yet.
+if [ -f scripts/run_tests.sh ] && [ -f scripts/pre_push_prerequisites.py ] && command -v python3 >/dev/null; then
+  python3 -B scripts/pre_push_prerequisites.py || exit 1
 fi
 
 # Swift suite only if the push can reach it. scripts/pre_push_swift_scope.py compares the whole branch
 # with the destination's main, prints one line saying what is skipped and why, and exits non-zero for
 # every doubt. An older checkout without that script runs everything. Bun always runs.
 suite_args=()
-if [ -f scripts/pre_push_swift_scope.py ] && command -v python3 >/dev/null; then
+if [ "$remote_timeout" -eq 0 ] && [ -f scripts/pre_push_swift_scope.py ] && command -v python3 >/dev/null; then
   if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_swift_scope.py "${1:-}" "${2:-}"; then
     suite_args=(--without-swift)
   fi
