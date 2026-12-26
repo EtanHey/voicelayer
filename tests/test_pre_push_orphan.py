@@ -104,6 +104,20 @@ if __name__ == '__main__': unittest.main()
                 diff.return_value = entries
                 self.assertFalse(parts.can_omit_orphan())
 
+    def test_exiting_helper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "supervisor.py"
+            script.write_text(source("scripts/supervise-test-daemon.py"))
+            folder = Path(tmp) / "unique-run"
+            folder.mkdir()
+            with subprocess.Popen([sys.executable, "-c", "import time; print('ready', flush=True); time.sleep(1)",
+                                   str(folder / "bun.log")], start_new_session=True, stdout=subprocess.PIPE) as helper:
+                self.assertEqual(helper.stdout.readline(), b"ready\n")
+                result = subprocess.run([sys.executable, "-B", script, "--cleanup", folder, "--check-run"],
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(helper.wait(timeout=3), 0)
+
     def test_other_group(self):
         with tempfile.TemporaryDirectory() as tmp:
             script = Path(tmp) / "supervisor.py"

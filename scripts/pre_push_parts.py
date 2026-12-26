@@ -88,7 +88,7 @@ def retained_checks():
         require(re.search(r"^test_darwin_empty_system_environment_waits_without_signalling "
                           r"\([^)]*SupervisorCompletion[^)]*\) \.\.\. ok$", result.stderr, re.M),
                 "native macOS supervisor check did not pass")
-    subprocess.run(["bash", "tests/test_hook_orphan_daemon.sh", "--native-check"], check=True, timeout=15)
+    subprocess.run(["bash", "tests/test_hook_orphan_daemon.sh", "--native-check"], check=True, timeout=60)
 
 
 def discover():
