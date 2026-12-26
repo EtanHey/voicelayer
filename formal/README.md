@@ -8,7 +8,7 @@ Before pushing changes to a model or its hashed sources, record local TLC eviden
 
 The seven checks over 50 measured seconds run alone. The other 22 share one Linux runner. Five Linux jobs run without a parallelism limit. Only speech-queue, record-while-processing and notch-presentation build Swift, each in its own Mac job.
 
-On a PR into main, each Mac job runs for changes in its folder or its checks.json sources. Shared runner, workflow, grouping and recognition changes run all three, as does an uncertain diff. Add the `mac-models` label to run every group on a PR, including an integration PR. The job summary names skipped models. A skipped model prevents reuse of the PR run on main.
+On a PR into main, each Mac job runs for changes in its folder or its checks.json sources. Shared runner, workflow, grouping and recognition changes run all three, as does an uncertain diff. The workflow reads `mac-models` at startup, so after adding it, push a commit or close and reopen the PR to run all groups, including on integration PRs. The job summary names skipped models. A skipped model prevents reuse of the PR run on main.
 
 Each row in `scripts/formal-groups.json` gives the group, model and measured wall seconds including replays. These are the original fresh-HOME M4 measurements with M1 Pro updates for list delivery, Ask delivery and UI mode switching. Each job gets the sum times 3.6 times 1.5, rounded up to minutes, with a 15-minute minimum (20 for playback liveness).
 

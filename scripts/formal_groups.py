@@ -61,7 +61,7 @@ def affected(paths):
     shared = {".github/workflows/formal.yml", "scripts/formal_groups.py",
               "scripts/formal-groups.json", "scripts/test_formal_groups.py",
               "scripts/test_formal_routing.py", "src/input.ts"}
-    if any(path in shared or path.startswith(("src/parakeet", "src/stt", "src/whisper", "formal/vendor/"))
+    if any(path in shared or path.startswith(("src/parakeet", "src/recognizer", "src/stt", "src/whisper", "formal/vendor/"))
            or Path(path).parent == Path("formal") for path in paths):
         return SWIFT
     picked = set()
@@ -75,12 +75,15 @@ def affected(paths):
     return picked
 
 
-def selected(ref, base, labels):
-    if not ref.startswith("refs/pull/") or "mac-models" in labels or not re.fullmatch("[0-9a-f]{40}", base):
+def selected(ref, labels):
+    if not ref.startswith("refs/pull/") or "mac-models" in labels:
         return SWIFT
     try:
+        parents = subprocess.check_output(["git", "show", "-s", "--format=%P", "HEAD"]).split()
+        if len(parents) != 2:
+            return SWIFT
         # Checkout is GitHub's merge commit. Include both sides of renames and deletions.
-        raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"])
+        raw = subprocess.check_output(["git", "diff", "--no-renames", "--name-only", "-z", "HEAD^1", "HEAD", "--"])
         if not raw.endswith(b"\0"):
             return SWIFT
         return affected(raw[:-1].decode().split("\0"))
@@ -125,7 +128,7 @@ if __name__ == "__main__":
         plan = matrix(rows, {p.parent.name for p in Path("formal").glob("*/check.sh")})
         check_builds(Path("formal"))
         linux, mac = split(plan)
-        picked = selected(sys.argv[2], sys.argv[3], json.loads(sys.argv[4]))
+        picked = selected(sys.argv[2], json.loads(sys.argv[3]))
         for model in sorted(SWIFT - picked):
             report(f"Skipped {model} because this pull request changes none of its inputs.")
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:

@@ -1,4 +1,5 @@
 """Exercise scheduling without starting TLC, Swift or a GitHub runner."""
+from contextlib import chdir
 import json
 from pathlib import Path
 import subprocess
@@ -32,7 +33,7 @@ class Routing(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "output"
             result = subprocess.run(
-                [sys.executable, "-B", groups.__file__, "matrix", "refs/heads/main", "", "[]"],
+                [sys.executable, "-B", groups.__file__, "matrix", "refs/heads/main", "[]"],
                 env={"GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(Path(temp) / "summary")},
                 capture_output=True, text=True,
             )
@@ -57,24 +58,43 @@ class Routing(unittest.TestCase):
         self.assertEqual(groups.affected(["docs/index.md"]), set())
         for path in ("formal/tlc.sh", "formal/vendor/tools.jar", "scripts/formal_groups.py",
                      "scripts/formal-groups.json", ".github/workflows/formal.yml",
-                     "src/input.ts", "src/stt.ts", "src/whisper.cpp", "src/parakeet-worker.ts"):
+                     "src/input.ts", "src/recognizer-worker.ts", "src/stt.ts", "src/whisper.cpp", "src/parakeet-worker.ts"):
             self.assertEqual(groups.affected([path]), MAC, path)
 
-    def test_events(self):
-        with patch.object(subprocess, "check_output", return_value=b"src/other.ts\0"):
-            self.assertEqual(groups.selected("refs/pull/4/merge", "a"*40, []), set())
-            for ref, labels in (("refs/heads/main", []), ("refs/tags/v2", []),
-                                ("refs/pull/4/merge", ["mac-models"])):
-                self.assertEqual(groups.selected(ref, "a"*40, labels), MAC)
+    def test_merge_uses_current_main_as_first_parent(self):
+        def git(*args):
+            subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+                            "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
 
-    def test_doubt(self):
         ref = "refs/pull/4/merge"
-        self.assertEqual(groups.selected(ref, "", []), MAC)
+        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+            git("init", "-b", "main")
+            for model in MAC:
+                path = Path("formal") / model / "checks.json"
+                path.parent.mkdir(parents=True)
+                path.write_bytes((ROOT / path).read_bytes())
+            git("add", "formal")
+            git("commit", "-m", "Base")
+            git("switch", "-c", "topic")
+            Path("formal/notch-presentation/check.sh").touch()
+            git("add", "formal")
+            git("commit", "-m", "PR changes notch only")
+            git("switch", "main")
+            Path("formal/speech-queue/check.sh").touch()
+            git("add", "formal")
+            git("commit", "-m", "Main changes speech only")
+            self.assertEqual(groups.selected(ref, []), MAC)
+            git("merge", "--no-edit", "topic")
+            self.assertEqual(groups.selected(ref, []), {"notch-presentation"})
+            self.assertEqual(groups.selected(ref, ["mac-models"]), MAC)
+            self.assertEqual(groups.selected("refs/heads/main", []), MAC)
+            self.assertEqual(groups.selected("refs/tags/v2", []), MAC)
+            Path("formal/speech-queue/checks.json").write_text("invalid")
+            self.assertEqual(groups.selected(ref, []), MAC)
+
+    def test_git_error(self):
         with patch.object(subprocess, "check_output", side_effect=subprocess.CalledProcessError(1, "git")):
-            self.assertEqual(groups.selected(ref, "a"*40, []), MAC)
-        with patch.object(subprocess, "check_output", return_value=b"docs/index.md\0"), \
-                patch.object(Path, "read_text", side_effect=OSError):
-            self.assertEqual(groups.selected(ref, "a"*40, []), MAC)
+            self.assertEqual(groups.selected("refs/pull/4/merge", []), MAC)
 
     def test_skipped_mac_job_prevents_main_reuse(self):
         workflow = ".github/workflows/formal.yml"

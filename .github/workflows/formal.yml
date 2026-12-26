@@ -4,13 +4,13 @@ on:
   push:
     branches: [main]
     tags: ['v*']
+    paths: ['formal/**', 'flow-bar/**', 'src/**', 'scripts/**', 'bun.lock', '.github/workflows/formal.yml']
   pull_request:
     branches: [main, 'integration/*']
-    types: [opened, synchronize, reopened, labeled]
+    paths: ['formal/**', 'flow-bar/**', 'src/**', 'scripts/**', 'bun.lock', '.github/workflows/formal.yml']
 
-# An unrelated label must not cancel the run already testing the PR.
 concurrency:
-  group: formal-${{ (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && github.event.pull_request.number || github.run_id }}
+  group: formal-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -56,7 +56,7 @@ jobs:
         run: python3 -I -B .trusted/scripts/main_tree_proven.py --before "$BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
 
   receipts:
-    if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && startsWith(github.base_ref, 'integration/')
+    if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')
     name: TLC receipts (recorded locally)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -72,7 +72,7 @@ jobs:
     needs: tested
     # On main only: skipped if the PR's own run already tested exactly these files (see `tested`).
     # Integration PRs normally check receipts only. The label requests a full run.
-    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && ((github.event_name == 'push' && needs.tested.outputs.proven != 'true') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'mac-models')) }}
+    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.tested.outputs.proven != 'true') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'mac-models')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -88,12 +88,11 @@ jobs:
         run: python3 -B formal/test_graph_cleanup.py
       - id: runners
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name || fromJSON('[]')) }}
         run: |
           python3 -B scripts/test_formal_groups.py
           python3 -B scripts/test_formal_routing.py
-          python3 -B scripts/formal_groups.py matrix "$GITHUB_REF" "$BASE_SHA" "$LABELS"
+          python3 -B scripts/formal_groups.py matrix "$GITHUB_REF" "$LABELS"
   formal:
     needs: runners
     # Stated, because the default condition would also look at `tested`, behind `runners`.
@@ -146,7 +145,7 @@ jobs:
       - name: Install Swift replay dependencies
         if: matrix.swift
         run: bun install --frozen-lockfile
-      - name: Check runner tools
+      - name: Show runner tool versions
         id: setup
         run: java -version && python3 --version
       # Keep a separate result in the jobs API for each model. Continue after sibling failures.
