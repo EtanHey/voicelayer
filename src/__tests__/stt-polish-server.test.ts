@@ -2,6 +2,7 @@ import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, it, spyOn } from "bun:test";
 import { join } from "node:path";
+import { chmod } from "node:fs/promises";
 import {
   ensureSTTPolishServer,
   polishLaunchSpec,
@@ -16,6 +17,32 @@ import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
 describe("stt-polish-server", () => {
   useFakePolishProbe();
+
+  it("copy-ahead passes both cache caps without executing --help", async () => {
+    resetSTTPolishServerManagerForTests();
+    const binary = join(process.env.VOICELAYER_STATE_DIR!, "copy-cap-server");
+    await Bun.write(binary, '#!/usr/bin/python3\nimport sys\nopen(sys.argv[0]+".asked","w").close()\n');
+    await chmod(binary, 0o755);
+    const launch = await polishLaunchSpec(binary, 0, {}, {});
+    expect(await Bun.file(binary + ".asked").exists()).toBe(false);
+    expect(launch?.args.slice(-4)).toEqual(["--prompt-cache-size", "1", "--prompt-cache-bytes", "805306368"]);
+  });
+
+  it("stock retries a timed-out cache probe and missing usage on the next launch", async () => {
+    resetSTTPolishServerManagerForTests();
+    const binary = join(process.env.VOICELAYER_STATE_DIR!, "stock-cap-server");
+    const messages: string[] = [];
+    const launch = () => polishLaunchSpec(binary, 0, { VOICELAYER_STT_POLISH_COPY_AHEAD: "0" },
+      { log: line => messages.push(line) });
+    await Bun.write(binary, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n");
+    await chmod(binary, 0o755);
+    expect((await launch())?.args).not.toContain("--prompt-cache-size");
+    await Bun.write(binary, "#!/usr/bin/python3\nprint('loading')\n");
+    expect((await launch())?.args).not.toContain("--prompt-cache-size");
+    await Bun.write(binary, "#!/usr/bin/python3\nprint('usage: server [--prompt-cache-size N]')\n");
+    expect((await launch())?.args.slice(-2)).toEqual(["--prompt-cache-size", "1"]);
+    expect(messages).toHaveLength(2);
+  }, 25_000);
 
   it("launches copy-ahead unless it is switched off and probes the original server", async () => {
     const binary = join(process.env.VOICELAYER_STATE_DIR!, "mlx_lm.server");
@@ -72,7 +99,7 @@ sys.path.insert(0, sys.argv.pop(1))
 import polish_copy_ahead as launcher
 mlx = sys.argv.pop(1)
 launcher.importlib.metadata.version = {"mlx-lm": "0.31.3", "mlx": mlx}.get
-launcher.install = lambda: None
+launcher.install = lambda hold: None
 launcher.start_server = lambda credential: None
 import os, secrets
 os.environ["VOICELAYER_POLISH_CREDENTIAL"] = secrets.token_hex()
@@ -577,6 +604,8 @@ launcher.main()
       "127.0.0.1",
       "--port",
       "8080",
+      "--prompt-cache-size", "1",
+      "--prompt-cache-bytes", "805306368",
     ]);
     expect(events.map((event) => event.type)).toEqual([
       "transcription.polish_server_starting",

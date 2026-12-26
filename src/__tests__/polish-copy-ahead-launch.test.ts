@@ -25,7 +25,8 @@ describe("copy-ahead launch", () => {
     const binary = join(dir, "mlx_lm.server");
     const files: Record<string, string> = {
       "mlx_lm/__init__.py": "",
-      "mlx_lm/server.py": `class ResponseGenerator:
+      "mlx_lm/server.py": `OPTIONS = ["--prompt-cache-size"]
+class ResponseGenerator:
     def _generate(self): pass
     def _next_request(self, timeout=None): pass
     def _serve_single(self, item): pass
@@ -86,6 +87,8 @@ raise AssertionError("expected module entrypoint")
       expect(out, err).not.toBe("");
       const { patched, args } = JSON.parse(out);
       expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);
+      expect(args).toContain("--prompt-cache-size");
+      if (value === undefined) expect(args).not.toContain("--prompt-cache-bytes");
       return { launcher, patched, err };
     }
     const all = [true, true, true, true], none = [false, false, false, false];

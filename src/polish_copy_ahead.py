@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from copy import copy
 import importlib
 import importlib.metadata
+import importlib.util
 import math
 import os
 import hmac
@@ -463,6 +464,23 @@ def start_server(credential):
     server.main()
 
 
+def drop_unknown_limits(args):
+    """The daemon always passes both. An option MLX-LM does not know would end the server.
+
+    Read from the package this launch will run, so an update leaves no old answer.
+    """
+    try:
+        folder = importlib.util.find_spec("mlx_lm").submodule_search_locations[0]
+        with open(os.path.join(folder, "server.py"), encoding="utf-8") as file:
+            source = file.read()
+    except Exception:
+        source = ""
+    for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
+        if option in args and option not in source:
+            at = args.index(option)
+            del args[at:at+2]
+
+
 def main():
     credential = os.environ.pop("VOICELAYER_POLISH_CREDENTIAL", "")
     if not credential:
@@ -475,6 +493,7 @@ def main():
     if generation == "stock":
         say("stock generation, memory hold off")
         return start_server(credential)
+    drop_unknown_limits(sys.argv)
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
