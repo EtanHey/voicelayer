@@ -72,7 +72,7 @@ describe("speak CLI", () => {
     }) });
     const file = join(STATE_DIR, "read.md"); writeFileSync(file, "# File read");
     const run = async (args: string[], stdin = "") => {
-      const child = withChildFixtureEnv({ VOICELAYER_MCP_SOCKET_PATH: socketPath }, () => Bun.spawn(["bash", "src/cli/voicelayer.sh", "speak", ...args], { env: { ...process.env, VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath }, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" }));
+      const child = withChildFixtureEnv({ VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath }, () => Bun.spawn(["bash", "src/cli/voicelayer.sh", "speak", ...args], { env: process.env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" }));
       const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       return { code, stderr };
     };

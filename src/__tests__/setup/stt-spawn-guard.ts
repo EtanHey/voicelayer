@@ -5,6 +5,7 @@ import { basename, delimiter, isAbsolute, join, resolve, sep } from "node:path";
 // delegate to that API too, so it cannot establish raw kernel refusal here.
 const kernelSpawnSync = Bun.spawnSync.bind(Bun);
 
+import { ENGINE_FENCE_RULES, engineFenceEnforced } from "./engine-network-fence";
 import { pythonScriptOperand, isRealParakeetWorker, canonicalRuntime, canonicalWeightTargets } from "./stt-parakeet-policy";
 
 const STT_TOOLS = ["whisper-cli", "whisper-cpp", "whisper-server"] as const;
@@ -127,7 +128,7 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
     // required, so a forged environment/marker cannot turn off enforcement.
     const canaryName = "voicelayer-test-stt-kernel-canary-v3";
     const weightName = "voicelayer-test-stt-weight-canary";
-    const policy = "native-stt-parakeet-weights-v3";
+    const policy = "native-stt-parakeet-weights-engine-ports-v4";
     const weightDenied = (path: string) => {
       try { readFileSync(path); return false; } catch (error) { return ["EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? ""); }
     };
@@ -158,6 +159,7 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
         stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: probeTimeoutMs }); return false; }
       catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
     };
+    const networkFenced = () => engineFenceEnforced(kernelSpawnSync, probeTimeoutMs);
     const succeeded = (result: ReturnType<typeof probe>) => result.status === 77 && result.error === null;
     const deniedProbe = (result: ReturnType<typeof probe>) => result.error?.code === "EPERM";
     let cached = false;
@@ -179,7 +181,7 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
             state.roots.some((root: string) => within(realpathSync(runRoot), root)) &&
             canaryStat.isFile() && !canaryStat.isSymbolicLink() &&
             readFileSync(canary, "utf8") === canaryBody && deniedProbe(probe(canary)) &&
-            state.runtimes.every(runtimeDenied) && weights.every(deniedOpen)) {
+            state.runtimes.every(runtimeDenied) && weights.every(deniedOpen) && networkFenced()) {
           cached = true;
           process.env.VOICELAYER_TEST_STT_GUARD_ROOT = inheritedCacheRoot;
         }
@@ -196,7 +198,7 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
       // entitled to new fixture exceptions. Prove each requested protection;
       // do not try to reinitialize Seatbelt or trust a missing/stale cache.
       const inherited = deniedProbe(canaryResult) && succeeded(neutralResult) && weightDenied(weight) &&
-        protectedRuntimes.every(runtimeDenied) && weights.every(deniedOpen);
+        protectedRuntimes.every(runtimeDenied) && weights.every(deniedOpen) && networkFenced();
       if (!inherited) {
         if (!succeeded(neutralResult)) throw new Error("Cannot establish STT guard: harmless fixture execution unavailable " +
           JSON.stringify({ timeoutMs: probeTimeoutMs, neutral: neutralResult, canary: canaryResult }));
@@ -214,7 +216,7 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
         // process-exec sees Python's vnode, NOT its worker argument. Deny the
         // configured canonical interpreter and direct worker execution. Other
         // Python/dynamic routes cannot read real safetensors outside fixtures.
-        const profile = Buffer.from(`(version 1)(allow default)(allow process-exec (literal "/bin/ps") (with no-sandbox))(deny process-exec (regex #"/voicelayer-test-stt-kernel-canary-v3$"))(deny file-read-data (regex #"/voicelayer-test-stt-weight-canary$"))(deny file-read-data (require-all (regex #"[.]safetensors$") ${outsideFixtureRoots}))(deny process-exec (require-all (regex #"(^|/)(whisper-cli|whisper-cpp|whisper-server|parakeet-worker[.]py|parakeet_worker[.]py)$") ${outsideFixtureRoots}))${runtimeRules}${weightRules}` + String.fromCharCode(0));
+        const profile = Buffer.from(`(version 1)(allow default)(allow process-exec (literal "/bin/ps") (with no-sandbox))(deny process-exec (regex #"/voicelayer-test-stt-kernel-canary-v3$"))(deny file-read-data (regex #"/voicelayer-test-stt-weight-canary$"))(deny file-read-data (require-all (regex #"[.]safetensors$") ${outsideFixtureRoots}))(deny process-exec (require-all (regex #"(^|/)(whisper-cli|whisper-cpp|whisper-server|parakeet-worker[.]py|parakeet_worker[.]py)$") ${outsideFixtureRoots}))${runtimeRules}${weightRules}${ENGINE_FENCE_RULES}` + String.fromCharCode(0));
         const error = new BigUint64Array(1);
         if (library.symbols.sandbox_init(ptr(profile), 0, ptr(error)) !== 0) {
           const message = error[0] ? new CString(Number(error[0]) as import("bun:ffi").Pointer).toString() : "unknown";
@@ -222,11 +224,11 @@ export function installSttSpawnGuard(runRoot: string, parentRoot?: string) {
           throw new Error(`STT guard kernel policy failed: ${message}`);
         }
         library.close();
-        const enforcedCanary = probe(canary), enforcedNeutral = probe(neutral);
+        const enforcedCanary = probe(canary), enforcedNeutral = probe(neutral), enginePortsFenced = networkFenced();
         if (!deniedProbe(enforcedCanary) || !succeeded(enforcedNeutral) || !weightDenied(weight) ||
-            !protectedRuntimes.every(runtimeDenied))
+            !protectedRuntimes.every(runtimeDenied) || !enginePortsFenced)
           throw new Error("STT guard kernel enforcement check failed " +
-            JSON.stringify({ timeoutMs: probeTimeoutMs, canary: enforcedCanary, neutral: enforcedNeutral }));
+            JSON.stringify({ timeoutMs: probeTimeoutMs, canary: enforcedCanary, neutral: enforcedNeutral, enginePortsFenced }));
         writeFileSync(join(runRoot, cacheName), JSON.stringify({ policy, roots, runtimes: protectedRuntimes, weights }),
           { mode: 0o400, flag: "wx" });
         process.env.VOICELAYER_TEST_STT_GUARD_ROOT = runRoot;
