@@ -13,10 +13,11 @@
  * Models, sockets, state and archive are private. Nothing is sent to 8080 or 8880.
  * Exit 75: not calm enough. 76: a dictation is running. 77: the ten minutes of load are used up.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
+import { benchHomes } from "./bench-homes";
 import { isolatedWorker } from "./bench-dictation-m1";
 import { dictating, sourceTree, treeName } from "./bench-run";
 import { corpus } from "./dictation-corpus";
@@ -72,6 +73,7 @@ async function main() {
     console.log(text);
   };
   if (options.report) return show();
+  const homes = benchHomes(root, ["release-to-text-"]);
 
   if (await dictating(options.dry ? file("recording") : undefined)) { console.log("Not started: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
   const code = { today: project, new: options.newCode ?? project };
@@ -88,24 +90,26 @@ async function main() {
   if (!existsSync(file("config.json"))) writeFileSync(file("config.json"), config);
   if (readFileSync(file("config.json"), "utf8") !== config) throw new Error("The code, arms or clips changed since this run began. Use a new name.");
 
+  const taskClips = await corpus(root);
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  const stop = () => { if (child?.exitCode === null) child.kill("SIGTERM"); };
+  process.on("exit", () => { stop(); homes.cleanup(); });
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
   const { home, env } = isolatedWorker("release-to-text-", {
     VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000",
     ...(options.dry ? { DRY_MS: "20" } : {}),
-  }, { processing: false });
-  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, trees, polishServer: options.polishServer, level: options.level, passes: options.passes,
+  }, { processing: false, createHome: homes.create });
+  const task: Task = { directory, clips: taskClips, arms: options.arms, code, trees, polishServer: options.polishServer, level: options.level, passes: options.passes,
     homeFolder: homedir(), beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.
   // Its log can carry text, so only its own numbered lines are shown and errors are cut short.
-  const child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {releaseToTextArm} from "./scripts/release-to-text-arm"; await releaseToTextArm()'],
+  child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {releaseToTextArm} from "./scripts/release-to-text-arm"; await releaseToTextArm()'],
     { cwd: project, env, stdout: "inherit", stderr: Bun.file(join(home, "worker.log")) });
-  const stop = () => { if (child.exitCode === null) child.kill("SIGTERM"); };
-  process.on("exit", stop);
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, stop);
   const status = await child.exited;
   if (existsSync(file("pairs.jsonl"))) show();
   const stopped = Object.values(STOPPED).includes(status as 75);
-  if (status !== 0 && !stopped) console.error(`The worker ended with ${status}. Its private log: ${basename(home)}/worker.log`);
+  if (status !== 0 && !stopped) console.error(`The worker ended with ${status}. Its private log is discarded.`);
   process.exitCode = status;
 }
 
