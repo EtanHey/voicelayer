@@ -1,6 +1,8 @@
 """Standard library only. No server, model, HTTP or user state."""
 import contextlib
 import io
+import os
+import secrets
 from pathlib import Path
 from queue import SimpleQueue
 import sys
@@ -29,10 +31,12 @@ class CopyAhead(unittest.TestCase):
         errors = io.StringIO()
         with patch.object(sys, "argv", argv), patch.object(sys, "path", ["/launcher", "/other"]), \
                 patch.object(ahead.importlib.metadata, "version", side_effect=versions.get), \
-                patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead.runpy, "run_path") as run, \
+                patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead, "start_server") as run, \
+                patch.dict(os.environ, VOICELAYER_POLISH_CREDENTIAL=secrets.token_hex()), \
                 contextlib.redirect_stderr(errors):
             ahead.main()
-            run.assert_called_once_with(argv[1], run_name="__main__")
+            self.assertEqual(run.call_count, 1)
+            self.assertNotIn("VOICELAYER_POLISH_CREDENTIAL", os.environ)
             self.assertEqual(sys.argv, argv[1:])
             return install.call_count, sys.path[:], errors.getvalue().splitlines()
 
