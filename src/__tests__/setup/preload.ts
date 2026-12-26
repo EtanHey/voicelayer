@@ -13,10 +13,10 @@
  */
 
 import { spawnSync } from "child_process";
-import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "fs";
-import { join, relative, resolve, sep } from "path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { dirname, join, relative, resolve, sep } from "path";
 import { randomBytes } from "crypto";
-import { installSttSpawnGuard } from "./stt-spawn-guard";
+import { installSttSpawnGuard, trustedParentRunRoot } from "./stt-spawn-guard";
 
 const parentRunRoot = process.env.VOICELAYER_TEST_RUN_ROOT;
 
@@ -136,11 +136,32 @@ function setIfUnset(name: string, value: string): void {
   if (!process.env[name]?.trim()) process.env[name] = value;
 }
 
+/** Inside some run's .test-tmp/<pid>-<nonce>/ folder, after following links. */
+function insideTestRun(path: string): boolean {
+  if (resolve(path) !== path) return false;
+  try {
+    // The directory may not exist yet. A dangling link does, and realpath refuses it.
+    let existing = path;
+    while (!lstatSync(existing, { throwIfNoEntry: false })) existing = dirname(existing);
+    const real = join(realpathSync(existing), relative(existing, path));
+    for (let dir = dirname(real); dir !== dirname(dir); dir = dirname(dir)) {
+      if (trustedParentRunRoot(dir)) return true;
+    }
+  } catch { /* Unreadable or dangling: not a run folder. */ }
+  return false;
+}
+
 // Always use this process, even when a child inherits its parent preload env.
 process.env.VOICELAYER_TEST_RUN_ROOT = RUN_ROOT;
 // Never inherit another run's PID lock or honor a resident-path override.
 process.env.QA_VOICE_MCP_PID_PATH = join(RUN_ROOT, "voicelayer-mcp.pid");
 process.env.VOICELAYER_LOG_ROTATION_DIR = join(RUN_ROOT, "logs");
+// The clone engine's bearer token. Never created here: without a token the
+// product sends the engine no request at all. The canonical name and the
+// speech-control path win over this one, so an inherited value must go too.
+delete process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE;
+delete process.env.VOICELAYER_DAEMON_SECRET_PATH;
+process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE = join(RUN_ROOT, "tts-daemon.secret");
 
 // Git's repository selectors (GIT_DIR, GIT_COMMON_DIR, GIT_CONFIG, GIT_WORK_TREE,
 // GIT_INDEX_FILE, ...) are exported by git hooks and `rebase --exec`. A test
@@ -184,6 +205,8 @@ const isolationKeys = [
   "VOICELAYER_WHISPER_OWNERSHIP_DIR", "QA_VOICE_STT_POLISH_LOG_PATH",
   "QA_VOICE_STT_POLISH_SOCKET", "QA_VOICE_WISPR_DB_PATH", "VOICELAYER_TEST_FAKE_REC",
   "VOICELAYER_TEST_FAKE_REC_BIN", "VOICELAYER_TEST_REAL_MIC", "VOICELAYER_TEST_REAL_ARCHIVE",
+  "VOICELAYER_TTS_DAEMON_SECRET_FILE", "VOICELAYER_TTS_AUTH_TOKEN_FILE",
+  "VOICELAYER_DAEMON_SECRET_PATH",
 ] as const;
 for (const api of ["spawn", "spawnSync"] as const) {
   const original = Bun[api];
@@ -202,7 +225,11 @@ for (const api of ["spawn", "spawnSync"] as const) {
 
 // The two roots every path in src/paths.ts is built from.
 setIfUnset("VOICELAYER_TMP_ROOT", join(RUN_ROOT, "tmp"));
-setIfUnset("VOICELAYER_STATE_DIR", join(RUN_ROOT, "state"));
+// The state root also holds the speech-control token (daemon.secret), which the
+// daemon creates or reads. Keep an inherited root only from inside a test run.
+if (!insideTestRun(process.env.VOICELAYER_STATE_DIR ?? "")) {
+  process.env.VOICELAYER_STATE_DIR = join(RUN_ROOT, "state");
+}
 // Always replace inherited gates, including a hostile resident-path override.
 process.env.VOICELAYER_UPDATE_GATE_PATH = join(RUN_ROOT, "update-gate.json");
 process.env.VOICELAYER_TEST_INSTALL_PROOF = join(RUN_ROOT, "installer-proof.json");

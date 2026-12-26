@@ -2097,6 +2097,26 @@ export function guardedPolishText(
   }
 }
 
+const polishLaunches = new Map<string, string>();
+
+// Only the exact endpoint registered by the launcher uses this credential.
+export function bindPolishLaunch(endpoint: string, credential: string, exited?: Promise<number>) {
+  polishLaunches.set(endpoint, credential);
+  const release = () => {
+    if (polishLaunches.get(endpoint) === credential) polishLaunches.delete(endpoint);
+  };
+  void exited?.then(release, release);
+  return release;
+}
+
+export function polishHttpOptions(endpoint: string, json = false): RequestInit {
+  const headers: Record<string, string> = json ? { "Content-Type": "application/json" } : {};
+  const credential = polishLaunches.get(endpoint);
+  if (!credential) return { headers };
+  headers.Authorization = `Bearer ${credential}`;
+  return { headers, redirect: "error" };
+}
+
 function getPolishHealthEndpoint(endpoint: string): string {
   const url = new URL(endpoint);
   const originalPathname = url.pathname;
@@ -2147,6 +2167,7 @@ async function checkPolishEndpointHealth(
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(healthEndpoint, {
+      ...polishHttpOptions(endpoint),
       method: "GET",
       signal: controller.signal,
     });
@@ -2233,7 +2254,7 @@ async function requestPolishOverHttp(
     if (managed) lastProbe = undefined;
     const pending = fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      ...polishHttpOptions(endpoint, true),
       signal: controller.signal,
       body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
     });
@@ -2298,7 +2319,7 @@ export async function requestPolishWarmupOverHttp(
     }
     const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      ...polishHttpOptions(endpoint, true),
       signal: launchSignal ? AbortSignal.any([launchSignal, controller.signal]) : controller.signal,
       body,
     });

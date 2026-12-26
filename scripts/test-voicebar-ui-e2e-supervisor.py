@@ -1217,6 +1217,9 @@ class SupervisorTests(unittest.TestCase):
                  (None, whisper, 'Python other.py --tag mlx_lm.server', 'Python', False, False, False),
                  (None, whisper, polish, 'unrelated', False, False, False),
                  (None, whisper, 'python3 -m mlx_lm.server', 'python3', False, False, True),
+                 (None, whisper, 'Python -B /fixture/polish_copy_ahead.py /fixture/mlx_lm.server --port 8179', 'Python', False, False, True),
+                 (None, whisper, 'Python -B /fixture/other.py /fixture/mlx_lm.server --port 8179', 'Python', False, False, False),
+                 (None, whisper, 'Python -B /fixture/polish_copy_ahead.py /fixture/other.py --port 8179', 'Python', False, False, False),
                  (None, whisper, polish, 'Python', True, False, False),
                  (None, whisper, polish, 'Python', False, True, False)]
         for extra, stt_args, llm_args, executable, transcribing, locked, expected in cases:
