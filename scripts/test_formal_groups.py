@@ -36,6 +36,23 @@ class Groups(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Failed or missing checks: one", result.stdout)
 
+    def test_speech_commands_and_results_cannot_be_swapped(self):
+        directory = self.root / "formal/speech-queue"
+        directory.mkdir(parents=True)
+        (directory / "check.sh").write_text('echo "$@" > args')
+        for part in ("isolated", "cross-1", "cross-2", "cross-3", "cross-4", "replay"):
+            key = "speech-queue-" + part
+            result = self.step("speech-queue", FORMAL_GROUP=key)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            expected = "--part replay" if part == "replay" else "--part models --shard " + part
+            self.assertEqual((self.root / "args").read_text().strip(), expected)
+            self.assertEqual((self.root / "out").read_text().splitlines()[-1], "checked=" + key)
+            for checked in (key, "speech-queue", "speech-queue-replay", "speech-queue-cross-1"):
+                steps = {"speech-queue": {"outcome": "success", "outputs": {"checked": checked}}}
+                result = self.step("verify", FORMAL_GROUP=key, MODELS='["speech-queue"]',
+                                   STEP_RESULTS=json.dumps(steps))
+                self.assertEqual(result.returncode == 0, checked == key, result.stderr)
+
     def test_middle_failure_and_both_replays(self):
         models = ["notch-presentation", "bad", "record-while-processing"]
         plan = matrix([["group", model, 100] for model in models], set(models))

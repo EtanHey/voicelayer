@@ -16,22 +16,18 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 jobs:
-  publish:
+  build:
     runs-on: ubuntu-latest
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      sha256: ${{ steps.pack.outputs.sha256 }}
     defaults:
       run:
         working-directory: source
-    # Repeated from the top level deliberately: a job-level `permissions` block
-    # replaces (not merges with) the workflow default, so anything added here
-    # later would silently drop `id-token: write` and break OIDC.
-    permissions:
-      contents: read
-      id-token: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ inputs.ref || github.ref }}
           path: source
@@ -40,12 +36,12 @@ jobs:
 
       # Older requested tags need the guard from this immutable workflow revision.
       # Keep tooling beside the package so it cannot enter the selected archive.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.workflow_sha }}
           path: workflow-tools
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: '1.4.5'
 
@@ -61,11 +57,7 @@ jobs:
           RELEASE_TAG: ${{ inputs.ref || github.ref_name }}
         run: bun ../workflow-tools/scripts/t3-optf5-proof.ts release-gate --tag "$RELEASE_TAG"
 
-      # No registry-url: that makes setup-node write a token-based .npmrc
-      # (always-auth + empty NODE_AUTH_TOKEN) which overrides OIDC and 404s.
-      # OIDC Trusted Publishing needs npm to see NO _authToken so it exchanges
-      # the GitHub OIDC token for a short-lived publish token itself.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
 
@@ -78,7 +70,7 @@ jobs:
 
       - run: bun install --frozen-lockfile
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.13'
 
@@ -96,12 +88,7 @@ jobs:
       - name: Type check
         run: bun run typecheck
 
-      # npm Trusted Publishing (OIDC) — no NPM_TOKEN secret required.
-      # Requires npm >= 11.5.1 and a Trusted Publisher configured for
-      # `voicelayer-mcp` on npmjs.com (repo: EtanHey/voicelayer,
-      # workflow: .github/workflows/publish.yml). `id-token: write` (above)
-      # supplies the OIDC token; provenance is attested automatically.
-      - name: Pin npm (OIDC trusted publishing support)
+      - name: Pin npm for packing
         run: |
           # npm 12's packlist excludes bun.lock even when files[] includes it.
           npm install -g npm@11.19.1
@@ -113,6 +100,7 @@ jobs:
         run: python3 -m unittest discover -s tests -p npm_package_contract_test.py -v
 
       - name: Verify packed package contract
+        id: pack
         run: |
           release_commit=$(git rev-parse HEAD)
           if [ "$GITHUB_EVENT_NAME" = push ]; then
@@ -128,12 +116,39 @@ jobs:
           archive="voicelayer-mcp-$(node -p 'require("./package.json").version').tgz"
           python3 ../workflow-tools/scripts/verify-npm-package.py "$pack_dir/$archive" --source "$PWD"
           python3 ../workflow-tools/scripts/release-commit-stamp.py verify --archive "$pack_dir/$archive"
-          echo "pack_archive=$pack_dir/$archive" >> "$GITHUB_ENV"
+          mv "$pack_dir/$archive" "$RUNNER_TEMP/package.tgz"
+          digest=$(shasum -a 256 "$RUNNER_TEMP/package.tgz")
+          echo "sha256=${digest%% *}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        id: upload
+        with:
+          name: npm-package-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/package.tgz
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          path: package
+
+      - name: Verify package checksum
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: test "$(shasum -a 256 package/package.tgz)" = "$EXPECTED_SHA256  package/package.tgz"
 
       - name: Publish (OIDC trusted publishing)
-        # Verbose so the OIDC token exchange is visible. A default-loglevel run
-        # reports only `ENEEDAUTH`, which does not say whether npm skipped the
-        # exchange, was refused by the registry, or matched no trusted publisher.
+        # The hosted image's cached Node 24 includes npm >= 11.5.1 for trusted publishing.
         env:
           NPM_CONFIG_LOGLEVEL: verbose
-        run: npm publish "$pack_archive" --provenance --access public
+        run: |-
+          node_bin=("$RUNNER_TOOL_CACHE"/node/24.*/x64/bin)
+          test -x "${node_bin[0]}/npm"
+          export PATH="${node_bin[0]}:$PATH"
+          npm publish ./package/package.tgz --ignore-scripts --provenance --access public

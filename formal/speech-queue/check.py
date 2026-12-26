@@ -12,6 +12,7 @@ from f5_conformance import check_f5_runtime, check_clone_resume_runtime
 from speech_data_conformance import check_speech_data_runtime
 from f5_checks import EXPECTED as F5_EXPECTED, check_mutant_coverage, check_reachability, valid_result, render_receipt, cross_kill, check_temporal_controls
 from supervision import Supervisor
+from f5_checks import cross_shards, MUTANTS
 
 # M4 Fixed isolated TLC: 34s * 3.6 * 1.5 = 183.6s; allow process startup.
 ISOLATED_CASE_SECONDS = 210
@@ -25,14 +26,14 @@ from tlc_support import tlc_jar
 from graph_retention import done_with, graph_run
 
 
-def check(runner, f5_only=False, receipt=False):
+def check(runner, f5_only=False, receipt=False, **options):
     with graph_run(ROOT / ".build.noindex/formal-speech-queue", prefix=f"run-{os.getpid()}-") as run:
-        check_run(runner, run, f5_only, receipt)
+        check_run(runner, run, f5_only, receipt, **options)
 
 
-def check_run(runner, RUN, f5_only=False, receipt=False):
+def check_run(runner, RUN, f5_only=False, receipt=False, part=None, shard=None):
     # Focused mode still reads Fixed for reachability; the other graphs feed full replay.
-    graphs = {"F5PauseFixed"} if f5_only else {
+    graphs = {"F5PauseFixed"} if f5_only or part == "models" else {
         "Current", "History", "QueueAdmissionFixed", "F5PauseFixed", "F5PauseFixedTranscribing"}
     EXPECTED = {"StaleClear": "StaleCannotAdvance", "Current": None, "StaleNext": "StaleCannotAdvance", "StopLeaves": "StopClearsQueues",
                 "History": None, "MutableTerminal": "FirstAcceptedTerminalImmutable",
@@ -44,8 +45,9 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
                 # Lane B (Etan 2026-11-08): the same text queued behind its own read is a duplicate.
                 "QueueAdmissionSameQueues": "NoDuplicateIdentity",
                 **F5_EXPECTED}
-    check_mutant_coverage(SPEC)
-    check_temporal_controls()
+    if part != "replay":
+        check_mutant_coverage(SPEC)
+        check_temporal_controls()
     configs = sorted(SPEC.glob("*.cfg"))
     assert {p.stem for p in configs} == set(EXPECTED), "Every config needs an explicit expected result"
     if f5_only:
@@ -83,6 +85,13 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
         (RUN / "timings.json").write_text(json.dumps(timings, indent=2) + "\n")
         print(f"STAGE {name}: {timings[name]:.3f}s", flush=True)
     print(f"Evidence: {RUN}", flush=True)
+    # Keep the full source snapshot even when a job executes only a subset.
+    cross_only = shard in cross_shards()
+    if cross_only:
+        configs = []
+    elif part == "replay":
+        configs = [config for config in configs if config.stem in graphs]
+        assert len(configs) == len(graphs), "Missing replay config"
     started = time.monotonic()
     for config in configs:
         name = config.stem
@@ -119,15 +128,24 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
     stage("isolated_tlc", started)
     started = time.monotonic()
     # M4 matrix 451.087s * hosted slowdown 3.6 * margin 1.5 = 2435.9s.
-    with Supervisor(2460) as cross_runner:
-        cross = cross_kill(RUN, cross_runner,
-            ["nice", "-n", "19", "java", "-Xmx3072m", "-XX:+UseParallelGC", "-cp", str(jar),
-             "tlc2.TLC", "-noGenerateSpecTE", "-workers", "4", "-fp", "0", "-seed", "1"], SPEC)
-    # Matrix time belongs to its own budget; preserve the non-matrix allowance.
-    runner.deadline += time.monotonic() - started
-    stage("cross_kill", started)
+    cross = None
+    if part != "replay" and shard != "isolated":
+        names = cross_shards()[shard] if cross_only else list(MUTANTS)
+        with Supervisor(2460) as cross_runner:
+            cross = cross_kill(RUN, cross_runner,
+                ["nice", "-n", "19", "java", "-Xmx3072m", "-XX:+UseParallelGC", "-cp", str(jar),
+                 "tlc2.TLC", "-noGenerateSpecTE", "-workers", "4", "-fp", "0", "-seed", "1"], SPEC, names)
+        if [row["name"] for row in cross["rows"]] != names:
+            raise ValueError("Incomplete or repeated cross results")
+        if cross_only:
+            output = (RUN / f"{names[0]}-all.log").read_text()
+            jar_version = next(line for line in output.splitlines() if line.startswith("TLC2 Version"))
+        # Matrix time belongs to its own budget; preserve the non-matrix allowance.
+        runner.deadline += time.monotonic() - started
+        stage("cross_kill", started)
     started = time.monotonic()
-    check_reachability(RUN)
+    if part != "replay" and not cross_only:
+        check_reachability(RUN)
     assert all(hashlib.sha256((ROOT / path).read_bytes()).hexdigest() == digest
                for path, digest in hashes.items()), "Sources changed during TLC"
     assert hashlib.sha256(jar.read_bytes()).hexdigest() == jar_hash, "Pinned TLC changed during checking"
@@ -139,6 +157,9 @@ def check_run(runner, RUN, f5_only=False, receipt=False):
         assert separator and "<!-- TLC-RESULTS-END -->" in rest, "Receipt markers missing"
         after = rest.split("<!-- TLC-RESULTS-END -->", 1)[1]
         document.write_text(before + separator + "\n" + render_receipt(rows, cross) + "<!-- TLC-RESULTS-END -->" + after)
+    if part == "models":
+        print(f"PASS: models ({shard or 'all'})", flush=True)
+        return
     if f5_only:
         print("PASS: F5 fixed contract, current failures, and every exact-property mutant (no runtime replay)", flush=True)
         return
@@ -209,6 +230,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--f5-only", action="store_true", help="Focused F5 TLC, without the existing conformance replays")
     parser.add_argument("--receipt", action="store_true", help="Regenerate TLC tables from this run")
+    parser.add_argument("--part", choices=["models", "replay"])
+    parser.add_argument("--shard", choices=["isolated", *cross_shards()], help="CI subset of --part models")
     args = parser.parse_args()
+    if args.shard and args.part != "models":
+        parser.error("--shard requires --part models")
+    if args.part and (args.receipt or args.f5_only):
+        parser.error("--receipt and --f5-only require an unsplit run")
     with Supervisor(NON_MATRIX_SECONDS) as runner:
-        check(runner, args.f5_only, args.receipt)
+        check(runner, args.f5_only, args.receipt, part=args.part, shard=args.shard)

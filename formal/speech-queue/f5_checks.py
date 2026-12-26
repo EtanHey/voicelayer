@@ -162,13 +162,26 @@ def check_reachability(run):
     print(f"F5PauseFixed: {len(labels)} states; preparing park, two overlapping captures, late key-up, stale user pause, +2 queue and word-1 resume reachable", flush=True)
 
 
-def cross_kill(run, runner, command, directory):
+def validate_shards(shards):
+    if (set(shards) != {f"cross-{i}" for i in range(1, 5)} or not all(shards.values())
+            or sorted(name for names in shards.values() for name in names) != sorted(MUTANTS)):
+        raise ValueError("Cross shards must cover every mutant exactly once")
+
+
+def cross_shards():
+    shards = {f"cross-{i+1}": list(MUTANTS)[i::4] for i in range(4)}
+    validate_shards(shards)
+    return shards
+
+
+def cross_kill(run, runner, command, directory, names=None):
     baseline = (directory / "F5PauseFixed.cfg").read_text()
     properties = " ".join(declared_properties(baseline)).split()
     rows = []
     module = run / "F5Pause.tla"
     module.write_bytes((directory / "F5Pause.tla").read_bytes())
-    for name, (target, _) in MUTANTS.items():
+    for name in MUTANTS if names is None else names:
+        target, _ = MUTANTS[name]
         original = (directory / f"{name}.cfg").read_text()
         config = run / f"Cross{name}.cfg"
         config.write_text(original.split("INVARIANTS", 1)[0].split("PROPERTIES", 1)[0]
