@@ -12,7 +12,7 @@ from f5_conformance import check_f5_runtime, check_clone_resume_runtime
 from speech_data_conformance import check_speech_data_runtime
 from f5_checks import EXPECTED as F5_EXPECTED, check_mutant_coverage, check_reachability, valid_result, render_receipt, cross_kill, check_temporal_controls
 from supervision import Supervisor
-from f5_checks import cross_shards, MUTANTS
+from f5_checks import cross_shards, CURRENT, MUTANTS
 
 # M4 Fixed isolated TLC: 34s * 3.6 * 1.5 = 183.6s; allow process startup.
 ISOLATED_CASE_SECONDS = 210
@@ -25,6 +25,10 @@ sys.path.insert(0, str(ROOT / "formal"))
 from tlc_support import tlc_jar
 from graph_retention import done_with, graph_run
 
+GRAPHS = {"Current", "History", "QueueAdmissionFixed", "F5PauseFixed", "F5PauseFixedTranscribing"}
+# f5_conformance also replays the traces in the current-failure logs, so a replay-only job makes them.
+REPLAY = GRAPHS | set(CURRENT)
+
 
 def check(runner, f5_only=False, receipt=False, **options):
     with graph_run(ROOT / ".build.noindex/formal-speech-queue", prefix=f"run-{os.getpid()}-") as run:
@@ -33,8 +37,7 @@ def check(runner, f5_only=False, receipt=False, **options):
 
 def check_run(runner, RUN, f5_only=False, receipt=False, part=None, shard=None):
     # Focused mode still reads Fixed for reachability; the other graphs feed full replay.
-    graphs = {"F5PauseFixed"} if f5_only or part == "models" else {
-        "Current", "History", "QueueAdmissionFixed", "F5PauseFixed", "F5PauseFixedTranscribing"}
+    graphs = {"F5PauseFixed"} if f5_only or part == "models" else GRAPHS
     EXPECTED = {"StaleClear": "StaleCannotAdvance", "Current": None, "StaleNext": "StaleCannotAdvance", "StopLeaves": "StopClearsQueues",
                 "History": None, "MutableTerminal": "FirstAcceptedTerminalImmutable",
                 "AdmissionCurrent": None, "AdmissionFinding": "NonemptySelectionDoesNotStop", "AdmissionProposed": None,
@@ -90,8 +93,8 @@ def check_run(runner, RUN, f5_only=False, receipt=False, part=None, shard=None):
     if cross_only:
         configs = []
     elif part == "replay":
-        configs = [config for config in configs if config.stem in graphs]
-        assert len(configs) == len(graphs), "Missing replay config"
+        configs = [config for config in configs if config.stem in REPLAY]
+        assert len(configs) == len(REPLAY), "Missing replay config"
     started = time.monotonic()
     for config in configs:
         name = config.stem

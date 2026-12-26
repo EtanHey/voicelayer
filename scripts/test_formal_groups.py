@@ -53,6 +53,20 @@ class Groups(unittest.TestCase):
                                    STEP_RESULTS=json.dumps(steps))
                 self.assertEqual(result.returncode == 0, checked == key, result.stderr)
 
+    def test_replay_job_makes_every_model_log_it_reads(self):
+        directory = SCRIPT.parents[1] / "formal/speech-queue"
+        code = ("import re, check, f5_conformance as f5, speech_data_conformance as data, admission_source as admission\n"
+                "from pathlib import Path\n"
+                "text = ''.join(Path(m.__file__).read_text() for m in (check, f5, data, admission))\n"
+                "known = {p.stem for p in Path(check.SPEC).glob('*.cfg')}\n"
+                "read = {n for n in known if f'graph(\"{n}\"' in text or f'\"{n}.dot\"' in text}\n"
+                "loops = re.findall(r'for name in (\\([^)]*\\)|CURRENT):', text)\n"
+                "assert len(loops) >= 3, loops\n"
+                "for loop in loops: read |= set(check.CURRENT) if loop == 'CURRENT' else known & set(re.findall(r'\\w+', loop))\n"
+                "assert read == check.REPLAY, read ^ check.REPLAY")
+        result = subprocess.run([sys.executable, "-B", "-c", code], cwd=directory, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_middle_failure_and_both_replays(self):
         models = ["notch-presentation", "bad", "record-while-processing"]
         plan = matrix([["group", model, 100] for model in models], set(models))
