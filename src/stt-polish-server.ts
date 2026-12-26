@@ -4,7 +4,8 @@ import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
-import { accessSync, constants } from "fs";
+import { accessSync, closeSync, constants, openSync, readSync } from "fs";
+import { join } from "node:path";
 import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
 import { processingEnv } from "./processing-settings";
@@ -88,6 +89,36 @@ import { isDefaultVoiceBarSocketPath } from "./paths";
 const DEFAULT_POLISH_PORT = 8080;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
 
+// A copy-ahead server exited without being asked to, or two starts in a row passed the limit:
+// stock launches only, until this daemon restarts.
+let copyAheadCrashed = false;
+let copyAheadSlowStarts = 0;
+// Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
+const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
+
+// On by default. The launcher itself runs the stock server on any version pair it does not list.
+// Any set value that is not a yes is a no, so a mistyped off switch still works.
+// Use the console script's own interpreter. A different python on PATH may
+// have a completely different MLX installation. Keep the script in argv for ps.
+function polishCommand(binary: string, env: STTPolishEnv, log: (message: string) => void): string[] {
+  if (copyAheadCrashed || !/^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
+  try {
+    const launcher = join(import.meta.dir, "polish_copy_ahead.py");
+    accessSync(launcher, constants.R_OK);
+    const fd = openSync(binary, "r");
+    try {
+      const header = Buffer.alloc(512);
+      readSync(fd, header);
+      const python = /^#!(\/[^\s]*\/python[\d.]*)\r?\n/.exec(header.toString())?.[1];
+      if (python && isExecutableFile(python)) return [python, "-B", launcher, binary];
+    } finally {
+      closeSync(fd);
+    }
+  } catch { /* Missing launcher or unreadable script. Keep stock startup. */ }
+  log("[voicelayer-polish] copy-ahead unavailable, using stock launcher");
+  return [binary];
+}
+
 /**
  * c8-M2 (round 2): what actually bounds the polish server's memory.
  *
@@ -98,7 +129,7 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
  *
  * We therefore (1) keep ONE cached sequence: the next request still reuses the shared system-prompt
  * prefix (fetch_nearest_cache trims the longer cached sequence), and (2) enforce the byte budget
- * ourselves: after each polish the managed server's physical footprint is measured, and once it has grown
+ * ourselves: shortly after each polish the managed server's physical footprint is measured, and once it has grown
  * more than POLISH_CACHE_GROWTH_BUDGET_BYTES past its first post-launch sample, or the server's own logged
  * cache size exceeds the budget, the server is restarted when idle.
  * One entry can still be large (a long take's prompt plus output), which is what (2) bounds.
@@ -186,7 +217,26 @@ let lastEnsureOptions: EnsureSTTPolishServerOptions = {};
 export function setPolishBudgetPollMsForTests(ms: number | null): void { budgetPollMs = ms ?? 1_000; }
 export function polishBudgetState(): BudgetState["state"] { return budget.state; }
 
-/** After a polish use: measure; over budget makes a restart owed (it runs at idle, see above). */
+/**
+ * The server hands its spare memory back before it replies, but macOS counts those pages for about 20 ms
+ * more. A look right after the reply therefore reads memory that is already free. Wait well past that.
+ */
+export const POLISH_MEMORY_SETTLE_MS = 250;
+let settleMs = POLISH_MEMORY_SETTLE_MS;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+/** Tests only. */
+export function setPolishMemorySettleMsForTests(ms: number | null): void { settleMs = ms ?? POLISH_MEMORY_SETTLE_MS; }
+
+/** One look after the last request. Working memory of a running one is not growth; its own end looks again. */
+function checkPolishMemoryOnceSettled(): void {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    if (!polishResidency.inUse) void checkPolishMemoryAfterRequest().catch(() => {});
+  }, settleMs);
+  settleTimer.unref?.();
+}
+
+/** Measure now; over budget makes a restart owed (it runs at idle, see above). */
 export async function checkPolishMemoryAfterRequest(): Promise<PolishMemoryCheck> {
   const proc = polishProcess;
   if (!proc) return { action: "none", reason: "not-running" };
@@ -428,7 +478,7 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
       ? primed.probe.signal : undefined);
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
-    void checkPolishMemoryAfterRequest().catch(() => {});
+    checkPolishMemoryOnceSettled();
   });
 }
 
@@ -490,6 +540,8 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
 export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
   shuttingDown = false;
+  copyAheadCrashed = false;
+  copyAheadSlowStarts = 0;
   presenceWatchSpent = null;
   cacheCapSupport.clear();
   polishBaseline = null;
@@ -497,6 +549,7 @@ export function resetSTTPolishServerManagerForTests(): void {
   budget = { state: "ok" };
   if (budgetTimer) clearTimeout(budgetTimer);
   budgetTimer = undefined;
+  clearTimeout(settleTimer);
   lastEnsureOptions = {};
   lastPolishCache = null;
   polishCacheLinePending = "";
@@ -708,8 +761,10 @@ async function startAndWaitForPolishServer(
   const existingPid = existingPolishOwner(options);
   if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
 
+  const command = polishCommand(binary, env, log);
+  const copyAhead = command.length > 1;
   const args = [
-    binary,
+    ...command,
     "--model",
     DEFAULT_POLISH_MODEL,
     "--host",
@@ -749,6 +804,10 @@ async function startAndWaitForPolishServer(
   void proc.exited?.then(
     () => {
       exited = true;
+      if (copyAhead && polishProcess === proc && !signalledPolishProcesses.has(proc) && !shuttingDown) {
+        copyAheadCrashed = true;
+        log("[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts");
+      }
       if (primed?.proc === proc) { primed.probe.abort(); primed = null; }
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
@@ -773,7 +832,11 @@ async function startAndWaitForPolishServer(
   let readinessChecks = 0;
   while (Date.now() < deadline) {
     if (cancelled()) return abandon();
-    if (exited) return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    if (exited) {
+      // It never served a take, so today's launch gets its turn at once. That one cannot come back here.
+      if (copyAhead && copyAheadCrashed) return startAndWaitForPolishServer(endpoint, { ...options, forceRestart: false }, generation, env);
+      return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    }
     readinessChecks++;
     if (
       (await isReady(endpoint, options)) &&
@@ -796,6 +859,7 @@ async function startAndWaitForPolishServer(
         },
         { topic: "voice.transcription" },
       );
+      if (copyAhead) copyAheadSlowStarts = 0;
       const ready = { status: "ready", pid: proc.pid } as const;
       if (probe) primed = { proc, probe, ready };
       return ready;
@@ -803,6 +867,11 @@ async function startAndWaitForPolishServer(
     await Promise.race([(options.sleep ?? Bun.sleep)(500), proc.exited ?? new Promise<never>(() => {})]);
   }
   if (cancelled()) return abandon();
+  // Once can be a busy Mac. A server that never gets ready must not keep polish away for good.
+  if (copyAhead && !copyAheadCrashed && ++copyAheadSlowStarts >= 2) {
+    copyAheadCrashed = true;
+    log("[voicelayer-polish] copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts");
+  }
 
   appendEvent(
     "transcription.polish_server_timeout",
@@ -1004,7 +1073,9 @@ function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolis
   return { status: "starting", pid };
 }
 
+// Call it right after SIGTERM, before anything is awaited.
 async function escalatePolishProcessExit(proc: ManagedPolishProcess, timeoutMs: number, options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  signalledPolishProcesses.add(proc);
   const wait = async (): Promise<boolean> => {
     if (!proc.exited) {
       const deadline = Date.now() + timeoutMs;
@@ -1087,6 +1158,7 @@ function drainPolishServerLogs(
 }
 
 function terminatePolishProcess(proc: ManagedPolishProcess): void {
+  signalledPolishProcesses.add(proc);
   try {
     proc.kill?.("SIGTERM");
   } catch {}

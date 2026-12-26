@@ -1,6 +1,7 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
 import { describe, expect, it, spyOn } from "bun:test";
+import { join } from "node:path";
 import {
   ensureSTTPolishServer,
   onSTTPolishServerStatus,
@@ -14,6 +15,78 @@ import { createSTTPolishStatusReporter } from "../stt-polish-daemon-status";
 
 describe("stt-polish-server", () => {
   useFakePolishProbe();
+
+  it("launches copy-ahead unless it is switched off and probes the original server", async () => {
+    const binary = join(process.env.VOICELAYER_STATE_DIR!, "mlx_lm.server");
+    const launcher = join(import.meta.dir, "../polish_copy_ahead.py");
+    const stock = [binary, "--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+      "--host", "127.0.0.1", "--port", "8080", "--prompt-cache-size", "1",
+      "--prompt-cache-bytes", "805306368"];
+    async function launch(value?: string) {
+      resetSTTPolishServerManagerForTests();
+      let ready = false;
+      let command: string[] = [];
+      let probed = "";
+      await ensureSTTPolishServer({
+        env: { ...sttTestPaths(), VOICELAYER_STT_POLISH_COPY_AHEAD: value },
+        findBinary: () => binary,
+        probeCacheCaps: async path => { probed = path; return true; },
+        isEndpointReady: async () => ready,
+        spawn: args => {
+          command = args;
+          ready = true;
+          return { pid: 456, exited: new Promise(() => {}) };
+        },
+        appendEvent: () => {}, sleep: async () => {}, log: () => {},
+      });
+      expect(probed).toBe(binary);
+      return command;
+    }
+    await Bun.write(binary, "#!/usr/bin/python3\n");
+    for (const off of ["0", "off", " No ", "FALSE", "maybe"]) {
+      expect(await launch(off)).toEqual(stock);
+    }
+    for (const on of [undefined, "", " ", "1", " True ", "yes", "ON"]) {
+      expect(await launch(on)).toEqual(["/usr/bin/python3", "-B", launcher, ...stock]);
+    }
+    expect(await Bun.file(launcher).exists()).toBe(true);
+    await Bun.write(binary, "#!/bin/sh\n");
+    expect(await launch()).toEqual(stock);
+    resetSTTPolishServerManagerForTests();
+  });
+
+  it("forwards both copy-ahead startup outcomes from child stderr to the daemon logger", async () => {
+    const binary = join(process.env.VOICELAYER_STATE_DIR!, "fixture-mlx_lm.server");
+    await Bun.write(binary, "#!/usr/bin/python3\n# No server or model in this fixture.\n");
+    for (const [version, expected] of [
+      ["0.31.2", "copy-ahead installed"],
+      ["0.32.0", "copy-ahead installed"],
+      ["0.33.0", "copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"],
+    ]) {
+      resetSTTPolishServerManagerForTests();
+      const messages: string[] = [];
+      const child = Bun.spawn(["python3", "-B", "-c", `
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+import polish_copy_ahead as launcher
+mlx = sys.argv.pop(1)
+launcher.importlib.metadata.version = {"mlx-lm": "0.31.3", "mlx": mlx}.get
+launcher.install = lambda: None
+launcher.main()
+`, join(import.meta.dir, ".."), version, binary], { env: process.env, stderr: "pipe" });
+      expect(await child.exited).toBe(0);
+      await ensureSTTPolishServer({
+        env: { ...sttTestPaths(), VOICELAYER_STT_POLISH_COPY_AHEAD: "1" },
+        findBinary: () => binary, probeCacheCaps: async () => true,
+        spawn: () => ({ pid: 456, stderr: child.stderr }),
+        isEndpointReady: async () => messages.length > 0,
+        log: line => { if (line.startsWith("[voicelayer-polish]")) messages.push(line); },
+        appendEvent: () => {}, sleep: () => Bun.sleep(1), startupTimeoutMs: 500,
+      });
+      expect(messages).toEqual([`[voicelayer-polish] ${expected}`]);
+    }
+    resetSTTPolishServerManagerForTests();
+  });
 
   it("does not restart a busy healthy owner after an unclassified failure", async () => {
     resetSTTPolishServerManagerForTests();
