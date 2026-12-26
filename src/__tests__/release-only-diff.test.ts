@@ -326,17 +326,21 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
         expect(job().name ?? jobId).toBe(check);
         expect([job().needs].flat()).toContain("changes");
         // no answer from `changes` must mean "run", never "skipped". Swift has one more clause, for pushes
-        // to main only; main-tree-proven.test.ts covers it.
-        expect(job().if).toBe(jobId === "swift"
-          ? "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}"
-          : "${{ !cancelled() }}");
+        // to main only; main-tree-proven.test.ts covers it. Ratchet waits for the receipt tests, so a run
+        // cancelled in that time must still report: GitHub accepts a skipped required check.
+        expect(job().if).toBe({
+          swift: "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}",
+          test: "${{ !cancelled() }}",
+          ratchet: "${{ always() }}",
+        }[jobId]);
       });
 
-      test("first step is the loud success line, and EVERY other step is skipped only when release_only == 'true'", () => {
+      test("first step announces release-only success and every work step has the release-only guard", () => {
         const steps = job().steps;
         expect(steps[0].if).toBe(`${GUARD} == 'true'`);
         expect(steps[0].run).toContain("RELEASE-ONLY PR");
         for (const step of steps.slice(1)) {
+          if (jobId === "ratchet" && step.id === "require_receipts") continue;
           expect(step.if, `step "${step.name ?? step.uses ?? step.run}" has no release-only guard`).toContain(`${GUARD} != 'true'`);
           expect(step.if).not.toContain("== 'true'" + " ||"); // never an OR that could let a step through on a release-only PR
         }
@@ -347,7 +351,6 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
   test("the macOS jobs move to a hosted ubuntu runner (no macOS queue) only on a release-only PR", () => {
     const expected = "${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}";
     expect(workflow("ci.yml").jobs.swift["runs-on"]).toBe(expected);
-    expect(workflow("ratchet.yml").jobs.ratchet["runs-on"]).toBe(expected);
     expect(workflow("ci.yml").jobs.test["runs-on"]).toBe("ubuntu-latest");
   });
 
@@ -376,5 +379,59 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
     const guard = workflow("ci.yml").jobs["docs-local-guard"];
     expect(guard.needs).toBeUndefined();
     expect(guard.steps.every((s) => s.if === undefined)).toBe(true);
+  });
+});
+
+describe("Ratchet receipt tests", () => {
+  const { receipts, ratchet } = workflow("ratchet.yml").jobs;
+
+  test("only the receipt module moves to Ubuntu at the exact head with full history", () => {
+    expect(receipts?.["runs-on"]).toBe("ubuntu-latest");
+    expect(receipts.needs).toBe("changes");
+    expect(receipts.if).toBe("${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}");
+    const [checkout, python, tests] = receipts.steps;
+    expect(checkout.uses).toStartWith("actions/checkout@");
+    expect(checkout.with).toEqual({
+      ref: "${{ github.event.pull_request.head.sha || github.sha }}",
+      "fetch-depth": 0, "persist-credentials": false,
+    });
+    expect(python.uses).toStartWith("actions/setup-python@");
+    expect(python.with?.["python-version"]).toBe("3.13");
+    expect(tests.run).toBe("PYTHONPATH=ratchet python3 -m unittest -v test_dictation_ready");
+    expect(ratchet.steps.map(s => s.run)).toContain("python3 ratchet/mac_tests.py -v");
+  });
+
+  test("a new unassigned test runs on the Mac and the receipt test does not", () => {
+    put("ratchet/mac_tests.py", readFileSync(join(repoRoot, "ratchet/mac_tests.py"), "utf8"));
+    put("ratchet/test_unassigned.py", "import unittest\nclass New(unittest.TestCase):\n    def test_new(self): pass\n");
+    put("ratchet/test_dictation_ready.py", "import unittest\nclass Receipt(unittest.TestCase):\n    def test_duplicate(self): self.fail()\n");
+    const run = Bun.spawnSync(["python3", "ratchet/mac_tests.py", "-v"], { cwd: dir, env: process.env });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect(run.stderr.toString()).toContain("test_new (test_unassigned.New");
+    expect(run.stderr.toString()).toContain("Ran 1 test ");
+  });
+
+  test("the required check rejects missing or unsuccessful results except a release-only skip", () => {
+    expect(ratchet.needs).toEqual(["changes", "receipts"]);
+    // Second step: a failed receipt run ends the job at once, on Ubuntu, instead of after the Mac work.
+    const gate = ratchet.steps[1] as Step & { env: Record<string, string> };
+    expect(ratchet["runs-on"]).toBe("${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}");
+    expect(gate.id).toBe("require_receipts");
+    expect(gate.if).toBe("always()"); // in a cancelled run a step without it is skipped, not failed
+    expect(gate["continue-on-error"]).toBeFalsy();
+    expect(gate.env).toEqual({
+      RECEIPTS: "${{ needs.receipts.result }}",
+      RELEASE_ONLY: "${{ needs.changes.outputs.release_only }}",
+    });
+    for (const [result, release, pass] of [
+      ["success", "", true], ["failure", "", false], ["cancelled", "", false],
+      ["skipped", "true", true], ["skipped", "", false], ["", "", false],
+      ["failure", "true", false], ["cancelled", "true", false], ["", "true", false],
+    ] as const) {
+      const run = Bun.spawnSync(["bash", "-e", "-c", gate.run!], {
+        env: { ...process.env, RECEIPTS: result, RELEASE_ONLY: release },
+      });
+      expect(run.exitCode === 0, `result=${result}, release=${release}`).toBe(pass);
+    }
   });
 });

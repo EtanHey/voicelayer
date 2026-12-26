@@ -45,18 +45,49 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .trusted/scripts/release_only_diff.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
 
+  receipts:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Dictation receipt tests
+        run: PYTHONPATH=ratchet python3 -m unittest -v test_dictation_ready
+
   ratchet:
     name: ratchet
-    needs: changes
-    # Run even if the classifier job failed: no answer means everything runs.
-    if: ${{ !cancelled() }}
-    runs-on: ${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}
+    needs: [changes, receipts]
+    # GitHub accepts a skipped required check. This job therefore always reports, also in a cancelled run.
+    if: ${{ always() }}
+    # Without passing receipt tests this job only fails, so it does not wait for a Mac.
+    runs-on: ${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - name: Release-only PR, required job passes without running
         if: needs.changes.outputs.release_only == 'true'
         run: |
           echo "::notice title=RELEASE-ONLY PR::this diff touches only release-proofs/ (the release gate's allow-list); ratchet is reported green WITHOUT running its steps. Branch protection is unchanged."
+
+      - name: Require passing dictation receipt tests
+        id: require_receipts
+        if: always()
+        env:
+          RECEIPTS: ${{ needs.receipts.result }}
+          RELEASE_ONLY: ${{ needs.changes.outputs.release_only }}
+        run: |
+          if [[ "$RECEIPTS" == success || ( "$RECEIPTS" == skipped && "$RELEASE_ONLY" == true ) ]]; then
+            exit 0
+          fi
+          echo "::error::Dictation receipt test result was ${RECEIPTS:-missing}"
+          exit 1
 
       - uses: actions/checkout@v4
         with:
@@ -90,7 +121,7 @@ jobs:
           echo "harness=$harness" >> "$GITHUB_OUTPUT"
         if: needs.changes.outputs.release_only != 'true'
       - name: Harness safety and comment validation
-        run: python3 -m unittest discover -s ratchet -p 'test_*.py'
+        run: python3 ratchet/mac_tests.py -v
         if: needs.changes.outputs.release_only != 'true'
       - name: Assert stable identity after Python
         env:
