@@ -123,11 +123,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         self?.voiceState.setLocalRecordingLevel(level)
     }
     private var releaseLevelAdmission: (() -> Void)?
+    /// Admissions of stopped clients whose close is not confirmed yet. Each release is a no-op the second time.
+    private var closingLevelAdmissions: [UUID: () -> Void] = [:]
+    private var levelMonitorTornDown = false
     #if VOICEBAR_QA
     private var levelAdmissionGateForTesting: NativeUpdateGate?
     #endif
 
     func startAudioLevelMonitoring(gate: NativeUpdateGate? = nil) {
+        guard !levelMonitorTornDown else { return } // Quitting: nothing would close it again.
         #if VOICEBAR_QA
         let gate = gate ?? levelAdmissionGateForTesting
         #endif
@@ -139,9 +143,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     func stopAudioLevelMonitoring() {
-        audioLevelMonitor.stop()
-        releaseLevelAdmission?()
+        guard !levelMonitorTornDown else { return }
+        guard let release = releaseLevelAdmission else { return audioLevelMonitor.stop() }
         releaseLevelAdmission = nil
+        // The admission outlives the microphone client it covers, which closes on the monitor's own queue.
+        let id = UUID()
+        closingLevelAdmissions[id] = release
+        audioLevelMonitor.stop { [weak self] in
+            release()
+            self?.closingLevelAdmissions[id] = nil
+        }
+    }
+
+    /// Both termination callbacks reach this; the first one does the work, so a stuck CoreAudio call is waited for
+    /// once. Without a confirmed close the admissions stay on disk: their dead owner is what retires them.
+    private func tearDownLevelMonitor() {
+        guard !levelMonitorTornDown else { return }
+        levelMonitorTornDown = true
+        let admissions = Array(closingLevelAdmissions.values) + [releaseLevelAdmission].compactMap { $0 }
+        closingLevelAdmissions.removeAll()
+        releaseLevelAdmission = nil
+        if audioLevelMonitor.shutdown() { admissions.forEach { $0() } }
     }
 
     #if VOICEBAR_QA
@@ -156,9 +178,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     /// Install before panel observation; the QA fixture supplies a device-free engine.
-    /// `gate` replaces the shared (live) update gate for mode-change admissions.
-    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil) {
-        audioLevelMonitor = AudioLevelMonitor(engine: engine) { [weak self] level in
+    /// `gate` replaces the shared (live) update gate for mode-change admissions. The engine runs on the caller's
+    /// thread unless `queue` is given; the product uses `AudioLevelMonitor.makeQueue()`.
+    func configureAudioLevelMonitoringForTesting(engine: AudioLevelMonitoringEngine, gate: NativeUpdateGate? = nil,
+                                                 queue: DispatchQueue? = nil) {
+        audioLevelMonitor = AudioLevelMonitor(engine: engine, queue: queue) { [weak self] level in
             self?.voiceState.setLocalRecordingLevel(level)
         }
         levelAdmissionGateForTesting = gate
@@ -1074,9 +1098,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         windowFocusObservers.forEach(NotificationCenter.default.removeObserver)
         windowFocusObservers.removeAll()
         hotkeyListener.stop()
-        audioLevelMonitor.shutdown()
-        releaseLevelAdmission?()
-        releaseLevelAdmission = nil
+        tearDownLevelMonitor()
         cloneEngineController?.quit()
         daemonController.stop()
         socketServer?.stop()

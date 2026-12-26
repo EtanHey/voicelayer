@@ -73,6 +73,22 @@ def release_gate(tag: str, before_tag: bool, head: str) -> None:
         raise Refuse(f"{tag}: since the proven build {build[:8]}: {reason}")
 
 
+def merge_base_with_main(destination: str, remote_ref: str, commit: str) -> str:
+    """The merge base of COMMIT and the main the push destination has right now."""
+    # Tracking refs can be stale, and the fetch URL can differ from the push destination.
+    advertised = git("ls-remote", "--", destination, "refs/heads/main") if destination else None
+    main = re.fullmatch(r"([0-9a-f]{40})\trefs/heads/main", advertised or "")
+    if not main:
+        raise Refuse(f"{remote_ref}: cannot establish the destination's current main")
+    main_sha = main.group(1)
+    if git("--no-lazy-fetch", "cat-file", "-t", main_sha) != "commit":
+        raise Refuse(f"{remote_ref}: the destination's current main {main_sha[:8]} is not in this checkout")
+    base = git("merge-base", commit, main_sha)
+    if not base:
+        raise Refuse(f"{remote_ref}: no merge base with the destination's current main")
+    return base
+
+
 def check_ref(destination: str, local_ref: str, local_sha: str, remote_ref: str, remote_sha: str, head: str) -> str:
     if local_sha == ZERO:
         raise Refuse(f"{remote_ref}: a ref deletion is not a release push")
@@ -94,17 +110,7 @@ def check_ref(destination: str, local_ref: str, local_sha: str, remote_ref: str,
             raise Refuse(f"{remote_ref}: the pushed commit does not contain the remote tip {remote_sha[:8]} (a rewrite or force-update)")
         base = remote_sha
     else:
-        # Tracking refs can be stale, and the fetch URL can differ from the push destination.
-        advertised = git("ls-remote", "--", destination, "refs/heads/main") if destination else None
-        main = re.fullmatch(r"([0-9a-f]{40})\trefs/heads/main", advertised or "")
-        if not main:
-            raise Refuse(f"{remote_ref}: cannot establish the destination's current main")
-        main_sha = main.group(1)
-        if git("--no-lazy-fetch", "cat-file", "-t", main_sha) != "commit":
-            raise Refuse(f"{remote_ref}: the destination's current main {main_sha[:8]} is not in this checkout")
-        base = git("merge-base", commit, main_sha)
-        if not base:
-            raise Refuse(f"{remote_ref}: no merge base with the destination's current main")
+        base = merge_base_with_main(destination, remote_ref, commit)
     try:
         entries = diff_entries(".", base, commit, require_ancestor=True)
         ok, reason = classify_entries(entries)
@@ -142,7 +148,7 @@ def main(argv: list[str]) -> int:
             raise Refuse("tracked files are modified; the gate reads the working tree")
         reasons = [check_ref(destination, *fields, head) for fields in lines]
     except Refuse as why:
-        print(f"[pre-push] full suites run: {why}", file=sys.stderr)
+        print(f"[pre-push] not a release-only push: {why}", file=sys.stderr)
         return 1
     print(
         "[pre-push] RELEASE-ONLY PUSH: the Swift and bun suites are SKIPPED by rule, not by --no-verify. "

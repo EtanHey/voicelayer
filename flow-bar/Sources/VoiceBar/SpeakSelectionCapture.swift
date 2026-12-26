@@ -15,6 +15,11 @@ struct SelectionFocusAX {
         var roleStatus: AXError = .success
         var subroleStatus: AXError = .success
         var subroleValueIsValid = true
+        var protectedContent = false
+        /// The failed read that leaves open whether this is a password field (see SecureFieldEvidence).
+        var secureReadError: AXError? = nil
+        /// The process that owns the focused element; -1 if macOS did not say. Nil only in a fake that has none.
+        var ownerPID: pid_t? = nil
         // Malformed successful focus responses still return .failure to preserve capture policy.
         var queryStatus: AXError? = nil
     }
@@ -33,25 +38,16 @@ struct SelectionFocusAX {
     var sleep: (TimeInterval) -> Void
     // Fake AX adapters have no host policy unless they explicitly supply one.
     var bundleIdentifier: ((AppIdentity) -> String?)? = nil
+    /// Reads the app element's AXRole and returns only the status. Chromium browsers turn their tree on for a
+    /// client that reads it; the answer itself is not used. Nil (a fake without it) keeps the refusal final.
+    var readApplicationRole: ((AppIdentity) -> AXError)? = nil
+    /// `queryFocus` with a longer limit for the element's own answers. Nil uses `queryFocus`.
+    var queryFocusPatiently: (() -> (AXError, Focus?))? = nil
 
     static let live = SelectionFocusAX(
         secureInputEnabled: { IsSecureEventInputEnabled() },
         trusted: { AXIsProcessTrusted() },
-        queryFocus: {
-            let system = AXUIElementCreateSystemWide()
-            AXUIElementSetMessagingTimeout(system, 0.2)
-            var focused: CFTypeRef?
-            let status = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused)
-            guard status == .success else { return (status, nil) }
-            if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
-                AXUIElementSetMessagingTimeout(focused as! AXUIElement, 0.2)
-            }
-            return decodeFocus(focused) { key in
-                var value: CFTypeRef?
-                let status = AXUIElementCopyAttributeValue(focused as! AXUIElement, key as CFString, &value)
-                return (status, value)
-            }
-        },
+        queryFocus: { querySystemFocus(elementTimeout: 0.2) },
         frontmostApp: {
             guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
                   pid != ProcessInfo.processInfo.processIdentifier else { return nil }
@@ -74,28 +70,81 @@ struct SelectionFocusAX {
             return AXUIElementSetAttributeValue(element, "AXManualAccessibility" as CFString, kCFBooleanTrue)
         },
         sleep: { Thread.sleep(forTimeInterval: $0) },
-        bundleIdentifier: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier })
+        bundleIdentifier: { NSRunningApplication(processIdentifier: $0.pid)?.bundleIdentifier },
+        readApplicationRole: { app in
+            let element = AXUIElementCreateApplication(app.pid)
+            AXUIElementSetMessagingTimeout(element, 0.2)
+            return readRole(of: element)
+        },
+        queryFocusPatiently: { querySystemFocus(elementTimeout: SecureFieldEvidence.lastMessageTimeout) })
+
+    private static func querySystemFocus(elementTimeout: Float) -> (AXError, Focus?) {
+        // Set on the system-wide element, this timeout is the whole process's default, so it stays short.
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.2)
+        var focused: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused)
+        guard status == .success else { return (status, nil) }
+        if let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            AXUIElementSetMessagingTimeout(focused as! AXUIElement, elementTimeout)
+        }
+        return decodeFocus(focused) { key in
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(focused as! AXUIElement, key as CFString, &value)
+            return (status, value)
+        }
+    }
+
+    /// The process an element belongs to, without asking that process. Web content reports its browser.
+    static func ownerPID(of element: AXUIElement) -> pid_t {
+        var pid = pid_t()
+        return AXUIElementGetPid(element, &pid) == .success ? pid : -1
+    }
+
+    /// The request itself, apart from the element, so a test can see that it is really sent.
+    static func readRole(
+        of element: AXUIElement,
+        copy: (AXUIElement, CFString, UnsafeMutablePointer<CFTypeRef?>) -> AXError = AXUIElementCopyAttributeValue
+    ) -> AXError {
+        var role: CFTypeRef?
+        return copy(element, kAXRoleAttribute as CFString, &role)
+    }
 
     /// A Chromium/Electron app whose AX tree is off answers the focus query with one of these.
     static func isUnreadable(_ status: AXError) -> Bool { status == .noValue || status == .cannotComplete }
 
-    /// The result of one AXManualAccessibility recovery.
+    /// The result of one recovery.
     struct ManualAccessibilityRecovery {
+        /// What the app answered to AXManualAccessibility. A refusal stays a refusal here, also when the
+        /// role read then worked.
         var enableStatus: AXError
+        /// Set only when the app's role was read because it refused the attribute.
+        var appRoleStatus: AXError?
         var retries = 0
         /// The status of each re-query, as logged (a malformed successful answer logs its query status).
         var retryStatuses: [String] = []
         var status: AXError
         var focus: Focus?
+        /// Extra log fields for the role read; empty when only AXManualAccessibility was asked.
+        var roleReadFields: [String: String] {
+            appRoleStatus.map { ["fallback_request": "app_role", "app_role_status": String($0.rawValue)] } ?? [:]
+        }
     }
 
     /// The one recovery for an unreadable focus, shared by Option+F5 selection and dictation paste:
-    /// set AXManualAccessibility on `app` once, then re-query the focus every `step` until it is readable
+    /// ask `app` for its tree once, then re-query the focus every `step` until it is readable
     /// or `retryLimit` re-queries have run. Never reads values; the caller owns every admission rule.
+    ///
+    /// AXManualAccessibility is Electron's own attribute. Chromium browsers refuse it as unsupported, and turn
+    /// their tree on when a client reads the application's role (Helium, 24 Dec 2026: text box readable 0.1 s
+    /// later). A failed role read still gets the re-queries: a busy browser can act on it after the timeout.
     func enableManualAccessibility(on app: AppIdentity, status: AXError, focus: Focus?,
                                    retryLimit: Int, step: TimeInterval) -> ManualAccessibilityRecovery {
         var result = ManualAccessibilityRecovery(enableStatus: setManualAccessibility(app), status: status, focus: focus)
-        guard result.enableStatus == .success else { return result }
+        if result.enableStatus == .attributeUnsupported, let readApplicationRole, isChromiumFamily(app) {
+            result.appRoleStatus = readApplicationRole(app)
+        }
+        guard result.enableStatus == .success || result.appRoleStatus != nil else { return result }
         while result.status != .success, result.retries < retryLimit {
             self.sleep(step)
             result.retries += 1
@@ -105,7 +154,7 @@ struct SelectionFocusAX {
         return result
     }
 
-    /// Decodes the existing query without additional AX calls or logging attribute values.
+    /// Decodes the focused element through `attribute`; values are never logged.
     static func decodeFocus(_ value: CFTypeRef?, attribute: (String) -> (AXError, CFTypeRef?)) -> (AXError, Focus?) {
         guard let value, CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return (.failure, Focus(role: nil, subrole: nil,
@@ -113,12 +162,17 @@ struct SelectionFocusAX {
         }
         let (status, roleValue) = attribute(kAXRoleAttribute)
         let (subroleStatus, subroleValue) = attribute(kAXSubroleAttribute)
+        var secure = SecureFieldEvidence()
+        secure.readSubrole { _ in (subroleStatus, subroleValue) }
+        secure.readProtectedContent(attribute)
         let failure: Failure? = status != .success ? .roleQueryFailed
             : roleValue == nil ? .roleAbsent : roleValue is String ? nil : .roleWrongType
         return (.success, Focus(role: status == .success ? roleValue as? String : nil,
                                 subrole: subroleStatus == .success ? subroleValue as? String : nil,
                                 failure: failure, roleStatus: status, subroleStatus: subroleStatus,
-                                subroleValueIsValid: subroleValue == nil || subroleValue is String))
+                                subroleValueIsValid: subroleValue == nil || subroleValue is String,
+                                protectedContent: secure.protectedContent, secureReadError: secure.unresolvedError,
+                                ownerPID: ownerPID(of: value as! AXUIElement)))
     }
 }
 
@@ -133,17 +187,28 @@ struct SelectionFocusPreflight {
     /// this exact process is still frontmost.
     var copyExemptApp: SelectionFocusAX.AppIdentity?
     var unreadableFocusAllowsCopy: Bool { copyExemptApp != nil }
+    /// The app that was in front when the shortcut was handled. The read and the Copy go only to this process:
+    /// any query can take long enough to switch apps in. Nil when no other app was in front to name.
+    var pinnedApp: SelectionFocusAX.AppIdentity?
+}
+
+/// One read of the selected text.
+enum SelectionRead: Equatable {
+    case text(String?)
+    /// The focused element belongs to another process than the pinned app; nothing was asked of it.
+    case otherApp
 }
 
 final class SpeakSelectionCapture {
     private static let captureQueue = DispatchQueue(label: "com.voicelayer.speak-selection", qos: .utility)
     typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
-    private let preflight: (_ recover: Bool, _ copyExemptApp: SelectionFocusAX.AppIdentity?) -> SelectionFocusPreflight
+    private let preflight: (_ recover: Bool, _ copyExemptApp: SelectionFocusAX.AppIdentity?,
+                            _ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionFocusPreflight
     private let frontmostApp: () -> SelectionFocusAX.AppIdentity?
     private let bundleIdentifier: ((SelectionFocusAX.AppIdentity) -> String?)?
     private let snapshotReader: () -> Snapshot?
     private let writeRestoredItems: ([NSPasteboardItem]) -> Bool
-    private let readAXSelection: () -> String?
+    private let readSelection: (_ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionRead
     private let pasteboard: NSPasteboard
     private let postCopy: () -> Bool
     private let readCopiedString: () -> String?
@@ -156,7 +221,10 @@ final class SpeakSelectionCapture {
          focusAX: SelectionFocusAX = .live,
          snapshotReader: (() -> Snapshot?)? = nil,
          writeRestoredItems: (([NSPasteboardItem]) -> Bool)? = nil,
-         readAXSelection: @escaping () -> String? = SpeakSelectionCapture.readFocusedSelectedText,
+         readAXSelection: (() -> String?)? = nil,
+         readSelection: @escaping (SelectionFocusAX.AppIdentity?) -> SelectionRead = {
+             SpeakSelectionCapture.readFocusedSelectedText(pinnedApp: $0)
+         },
          pasteboard: NSPasteboard = .general,
          postCopy: @escaping () -> Bool = SpeakSelectionCapture.postCopyShortcut,
          readCopiedString: (() -> String?)? = nil,
@@ -165,14 +233,14 @@ final class SpeakSelectionCapture {
              SpeakSelectionCapture.captureQueue.asyncAfter(deadline: .now() + $0, execute: $1)
          },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.preflight = canCapture.map { check in { _, _ in SelectionFocusPreflight(blockReason: check() ? nil : .secureField) } }
-            ?? { SpeakSelectionCapture.preflight(focusAX, recover: $0, copyExemptApp: $1) }
+        self.preflight = canCapture.map { check in { _, _, _ in SelectionFocusPreflight(blockReason: check() ? nil : .secureField) } }
+            ?? { SpeakSelectionCapture.preflight(focusAX, recover: $0, copyExemptApp: $1, pinnedApp: $2) }
         self.frontmostApp = focusAX.frontmostApp
         self.bundleIdentifier = focusAX.bundleIdentifier
         let pasteboardName = pasteboard.name.rawValue
         self.snapshotReader = snapshotReader ?? { SelectionPasteboardSnapshot.readInHelper(name: pasteboardName) }
         self.writeRestoredItems = writeRestoredItems ?? { pasteboard.writeObjects($0) }
-        self.readAXSelection = readAXSelection
+        self.readSelection = readAXSelection.map { read in { _ in .text(read()) } } ?? readSelection
         self.pasteboard = pasteboard
         self.postCopy = postCopy
         self.readCopiedString = readCopiedString ?? { pasteboard.string(forType: .string) }
@@ -187,7 +255,7 @@ final class SpeakSelectionCapture {
     func readClipboard(isCurrent: @escaping () -> Bool,
                        completion: @escaping (SelectionCaptureResult) -> Void) {
         Self.captureQueue.async {
-            let gate = self.preflight(false, nil)
+            let gate = self.preflight(false, nil, nil)
             Self.onMain {
                 guard isCurrent() else { completion(.captureFailed); return }
                 if let reason = gate.blockReason { completion(reason); return }
@@ -197,7 +265,7 @@ final class SpeakSelectionCapture {
                 let text = self.readCopiedString()
                 guard self.clipboardChangeCount() == generation else { completion(.clipboardChanged); return }
                 Self.captureQueue.async {
-                    let recheck = self.preflight(false, nil)
+                    let recheck = self.preflight(false, nil, nil)
                     Self.onMain {
                         guard isCurrent() else { completion(.captureFailed); return }
                         if let reason = recheck.blockReason { completion(reason); return }
@@ -214,7 +282,7 @@ final class SpeakSelectionCapture {
     func capture(completion: @escaping (SelectionCaptureResult) -> Void) {
         Self.captureQueue.async {
             // AX IPC can take multiple messaging timeouts. Never do it on the tap's run loop.
-            let preflight = self.preflight(true, nil)
+            let preflight = self.preflight(true, nil, nil)
             let complete = { (result: SelectionCaptureResult) in
                 completion(result.withPreflight(axEnable: preflight.axEnable, retries: preflight.retries)
                     .withPreflightDetails(preflight.details))
@@ -224,8 +292,25 @@ final class SpeakSelectionCapture {
                 return
             }
             let sourceApp = self.frontmostApp()
+            func refuseSwitch(at stage: String) {
+                Self.onMain { complete(.captureFailed.withPreflightDetails(["app_changed_at": stage])) }
+            }
+            if let pinnedApp = preflight.pinnedApp, sourceApp != pinnedApp {
+                refuseSwitch(at: "before_selection")
+                return
+            }
             let prefersCopy = sourceApp.flatMap { self.bundleIdentifier?($0) }.map(Self.prefersCopy) ?? false
-            let selectedText = preflight.unreadableFocusAllowsCopy ? nil : self.readAXSelection()
+            var selectedText: String?
+            if !preflight.unreadableFocusAllowsCopy {
+                // The read asks for whatever is focused now. Its element must belong to the pinned pid, and the
+                // same process must still be in front afterwards: a pid alone can be reused.
+                guard case let .text(text) = self.readSelection(preflight.pinnedApp),
+                      preflight.pinnedApp.map({ self.frontmostApp() == $0 }) != false else {
+                    refuseSwitch(at: "selection")
+                    return
+                }
+                selectedText = text
+            }
             let comparesWordBoundaries = sourceApp != nil && !prefersCopy
                 && selectedText.map { Self.longestWordRun($0) >= 24 } == true
             // T27: outside T3 Code, AX text that lost its line breaks asks Copy for the structure first.
@@ -245,6 +330,7 @@ final class SpeakSelectionCapture {
                 // Keep AppKit pasteboard/item access serialized with the app's other clipboard users.
                 Self.onMain {
                     self.captureUsingPasteboard(copyExemptApp: preflight.copyExemptApp,
+                                                pinnedApp: preflight.pinnedApp,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
                                                     ? sourceApp : nil,
                                                 axSelection: selectedText) { result in
@@ -480,6 +566,7 @@ final class SpeakSelectionCapture {
     }
 
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
+                                        pinnedApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
                                         axSelection: String?,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
@@ -488,7 +575,7 @@ final class SpeakSelectionCapture {
         let changeCount = pasteboard.changeCount
         Self.captureQueue.async {
             let snapshot = self.snapshotReader()
-            let recheck = self.preflight(false, copyExemptApp)
+            let recheck = self.preflight(false, copyExemptApp, pinnedApp)
             Self.onMain {
                 let complete = { (result: SelectionCaptureResult) in
                     completion(result.withPreflightDetails(recheck.details))
@@ -505,6 +592,11 @@ final class SpeakSelectionCapture {
                 if let blockReason = recheck.blockReason { complete(blockReason); return }
                 if let intendedCopyApp, self.frontmostApp() != intendedCopyApp {
                     complete(.captureFailed)
+                    return
+                }
+                // A separate pin: intendedCopyApp also decides which clipboard bursts are accepted.
+                if let pinnedApp = pinnedApp ?? recheck.pinnedApp, self.frontmostApp() != pinnedApp {
+                    complete(.captureFailed.withPreflightDetails(["app_changed_at": "copy"]))
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
@@ -700,8 +792,10 @@ final class SpeakSelectionCapture {
     /// Gates every read. A fresh Electron/Chromium app answers the focus query with kAXErrorNoValue
     /// until AXManualAccessibility is set on it, so set it once and re-query for under a second.
     static func preflight(_ ax: SelectionFocusAX, recover: Bool,
-                          copyExemptApp: SelectionFocusAX.AppIdentity?) -> SelectionFocusPreflight {
+                          copyExemptApp: SelectionFocusAX.AppIdentity?,
+                          pinnedApp: SelectionFocusAX.AppIdentity? = nil) -> SelectionFocusPreflight {
         var result = SelectionFocusPreflight()
+        result.pinnedApp = pinnedApp
         let prefix = recover ? "preflight_initial_" : "preflight_recheck_"
         var fields = ["manual_ax_attempted": "false", "retry_statuses": ""]
         func done(_ reason: String) -> SelectionFocusPreflight {
@@ -712,27 +806,32 @@ final class SpeakSelectionCapture {
         }
         if ax.secureInputEnabled() { result.blockReason = .secureField; return done("secure_input") }
         guard ax.trusted() else { result.blockReason = .captureFailed; return done("ax_untrusted") }
+        // Named before the first query: a query that times out leaves time to switch apps.
+        if recover { result.pinnedApp = ax.frontmostApp() }
         var (status, focus) = ax.queryFocus()
         fields["ax_status"] = String((focus?.queryStatus ?? status).rawValue)
         fields["final_ax_status"] = fields["ax_status"]
         let unreadable = SelectionFocusAX.isUnreadable(status)
-        if recover, unreadable, let app = ax.frontmostApp() {
+        if recover, unreadable, let app = result.pinnedApp {
             fields["manual_ax_attempted"] = "true"
             let recovery = ax.enableManualAccessibility(on: app, status: status, focus: focus,
                                                         retryLimit: focusRetryLimit, step: focusRetryStep)
             fields["manual_ax_status"] = String(recovery.enableStatus.rawValue)
-            guard recovery.enableStatus == .success else {
+            fields.merge(recovery.roleReadFields) { $1 }
+            result.retries = recovery.retries
+            if let last = recovery.retryStatuses.last {
+                fields["retry_statuses"] = recovery.retryStatuses.joined(separator: ",")
+                fields["final_ax_status"] = last
+            }
+            // An app that refused the attribute goes on only with a focus we can read and check. Every app
+            // answers a role read, so that answer never earns the unreadable-focus Copy exemption below.
+            guard recovery.enableStatus == .success || recovery.status == .success else {
                 result.axEnable = .failed
                 result.blockReason = .captureFailed
                 return done("focus_query_failed")
             }
             result.axEnable = .attempted
-            result.retries = recovery.retries
             (status, focus) = (recovery.status, recovery.focus)
-            if let last = recovery.retryStatuses.last {
-                fields["retry_statuses"] = recovery.retryStatuses.joined(separator: ",")
-                fields["final_ax_status"] = last
-            }
             if status == .success {
                 result.axEnable = .set
             } else if ax.isChromiumFamily(app), ax.frontmostApp() == app {
@@ -749,29 +848,79 @@ final class SpeakSelectionCapture {
         }
         // An unreadable focus cannot establish permission to synthesize Copy, except in the Chromium-family
         // app that accepted AXManualAccessibility, while it stays frontmost and secure event input stays off.
-        guard status == .success, let focus else {
+        guard status == .success, var focus else {
             if result.unreadableFocusAllowsCopy, !ax.secureInputEnabled() { return done("focus_query_failed") }
             result.copyExemptApp = nil
             result.blockReason = .captureFailed
             return done(focus?.failure?.rawValue ?? (status == .success ? "focus_absent" : "focus_query_failed"))
         }
+        if focus.secureReadError != nil {
+            // The field did not say whether it holds a password. Ask again, in the same app;
+            // with no app to hold on to, waiting is not safe and the refusal stands.
+            if result.pinnedApp == nil { result.pinnedApp = ax.frontmostApp() }
+            var statuses: [String] = []
+            while result.pinnedApp != nil, let error = focus.secureReadError,
+                  statuses.count < SecureFieldEvidence.retryLimit {
+                statuses.append(String(error.rawValue))
+                ax.sleep(SecureFieldEvidence.retryStep)
+                let isLast = statuses.count == SecureFieldEvidence.retryLimit
+                let (status, next) = (isLast ? ax.queryFocusPatiently : nil)?() ?? ax.queryFocus()
+                if status == .success, let next { focus = next }
+            }
+            fields["secure_read_retry_statuses"] = statuses.joined(separator: ",")
+        }
         fields["role_ax_status"] = String(focus.roleStatus.rawValue)
-        // Evidence only: ordinary selection keeps its existing admission policy.
-        result.clipboardFocusResolved = (focus.subroleStatus == .success && focus.subroleValueIsValid)
-            || focus.subroleStatus == .noValue || focus.subroleStatus == .attributeUnsupported
         let secureInput = ax.secureInputEnabled()
-        if isSecureFocus(role: focus.role, subrole: focus.subrole, secureInput: secureInput) {
+        let isSecure = isSecureFocus(role: focus.role, subrole: focus.subrole, secureInput: secureInput)
+            || focus.protectedContent
+        result.clipboardFocusResolved = focus.secureReadError == nil
+        if isSecure {
             result.blockReason = .secureField
-            return done(secureInput ? "secure_input" : "secure_role")
+            return done(secureInput ? "secure_input" : focus.protectedContent ? "protected_content" : "secure_role")
+        } else if let app = result.pinnedApp, ax.frontmostApp() != app {
+            result.blockReason = .captureFailed
+            return done("app_changed")
+        } else if let error = focus.secureReadError {
+            fields["secure_read_status"] = String(error.rawValue)
+            result.blockReason = .fieldUnchecked
+            return done("secure_state_unknown")
         } else if focus.role == nil {
             result.blockReason = .captureFailed
             return done(focus.failure?.rawValue ?? "role_absent")
+        } else if let app = result.pinnedApp, let owner = focus.ownerPID, owner != app.pid {
+            // Another app's field answered, though the pinned app is in front again.
+            result.blockReason = .captureFailed
+            return done("app_changed")
         }
         return done("allowed")
     }
 
-    private static func readFocusedSelectedText() -> String? {
-        guard AXIsProcessTrusted() else { return nil }
+    /// Reads the selected text of the element that is focused now, and only if `pinnedApp` owns it.
+    /// The owner is checked on that very element before anything is asked of it: the frontmost app before and
+    /// after the read can be the same while another app's field was focused in between.
+    static func readFocusedSelectedText(
+        pinnedApp: SelectionFocusAX.AppIdentity?,
+        trusted: () -> Bool = { AXIsProcessTrusted() },
+        secureInputEnabled: () -> Bool = { IsSecureEventInputEnabled() },
+        focusedElement: () -> AXUIElement? = SpeakSelectionCapture.systemFocusedElement,
+        attribute: (AXUIElement, String) -> (AXError, CFTypeRef?) = { element, key in
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(element, key as CFString, &value)
+            return (status, value)
+        }
+    ) -> SelectionRead {
+        guard trusted(), let element = focusedElement() else { return .text(nil) }
+        if let pinnedApp, SelectionFocusAX.ownerPID(of: element) != pinnedApp.pid { return .otherApp }
+        // The focus may have moved since the preflight, so this element is checked by the same rules.
+        guard let focus = SelectionFocusAX.decodeFocus(element, attribute: { attribute(element, $0) }).1,
+              focus.roleStatus == .success, focus.secureReadError == nil, !focus.protectedContent,
+              !isSecureFocus(role: focus.role, subrole: focus.subrole, secureInput: secureInputEnabled())
+        else { return .text(nil) }
+        let (status, selected) = attribute(element, kAXSelectedTextAttribute)
+        return .text(status == .success && !secureInputEnabled() ? selected as? String : nil)
+    }
+
+    private static func systemFocusedElement() -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.2)
         var focused: CFTypeRef?
@@ -779,16 +928,7 @@ final class SpeakSelectionCapture {
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return nil }
         let element = focused as! AXUIElement
         AXUIElementSetMessagingTimeout(element, 0.2)
-        var role: CFTypeRef?
-        var subrole: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success else { return nil }
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
-        guard !isSecureFocus(role: role as? String, subrole: subrole as? String,
-                             secureInput: IsSecureEventInputEnabled()) else { return nil }
-        var selected: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXSelectedTextAttribute as CFString, &selected) == .success
-        else { return nil }
-        return IsSecureEventInputEnabled() ? nil : selected as? String
+        return element
     }
 
     private static func postCopyShortcut() -> Bool {

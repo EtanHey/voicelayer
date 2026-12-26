@@ -45,6 +45,44 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .trusted/scripts/release_only_diff.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
 
+  tested:
+    # The name records which commit this run tests: on a PR, the merge commit GitHub made for it.
+    # GitHub writes it, not our code. After the merge, the same job on main looks up that PR run
+    # (scripts/main_tree_proven.py, taken from main BEFORE the merge) and answers proven=true only
+    # if it tested exactly the files now on main, green, with this same workflow file. No answer
+    # means everything runs. On a PR it decides nothing. Same text in ci, formal and e2e-2.4.
+    name: Tested commit ${{ github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proven: ${{ steps.decide.outputs.proven }}
+    steps:
+      - run: echo "This run tests $GITHUB_SHA"
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.before }}
+          path: .trusted
+          persist-credentials: false
+      - name: Did the PR's own run test exactly these files?
+        id: decide
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 -I -B .trusted/scripts/main_tree_proven.py --before "$BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
+
   docs-local-guard:
     name: No tracked docs.local
     runs-on: ubuntu-latest
@@ -123,9 +161,11 @@ jobs:
     # noticed, because no job ran it. VoiceBarUI uses macOS 26 SDK API
     # (glassEffect), so this needs an Xcode 26+ image. Public repo: macOS
     # runner minutes are free.
-    needs: changes
+    needs: [changes, tested]
     # Run even if the classifier job failed: no answer means everything runs.
-    if: ${{ !cancelled() }}
+    # On main only: skipped if the PR's own run already tested exactly these files (see `tested`).
+    # A PR never skips it, and no answer from `tested` means it runs.
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}
     runs-on: ${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}
     # 30 was exceeded by candidate 8's suite (2,533 UI + 798 core tests; cancelled at 30m, PR #903).
     timeout-minutes: 60
@@ -137,6 +177,10 @@ jobs:
 
       - uses: actions/checkout@v4
         if: needs.changes.outputs.release_only != 'true'
+
+      - name: Corpus verifier cleanup with synthetic fixtures
+        if: needs.changes.outputs.release_only != 'true'
+        run: python3 -B scripts/test-corpus-cleanup.py
 
       - name: Toolchain
         run: |
