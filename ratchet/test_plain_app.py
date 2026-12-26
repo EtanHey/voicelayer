@@ -271,8 +271,8 @@ class PlainAppTests(unittest.TestCase):
     def test_damage_while_copying_is_built_again(self):
         copyfile = shutil.copyfile
 
-        def damaged(source, target):
-            copyfile(source, target)
+        def damaged(source, target, **options):
+            copyfile(source, target, **options)
             # Only the kept app's copy: shutil.copy2 brings a fresh build through here too.
             if Path(source).name.startswith("VoiceBar-"):
                 os.truncate(target, 9)
