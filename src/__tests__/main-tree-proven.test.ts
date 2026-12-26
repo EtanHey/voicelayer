@@ -240,8 +240,10 @@ describe("a fault or a doubt", () => {
 type WorkflowJob = { name?: string; needs?: string | string[]; if?: string; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; if?: string; id?: string; "continue-on-error"?: boolean; with?: Record<string, string> }[] };
 const jobs = (path: string) => (Bun.YAML.parse(readFileSync(join(repoRoot, path), "utf8")) as { jobs: Record<string, WorkflowJob> }).jobs;
 /** Evaluate a job condition the way GitHub does, for the few names these conditions use. */
-function runs(condition: string, s: { event: string; base?: string; proven?: string; cancelled?: boolean; runners?: string }): boolean {
+function runs(condition: string, s: { event: string; base?: string; proven?: string; cancelled?: boolean; runners?: string; label?: string }): boolean {
   const js = condition.replace(/^\$\{\{|\}\}$/g, "").replace(/github\.event_name/g, "s.event").replace(/github\.base_ref/g, "(s.base ?? '')")
+    .replaceAll("github.event.action", "(s.label ? 'labeled' : '')").replaceAll("github.event.label.name", "s.label")
+    .replaceAll("contains(github.event.pull_request.labels.*.name, 'mac-models')", "(s.label === 'mac-models')")
     .replace(/needs\.tested\.outputs\.proven/g, "(s.proven ?? '')").replace(/needs\.runners\.result/g, "s.runners").replace(/cancelled\(\)/g, "!!s.cancelled");
   if (/github|needs/.test(js)) throw new Error(`cannot evaluate ${condition}`);
   return new Function("s", `return (${js})`)(s);
@@ -261,6 +263,12 @@ describe("the workflows skip on main only, and only when proven", () => {
       expect(runs(job.if!, { event: "push", cancelled: true })).toBe(false);
     });
   }
+
+  test("only adding mac-models starts another model run", () => {
+    const condition = jobs(FORMAL).runners!.if!;
+    expect(runs(condition, { event: "pull_request", base: "main", label: "size/S" })).toBe(false);
+    expect(runs(condition, { event: "pull_request", base: "main", label: "mac-models" })).toBe(true);
+  });
 
   test("the models follow `runners`, also when `tested` failed", () => {
     const formal = jobs(FORMAL).formal!;

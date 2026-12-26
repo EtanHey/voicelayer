@@ -3,12 +3,15 @@ name: Formal models and source conformance
 on:
   push:
     branches: [main]
-    paths: ['formal/**', 'flow-bar/**', 'src/**', 'scripts/**', 'bun.lock', '.github/workflows/formal.yml']
+    tags: ['v*']
   pull_request:
     branches: [main, 'integration/*']
-    paths: ['formal/**', 'flow-bar/**', 'src/**', 'scripts/**', 'bun.lock', '.github/workflows/formal.yml']
+    types: [opened, synchronize, reopened, labeled]
 
-concurrency: { group: 'formal-${{ github.ref }}', cancel-in-progress: true }
+# An unrelated label must not cancel the run already testing the PR.
+concurrency:
+  group: formal-${{ (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -53,7 +56,7 @@ jobs:
         run: python3 -I -B .trusted/scripts/main_tree_proven.py --before "$BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
 
   receipts:
-    if: github.event_name == 'pull_request' && startsWith(github.base_ref, 'integration/')
+    if: github.event_name == 'pull_request' && (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && startsWith(github.base_ref, 'integration/')
     name: TLC receipts (recorded locally)
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -68,35 +71,43 @@ jobs:
   runners:
     needs: tested
     # On main only: skipped if the PR's own run already tested exactly these files (see `tested`).
-    # A PR never skips it, and no answer from `tested` means it runs.
-    if: ${{ !cancelled() && ((github.event_name == 'push' && needs.tested.outputs.proven != 'true') || github.base_ref == 'main') }}
+    # Integration PRs normally check receipts only. The label requests a full run.
+    if: ${{ !cancelled() && (github.event.action != 'labeled' || github.event.label.name == 'mac-models') && ((github.event_name == 'push' && needs.tested.outputs.proven != 'true') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'mac-models')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
       matrix: ${{ steps.runners.outputs.matrix }}
+      speech-queue: ${{ steps.runners.outputs.speech-queue }}
+      record-while-processing: ${{ steps.runners.outputs.record-while-processing }}
+      notch-presentation: ${{ steps.runners.outputs.notch-presentation }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Test graph cleanup with a fake TLC
         run: python3 -B formal/test_graph_cleanup.py
       - id: runners
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name || fromJSON('[]')) }}
         run: |
           python3 -B scripts/test_formal_groups.py
-          python3 -B scripts/formal_groups.py matrix
+          python3 -B scripts/test_formal_routing.py
+          python3 -B scripts/formal_groups.py matrix "$GITHUB_REF" "$BASE_SHA" "$LABELS"
   formal:
     needs: runners
     # Stated, because the default condition would also look at `tested`, behind `runners`.
     if: ${{ !cancelled() && needs.runners.result == 'success' }}
     strategy:
       fail-fast: false
-      max-parallel: 3
       matrix: ${{ fromJSON(needs.runners.outputs.matrix) }}
     name: TLC and conformance (${{ matrix.group }})
-    runs-on: macos-26
+    runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.minutes }}
-    env:
+    env: &model-env
       TLC: ${{ github.workspace }}/formal/tlc.sh
       PYTHONDONTWRITEBYTECODE: '1'
-    steps:
+    steps: &model-steps
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
         with:
@@ -106,6 +117,7 @@ jobs:
         with:
           python-version: '3.13'
       - uses: oven-sh/setup-bun@v2
+        if: matrix.swift
         with:
           bun-version: '1.4.4'
       - name: Read TLC artifact identity
@@ -122,16 +134,21 @@ jobs:
         with:
           path: .build.noindex/swift
           key: formal-swift-${{ runner.os }}-${{ matrix.group }}-${{ hashFiles('flow-bar/Package.swift', 'flow-bar/Sources/**', 'flow-bar/Tests/**') }}
-      - name: Install dependencies and legacy speech-queue timeout
-        id: setup
+      - name: Install legacy speech-queue timeout
+        if: matrix.swift
         run: |
-          bun install --frozen-lockfile
           if ! command -v timeout >/dev/null; then
             brew list coreutils >/dev/null 2>&1 || brew install coreutils
             mkdir -p "$HOME/.local/bin"
             ln -s "$(brew --prefix coreutils)/bin/gtimeout" "$HOME/.local/bin/timeout"
             echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           fi
+      - name: Install Swift replay dependencies
+        if: matrix.swift
+        run: bun install --frozen-lockfile
+      - name: Check runner tools
+        id: setup
+        run: java -version && python3 --version
       # Keep a separate result in the jobs API for each model. Continue after sibling failures.
       - name: Check speech-queue
         id: speech-queue
@@ -264,3 +281,41 @@ jobs:
             .build.noindex/*/*.log
             .build.noindex/formal-speech-queue/**/*.log
           if-no-files-found: warn
+
+  # Job conditions run before matrix expansion. Each single-model job can be
+  # skipped by name, with at most three Mac runners across the workflow.
+  speech-queue:
+    name: TLC and conformance (speech-queue)
+    needs: runners
+    if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.speech-queue != '' }}
+    strategy:
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.runners.outputs.speech-queue) }}
+    runs-on: macos-26
+    timeout-minutes: ${{ matrix.minutes }}
+    env: *model-env
+    steps: *model-steps
+
+  record-while-processing:
+    name: TLC and conformance (record-while-processing)
+    needs: runners
+    if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.record-while-processing != '' }}
+    strategy:
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.runners.outputs.record-while-processing) }}
+    runs-on: macos-26
+    timeout-minutes: ${{ matrix.minutes }}
+    env: *model-env
+    steps: *model-steps
+
+  notch-presentation:
+    name: TLC and conformance (notch-presentation)
+    needs: runners
+    if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.notch-presentation != '' }}
+    strategy:
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.runners.outputs.notch-presentation) }}
+    runs-on: macos-26
+    timeout-minutes: ${{ matrix.minutes }}
+    env: *model-env
+    steps: *model-steps
