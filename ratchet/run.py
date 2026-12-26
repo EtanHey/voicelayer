@@ -318,10 +318,12 @@ class Run:
         # Outside a repo/bundle: app cannot autolaunch a second, sanitized daemon.
         self.binary = self.root / "VoiceBar"
         # A patched row (overlay_hash set) neither takes nor keeps the plain app.
-        identity = app_identity(self.source) if self.plain and self.overlay_hash is None else None
+        shares = self.plain is not None and self.overlay_hash is None
+        identity = app_identity(self.source) if shares else None
         if identity and identity["commit"] != self.ref:
             raise RuntimeError("the row checkout is not at the measured commit")
-        reason = self.plain.take(identity, self.binary) if identity else "this row does not share its app"
+        reason = (self.plain.take(identity, self.binary) if identity else
+                  "flow-bar is not as committed" if shares else "this row does not share its app")
         if reason:
             self.note("building the app: " + reason)
             self.compile()

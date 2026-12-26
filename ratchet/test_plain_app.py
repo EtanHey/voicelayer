@@ -214,12 +214,14 @@ class PlainAppTests(unittest.TestCase):
                 self.assertIn("the kept app has a different " + name, self.log(name + "-2", HISTORY))
 
     def test_app_with_changed_inputs_is_neither_taken_nor_kept(self):
-        for name, builds in (("dirty-checkout", 5), ("change-inputs", 5)):
+        for name, reason in (("dirty-checkout", "flow-bar is not as committed"),
+                             ("change-inputs", "its inputs changed during the build")):
             with self.subTest(name):
                 (self.tools / name).touch()
                 before = self.builds()
                 code, rows = self.call(name)
-                self.assertEqual((code, self.builds() - before), (0, builds))
+                self.assertEqual((code, self.builds() - before), (0, 5))
+                self.assertIn(reason, self.log(name, HISTORY))
                 self.assertEqual(len({item["app_binary_sha256"] for item in rows.values()}), 5)
                 (self.tools / name).unlink()
 
