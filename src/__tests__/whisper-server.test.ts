@@ -1,4 +1,5 @@
 import { writeFileSync } from "fs";
+import * as binaries from "../resolve-binary";
 import { createHash } from "crypto";
 import { buildRecordingProvenance } from "../recording-provenance";
 import { describe, it, expect, beforeAll, afterAll, spyOn } from "bun:test";
@@ -375,6 +376,8 @@ usage: whisper-server [options]
       const launch = async (cacheRequired: boolean) => {
         const child = Bun.spawn([process.execPath, "-e", `
           import {spyOn} from "bun:test";
+          import * as binaries from "./src/resolve-binary";
+          spyOn(binaries, "resolveBinary").mockReturnValue(null);
           import * as identity from "./src/whisper-model-identity";
           import {ensureServer,__setWhisperServerTestHooksForTests,__resetWhisperServerStateForTests,whisperServerLaunchRecord} from "./src/whisper-server";
           if (${cacheRequired}) spyOn(identity,"hashWhisperWeights").mockImplementation(()=>{throw Error("unexpected full-model read")});
@@ -423,30 +426,46 @@ usage: whisper-server [options]
     }, SUBPROCESS_TEST_TIMEOUT_MS);
 
     it("L11 R2: healthy Whisper logs only a bounded stderr tail on exit", async () => {
+      // Synthetic child: skip host Homebrew discovery and port reclamation.
+      const binary = spyOn(binaries, "resolveBinary").mockReturnValue(null);
       let spawned = false;
       let stream!: ReadableStreamDefaultController<Uint8Array>;
       const exit = Promise.withResolvers<number>(), logs: string[] = [];
-      const log = spyOn(console, "error").mockImplementation((...parts) => { logs.push(parts.join(" ")); });
+      const drained = Promise.withResolvers<void>();
+      let sent = false;
+      const tailLogged = Promise.withResolvers<void>();
+      const log = spyOn(console, "error").mockImplementation((...parts) => {
+        const line = parts.join(" ");
+        logs.push(line);
+        if (line.includes("stderr tail:")) tailLogged.resolve();
+      });
       __setWhisperServerTestHooksForTests({
+        findExternalWhisperServerPids: () => [],
         findServerBinary: () => "/fixture/whisper-server", findModel: () => "/fixture/model.bin",
         spawn: () => {
           spawned = true;
           return { pid: 31338, exited: exit.promise, exitCode: null,
-            stderr: new ReadableStream({ start(c) { stream = c; } }), kill: () => exit.resolve(0) };
+            stderr: new ReadableStream<Uint8Array>({
+              start(c) { stream = c; },
+              // With no prefetch, the next read proves the last chunk was consumed.
+              pull() { if (sent) drained.resolve(); },
+            }, { highWaterMark: 0 }), kill: () => exit.resolve(0) };
         }, isServerHealthy: async () => spawned, findPortListenerPids: () => spawned ? [31338] : [],
       });
       try {
         await ensureServer(18994);
         for (let i = 0; i < 300; i++) stream.enqueue(new TextEncoder().encode(`request-diagnostic-${i}: ${"x".repeat(120)}\n`));
-        await Bun.sleep(0);
+        sent = true;
+        await drained.promise;
         expect(logs.join("\n")).not.toContain("request-diagnostic-");
         stream.enqueue(new TextEncoder().encode("final-exit-diagnostic\n")); stream.close(); exit.resolve(7);
-        await Bun.sleep(0);
+        await tailLogged.promise;
         const diagnostics = logs.filter(l => l.includes("stderr"));
         expect(diagnostics.join("\n")).toContain("final-exit-diagnostic");
         expect(diagnostics.join("\n")).not.toContain("request-diagnostic-0:");
         expect(diagnostics.join("\n").length).toBeLessThan(4500);
       } finally {
+        binary.mockRestore();
         try { stream.close(); } catch {} exit.resolve(0);
         stopServer(); log.mockRestore(); __setWhisperServerTestHooksForTests({});
         __resetWhisperServerStateForTests(null); __clearWhisperServerLaunchRecordForTests();
@@ -455,10 +474,13 @@ usage: whisper-server [options]
     });
 
     it("allows a slow live child with benign and Core ML fallback stderr", async () => {
+      // Synthetic child: skip host Homebrew discovery and port reclamation.
+      const binary = spyOn(binaries, "resolveBinary").mockReturnValue(null);
       let spawned = false, healthPolls = 0;
       const exit = Promise.withResolvers<number>();
       const warnings = "loading model\nwhisper_init_state: failed to load Core ML model from 'fixture-encoder.mlmodelc'\n";
       __setWhisperServerTestHooksForTests({
+        findExternalWhisperServerPids: () => [],
         findServerBinary: () => "/fixture/whisper-server",
         findModel: () => "/fixture/model.bin",
         spawn: () => {
@@ -470,13 +492,15 @@ usage: whisper-server [options]
         },
         isServerHealthy: async () => spawned && ++healthPolls >= 3,
         findPortListenerPids: () => spawned ? [31339] : [],
-        sleep: async () => { await Bun.sleep(25); },
+        // Readiness depends on the poll sequence, not elapsed time.
+        sleep: async () => {},
       });
       try {
         await expect(ensureServer(18995)).resolves.toBe(18995);
         expect(healthPolls).toBeGreaterThanOrEqual(3);
         expect(whisperServerLaunchRecord()?.pid).toBe(31339);
       } finally {
+        binary.mockRestore();
         stopServer();
         __setWhisperServerTestHooksForTests({});
         __resetWhisperServerStateForTests(null);
