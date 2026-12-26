@@ -27,11 +27,14 @@ export interface Take extends Record<Metric, number> {
   /** With --beside: one polish while the recognizer works without a break, and those recognitions. */
   beside?: { polish: number; recognitions: number[] };
 }
+// What an arm's two processes were really started from: files, not the names of settings.
+export interface Ran { recognizer: string; polish: string }
 export interface Pair extends Record<ArmName, Take> {
   level: Level;
   pass: number;
   id: string;
   first: ArmName;
+  ran?: Record<ArmName, Ran>;
 }
 /** Idle is the share of all cores that did nothing: before the pass starts, and while it runs. */
 export interface PassLoad {
@@ -154,7 +157,8 @@ const change = (today: number, now: number) => today ? signed(100 * (now - today
 export function report(input: { pairs: Pair[]; loads: PassLoad[]; clips: { id: string; seconds: number }[]; header: string[] }): string {
   const { pairs, loads, clips } = input;
   const seconds = new Map(clips.map(clip => [clip.id, clip.seconds]));
-  const out = [...input.header, ""];
+  const out = [...input.header, ...ARMS.flatMap(arm => [...new Set(pairs.flatMap(pair => pair.ran ? [`${pair.ran[arm].recognizer}. Polish: ${pair.ran[arm].polish}`] : []))]
+    .map(ran => `Started for the ${arm} arm: recognizer ${ran}.`)), ""];
   for (const level of LEVELS) {
     const all = pairs.filter(pair => pair.level === level);
     if (!all.length) continue;

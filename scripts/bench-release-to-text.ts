@@ -20,7 +20,7 @@ import { basename, join, resolve } from "node:path";
 import { isolatedWorker } from "./bench-dictation-m1";
 import { dictating, sourceTree, treeName } from "./bench-run";
 import { corpus } from "./dictation-corpus";
-import { LEVELS, parseSettings, readLines, report, TARGETS, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
+import { ARMS, LEVELS, parseSettings, readLines, report, TARGETS, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
 import { STOPPED, type Task } from "./release-to-text-arm";
 
 const project = resolve(import.meta.dir, "..");
@@ -47,9 +47,9 @@ export function parseArgs(argv: string[]) {
 }
 
 /** A setting this checkout never reads would compare today with today and call it a result. */
-export function unknownSettings(arms: Record<string, ArmSettings>, sources: string[]): string[] {
-  const names = new Set(Object.values(arms).flatMap(arm => TARGETS.flatMap(target => Object.keys(arm[target]))));
-  return [...names].filter(name => /^(VOICELAYER|QA_VOICE)_/.test(name) && !sources.some(source => source.includes(name)));
+export function unknownSettings(arms: Record<ArmName, ArmSettings>, sources: Record<ArmName, string[]>): string[] {
+  return [...new Set(ARMS.flatMap(arm => TARGETS.flatMap(target => Object.keys(arms[arm][target]))
+    .filter(name => /^(VOICELAYER|QA_VOICE)_/.test(name) && !sources[arm].some(source => source.includes(name)))))];
 }
 
 async function main() {
@@ -75,9 +75,10 @@ async function main() {
 
   if (await dictating(options.dry ? file("recording") : undefined)) { console.log("Not started: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
   const code = { today: project, new: options.newCode ?? project };
-  const sources = Object.values(code).flatMap(root => [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(root, "src") })].map(name => readFileSync(join(root, "src", name), "utf8")));
+  const read = (root: string) => [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(root, "src") })].map(name => readFileSync(join(root, "src", name), "utf8"));
+  const sources = { today: read(code.today), new: read(code.new) };
   const unknown = unknownSettings(options.arms, sources);
-  if (unknown.length) throw new Error("This checkout does not read " + unknown.join(", ") + ", so both arms would be the same");
+  if (unknown.length) throw new Error("The arm's checkout does not read " + unknown.join(", ") + ", so the setting would do nothing");
   const clips = (await corpus(root)).map(({ id, seconds, sha256 }) => ({ id, seconds, sha256 }));
   const trees = { today: sourceTree(project, "src", "scripts"), ...(options.newCode ? { new: sourceTree(options.newCode, "src") } : {}) };
   const config = JSON.stringify({ ...trees.today, ...(trees.new ? { newCode: trees.new } : {}), ...(options.polishServer ? { polishServer: options.polishServer } : {}),
@@ -92,7 +93,7 @@ async function main() {
     ...(options.dry ? { DRY_MS: "20" } : {}),
   }, { processing: false });
   const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, trees, polishServer: options.polishServer, level: options.level, passes: options.passes,
-    beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
+    homeFolder: homedir(), beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.
   // Its log can carry text, so only its own numbered lines are shown and errors are cut short.

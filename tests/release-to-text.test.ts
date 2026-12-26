@@ -98,7 +98,9 @@ describe("the settings", () => {
 
   it("are refused when no source file reads them", () => {
     const { arms } = parseArgs(["run", "--new", "polish:VOICELAYER_NOT_THERE=1", "--new", "recognizer:VOICELAYER_THERE=1", "--today", "client:OTHER=1"]);
-    expect(unknownSettings(arms, ["env.VOICELAYER_THERE"])).toEqual(["VOICELAYER_NOT_THERE"]);
+    expect(unknownSettings(arms, { today: [], new: ["env.VOICELAYER_THERE"] })).toEqual(["VOICELAYER_NOT_THERE"]);
+    // Only the other arm's checkout reads it, so this arm would run without it.
+    expect(unknownSettings(arms, { today: ["env.VOICELAYER_THERE"], new: ["env.VOICELAYER_NOT_THERE"] })).toEqual(["VOICELAYER_THERE"]);
   });
 
   it("a mistyped option stops the run", () => {

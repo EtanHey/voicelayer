@@ -13,7 +13,7 @@ import { frozenPCM, type Clip } from "./dictation-corpus";
 import { startPrivateMLX } from "./dictation-arm";
 import { DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
-import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Take } from "./release-to-text";
+import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Ran, type Take } from "./release-to-text";
 
 export const BUSY_WORKERS = 6;
 export const BUSY_LIMIT_MS = 10 * 60_000;
@@ -28,6 +28,8 @@ export interface Task {
   trees: { today: SourceTree; new?: SourceTree };
   // One mlx_lm.server for both arms, instead of the one the app would find on this Mac.
   polishServer?: string;
+  // The user's own; this worker has a private one. Saved paths begin with ~ instead of it.
+  homeFolder: string;
   level: Level; passes: number; beside: boolean; dry: boolean; calmWaitMs: number;
 }
 
@@ -118,8 +120,8 @@ export async function releaseToTextArm() {
   process.env.QA_VOICE_STT_POLISH = "on";
 
   type Product = Awaited<ReturnType<typeof product>>;
-  type Recognizer = { engine: InstanceType<Product["server"]["ParakeetServer"]>; backend: InstanceType<Product["backend"]["ParakeetBackend"]> };
-  type Polish = { server: ReturnType<typeof Bun.spawn>; endpoint: string; launched: string };
+  type Recognizer = { command: string[]; engine: InstanceType<Product["server"]["ParakeetServer"]>; backend: InstanceType<Product["backend"]["ParakeetBackend"]> };
+  type Polish = { server: ReturnType<typeof Bun.spawn>; endpoint: string; ran: string };
   const recognizers = new Map<string, Recognizer>(), polishers = new Map<string, Polish>();
   let busy: ReturnType<typeof startBusyWorkers> | undefined;
   // Also run from the exit handler, so a pass that is stopped and continued has a load line for each part.
@@ -141,14 +143,15 @@ export async function releaseToTextArm() {
       const settings = task.arms[name], root = task.code[name], own = products.get(root)!;
       const r = root + JSON.stringify(settings.recognizer), p = root + JSON.stringify(settings.polish);
       if (!recognizers.has(r)) {
-        const command = own.server.parakeetCommand();
+        // Chosen under the arm's own settings: two of them name the Python and the model, and nothing later can change that.
+        const command = await withEnv(settings.recognizer, async () => own.server.parakeetCommand());
         if (!command) throw new Error("Configured Parakeet runtime or model missing");
         if (task.dry) command.splice(2, command.length - 2, standIn, "recognizer", join(import.meta.dir, "dictation-manifest.json"));
         const engine = new own.server.ParakeetServer({ command });
         // Whisper stepping in would be another recognizer's time, so it ends the run instead.
         const fallbackBackend = { name: "none", isAvailable: async () => false,
           transcribe: async (): Promise<never> => { throw new Error("The recognizer fell back to Whisper"); } };
-        recognizers.set(r, { engine, backend: new own.backend.ParakeetBackend({ transcribe: path => engine.transcribe(path),
+        recognizers.set(r, { command, engine, backend: new own.backend.ParakeetBackend({ transcribe: path => engine.transcribe(path),
           unload: () => engine.unload(), isAvailable: () => true, fallbackBackend }) });
         await withEnv(settings.recognizer, () => engine.start());
       }
@@ -157,7 +160,7 @@ export async function releaseToTextArm() {
         const launched = basename(launch.args[0]!), tag = String(polishers.size);
         if (task.dry) launch.args.splice(0, launch.args.length, standIn, "polish");
         const { server, endpoint, version, mlx } = await startPrivateMLX(home, own.polish.DEFAULT_POLISH_MODEL, [], { launch, tag, env: { ...process.env, ...settings.polish } });
-        polishers.set(p, { server, endpoint, launched });
+        polishers.set(p, { server, endpoint, ran: `${launched}, MLX-LM ${version} with MLX ${mlx}` });
         await own.polish.requestPolishWarmupOverHttp(endpoint, own.processing.processingEnv(), 120_000);
         // The launcher falls back to stock generation by itself, and then both arms would be the same.
         const copyAhead = /^copy-ahead .*$/m.exec(readFileSync(join(home, `mlx${tag}.log`), "utf8"))?.[0];
@@ -170,7 +173,14 @@ export async function releaseToTextArm() {
     const now = { today: sourceTree(task.code.today, "src", "scripts"), ...(task.trees.new ? { new: sourceTree(task.code.new, "src") } : {}) };
     if (JSON.stringify(now) !== JSON.stringify(task.trees)) throw new Error("The code changed while it was loading");
     console.log("Loaded", recognizers.size, "recognizer(s) and", polishers.size, "polish server(s):",
-      [...polishers.values()].map(p => p.launched).join(", "));
+      [...polishers.values()].map(p => p.ran).join("; "));
+    const shown = (path: string) => path.replace(task.homeFolder, "~");
+    const ran = Object.fromEntries(ARMS.map(name => [name, { recognizer: arms[name].recognizer.command.filter(part => part.startsWith("/")).map(shown).join(" "), polish: arms[name].polish.ran }])) as Record<ArmName, Ran>;
+    if (lines<Pair>("pairs.jsonl").some(pair => JSON.stringify(pair.ran) !== JSON.stringify(ran))) {
+      console.log("Refused: the saved pairs were taken with another recognizer or polish server. Use a new name.");
+      process.exitCode = 1;
+      return;
+    }
 
     const texts = new Map<ArmName, string>();
     const byId = new Map(task.clips.map(clip => [clip.id, clip]));
@@ -286,7 +296,7 @@ export async function releaseToTextArm() {
             process.exitCode = STOPPED.limit;
             return;
           }
-          appendFileSync(file("pairs.jsonl"), JSON.stringify(pair) + "\n");
+          appendFileSync(file("pairs.jsonl"), JSON.stringify({ ...pair, ran }) + "\n");
         }
       } finally {
         endPass?.();

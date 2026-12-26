@@ -92,6 +92,29 @@ describe.skipIf(process.platform !== "darwin")("a run", () => {
     await until(() => !mine.some(alive));
   }, 60_000);
 
+  it("starts the recognizer an arm asks for, and says in every row what ran", async () => {
+    const asked = python("python-asked"), before = started("python-saved").length;
+    const more = ["--new", "recognizer:VOICELAYER_PARAKEET_PYTHON=" + asked], run = start("asked", ...more);
+    await until(() => run.lines("pairs.jsonl").length > 0);
+    writeFileSync(run.file("recording"), "");
+    await run.end();
+    expect([started("python-asked").length, started("python-saved").length - before]).toEqual([1, 1]);
+    const pairs = run.lines("pairs.jsonl").map(line => JSON.parse(line).ran);
+    for (const { today, new: other } of pairs) {
+      expect([today.recognizer.split(" ")[0], other.recognizer.split(" ")[0]]).toEqual([join(home, "python-saved"), asked].map(path => path.replace(home, "~")));
+      expect(today.polish).toBe("mlx_lm.server, MLX-LM 1 with MLX 2");
+    }
+    expect(readFileSync(run.file("report.md"), "utf8")).toMatch(/Started for the new arm: recognizer ~\/python-asked /);
+    // The app moved to another Python since: its times do not belong in the same table.
+    const saved = join(home, ".local/state/voicelayer/parakeet-runtime.json"), runtime = readFileSync(saved, "utf8");
+    unlinkSync(run.file("recording"));
+    writeFileSync(saved, JSON.stringify({ version: 1, python: python("python-updated") }));
+    try {
+      const again = await start("asked", ...more).end();
+      expect([again.code, again.text.includes("Use a new name"), run.lines("pairs.jsonl").length]).toEqual([1, true, pairs.length]);
+    } finally { writeFileSync(saved, runtime); }
+  }, 60_000);
+
   it("throws away the pair a short dictation fell into, and stops the load", async () => {
     const before = everything().length, run = start("short", "--level", "loaded", "--today", "recognizer:DRY_MS=700", "--new", "recognizer:DRY_MS=700");
     await until(() => run.lines("pairs.jsonl").length > 0);
