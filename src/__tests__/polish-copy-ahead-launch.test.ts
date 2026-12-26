@@ -57,7 +57,7 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
       resetSTTPolishServerManagerForTests();
       await Bun.write(join(dir, "mlx_lm-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx-lm\nVersion: ${lm}\n`);
       await Bun.write(join(dir, "mlx-0.dist-info/METADATA"), `Metadata-Version: 2.1\nName: mlx\nVersion: ${mlx}\n`);
-      let ready = false, launcher = false, out = "", err = "";
+      let ready = false, launcher = false, out = "", err = "", on: unknown;
       await ensureSTTPolishServer({
         // No key for copy-ahead reaches the launch, as on a new install. The test preload names a polish socket, which would skip the launch.
         env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: value,
@@ -70,11 +70,14 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
           const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
           out = child.stdout.toString();
           err = child.stderr.toString().trim();
-          ready = true;
-          return { pid: 456, exited: new Promise(() => {}) };
+          ready = err === "";
+          // Real servers log a lot after it, more than the tail keeps.
+          return { pid: 456, exited: new Promise(() => {}), stderr: new Response(`${err}\n${"x".repeat(3_000)}`).body };
         },
-        appendEvent: () => {}, sleep: async () => {}, log: () => {},
+        appendEvent: (type, payload) => { if (type === "transcription.polish_server_ready") on = payload.copy_ahead; },
+        sleep: () => Bun.sleep(1), log: line => { if (line.startsWith("[voicelayer-polish] ")) ready = true; },
       });
+      expect(on).toBe(err === "copy-ahead installed");
       expect(out, err).not.toBe("");
       const { patched, fast, args } = JSON.parse(out);
       expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);

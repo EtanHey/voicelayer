@@ -33,6 +33,7 @@ type ManagedPolishProcess = {
 
 type StderrTail = {
   text: string;
+  copyAhead: boolean;
 };
 
 type SpawnPolishProcess = (
@@ -866,6 +867,7 @@ async function startAndWaitForPolishServer(
           binary,
           pid: proc.pid,
           readiness_checks: readinessChecks,
+          copy_ahead: stderrTail.copyAhead,
           stderr_tail: stderrTail.text || null,
         },
         { topic: "voice.transcription" },
@@ -1149,7 +1151,7 @@ function drainPolishServerLogs(
   proc: ManagedPolishProcess,
   log: (message: string) => void,
 ): StderrTail {
-  const tail: StderrTail = { text: "" };
+  const tail: StderrTail = { text: "", copyAhead: false };
   if (!proc.stderr) return tail;
   const reader = proc.stderr.getReader();
   void (async () => {
@@ -1161,6 +1163,8 @@ function drainPolishServerLogs(
         if (polishProcess === proc) notePolishCacheLine(raw);
         const text = raw.trim();
         if (text) {
+          // The launcher says this only with a checked version pair. Later lines may push it out of the tail.
+          if (/^copy-ahead installed$/m.test(text)) tail.copyAhead = true;
           tail.text = `${tail.text}\n${text}`.trim().slice(-2_000);
           log(`[voicelayer-polish] ${text}`);
         }
