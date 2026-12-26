@@ -11,7 +11,7 @@ import { cpus, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { frozenPCM, type Clip } from "./dictation-corpus";
 import { startPrivateMLX } from "./dictation-arm";
-import { sourceTree, type SourceTree } from "./bench-run";
+import { DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
 import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Take } from "./release-to-text";
 
@@ -19,7 +19,7 @@ export const BUSY_WORKERS = 6;
 export const BUSY_LIMIT_MS = 10 * 60_000;
 export const CALM_IDLE = .55;
 /** The worker's exit codes that are not failures: too busy for a calm pass, stopped for a dictation, load time used up. */
-export const STOPPED = { busy: 75, dictation: 76, limit: 77 } as const;
+export const STOPPED = { busy: 75, dictation: DICTATION, limit: 77 } as const;
 export interface Task {
   directory: string; clips: Clip[]; arms: Record<ArmName, ArmSettings>;
   // The checkout whose src/ each arm runs.
@@ -99,9 +99,6 @@ function startBusyWorkers(ms: number, dry: boolean) {
     stop: () => workers.forEach(worker => { if (worker.exitCode === null) worker.kill("SIGKILL"); }) };
 }
 
-/** VoiceBar's daemon records through a `rec` process. */
-const dictating = () => Bun.spawnSync(["/usr/bin/pgrep", "-x", "rec"], { env: process.env }).exitCode === 0;
-
 // Imported only by a fresh child with isolated HOME and state already installed.
 export async function releaseToTextArm() {
   const home = process.env.HOME!;
@@ -111,6 +108,7 @@ export async function releaseToTextArm() {
   setInterval(() => { if (process.ppid !== parent) process.exit(1); }, 500).unref();
   const task: Task = JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
   const file = (name: string) => join(task.directory, name);
+  const look = await yieldToDictation(task.dry ? file("recording") : undefined);
   const lines = <T>(name: string) => existsSync(file(name)) ? readLines<T>(readFileSync(file(name), "utf8")) : [];
 
   const products = new Map<string, Awaited<ReturnType<typeof product>>>();
@@ -278,8 +276,8 @@ export async function releaseToTextArm() {
       };
       try {
         for (const entry of plan) {
-          if (!task.dry && dictating()) { console.log("Stopped: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
           const pair = await runPair(entry, task.level, pass, take);
+          await look();  // A pair with a dictation in it is not saved.
           if (pair.today.words !== pair.new.words) {  // Public clips, so the texts themselves may be kept.
             appendFileSync(file("changed-words.jsonl"), JSON.stringify({ level: task.level, pass, id: entry.id, today: texts.get("today"), new: texts.get("new") }) + "\n");
           }

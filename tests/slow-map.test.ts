@@ -53,6 +53,13 @@ function bench(name: string) {
 const finished = jobs.map(job => JSON.stringify({ state: job.state, side: job.side, n: job.from, load_ms: 1, fresh: { ms: 1 }, quiet: [{ ms: 100 }, { ms: 100 }],
   tries: Array.from({ length: Math.max(2, job.to - job.from) }, () => ({ ms: job.side === "today" ? 2_000 : 90 })), graphics_pct: null, polishes: 0 }) + "\n").join("");
 
+test("a dictation keeps the first try from starting", async () => {
+  const { out, run } = bench("dictation"), fixes = checkout("dictation-fix", "// one");
+  writeFileSync(join(out, "recording"), "");  // stands for the recorder's process in a dry run
+  const { code, text } = await run(fixes, "--dry");
+  expect([code, text.trim(), existsSync(join(out, "dry-rows.jsonl"))]).toEqual([76, "Stopped: a dictation is running", false]);
+}, 60_000);
+
 test("saved rows never decide for other code, other clips or other settings", async () => {
   const { here, corpus, out, run } = bench("bound"), first = checkout("first-fix", "// one"), other = checkout("other-fix", "// two");
   // A run that is over before its first row still says what its rows belong to.

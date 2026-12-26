@@ -18,7 +18,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { isolatedWorker } from "./bench-dictation-m1";
-import { sourceTree, treeName } from "./bench-run";
+import { dictating, sourceTree, treeName } from "./bench-run";
 import { corpus } from "./dictation-corpus";
 import { LEVELS, parseSettings, readLines, report, TARGETS, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
 import { STOPPED, type Task } from "./release-to-text-arm";
@@ -73,6 +73,7 @@ async function main() {
   };
   if (options.report) return show();
 
+  if (await dictating(options.dry ? file("recording") : undefined)) { console.log("Not started: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
   const code = { today: project, new: options.newCode ?? project };
   const sources = Object.values(code).flatMap(root => [...new Bun.Glob("*.{ts,py}").scanSync({ cwd: join(root, "src") })].map(name => readFileSync(join(root, "src", name), "utf8")));
   const unknown = unknownSettings(options.arms, sources);

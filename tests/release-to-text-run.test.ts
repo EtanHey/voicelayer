@@ -1,7 +1,7 @@
 // The "release to text" bench started for real in a throwaway checkout and home folder, with its --dry stand-ins:
 // no model, no microphone, no live path. Every clip is the same two seconds of tracked speech.
 import { beforeAll, describe, expect, it } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { testTmp } from "../src/__tests__/setup/test-tmp";
@@ -12,11 +12,17 @@ const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c
 /** A Python that notes each start beside itself; the version files are what the bench asks a polish server for. */
 function python(name: string): string {
   const path = join(home, name);
-  writeFileSync(path, `#!/bin/sh\necho started >> "$0.log"\nPYTHONPATH="${join(home, "packages")}" exec /usr/bin/python3 "$@"\n`);
+  writeFileSync(path, `#!/bin/sh\necho $$ >> "$0.log"\nPYTHONPATH="${join(home, "packages")}" exec /usr/bin/python3 "$@"\n`);
   chmodSync(path, 0o755);
   return path;
 }
-const starts = (path: string) => existsSync(path + ".log") ? readFileSync(path + ".log", "utf8").trim().split("\n").length : 0;
+/** Every process a stand-in Python was started as, so far. */
+const started = (name: string) => existsSync(join(home, name + ".log")) ? readFileSync(join(home, name + ".log"), "utf8").trim().split("\n").map(Number) : [];
+const everything = () => [...started("python-saved"), ...started("python-polish")];
+const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+async function until(done: () => boolean) {
+  for (const end = Date.now() + 20_000; !done(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("It never came to that");
+}
 let polishServer = "";
 
 function setUp() {
@@ -65,4 +71,37 @@ describe.skipIf(process.platform !== "darwin")("a run", () => {
       expect((await start("edits").end()).text).toContain("Use a new name");
     } finally { writeFileSync(input, source); writeFileSync(saved, runtime); }
   }, 60_000);
+
+  // In a dry run a file named "recording" stands for the recorder's process.
+  it("loads nothing while a dictation is running", async () => {
+    const before = everything().length;
+    mkdirSync(join(here, "docs.local/release-to-text/early"), { recursive: true });
+    writeFileSync(join(here, "docs.local/release-to-text/early/recording"), "");
+    const run = start("early"), { code } = await run.end();
+    expect([code, everything().length - before, run.lines("pairs.jsonl").length]).toEqual([76, 0, 0]);
+  }, 60_000);
+
+  it("stops for a dictation that starts while the models load and warm up", async () => {
+    const before = everything().length, run = start("loading", "--new", "recognizer:DRY_MS=1500");
+    await until(() => run.lines("servers.jsonl").length > 0);
+    writeFileSync(run.file("recording"), "");
+    const { code } = await run.end();
+    expect([code, run.lines("pairs.jsonl").length]).toEqual([76, 0]);
+    const mine = everything().slice(before);
+    expect(mine.length).toBeGreaterThan(1);
+    await until(() => !mine.some(alive));
+  }, 60_000);
+
+  it("throws away the pair a short dictation fell into, and stops the load", async () => {
+    const before = everything().length, run = start("short", "--level", "loaded", "--today", "recognizer:DRY_MS=700", "--new", "recognizer:DRY_MS=700");
+    await until(() => run.lines("pairs.jsonl").length > 0);
+    writeFileSync(run.file("recording"), "");
+    const pairs = run.lines("pairs.jsonl").length;
+    await Bun.sleep(700);
+    unlinkSync(run.file("recording"));  // over before the pair is
+    const { code } = await run.end();
+    expect([code, run.lines("pairs.jsonl").length]).toEqual([76, pairs]);
+    expect([run.lines("busy-time.jsonl").length, run.lines("loads.jsonl").length]).toEqual([1, 1]);
+    await until(() => !everything().slice(before).some(alive));
+  }, 90_000);
 });

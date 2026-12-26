@@ -1,4 +1,4 @@
-/** What the two dictation benches share: which code, clips and settings a run's saved rows belong to. */
+/** What the two dictation benches share: what a run's saved rows belong to, and giving way to a dictation. */
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -32,4 +32,23 @@ export function bindRun(file: string, rows: string, identity: Record<string, unk
   const saved: Record<string, unknown> = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const other = [...new Set([...Object.keys(saved), ...Object.keys(identity)])].filter(key => JSON.stringify(saved[key]) !== JSON.stringify(identity[key]));
   if (other.length) throw new Error(`The saved rows belong to another run (${other.join(", ")} differ). Use a new name.`);
+}
+
+/** A bench's exit code when it gave way to a dictation. */
+export const DICTATION = 76;
+/** VoiceBar's daemon records through a `rec` process. A dry run looks for a file instead, so a test can play the dictation. */
+export async function dictating(standIn?: string): Promise<boolean> {
+  if (standIn) return existsSync(standIn);
+  const code = await Bun.spawn(["/usr/bin/pgrep", "-x", "rec"], { env: process.env, stdout: "ignore", stderr: "ignore" }).exited;
+  if (code > 1) throw new Error("Cannot tell whether a dictation is running");
+  return code === 0;
+}
+/** Call it before anything loads. It looks at once and then twice a second, whatever else is under way, and ends this
+ * process when it sees one; the exit handler stops what the process started. Returns the look, for just before a save. */
+export async function yieldToDictation(standIn?: string): Promise<() => Promise<void>> {
+  const look = async () => { if (await dictating(standIn)) { console.log("Stopped: a dictation is running"); process.exit(DICTATION); } };
+  await look();
+  let looking = false;
+  setInterval(() => { if (!looking) { looking = true; void look().finally(() => { looking = false; }); } }, 500).unref();
+  return look;
 }

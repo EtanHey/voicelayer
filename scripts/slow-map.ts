@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
 import { sleep } from "bun";
-import { bindRun, settingsHash, sha256, sourceTree } from "./bench-run";
+import { bindRun, settingsHash, sha256, sourceTree, yieldToDictation } from "./bench-run";
 
 export type Side = "today" | "fixes";
 interface Decode { clip: string; ms: number; by: string; out_mb: number | null; back_mb: number | null }
@@ -31,18 +31,15 @@ export const jobs: Job[] = [
   ...([["today", 0], ["fixes", 0], ["fixes", 5], ["today", 5]] as const).map(([side, from]) => ({ state: "graphics" as const, side, from, to: from + 5 })),
 ];
 const CLIPS = manifest.filter(clip => clip.seconds >= 5 && clip.seconds <= 10);
-const DICTATION = 76, LATE = 75;
-const dictating = async () => await Bun.spawn(["/usr/bin/pgrep", "-x", "rec"], { env: process.env, stdout: "ignore" }).exited === 0;
-/** His dictation comes first: everything here ends within a second of its start. */
-const yieldToHim = () => setInterval(() => { void dictating().then(busy => { if (busy) process.exit(DICTATION); }); }, 1_000).unref();
+const LATE = 75;
 
 // ---- one side's own process: the daemon's recognizer path of that checkout, with a private lock file ----
 async function child() {
-  const { root, corpus, state, side, from, to, dry }: Job & { root: string; corpus: string; dry: boolean } = JSON.parse(process.env.SLOW_MAP_JOB!);
+  const { root, corpus, state, side, from, to, dry, recording }: Job & { root: string; corpus: string; dry: boolean; recording?: string } = JSON.parse(process.env.SLOW_MAP_JOB!);
   const load = (name: string) => import(join(root, "src", name + ".ts"));
   const parent = process.ppid;
   setInterval(() => { if (process.ppid !== parent) process.exit(1); }, 500).unref();
-  yieldToHim();
+  await yieldToDictation(recording);
   let memory: { pushed_out_mb: number | null; decompressed_mb: number | null } | undefined;
   console.error = (...text: unknown[]) => {  // Only the fixes write this line; everything else stays quiet.
     const at = String(text[0]).indexOf('{"event":"recognizer_decode"');
@@ -118,16 +115,16 @@ async function main() {
   const unchanged = () => { if (JSON.stringify(identity()) !== JSON.stringify(mine)) { console.log("Stopped: the code or the clips changed during the run"); process.exit(1); } };
   const began = Date.now(), LAST = Date.parse(option("--until") ?? "9999-01-01");
   if (!dry && began > LAST) { console.log("No start after --until"); process.exit(LATE); }
-  if (await dictating()) process.exit(DICTATION);
-  yieldToHim();
   const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
   let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
   process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); });
   process.on("SIGTERM", () => process.exit(143)); process.on("SIGINT", () => process.exit(130));
   const standIn = join(import.meta.dir, "release-to-text-standin.py"), shim = join(scratch, "standin-python");
   if (dry) { writeFileSync(shim, `#!/bin/sh\nexec /usr/bin/python3 "${standIn}" recognizer "${join(import.meta.dir, "dictation-manifest.json")}"\n`); chmodSync(shim, 0o755); }
+  const missing = (job: Job) => !read().some(row => row.state === job.state && row.side === job.side && row.n === job.from);
+  const recording = dry ? join(out, "recording") : undefined, look = jobs.some(missing) ? await yieldToDictation(recording) : async () => {};
   for (const job of jobs) {
-    if (read().some(row => row.state === job.state && row.side === job.side && row.n === job.from)) continue;
+    if (!missing(job)) continue;
     if (Date.now() - began > 21 * 60_000 || (!dry && Date.now() > LAST)) { console.log("Time is up before", job); process.exit(LATE); }
     const between = option("--between");  // Something else's turn, while no try of this run is under way.
     if (between) await Bun.spawn(["/bin/bash", between], { env: process.env, stdout: "ignore", stderr: "ignore" }).exited;
@@ -146,12 +143,13 @@ async function main() {
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
     const proc = running = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
-      SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model } : {}),
+      SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model } : {}),
       ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),
       VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
     const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));
     if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); process.exit(code || 1); }
     unchanged();
+    await look();  // A try with a dictation in it is not saved.
     appendFileSync(file, line.slice(4) + "\n");
     const row = JSON.parse(line.slice(4)) as Row;
     console.log(new Date().toTimeString().slice(0, 8), row.state, row.side, row.n, "load", row.load_ms, "fresh", row.fresh.ms, "out", row.fresh.out_mb, "quiet", row.quiet.map(d => d.ms), "tries", row.tries.map(d => [d.ms, d.by]), "graphics", row.graphics_pct, "polishes", row.polishes);
