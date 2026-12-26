@@ -1,4 +1,7 @@
-"""Exercise the hook and its Bun stage in disposable repos. Optional --before REV compares old behavior."""
+"""Exercise the hook and its Bun stage in disposable repos.
+
+--before REV demonstrates the retry failure on a hook from before scripts/pre_push_bun.py.
+"""
 import os
 import json
 import shutil
@@ -318,6 +321,10 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
 
 if __name__ == "__main__":
     if BEFORE:
+        if subprocess.run(["git", "cat-file", "-e", f"{BEFORE}:scripts/pre_push_bun.py"],
+                          cwd=ROOT, stderr=subprocess.DEVNULL).returncode == 0:
+            raise SystemExit(f"--before {BEFORE} already contains scripts/pre_push_bun.py. Choose an earlier revision.")
+
         class Prior(Hook):
             old = True
 

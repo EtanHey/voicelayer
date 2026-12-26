@@ -23,13 +23,20 @@ class SwiftGroups(unittest.TestCase):
         self.assertIn("[rest] " + case, log.getvalue())
 
     def test_silence(self):
+        import os
+        import signal
+        import time
+
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "VoiceBarPackageTests.xctest").mkdir()
             log = io.StringIO()
             original = subprocess.Popen
             def stand_in(args, **kwargs):
                 case = args[3].replace("/", " ")
-                command = f"""import time
+                command = f"""import os, subprocess, sys, time
+grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+with open({str(Path(root) / (case + ".pids"))!r}, "w") as out:
+    print(os.getpid(), grandchild.pid, file=out)
 print("frame=17 t=0.283Test Case '-[{case}]' started.", flush=True)
 time.sleep(2)
 print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
@@ -38,7 +45,28 @@ print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
             with patch.object(subprocess, "check_output", side_effect=["\n".join(self.cases), root]), \
                     patch.object(subprocess, "Popen", side_effect=stand_in), \
                     patch.object(runner, "SILENCE", 0.5, create=True), contextlib.redirect_stdout(log):
-                self.assertEqual(runner.main(), 1)
+                result = runner.main()
+            # The runner reaps the stand-in. Allow the OS to reap its orphan too.
+            def alive(pid):
+                try:
+                    os.kill(pid, 0)
+                    return True
+                except ProcessLookupError:
+                    return False
+
+            pairs = [list(map(int, path.read_text().split())) for path in Path(root).glob("*.pids")]
+            remaining = {pid for pair in pairs for pid in pair}
+            deadline = time.monotonic() + 1
+            while remaining and time.monotonic() < deadline:
+                remaining = {pid for pid in remaining if alive(pid)}
+                if remaining:
+                    time.sleep(0.01)
+            for pid in remaining:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            self.assertFalse(remaining, f"processes survived silence timeout: {remaining}")
+            self.assertEqual([len(pair) for pair in pairs], [2] * len(self.cases))
+            self.assertEqual(result, 1)
             for group, case in zip(("notch", "settings", "rest"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
