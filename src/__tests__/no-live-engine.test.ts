@@ -158,11 +158,11 @@ test("the fence names every fixed loopback port that product TypeScript requests
 
 test.skipIf(!fenced)("the kernel refuses a fenced port to this process and to every kind of child", async () => {
   let served = 0;
-  const handler = { hostname: "127.0.0.1", fetch: () => { served++; return new Response("REACHED"); } };
-  const open = Bun.serve({ ...handler, port: 0 });
+  const handler = { fetch: () => { served++; return new Response("REACHED"); } };
+  const open = Bun.serve({ ...handler, hostname: "127.0.0.1", port: 0 });
   let canary: ReturnType<typeof Bun.serve> | undefined;
   // Another checkout's run may hold the canary port; its listener serves this check as well.
-  try { canary = Bun.serve({ ...handler, port: FENCE_CANARY_PORT }); }
+  try { canary = Bun.serve({ ...handler, hostname: "127.0.0.1", port: FENCE_CANARY_PORT }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error; }
   const get = `const [url] = process.argv.slice(-1);`;
   const clients: Record<string, (port: number) => string[]> = {
