@@ -326,10 +326,13 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
         expect(job().name ?? jobId).toBe(check);
         expect([job().needs].flat()).toContain("changes");
         // no answer from `changes` must mean "run", never "skipped". Swift has one more clause, for pushes
-        // to main only; main-tree-proven.test.ts covers it.
-        expect(job().if).toBe(jobId === "swift"
-          ? "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}"
-          : "${{ !cancelled() }}");
+        // to main only; main-tree-proven.test.ts covers it. Ratchet waits for the receipt tests, so a run
+        // cancelled in that time must still report: GitHub accepts a skipped required check.
+        expect(job().if).toBe({
+          swift: "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}",
+          test: "${{ !cancelled() }}",
+          ratchet: "${{ always() }}",
+        }[jobId]);
       });
 
       test("first step announces release-only success and every work step has the release-only guard", () => {
@@ -414,7 +417,7 @@ describe("Ratchet receipt tests", () => {
     const gate = ratchet.steps[1] as Step & { env: Record<string, string> };
     expect(ratchet["runs-on"]).toBe("${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}");
     expect(gate.id).toBe("require_receipts");
-    expect(gate.if).toBeUndefined();
+    expect(gate.if).toBe("always()"); // in a cancelled run a step without it is skipped, not failed
     expect(gate["continue-on-error"]).toBeFalsy();
     expect(gate.env).toEqual({
       RECEIPTS: "${{ needs.receipts.result }}",

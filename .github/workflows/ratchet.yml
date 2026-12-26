@@ -65,9 +65,8 @@ jobs:
   ratchet:
     name: ratchet
     needs: [changes, receipts]
-    # Run even if a job before this one failed or was skipped: the required check then says so itself.
-    # A run that a newer push replaced starts nothing.
-    if: ${{ !cancelled() }}
+    # GitHub accepts a skipped required check. This job therefore always reports, also in a cancelled run.
+    if: ${{ always() }}
     # Without passing receipt tests this job only fails, so it does not wait for a Mac.
     runs-on: ${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 30
@@ -79,6 +78,7 @@ jobs:
 
       - name: Require passing dictation receipt tests
         id: require_receipts
+        if: always()
         env:
           RECEIPTS: ${{ needs.receipts.result }}
           RELEASE_ONLY: ${{ needs.changes.outputs.release_only }}
