@@ -34,12 +34,15 @@ test("a child sees the preload's current isolated paths", async () => {
       recordings: process.env.QA_VOICE_RECORDINGS_DIR, history: paths.TTS_HISTORY_FILE,
       state: paths.STATE_DIR, tmp: paths.TMP_ROOT,
       socket: paths.SOCKET_PATH, mcp: paths.MCP_SOCKET_PATH }));`;
-  const child = Bun.spawn([process.execPath, "-e", code], { env: process.env, stdout: "pipe", stderr: "pipe" });
+  const tmp = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "spawn-"));
+  const child = withChildFixtureEnv({ VOICELAYER_TMP_ROOT: tmp }, () =>
+    Bun.spawn([process.execPath, "-e", code], { env: process.env, stdout: "pipe", stderr: "pipe" }));
   const [output, error, exit] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
   expect(error).toBe("");
   expect(exit).toBe(0);
   const { flag, ...paths } = JSON.parse(output);
   expect(flag).toBe("1");
+  expect(paths.tmp).toBe(tmp);
   for (const path of Object.values(paths)) expect(path).toStartWith(process.env.VOICELAYER_TEST_RUN_ROOT! + "/");
 });
 
