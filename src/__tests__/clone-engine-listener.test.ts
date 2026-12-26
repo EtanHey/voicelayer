@@ -33,7 +33,9 @@ class Server:
         with HTTPServer(('127.0.0.1', 0), Health, bind_and_activate=False) as server:
             server.socket.close()
             server.socket = socket.fromfd(self.config.fd, socket.AF_INET, socket.SOCK_STREAM)
-            Path(marker).write_text(str(server.socket.getsockname()[1]))
+            pending = Path(marker + ".pending")
+            pending.write_text(str(server.socket.getsockname()[1]))
+            os.replace(pending, marker)
             server.serve_forever()
 engine.create_app = create
 sys.modules['uvicorn'] = types.SimpleNamespace(Config=Config, Server=Server)
