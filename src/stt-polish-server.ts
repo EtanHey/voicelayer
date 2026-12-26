@@ -4,7 +4,7 @@ import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
-import { accessSync, closeSync, constants, openSync, readSync, statSync } from "fs";
+import { accessSync, closeSync, constants, openSync, readSync } from "fs";
 import { join } from "node:path";
 import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
@@ -33,7 +33,6 @@ type ManagedPolishProcess = {
 
 type StderrTail = {
   text: string;
-  copyAhead: boolean;
 };
 
 type SpawnPolishProcess = (
@@ -140,7 +139,6 @@ export const POLISH_PROMPT_CACHE_ENTRIES = 1;
 export const POLISH_PROMPT_CACHE_BYTES = 768 * 1024 * 1024; // passed for batched use; inert on our path
 export const POLISH_CACHE_GROWTH_BUDGET_BYTES = 768 * 1024 * 1024;
 type CacheCapSupport = { size: boolean; bytes: boolean };
-const cacheCapSupport = new Map<string, Promise<CacheCapSupport>>();
 
 // Older mlx_lm builds reject unknown flags and would never start, so ask the binary before a stock launch.
 // That takes over a second. The copy-ahead launcher looks into the installed package itself instead.
@@ -165,17 +163,9 @@ export function polishCacheArgs(support: CacheCapSupport): string[] {
 }
 
 async function polishCacheCapArgs(binary: string, options: EnsureSTTPolishServerOptions): Promise<string[]> {
-  let support: Promise<CacheCapSupport>;
-  if (options.probeCacheCaps) {
-    support = options.probeCacheCaps(binary).then(value => typeof value === "boolean" ? { size: value, bytes: value } : value);
-  } else {
-    // A package update writes the script anew: ask again then.
-    let key = binary;
-    try { key += `:${statSync(binary).ctimeMs}`; } catch { /* The question itself fails too. */ }
-    support = cacheCapSupport.get(key) ?? binarySupportsCacheCaps(binary);
-    cacheCapSupport.set(key, support);
-  }
-  return polishCacheArgs(await support);
+  // Asked every time: a package can change without its script changing.
+  const support = await (options.probeCacheCaps ?? binarySupportsCacheCaps)(binary);
+  return polishCacheArgs(typeof support === "boolean" ? { size: support, bytes: support } : support);
 }
 
 /** Byte budget decision, shared by the daemon and the real-server test. */
@@ -373,12 +363,15 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
 /** Last `Prompt Cache: N sequences, X GB` line the server logged; sizes only, never prompt text. */
 let lastPolishCache: { sequences: number; gb: number } | null = null;
 let polishCacheLinePending = "";
+// The launcher says so, only with a checked version pair.
+let polishCopyAheadInstalled = false;
 export function lastPolishPromptCache(): { sequences: number; gb: number } | null { return lastPolishCache; }
 /** Complete lines only: a `Prompt Cache` line split across two pipe reads is read whole. */
 function notePolishCacheLine(text: string): void {
   const lines = (polishCacheLinePending + text).split(/\r?\n/u);
   polishCacheLinePending = (lines.pop() ?? "").slice(-512);
   for (const line of lines) {
+    if (line === "copy-ahead installed") polishCopyAheadInstalled = true;
     const match = /Prompt Cache: (\d+) sequences, ([\d.]+) GB/u.exec(line);
     if (match) lastPolishCache = { sequences: Number(match[1]), gb: Number(match[2]) };
   }
@@ -549,7 +542,6 @@ export function resetSTTPolishServerManagerForTests(): void {
   copyAheadCrashed = false;
   copyAheadSlowStarts = 0;
   presenceWatchSpent = null;
-  cacheCapSupport.clear();
   polishBaseline = null;
   awaitingModelLoad = false;
   budget = { state: "ok" };
@@ -559,6 +551,7 @@ export function resetSTTPolishServerManagerForTests(): void {
   lastEnsureOptions = {};
   lastPolishCache = null;
   polishCacheLinePending = "";
+  polishCopyAheadInstalled = false;
   resetSTTPolishServerManager(false);
 }
 
@@ -811,6 +804,7 @@ async function startAndWaitForPolishServer(
   polishBaseline = null;
   lastPolishCache = null;
   polishCacheLinePending = "";
+  polishCopyAheadInstalled = false;
   // Retain custody until exit is observed, including after a startup timeout.
   let exited = false;
   void proc.exited?.then(
@@ -867,7 +861,7 @@ async function startAndWaitForPolishServer(
           binary,
           pid: proc.pid,
           readiness_checks: readinessChecks,
-          copy_ahead: stderrTail.copyAhead,
+          copy_ahead: polishCopyAheadInstalled,
           stderr_tail: stderrTail.text || null,
         },
         { topic: "voice.transcription" },
@@ -1151,7 +1145,7 @@ function drainPolishServerLogs(
   proc: ManagedPolishProcess,
   log: (message: string) => void,
 ): StderrTail {
-  const tail: StderrTail = { text: "", copyAhead: false };
+  const tail: StderrTail = { text: "" };
   if (!proc.stderr) return tail;
   const reader = proc.stderr.getReader();
   void (async () => {
@@ -1163,8 +1157,6 @@ function drainPolishServerLogs(
         if (polishProcess === proc) notePolishCacheLine(raw);
         const text = raw.trim();
         if (text) {
-          // The launcher says this only with a checked version pair. Later lines may push it out of the tail.
-          if (/^copy-ahead installed$/m.test(text)) tail.copyAhead = true;
           tail.text = `${tail.text}\n${text}`.trim().slice(-2_000);
           log(`[voicelayer-polish] ${text}`);
         }

@@ -70,12 +70,13 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
           const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
           out = child.stdout.toString();
           err = child.stderr.toString().trim();
-          ready = err === "";
-          // Real servers log a lot after it, more than the tail keeps.
-          return { pid: 456, exited: new Promise(() => {}), stderr: new Response(`${err}\n${"x".repeat(3_000)}`).body };
+          // A read can end inside a line. Real servers then log more than the tail keeps.
+          const reads = [err.slice(0, 14), `${err.slice(14)}\n`, "x".repeat(3_000), "end"].map(text => new TextEncoder().encode(text));
+          return { pid: 456, exited: new Promise(() => {}), stderr: new ReadableStream({
+            pull(stream) { const read = reads.shift(); read ? stream.enqueue(read) : stream.close(); } }) };
         },
         appendEvent: (type, payload) => { if (type === "transcription.polish_server_ready") on = payload.copy_ahead; },
-        sleep: () => Bun.sleep(1), log: line => { if (line.startsWith("[voicelayer-polish] ")) ready = true; },
+        sleep: () => Bun.sleep(1), log: line => { if (line === "[voicelayer-polish] end") ready = true; },
       });
       expect(on).toBe(err === "copy-ahead installed");
       expect(out, err).not.toBe("");
@@ -102,10 +103,9 @@ print(json.dumps(dict(patched=ours(*hooks), fast=ours(utils._download, LRUPrompt
     const binary = join(dir, "mlx_lm.server"), asked = join(dir, "asked");
     const size = "--prompt-cache-size", bytes = "--prompt-cache-bytes";
     // A package that knows these options and, like argparse, ends on any other.
-    async function install(...options: string[]) {
-      await Bun.write(join(dir, "mlx_lm/__init__.py"), "");
-      await Bun.write(join(dir, "mlx_lm/server.py"), `OPTIONS = ${JSON.stringify(options)}\n`);
-      await Bun.write(binary, `#!/usr/bin/python3
+    const install = (...options: string[]) => Bun.write(join(dir, "mlx_lm/server.py"), `OPTIONS = ${JSON.stringify(options)}\n`);
+    await Bun.write(join(dir, "mlx_lm/__init__.py"), "");
+    await Bun.write(binary, `#!/usr/bin/python3
 import sys
 from mlx_lm.server import OPTIONS
 if "--help" in sys.argv:
@@ -116,11 +116,10 @@ if {a for a in sys.argv if a.startswith("--prompt")} - set(OPTIONS):
     sys.exit("unknown option")
 print("limits", *sys.argv[sys.argv.index("--port") + 2:])
 `);
-      await chmod(binary, 0o755);
-    }
+    await chmod(binary, 0o755);
     // One daemon all the way through. Only its server is stopped in between.
     async function launch(copyAhead: string) {
-      let ready = false, out = "";
+      let ready = false, out = "", on: unknown;
       await ensureSTTPolishServer({
         env: { ...process.env, ...sttTestPaths(), QA_VOICE_STT_POLISH_SOCKET: undefined, VOICELAYER_STT_POLISH_COPY_AHEAD: copyAhead,
           PYTHONDONTWRITEBYTECODE: "1" },
@@ -129,12 +128,15 @@ print("limits", *sys.argv[sys.argv.index("--port") + 2:])
           expect(isCopy(args)).toBe(copyAhead === "1");
           const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
           out = child.stdout.toString().trim() || child.stderr.toString();
-          ready = true;
           let exit = (_: number) => {};
-          return { pid: 456, exited: new Promise<number>(resolve => { exit = resolve; }), kill: () => exit(0) };
+          return { pid: 456, exited: new Promise<number>(resolve => { exit = resolve; }), kill: () => exit(0),
+            stderr: new Response(isCopy(args) ? "copy-ahead installed\n" : "stock\n").body };
         },
-        appendEvent: () => {}, sleep: async () => {}, log: () => {},
+        appendEvent: (type, payload) => { if (type === "transcription.polish_server_ready") on = payload.copy_ahead; },
+        sleep: () => Bun.sleep(1), log: line => { if (line.startsWith("[voicelayer-polish] ")) ready = true; },
       });
+      // A stock server must not inherit it from the one before.
+      expect(on).toBe(copyAhead === "1");
       await stopSTTPolishServerAndWait();
       return out;
     }
@@ -151,9 +153,8 @@ print("limits", *sys.argv[sys.argv.index("--port") + 2:])
     expect(await launch("1")).toBe(both);
     expect(questions()).toBe(0);
 
-    // A stock launch asks, once per installed script.
-    for (let i = 0; i < 2; i++) expect(await launch("0")).toBe(both);
-    expect(questions()).toBe(1);
+    // A stock launch asks every time. The script itself never changes here, only the package.
+    expect(await launch("0")).toBe(both);
     await install(size);
     expect(await launch("0")).toBe(`limits ${size} 1`);
     expect(questions()).toBe(2);

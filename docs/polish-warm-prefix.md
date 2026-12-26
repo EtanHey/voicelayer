@@ -62,7 +62,7 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 
 The journal event `transcription.polish_server_ready` carries `copy_ahead`: true only if that server printed `copy-ahead installed`. A server that was already running and is taken over writes no ready event.
 
-The daemon always gives the launcher both prompt cache limits. The launcher looks for them in the text of the installed `mlx_lm/server.py` at every launch and drops an option that is not there, or both if it cannot read the file. A stock launch instead asks `mlx_lm.server --help`, which takes about a second, and asks again when the installed script changes.
+The daemon always gives the launcher both prompt cache limits. The launcher looks for them in the text of the installed `mlx_lm/server.py` at every launch and drops an option that is not there, or both if it cannot read the file. A stock launch instead asks `mlx_lm.server --help` every time, which takes about a second.
 
 ## Fast start
 
