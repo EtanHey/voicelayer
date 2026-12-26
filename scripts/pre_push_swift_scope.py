@@ -86,6 +86,7 @@ REACHES_SWIFT = frozenset({
     "scripts/queue-heavy-suite.py",
     "scripts/release_only_diff.py",
     "scripts/run_tests.sh",
+    "scripts/swift_groups.py",
     "scripts/supervise-test-daemon.py",
     "scripts/t3-optf5-proof.ts",
 })

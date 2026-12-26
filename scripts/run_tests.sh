@@ -24,6 +24,7 @@ DAEMON_ERR="$RUN_DIR/mcp-daemon.err.log"
 
 exit_status=0
 supervisor_pid=""
+swift_pid=""
 
 record_status() {
   local label="$1"
@@ -41,6 +42,10 @@ record_status() {
 cleanup() {
   local status=$?
   trap '' HUP INT TERM
+  if [ -n "$swift_pid" ]; then
+    : > "$RUN_DIR/swift-stop"
+    wait "$swift_pid" 2>/dev/null
+  fi
   if [ -n "$supervisor_pid" ]; then
     kill "$supervisor_pid" 2>/dev/null
     wait "$supervisor_pid" 2>/dev/null
@@ -135,13 +140,22 @@ record_status "fixture inventory" "$missing_fixture"
 
 if [ "$run_swift" -eq 1 ]; then
   printf '\n== Swift build ==\n'
-  swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-  swift_build_status=$?
-  record_status "swift build" "$swift_build_status"
+  if [ "${VOICELAYER_SWIFT_GROUPS:-1}" != 0 ]; then
+    VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 \
+      python3 -B "$ROOT_DIR/scripts/swift_groups.py" --hook "$$" "$RUN_DIR" &
+    swift_pid=$!
+    wait "$swift_pid"
+    swift_test_status=$?
+    swift_pid=""
+  else
+    swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+    swift_build_status=$?
+    record_status "swift build" "$swift_build_status"
 
-  printf '\n== XCTest ==\n'
-  VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-  swift_test_status=$?
+    printf '\n== XCTest ==\n'
+    VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+    swift_test_status=$?
+  fi
 
   if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
     printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'

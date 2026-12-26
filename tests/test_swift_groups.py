@@ -1,6 +1,9 @@
 """Exercise the CI runner on Linux without Swift or AppKit."""
 import contextlib
 import io
+import os
+import signal
+import time
 from pathlib import Path
 import sys
 import threading
@@ -119,6 +122,130 @@ print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
 
     def test_duplicate_discovery_fails_before_execution(self):
         self.assertNotEqual(self.run_groups(cases=self.cases * 2)[0], 0)
+
+
+class HookGroups(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        scripts = self.root / "scripts"
+        scripts.mkdir()
+        source = Path(runner.__file__).parent
+        # Exercise the real shell traps and Swift stage, stopping before daemon boot.
+        shell = (source / "run_tests.sh").read_text().split("# Start exactly once, after Swift")[0]
+        (scripts / "run_tests.sh").write_text(shell + '\nexit "$exit_status"\n')
+        (scripts / "swift_groups.py").write_text(
+            (source / "swift_groups.py").read_text().replace("SILENCE = 600", "SILENCE = 2"))
+        (scripts / "supervise-test-daemon.py").write_text("""
+import os, sys, time
+from pathlib import Path
+if not sys.argv[1].startswith("--"):
+    (Path(sys.argv[2]) / "supervisor-ready").touch()
+    while os.getppid() == int(sys.argv[1]):
+        time.sleep(.05)
+""")
+        fixtures = self.root / "flow-bar/Tests/VoiceBarTests/Fixtures"
+        fixtures.mkdir(parents=True)
+        for name in ("zero_rms", "clean_speech", "high_noise"):
+            (fixtures / (name + ".wav")).touch()
+        (self.root / "VoiceBarPackageTests.xctest").mkdir()
+        for tool in ("swift", "xcrun"):
+            path = self.root / tool
+            path.write_text("#!" + sys.executable + "\n" + """
+import os, subprocess, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+args = sys.argv[1:]
+if Path(__file__).name == "swift":
+    assert args[1:5] == ["--scratch-path", str(root / ".build.noindex/swift"),
+                         "--package-path", str(root / "flow-bar")]
+    with (root / "calls").open("a") as log:
+        print(args[0], *args[5:], file=log)
+    if "--show-bin-path" in args:
+        print(root)
+    elif "list" in args:
+        for case in """ + repr(SwiftGroups.cases) + """:
+            print(case)
+    sys.exit(0)
+assert args[:2] == ["xctest", "-XCTest"]
+assert os.environ["VOICEBAR_SNAPSHOTS"] == "1"
+assert os.environ["VOICEBAR_SNAPSHOTS_RECORD"] == "0"
+case = args[2].replace("/", " ")
+name = case.split()[1]
+mode = os.environ["CASE"]
+if mode == "abort" or (mode == "hang" and name == "testB"):
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+    (root / name).write_text(f"{os.getpid()} {child.pid}")
+    time.sleep(15)
+if mode == "missing" and name == "testC":
+    sys.exit(0)
+outcome = "failed" if name == mode else "passed"
+print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
+""")
+            path.chmod(0o755)
+
+    def launch(self, mode, groups="1"):
+        return subprocess.Popen(["bash", "scripts/run_tests.sh"], cwd=self.root,
+            env=dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
+                     TMPDIR=str(self.root), CASE=mode, VOICELAYER_SWIFT_GROUPS=groups),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+    def test_switch(self):
+        with self.launch("pass", "0") as child:
+            output = child.communicate(timeout=10)[0]
+            self.assertEqual(child.returncode, 0, output)
+            self.assertEqual((self.root / "calls").read_text().splitlines(), ["build", "test"])
+
+    def test_build_once(self):
+        with self.launch("pass") as child:
+            output = child.communicate(timeout=10)[0]
+            self.assertEqual(child.returncode, 0, output)
+            self.assertEqual((self.root / "calls").read_text().splitlines(),
+                             ["build --build-tests", "test list --skip-build", "build --show-bin-path"])
+            self.assertIn("Swift XCTest summary (3 listed)", output)
+
+    def test_each_failure_and_missing(self):
+        for mode in ("testA", "testB", "testC", "missing"):
+            with self.subTest(mode=mode), self.launch(mode) as child:
+                output = child.communicate(timeout=10)[0]
+                self.assertNotEqual(child.returncode, 0, output)
+                case = next(c for c in SwiftGroups.cases if c.endswith(mode if mode != "missing" else "testC"))
+                self.assertIn(("missing " if mode == "missing" else "failed ") + case, output)
+
+    def assert_gone(self, count):
+        pids = [pid for path in self.root.glob("test?") for pid in path.read_text().split()]
+        self.assertEqual(len(pids), count)
+        for _ in range(50):
+            rows = subprocess.run(["ps", "-p", ",".join(pids), "-o", "stat="],
+                                  text=True, capture_output=True)
+            if not any("Z" not in s for s in rows.stdout.split()):
+                self.assertIn(rows.returncode, (0, 1))
+                self.assertFalse(rows.stderr)
+                return
+            time.sleep(.05)
+        self.fail("live fixture processes " + rows.stdout)
+
+    def test_one_hang(self):
+        with self.launch("hang") as child:
+            output = child.communicate(timeout=10)[0]
+            self.assertNotEqual(child.returncode, 0, output)
+            self.assertIn("[settings] silent for 2s", output)
+            self.assert_gone(2)
+
+    def test_shell_abort(self):
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(sig=sig), self.launch("abort") as child:
+                for _ in range(100):
+                    if child.poll() is not None or len(list(self.root.glob("test?"))) == 3:
+                        break
+                    time.sleep(.02)
+                child.send_signal(sig)
+                output = child.communicate(timeout=5)[0]
+                self.assertEqual(child.returncode, 143 if sig == signal.SIGTERM else -9, output)
+                self.assert_gone(6)
+                for path in self.root.glob("test?"):
+                    path.unlink()
 
 
 if __name__ == "__main__":

@@ -225,7 +225,7 @@ function repo() {
     copyFileSync(join(repoRoot, file), join(work, file));
   }
   chmodSync(join(work, ".githooks/pre-push"), 0o755);
-  put("scripts/run_tests.sh", 'printf "%s\\n" "$*" > "$SUITE_RECORD"\nexit "${SUITE_STATUS:-0}"\n');
+  put("scripts/run_tests.sh", 'printf "%s\\n" "$*" > "$SUITE_RECORD"\nprintf "%s" "$VOICELAYER_SWIFT_GROUPS" > "$SUITE_RECORD.groups"\nexit "${SUITE_STATUS:-0}"\n');
   put("src/stt.ts", "export {};\n");
   put("src/old.ts", "export const old = 'a file with enough text to be seen as renamed';\n");
   put("src/tool.sh", "true\n");
@@ -305,6 +305,7 @@ describe("the real hook skips Swift only when nothing can reach it", () => {
       // The Swift rule's own line: the release-only check before it uses some of the same words.
       expect(r.err.split("\n").find((line) => line.includes("Swift suite RUNS: ")) ?? "").toContain(why);
       expect({ code: r.code, ran: r.ran }).toEqual({ code: 0, ran: "all" });
+      if (name === "a tag beside the branch") expect(readFileSync(record + ".groups", "utf8")).toBe("0");
     }, SUBPROCESS_TEST_TIMEOUT_MS);
   }
 
@@ -335,7 +336,7 @@ describe("the real hook skips Swift only when nothing can reach it", () => {
 describe("run_tests.sh --without-swift leaves out Swift and nothing else", () => {
   /** The real runner with stand-in tools that note their calls. */
   function runner(args: string[], fail: "swift" | "bun" | "" = "") {
-    for (const file of ["scripts/run_tests.sh", "scripts/supervise-test-daemon.py", "scripts/apply-voicebar-f5-hidutil.sh", "launchd/com.voicelayer.f5-to-f18-hidutil.plist"]) {
+    for (const file of ["scripts/run_tests.sh", "scripts/swift_groups.py", "scripts/supervise-test-daemon.py", "scripts/apply-voicebar-f5-hidutil.sh", "launchd/com.voicelayer.f5-to-f18-hidutil.plist"]) {
       mkdirSync(dirname(join(work, file)), { recursive: true });
       copyFileSync(join(repoRoot, file), join(work, file));
     }
@@ -343,11 +344,21 @@ describe("run_tests.sh --without-swift leaves out Swift and nothing else", () =>
     const bin = join(root, "bin"), calls = join(root, "calls");
     mkdirSync(bin, { recursive: true });
     const tool = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}`, { mode: 0o755 });
-    tool("swift", `echo "swift $1" >> "${calls}"\n[ "$1 ${fail}" = "test swift" ] && exit 1\nexit 0\n`);
+    tool("swift", `echo "swift $1" >> "${calls}"
+if [[ "$*" == *--show-bin-path* ]]; then
+  mkdir -p "${bin}/VoiceBarPackageTests.xctest"
+  echo "${bin}"
+elif [[ "$1" == test ]]; then
+  echo VoiceBarUITests.NotchSurfaceHostedFlowTests/testA
+  echo VoiceBarUITests.SettingsPolishS5Tests/testB
+  echo VoiceBarTests.NewTests/testC
+fi`);
+    tool("xcrun", `echo "Test Case '-[$(echo "$3" | tr / ' ')]' passed (0.001 seconds)"
+if [[ "$3" == */testC && "${fail}" == swift ]]; then exit 1; fi`);
     tool("bun", `if [ "$1" = run ]; then exec python3 -c 'import os, socket, time\nfolder, name = os.path.split(os.environ["VOICELAYER_MCP_SOCKET_PATH"]); os.chdir(folder)\ns = socket.socket(socket.AF_UNIX); s.bind(name); s.listen(); time.sleep(60)'; fi\necho "bun $*" >> "${calls}"\n[ "${fail}" = bun ] && exit 1\nexit 0\n`);
     tool("plutil", "exit 0\n");
     const r = Bun.spawnSync(["bash", join(work, "scripts/run_tests.sh"), ...args], {
-      stdout: "pipe", stderr: "pipe", env: { ...process.env, ...fixtureEnv(), PATH: `${bin}:${process.env.PATH}`, TMPDIR: `${root}/` },
+      stdout: "pipe", stderr: "pipe", env: { ...process.env, ...fixtureEnv(), VOICELAYER_SWIFT_GROUPS: "1", PATH: `${bin}:${process.env.PATH}`, TMPDIR: `${root}/` },
     });
     return { code: r.exitCode, out: r.stdout.toString(), calls: readFileSync(calls, "utf8").trim().split("\n") };
   }
@@ -355,7 +366,8 @@ describe("run_tests.sh --without-swift leaves out Swift and nothing else", () =>
 
   test("without the argument: Swift build, Swift tests, then Bun", () => {
     const r = runner([]);
-    expect(r.calls).toEqual(["swift build", "swift test", bunTest]);
+    expect(r.calls).toEqual(["swift build", "swift test", "swift build", bunTest]);
+    expect(r.out).toContain("Swift XCTest summary (3 listed)");
     expect(r.code, r.out).toBe(0);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
@@ -367,7 +379,9 @@ describe("run_tests.sh --without-swift leaves out Swift and nothing else", () =>
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   test("a red Swift or Bun suite is red", () => {
-    expect(runner([], "swift").code).toBe(1);
+    const failed = runner([], "swift");
+    expect(failed.code).toBe(1);
+    expect(failed.calls.at(-1)).toBe(bunTest);
     expect(runner([], "bun").code).toBe(1);
     expect(runner(["--without-swift"], "bun").code).toBe(1);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
