@@ -14,6 +14,98 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import polish_copy_ahead as ahead
 
 
+class Residency(unittest.TestCase):
+    def test_reset_failure_retries_without_renewing(self):
+        for failures in (1, 3):
+            limits, waits, clock = [], [], [0]
+
+            def set_limit(value):
+                limits.append(value)
+                if value == 0 and limits.count(0) <= failures:
+                    raise RuntimeError()
+
+            mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                                 get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                                 set_wired_limit=set_limit)
+
+            class Generator:
+                requests = SimpleQueue()
+                _stop = _is_distributed = False
+
+                def _next_request(self, timeout=None):
+                    waits.append(timeout)
+
+                def _serve_single(self, item):
+                    pass
+
+                def _generate(self):
+                    item = (None, None, SimpleNamespace(max_tokens=80))
+                    self._serve_single(item)
+                    clock[0] = 601
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    self._next_request(.1)
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    return list(limits)
+
+            with patch("time.monotonic", lambda: clock[0]), contextlib.redirect_stderr(io.StringIO()) as log:
+                ahead.install_hold(Generator, mx)
+                before_exit = Generator()._generate()
+            self.assertEqual(before_exit, [192 << 20] + [0] * (failures + 1))
+            self.assertEqual(limits, before_exit)
+            self.assertEqual(len(log.getvalue().splitlines()), 1)
+            if failures == 3:
+                self.assertEqual(waits[1:], [.5, .5])
+
+    def test_removed_flag_in_comment_is_not_an_argument(self):
+        source = 'parser.add_argument("--prompt-cache-size")\n# parser.add_argument("--prompt-cache-bytes")'
+        args = ["--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
+        with patch("importlib.util.find_spec", return_value=SimpleNamespace(submodule_search_locations=["."])), \
+                patch("builtins.open", return_value=io.StringIO(source)):
+            ahead.drop_unknown_limits(args)
+        self.assertEqual(args, ["--prompt-cache-size", "1"])
+
+    def test_wait_only_between_requests(self):
+        events = []
+        clock = [0]
+        mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                             get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                             set_wired_limit=events.append, array=lambda x: x[0],
+                             eval=lambda value: events.append("beat"))
+
+        class Generator:
+            requests = SimpleQueue()
+            _stop = _is_distributed = False
+            waiting = None
+
+            def _next_request(self, timeout=None):
+                return self.waiting
+
+            def _serve_single(self, item):
+                events.append("serve")
+
+            def _generate(self):
+                warm = (None, None, SimpleNamespace(max_tokens=1))
+                self._serve_single(warm)
+                clock[0] = 1
+                self.waiting = warm
+                self._next_request(.1)
+                self.waiting = None
+                self._next_request(None)  # active batch
+                self._next_request(.1)
+                clock[0] = 599
+                self._serve_single(warm)
+                clock[0] = 601
+                self._next_request(.1)
+                self._serve_single((None, None, SimpleNamespace(max_tokens=80)))
+
+        with patch("time.monotonic", lambda: clock[0]):
+            ahead.install_hold(Generator, mx)
+            Generator()._generate()
+        self.assertEqual(events, ["serve", 192 << 20, "beat", "serve", 0, "serve", 192 << 20, 0])
+
+
 class Layer:
     def __init__(self):
         self.ids = [90]
@@ -35,10 +127,21 @@ class CopyAhead(unittest.TestCase):
                 patch.dict(os.environ, VOICELAYER_POLISH_CREDENTIAL=secrets.token_hex()), \
                 contextlib.redirect_stderr(errors):
             ahead.main()
+            self.installed = install.call_args
             self.assertEqual(run.call_count, 1)
             self.assertNotIn("VOICELAYER_POLISH_CREDENTIAL", os.environ)
             self.assertEqual(sys.argv, argv[1:])
             return install.call_count, sys.path[:], errors.getvalue().splitlines()
+
+    def test_hold_is_specific_to_the_checked_metal_queue(self):
+        for version, mac, switch, enabled in [
+            ("0.31.2", "15.0", "1", True), ("0.31.2", "14.6", "1", False),
+            ("0.31.2", "26.0", "0", False), ("0.32.0", "26.0", "1", False),
+        ]:
+            with patch("platform.mac_ver", return_value=(mac, "", "")), patch.dict(
+                    os.environ, VOICELAYER_STT_HOLD_MEMORY=switch):
+                self.launch("0.31.3", version)
+                self.assertEqual(self.installed.args, (enabled,))
 
     def test_only_checked_pairs_install(self):
         for lm, mlx, count in [("0.31.3", "0.31.2", 1), ("0.31.3", "0.32.0", 1),

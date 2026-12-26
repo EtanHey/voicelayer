@@ -10,6 +10,8 @@ import json
 import math
 import os
 from pathlib import Path
+import platform
+import select
 import struct
 import sys
 import threading
@@ -212,9 +214,107 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
     return value
 
 
-def serve(model, mx, np, source, output):
+BEAT_SECONDS = 0.5
+HOLD_SECONDS = 600
+
+
+class MemoryHold:
+    def __init__(self, mx, limit):
+        self.mx = mx
+        self.limit = limit
+        self.previous = None
+        self.used()
+
+    def used(self):
+        if self.limit is None:
+            return
+        try:
+            if self.previous is None:
+                self.previous = self.mx.set_wired_limit(self.limit)
+            self.until = time.monotonic() + HOLD_SECONDS
+            self.next_beat = time.monotonic() + BEAT_SECONDS
+        except Exception:
+            self.disable()
+
+    def release(self):
+        if self.previous is not None:
+            self.mx.set_wired_limit(self.previous)
+            self.previous = None
+
+    def disable(self):
+        self.limit = None
+        with contextlib.suppress(Exception):
+            self.release()
+        print("Parakeet memory hold unavailable", file=sys.stderr)
+
+    def timeout(self):
+        if self.previous is None or self.limit is None:
+            return None
+        return max(0, min(self.next_beat, self.until) - time.monotonic())
+
+    def tick(self):
+        try:
+            if time.monotonic() >= self.until:
+                self.release()
+            else:
+                # MLX 0.32.4 Metal attaches residency sets at command commit.
+                # Submit on the decode thread's default GPU stream.
+                self.mx.eval(self.mx.array([1]) + 1)
+                self.next_beat = time.monotonic() + BEAT_SECONDS
+        except Exception:
+            self.disable()
+
+    def lines(self, source):
+        # TextIOWrapper can read ahead past a newline, hiding queued requests
+        # from select. Drain complete commands before waiting for another beat.
+        fd = source.fileno()
+        pending = b""
+        while True:
+            if not select.select([fd], [], [], self.timeout())[0]:
+                self.tick()
+                continue
+            data = os.read(fd, 65536)
+            if not data:
+                if pending:
+                    yield pending.decode("utf-8", "surrogateescape")
+                return
+            *lines, pending = (pending + data).split(b"\n")
+            for line in lines:
+                yield line.decode("utf-8", "surrogateescape") + "\n"
+
+
+def start_hold(mx):
+    if os.environ.get("VOICELAYER_STT_HOLD_MEMORY") == "0":
+        return None
+    try:
+        if int(platform.mac_ver()[0].split(".")[0]) < 15:
+            raise RuntimeError("Metal residency requires macOS 15")
+        # Allow 64 MiB for heap and allocation rounding, capped at one eighth.
+        cap = mx.device_info()["max_recommended_working_set_size"] // 8
+        active = mx.get_active_memory()
+        if min(cap, active) <= 0:
+            raise ValueError("No working set")
+        hold = MemoryHold(mx, min(active + (64 << 20), cap))
+        return hold if hold.limit is not None else None
+    except Exception:
+        print("Parakeet memory hold unavailable", file=sys.stderr)
+        return None
+
+
+def serve(model, mx, np, source, output, hold=None):
+    if hold is None:
+        return serve_commands(model, mx, np, source, output, None)
+    try:
+        return serve_commands(model, mx, np, hold.lines(source), output, hold)
+    finally:
+        with contextlib.suppress(Exception):
+            hold.release()
+
+
+def serve_commands(model, mx, np, source, output, hold):
     for line in source:
         request_id = None
+        op = None
         fatal = False
         try:
             if len(line) > 65536:
@@ -248,6 +348,9 @@ def serve(model, mx, np, source, output):
             response = {"id": request_id, "ok": False, "code": type(error).__name__, "fatal": fatal}
             if isinstance(error, ReturnedDecodeError):
                 response.update({"status": error.status, "attempt": error.attempt})
+        finally:
+            if hold is not None and op == "transcribe" and not fatal:
+                hold.used()
         output.write(json.dumps(response, allow_nan=False) + "\n")
         output.flush()
         if fatal:
@@ -281,7 +384,7 @@ def main():
         if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
             raise ValueError("Expected the 16kHz Parakeet model")
         mx.synchronize()
-    return serve(model, mx, np, sys.stdin, sys.stdout)
+    return serve(model, mx, np, sys.stdin, sys.stdout, start_hold(mx))
 
 
 if __name__ == "__main__":
