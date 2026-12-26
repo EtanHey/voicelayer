@@ -5,7 +5,9 @@ import importlib
 import importlib.metadata
 import math
 import os
-import runpy
+import hmac
+import io
+import json
 import sys
 
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
@@ -315,11 +317,83 @@ def install():
     gen.generate_step = step
 
 
+def unique_object(pairs):
+    obj = dict(pairs)
+    if len(pairs) != len(obj):
+        raise ValueError()
+    return obj
+
+
+def accepts(handler, authorization):
+    headers = handler.headers
+    host, port = handler.server.server_address[:2]
+    auth = headers.get_all("Authorization", [])
+    if (headers.defects or headers.get_all("Host") != [f"{host}:{port}"]
+            or handler.requestline.split()[1] != handler.path
+            or "Origin" in headers or "Transfer-Encoding" in headers
+            or len(auth) != 1 or not auth[0].isascii()
+            or not hmac.compare_digest(auth[0], authorization)):
+        return False
+    if handler.command == "GET":
+        return handler.path in ("/v1/models", "/health")
+    if handler.command != "POST" or handler.path != "/v1/chat/completions":
+        return False
+    lengths = headers.get_all("Content-Length", [])
+    if len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdigit():
+        return False
+    try:
+        size = int(lengths[0])
+        raw = handler.rfile.read(size)
+        body = json.loads(raw.decode(), object_pairs_hook=unique_object)
+    except (ValueError, OverflowError, RecursionError, OSError):
+        return False
+    if (len(raw) != size or not isinstance(body, dict) or not body.get("model")
+            or body.get("model") != handler.response_generator.cli_args.model
+            or any(key.startswith(("adapter", "draft", "num_draft")) for key in body)):
+        return False
+    handler.rfile = io.BytesIO(raw)
+    return True
+
+
+def start_server(credential):
+    from mlx_lm import server
+    handler = server.APIHandler
+    parse = handler.parse_request
+    send = handler.send_header
+    authorization = "Bearer " + credential
+
+    def parse_request(self):
+        if not parse(self):
+            return False
+        if accepts(self, authorization):
+            return True
+        self.close_connection = True
+        self.send_response(403)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return False
+
+    def send_header(self, keyword, value):
+        if not keyword.lower().startswith("access-control-"):
+            send(self, keyword, value)
+
+    handler.parse_request = parse_request
+    handler.send_header = send_header
+    handler.log_message = lambda *args: None
+    server.main()
+
+
 def main():
+    credential = os.environ.pop("VOICELAYER_POLISH_CREDENTIAL", "")
+    if not credential:
+        raise SystemExit("Polish launch credential required")
+    generation = os.environ.pop("VOICELAYER_POLISH_GENERATION", "copy")
     sys.argv = sys.argv[1:]
     # Match direct execution of the console script before importing MLX.
     if not getattr(sys.flags, "safe_path", False):
         sys.path[0] = os.path.dirname(os.path.realpath(sys.argv[0]))
+    if generation == "stock":
+        return start_server(credential)
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
@@ -329,7 +403,7 @@ def main():
             say("off: MLX-LM {} with MLX {} is not a checked pair, using stock generation".format(*versions))
     except Exception:
         fallback()
-    runpy.run_path(sys.argv[0], run_name="__main__")
+    start_server(credential)
 
 
 if __name__ == "__main__":

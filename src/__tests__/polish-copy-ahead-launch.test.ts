@@ -11,7 +11,7 @@ import {
   type EnsureSTTPolishServerOptions,
 } from "../stt-polish-server";
 
-const isCopy = (command: string[]) => command[2]?.endsWith("/polish_copy_ahead.py") ?? false;
+const isLauncher = (command: string[]) => command[2]?.endsWith("/polish_copy_ahead.py") ?? false;
 
 describe("copy-ahead launch", () => {
   useFakePolishProbe();
@@ -28,7 +28,17 @@ describe("copy-ahead launch", () => {
       "mlx_lm/server.py": `class ResponseGenerator:
     def _serve_single(self, item): pass
 class APIHandler:
+    def parse_request(self): pass
+    def send_header(self, keyword, value): pass
     def handle_chat_completions(self): pass
+def main():
+    import json, os, sys
+    from mlx_lm import generate, tokenizer_utils
+    assert "VOICELAYER_POLISH_CREDENTIAL" not in os.environ
+    assert APIHandler.parse_request.__module__ != __name__
+    hooks = [ResponseGenerator._serve_single, APIHandler.handle_chat_completions,
+             generate.generate_step, tokenizer_utils.BPEStreamingDetokenizer.__init__]
+    print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in hooks], args=sys.argv[1:])))
 `,
       "mlx_lm/generate.py": "def generate_step(): pass\n",
       "mlx_lm/tokenizer_utils.py": "class BPEStreamingDetokenizer:\n    def __init__(self, tokenizer): pass\n",
@@ -38,11 +48,7 @@ class APIHandler:
       "mlx/__init__.py": "",
       "mlx/core.py": "",
       "mlx_lm.server": `#!/usr/bin/python3
-import json, sys
-from mlx_lm import generate, server, tokenizer_utils
-hooks = [server.ResponseGenerator._serve_single, server.APIHandler.handle_chat_completions,
-         generate.generate_step, tokenizer_utils.BPEStreamingDetokenizer.__init__]
-print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in hooks], args=sys.argv[1:])))
+raise AssertionError("expected module entrypoint")
 `,
     };
     for (const [name, text] of Object.entries(files)) await Bun.write(join(dir, name), text);
@@ -59,7 +65,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
         findBinary: () => binary, probeCacheCaps: async () => true, isEndpointReady: async () => ready,
         spawn: (args, { env }) => {
           expect(env?.VOICELAYER_STT_POLISH_COPY_AHEAD).toBe(value);
-          launcher = isCopy(args);
+          launcher = isLauncher(args);
           const child = Bun.spawnSync(args, { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" });
           out = child.stdout.toString();
           err = child.stderr.toString().trim();
@@ -76,31 +82,39 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
     const all = [true, true, true, true], none = [false, false, false, false];
     for (const mlx of ["0.31.2", "0.32.0"]) {
       expect(await start("0.31.3", mlx)).toEqual({ launcher: true, patched: all, err: "copy-ahead installed" });
-      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: false, patched: none, err: "" });
+      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: true, patched: none, err: "" });
     }
     for (const [lm, mlx] of [["0.31.3", "0.33.0"], ["0.31.2", "0.31.2"], ["0.32.0", "0.32.0"]] as const) {
       expect(await start(lm, mlx)).toEqual({ launcher: true, patched: none,
         err: `copy-ahead off: MLX-LM ${lm} with MLX ${mlx} is not a checked pair, using stock generation` });
     }
-    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: false, patched: none, err: "" });
+    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: true, patched: none, err: "" });
   });
 
   describe("when a server ends without being stopped", () => {
     const crash = "[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts";
 
-    async function manager(diesOnStart: (command: string[]) => boolean) {
+    async function manager(diesOnStart: (copy: boolean) => boolean) {
       const binary = join(process.env.VOICELAYER_STATE_DIR!, "crash-fixture-mlx_lm.server");
       await Bun.write(binary, "#!/usr/bin/python3\n");
-      const commands: string[][] = [], lines: string[] = [];
+      const credentials = new Set<string>();
+      const commands: boolean[] = [], lines: string[] = [];
       let exit = () => {};
       let alive = false;
       const options: EnsureSTTPolishServerOptions = {
         env: sttTestPaths(), findBinary: () => binary, probeCacheCaps: async () => true,
         isEndpointReady: async () => alive, isProcessAlive: () => alive,
         findPortOwnerPids: () => alive ? [900 + commands.length] : [],
-        spawn: args => {
-          commands.push(args);
-          alive = !diesOnStart(args);
+        spawn: (args, { env }) => {
+          const credential = env.VOICELAYER_POLISH_CREDENTIAL;
+          expect(isLauncher(args)).toBe(true);
+          expect(credential?.length).toBe(64);
+          expect(credentials.has(credential)).toBe(false);
+          expect(args.join(" ").includes(credential)).toBe(false);
+          credentials.add(credential);
+          const copy = env.VOICELAYER_POLISH_GENERATION === "copy";
+          commands.push(copy);
+          alive = !diesOnStart(copy);
           const exited = alive ? new Promise<number>(resolve => { exit = () => { alive = false; resolve(1); }; }) : Promise.resolve(1);
           return { pid: 900 + commands.length, exited, kill: () => exit() };
         },
@@ -119,21 +133,21 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
       await exit();
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
-      expect(commands.map(isCopy)).toEqual([true, false, false]);
+      expect(commands).toEqual([true, false, false]);
       expect(crashes()).toBe(1);
     });
 
     it("replaces one that dies during startup at once", async () => {
-      const { commands, options, crashes } = await manager(isCopy);
+      const { commands, options, crashes } = await manager(copy => copy);
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready", pid: 902 });
-      expect(commands.map(isCopy)).toEqual([true, false]);
+      expect(commands).toEqual([true, false]);
       expect(crashes()).toBe(1);
     });
 
     it("tries the stock server only once when that dies too", async () => {
       const { commands, options } = await manager(() => true);
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "launch-failed" });
-      expect(commands.map(isCopy)).toEqual([true, false]);
+      expect(commands).toEqual([true, false]);
     });
 
     it("keeps copy-ahead after a planned stop", async () => {
@@ -141,7 +155,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       await ensureSTTPolishServer(options);
       await stopSTTPolishServerAndWait();
       await ensureSTTPolishServer(options);
-      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(commands).toEqual([true, true]);
       expect(crashes()).toBe(0);
     });
 
@@ -150,7 +164,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       const slow = { ...options, isEndpointReady: async () => false, startupTimeoutMs: 20 };
       expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
-      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(commands).toEqual([true, true]);
       expect(crashes()).toBe(0);
     });
 
@@ -161,7 +175,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
       await stopSTTPolishServerAndWait();
       await ensureSTTPolishServer(options);
-      expect(commands.map(isCopy)).toEqual([true, true, false, false]);
+      expect(commands).toEqual([true, true, false, false]);
       expect(lines.filter(line => line.includes("not ready in time twice in a row"))).toHaveLength(1);
     });
 
@@ -173,7 +187,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
       await stopSTTPolishServerAndWait();
       expect(await ensureSTTPolishServer(slow)).toMatchObject({ status: "timeout" });
       expect(await ensureSTTPolishServer(options)).toMatchObject({ status: "ready" });
-      expect(commands.map(isCopy)).toEqual([true, true, true, true]);
+      expect(commands).toEqual([true, true, true, true]);
     });
 
     it("keeps copy-ahead after a forced restart of its own silent server", async () => {
@@ -186,7 +200,7 @@ print(json.dumps(dict(patched=[not f.__module__.startswith("mlx_lm") for f in ho
         killProcess: (pid, signal) => { signals.push([pid, signal]); void exit(); },
       });
       expect(signals).toEqual([[901, "SIGTERM"]]);
-      expect(commands.map(isCopy)).toEqual([true, true]);
+      expect(commands).toEqual([true, true]);
       expect(crashes()).toBe(0);
     });
   });

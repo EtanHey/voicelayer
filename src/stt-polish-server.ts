@@ -1,4 +1,5 @@
 import { dlopen, ptr } from "bun:ffi";
+import { randomBytes } from "node:crypto";
 import { residencyBusy } from "./model-residency-busy";
 import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
@@ -13,6 +14,8 @@ import { resolveBinary } from "./resolve-binary";
 import { appendControlLayerEvent } from "./control-layer-journal";
 import {
   DEFAULT_POLISH_ENDPOINT,
+  bindPolishLaunch,
+  polishHttpOptions,
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
   getSTTPolishMode,
@@ -96,12 +99,9 @@ let copyAheadSlowStarts = 0;
 // Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
 const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
 
-// On by default. The launcher itself runs the stock server on any version pair it does not list.
-// Any set value that is not a yes is a no, so a mistyped off switch still works.
 // Use the console script's own interpreter. A different python on PATH may
 // have a completely different MLX installation. Keep the script in argv for ps.
-function polishCommand(binary: string, env: STTPolishEnv, log: (message: string) => void): string[] {
-  if (copyAheadCrashed || !/^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
+function polishCommand(binary: string): string[] | null {
   try {
     const launcher = join(import.meta.dir, "polish_copy_ahead.py");
     accessSync(launcher, constants.R_OK);
@@ -114,9 +114,8 @@ function polishCommand(binary: string, env: STTPolishEnv, log: (message: string)
     } finally {
       closeSync(fd);
     }
-  } catch { /* Missing launcher or unreadable script. Keep stock startup. */ }
-  log("[voicelayer-polish] copy-ahead unavailable, using stock launcher");
-  return [binary];
+  } catch { /* Unavailable launcher or interpreter. */ }
+  return null;
 }
 
 /**
@@ -434,6 +433,14 @@ export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishP
 }
 
 let polishProcess: ManagedPolishProcess | null = null;
+let releasePolishLaunch: (() => void) | undefined;
+
+function clearPolishProcess() {
+  releasePolishLaunch?.();
+  releasePolishLaunch = undefined;
+  polishProcess = null;
+}
+
 let stoppingPolishProcess: ManagedPolishProcess | null = null;
 let polishLaunch: Promise<STTPolishServerStatus> | null = null;
 let queuedPolishDeadline = 0;
@@ -532,7 +539,7 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
   }
   if (!retainReapedOwners) {
     reapedOwnerPids.clear();
-    polishProcess = null;
+    clearPolishProcess();
     stoppingPolishProcess = null;
   }
 }
@@ -628,7 +635,7 @@ export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishSer
       exited = await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_SHUTDOWN_STEP_MS, options);
     } catch { exited = false; }
     if (!exited) { confirmed = false; continue; }
-    if (polishProcess === proc) polishProcess = null;
+    if (polishProcess === proc) clearPolishProcess();
     if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
   }
   if (!confirmed) (options.log ?? console.error)('[voicelayer] {"event":"polish_shutdown_unconfirmed"}');
@@ -649,7 +656,7 @@ export async function stopSTTPolishServerAndWait(): Promise<void> {
   if (!(await escalatePolishProcessExit(proc, POLISH_STOP_EXIT_TIMEOUT_MS))) {
     throw new Error(`Polish server unload unconfirmed (PID ${proc.pid})`);
   }
-  if (polishProcess === proc) polishProcess = null;
+  if (polishProcess === proc) clearPolishProcess();
   if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
 }
 
@@ -761,18 +768,9 @@ async function startAndWaitForPolishServer(
   const existingPid = existingPolishOwner(options);
   if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
 
-  const command = polishCommand(binary, env, log);
-  const copyAhead = command.length > 1;
-  const args = [
-    ...command,
-    "--model",
-    DEFAULT_POLISH_MODEL,
-    "--host",
-    DEFAULT_POLISH_HOST,
-    "--port",
-    String(DEFAULT_POLISH_PORT),
-    ...(await polishCacheCapArgs(binary, options)),
-  ];
+  const spec = await polishLaunchSpec(binary, DEFAULT_POLISH_PORT, env, options);
+  if (!spec) return { status: "launch-failed", error: "Polish Python launcher unavailable" };
+  const { args, childEnv, copyAhead } = spec;
   if (cancelled()) return { status: "disabled" };
   appendEvent(
     "transcription.polish_server_starting",
@@ -793,7 +791,8 @@ async function startAndWaitForPolishServer(
   if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
   ownerWatch = null;
   if (shuttingDown) return { status: "disabled" };
-  const proc = spawnPolishServer(args, options);
+  const proc = spawnPolishServer(args, options, childEnv);
+  releasePolishLaunch = bindPolishLaunch(endpoint, childEnv.VOICELAYER_POLISH_CREDENTIAL, proc.exited);
   polishProcess = proc;
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
   polishBaseline = null;
@@ -812,7 +811,7 @@ async function startAndWaitForPolishServer(
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
       if (polishProcess !== proc && stoppingPolishProcess !== proc) return;
-      if (polishProcess === proc) polishProcess = null;
+      if (polishProcess === proc) clearPolishProcess();
       if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
       publishSTTPolishServerStatus({ status: "stopped" });
     },
@@ -1021,7 +1020,7 @@ function getDefaultPolishPortOwnerPids(
 function existingPolishOwner(options: EnsureSTTPolishServerOptions): number | undefined {
   if (polishProcess) {
     if (isPolishProcessAlive(polishProcess.pid, options)) return polishProcess.pid;
-    polishProcess = null;
+    clearPolishProcess();
   }
   // A terminating orphan can release its port before releasing its model.
   for (const pid of reapedOwnerPids) {
@@ -1118,14 +1117,31 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
+export async function polishLaunchSpec(binary: string, port: number, env: STTPolishEnv,
+  options: EnsureSTTPolishServerOptions) {
+  const command = polishCommand(binary) ?? (options.spawn
+    ? ["python3", "-B", join(import.meta.dir, "polish_copy_ahead.py"), binary] : null);
+  if (!command) return null;
+  // The launcher checks version support separately. Only a recognized yes or an unset switch opts in.
+  const copyAhead = !copyAheadCrashed && /^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "");
+  const args = [
+    ...command, "--model", DEFAULT_POLISH_MODEL, "--host", DEFAULT_POLISH_HOST, "--port", String(port),
+    ...(await polishCacheCapArgs(binary, options)),
+  ];
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(options.env ?? process.env)) {
+    if (typeof value === "string") childEnv[key] = value;
+  }
+  childEnv.VOICELAYER_POLISH_CREDENTIAL = randomBytes(32).toString("hex");
+  childEnv.VOICELAYER_POLISH_GENERATION = copyAhead ? "copy" : "stock";
+  return { args, copyAhead, childEnv };
+}
+
 function spawnPolishServer(
   args: string[],
   options: EnsureSTTPolishServerOptions,
+  env: Record<string, string>,
 ): ManagedPolishProcess {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(options.env ?? process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
   return (
     options.spawn?.(args, { stdout: "pipe", stderr: "pipe", env }) ??
     Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env })
@@ -1173,7 +1189,7 @@ async function isReady(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1_500);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { ...polishHttpOptions(endpoint), signal: controller.signal });
     return response.ok;
   } catch {
     return false;
