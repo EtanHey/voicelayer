@@ -17,10 +17,16 @@
  * be EXACTLY that value, re-read immediately before the signal. Legacy locks,
  * unknown or changed start times and stale observations claim without killing.
  * argv is never consulted: identity is the generation, not the launch spelling.
+ *
+ * AIDEV-NOTE: a missing file is not a lost lock. macOS's nightly tmp_cleaner
+ * deletes files in /tmp left untouched for over three days, so a long-running
+ * daemon loses its file while it still owns the lock. The ownership check puts
+ * it back, create-only, until this process releases or loses the lock.
  */
 
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import { existsSync, lstatSync, readFileSync, unlinkSync } from "fs";
+import { randomUUID } from "crypto";
+import { linkSync, lstatSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "fs";
 import { isAbsolute, join, relative, resolve, sep } from "path";
 import { safeWriteFileSync } from "./paths";
 
@@ -206,17 +212,30 @@ function signalIfSameGeneration(
   }
 }
 
-/** Read and parse the PID file. Returns null if missing, corrupt, or invalid. */
-function readPidFile(pidPath: string = getMcpPidFilePath()): PidLockData | null {
+/** Read the PID file, telling a missing file from a corrupt or unreadable one. */
+function inspectPidFile(pidPath: string): PidLockData | "missing" | "damaged" {
   try {
-    if (!existsSync(pidPath)) return null;
-    const content = readFileSync(pidPath, "utf-8").trim();
-    if (!content) return null;
-    const data = JSON.parse(content);
-    if (!data || typeof data.pid !== "number") return null;
-    return data as PidLockData;
-  } catch {
-    return null;
+    const data = JSON.parse(readFileSync(pidPath, "utf-8"));
+    return data && typeof data.pid === "number" ? (data as PidLockData) : "damaged";
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "damaged";
+  }
+}
+
+/** Locks this process took and has neither released nor lost, by path. */
+const heldLocks = new Map<string, { record: string; writeFailed: boolean }>();
+
+/**
+ * Hold the lock whose file this process just wrote, unless the file already
+ * names someone else or is damaged. A file that is gone names nobody: the next
+ * ownership check puts it back, create-only.
+ */
+function holdUnlessTaken(pidPath: string, record: string): void {
+  const found = inspectPidFile(pidPath);
+  if (found === "missing" || (typeof found !== "string" && found.pid === process.pid)) {
+    heldLocks.set(resolve(pidPath), { record, writeFailed: false });
+  } else {
+    heldLocks.delete(resolve(pidPath));
   }
 }
 
@@ -241,9 +260,18 @@ export function acquireProcessLock(
 ): AcquireResult {
   if (testMode) assertTestPidPath(pidPath);
   const killAlive = options.killAlive ?? true;
-  const existing = readPidFile(pidPath);
+  let existing = inspectPidFile(pidPath);
 
-  if (!existing) {
+  if (existing === "missing") {
+    const record = ownRecord();
+    if (createPidFile(pidPath, record)) {
+      holdUnlessTaken(pidPath, record);
+      return { acquired: true, killedStale: false };
+    }
+    // Another process created it first: judge that owner like any other.
+    existing = inspectPidFile(pidPath);
+  }
+  if (typeof existing === "string") {
     writePidFile(pidPath);
     return { acquired: true, killedStale: false };
   }
@@ -253,6 +281,7 @@ export function acquireProcessLock(
 
   if (stalePid === process.pid) {
     // We already own the lock (shouldn't happen, but handle gracefully)
+    if (!heldLocks.has(resolve(pidPath))) holdUnlessTaken(pidPath, ownRecord());
     return { acquired: true, killedStale: false };
   }
 
@@ -260,6 +289,7 @@ export function acquireProcessLock(
 
   if (isProcessAlive(stalePid)) {
     if (!killAlive) {
+      heldLocks.delete(resolve(pidPath)); // Another process took the lock.
       return { acquired: false, killedStale: false, stalePid };
     }
 
@@ -290,15 +320,45 @@ export function acquireProcessLock(
   return { acquired: true, killedStale, stalePid };
 }
 
-/** Write our PID to the lockfile. */
-function writePidFile(pidPath: string = getMcpPidFilePath()): void {
+/** The lockfile content that names this process. */
+function ownRecord(): string {
   if (ownStartUs === undefined) ownStartUs = readProcessStartUs(process.pid);
   const data: PidLockData = {
     pid: process.pid,
     startedAt: new Date().toISOString(),
     ...(ownStartUs === null ? {} : { processStartUs: ownStartUs }),
   };
-  safeWriteFileSync(pidPath, JSON.stringify(data));
+  return JSON.stringify(data);
+}
+
+/** Write our PID to the lockfile, replacing what is there. */
+function writePidFile(pidPath: string): void {
+  const record = ownRecord();
+  safeWriteFileSync(pidPath, record);
+  holdUnlessTaken(pidPath, record);
+}
+
+/**
+ * Create the lockfile, never replacing one. Returns false if one is there.
+ *
+ * Links a finished private file instead of writing in place with `wx`: that
+ * shows an empty file for an instant, which a starting daemon reads as damaged
+ * and replaces, so both processes would believe they own the lock.
+ */
+function createPidFile(pidPath: string, record: string): boolean {
+  const draft = `${pidPath}.${randomUUID()}`;
+  try {
+    writeFileSync(draft, record, { flag: "wx", mode: 0o600 });
+    linkSync(draft, pidPath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  } finally {
+    try {
+      rmSync(draft, { force: true });
+    } catch {}
+  }
 }
 
 /**
@@ -308,20 +368,50 @@ function writePidFile(pidPath: string = getMcpPidFilePath()): void {
  */
 export function releaseProcessLock(pidPath: string = getMcpPidFilePath()): void {
   if (testMode) assertTestPidPath(pidPath);
+  // First, and whatever the file says: a released lock is never written again.
+  heldLocks.delete(resolve(pidPath));
   try {
-    const existing = readPidFile(pidPath);
-    // Only remove if we own it (or it's corrupt/missing)
-    if (existing && existing.pid !== process.pid) return;
-    if (existsSync(pidPath)) {
-      unlinkSync(pidPath);
-    }
+    const existing = inspectPidFile(pidPath);
+    // Gone: a file that appears after this read belongs to a successor.
+    if (existing === "missing") return;
+    // Only remove if we own it (or it's corrupt)
+    if (typeof existing !== "string" && existing.pid !== process.pid) return;
+    // Window left: a successor that replaces our file right here loses it, and puts it back at its next check.
+    unlinkSync(pidPath);
   } catch {
     // Best-effort cleanup
   }
 }
 
-/** Read-only ownership check for daemon-owned local model children. */
+/**
+ * Ownership check for daemon-owned local model children. It writes only to put
+ * back a missing file for a lock this process still holds.
+ */
 export function isCurrentProcessLockOwner(pidPath: string = getMcpPidFilePath()): boolean {
   if (testMode) assertTestPidPath(pidPath);
-  return readPidFile(pidPath)?.pid === process.pid;
+  const key = resolve(pidPath);
+  const held = heldLocks.get(key);
+  let found = inspectPidFile(pidPath);
+  if (found === "missing" && held) {
+    try {
+      if (createPidFile(pidPath, held.record)) {
+        held.writeFailed = false;
+        console.error(`[voicelayer] PID lock file ${pidPath} was gone; put it back`);
+        return true;
+      }
+      found = inspectPidFile(pidPath); // Someone else created it first.
+    } catch (error) {
+      if (!held.writeFailed) {
+        held.writeFailed = true;
+        console.error(
+          `[voicelayer] Could not write back the missing PID lock ${pidPath}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      return false;
+    }
+  }
+  if (typeof found === "string") return false;
+  if (found.pid === process.pid) return true;
+  heldLocks.delete(key); // Another process took the lock.
+  return false;
 }

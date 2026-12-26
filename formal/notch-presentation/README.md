@@ -17,7 +17,7 @@ there is no environment variable or `XCTSkip` gate. A checked-in, checksum-bound
 
 TLC is pinned by version and SHA-256 in `formal/tlc.lock.json`; its verified jar
 lives under `~/.cache/tla/v1.8.0/`. Runs use nice 19, one worker, a 512 MB heap,
-seed 1 and fingerprint 0. Raw logs/graphs go to this worktree's `.build.noindex/`.
+seed 1 and fingerprint 0. Raw logs go to this worktree's `.build.noindex/`.
 **Default checks do not rewrite tracked receipts.** Authors explicitly use
 `check.sh --record` to refresh normalized traces, the mutant table and corpus.
 

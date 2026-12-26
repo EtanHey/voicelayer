@@ -33,6 +33,8 @@ public struct SelectionCaptureResult: Equatable {
         case completed
         case clipboardChanged = "clipboard_changed"
         case secureField = "secure_field"
+        /// The field did not say whether it holds a password, so nothing was read or copied.
+        case fieldUnchecked = "field_unchecked"
         case captureFailed = "capture_failed"
         case clipboardRestoreFailed = "clipboard_restore_failed"
         case nothingSelected = "nothing_selected"
@@ -63,6 +65,7 @@ public struct SelectionCaptureResult: Equatable {
     public static func completed(_ text: String?) -> Self { Self(.completed, text: text) }
     public static let clipboardChanged = Self(.clipboardChanged)
     public static let secureField = Self(.secureField)
+    public static let fieldUnchecked = Self(.fieldUnchecked)
     public static let captureFailed = Self(.captureFailed)
     public static let clipboardRestoreFailed = Self(.clipboardRestoreFailed)
     public static let nothingSelected = Self(.nothingSelected)
@@ -202,12 +205,15 @@ public struct DictationFocusedTargetEligibility {
     public let role: String?
     public let isEditable: Bool
     public let isSecure: Bool
+    /// True while the field has not said whether it holds a password: a read failed, now or at a later check.
+    public let secureStateUnknown: () -> Bool
     public let diagnosticDetails: [String: String]
     /// Revalidates the captured element's identity and eligibility before typing.
     public let matchesCurrentFocus: () -> Bool
 
     public init(
         processIdentifier: pid_t, role: String?, isEditable: Bool, isSecure: Bool,
+        secureStateUnknown: @escaping () -> Bool = { false },
         matchesCurrentFocus: @escaping () -> Bool,
         diagnosticDetails: [String: String] = [:]
     ) {
@@ -215,6 +221,7 @@ public struct DictationFocusedTargetEligibility {
         self.role = role
         self.isEditable = isEditable
         self.isSecure = isSecure
+        self.secureStateUnknown = secureStateUnknown
         self.matchesCurrentFocus = matchesCurrentFocus
         self.diagnosticDetails = diagnosticDetails
     }
@@ -227,6 +234,7 @@ public struct DictationFocusedTargetEligibility {
     public func typingHostRejectionReason(into pid: pid_t, allowsTerminalGroup: Bool = false) -> String? {
         guard processIdentifier == pid else { return "focused_pid_mismatch" }
         guard !isSecure else { return "secure_target" }
+        guard !secureStateUnknown() else { return "secure_state_unknown" }
         guard (allowsTerminalGroup && role == "AXGroup") || ["AXTextField", "AXTextArea", "AXComboBox"].contains(role ?? "") else { return "non_text_role" }
         guard diagnosticDetails["enabledAttribute"] != "false" else { return "not_enabled" }
         guard diagnosticDetails["enabledAttribute"] != "error" else { return "enabled_read_failed" }
@@ -236,6 +244,8 @@ public struct DictationFocusedTargetEligibility {
 
     public func typingRejectionReason(into processIdentifier: pid_t) -> String? {
         guard self.processIdentifier == processIdentifier else { return "focused_pid_mismatch" }
+        // Before the role: a field that failed this read was asked nothing else.
+        guard isSecure || !secureStateUnknown() else { return "secure_state_unknown" }
         guard ["AXTextField", "AXTextArea", "AXComboBox"].contains(role ?? "") else { return "non_text_role" }
         guard isEditable else { return "not_editable" }
         guard !isSecure else { return "secure_target" }
@@ -1652,6 +1662,7 @@ public final class VoiceState {
                 let refusal = result.text.flatMap(Self.clipboardTextRefusal)
                 guard result.outcome == .completed, result.text != nil, refusal == nil else {
                     let message = result.outcome == .secureField ? "Can't read a secure field"
+                        : result.outcome == .fieldUnchecked ? Self.fieldUncheckedMessage
                         : result.outcome == .clipboardChanged ? "Clipboard changed. Try Read Clipboard again"
                         : result.outcome == .completed ? (refusal ?? "Clipboard has no text") : "Couldn't read the clipboard safely"
                     expandFromCollapse()
@@ -1731,6 +1742,7 @@ public final class VoiceState {
                 expandFromCollapse()
                 switch result.outcome {
                 case .secureField: showConfirmation("Can't read a secure field")
+                case .fieldUnchecked: showConfirmation(Self.fieldUncheckedMessage)
                 case .clipboardRestoreFailed: showConfirmation("Couldn't restore the clipboard")
                 case .clipboardChanged: showConfirmation(SelectionErrorFeedback.clipboardChanged)
                 case .nothingSelected: showConfirmation(SelectionErrorFeedback.nothingSelected)
@@ -5499,7 +5511,8 @@ public final class VoiceState {
         guard let app, let eligibility,
               permitsTypingHost || eligibility.permitsTyping(into: app.processIdentifier) else {
             finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
-                refusalNote: "Nothing to paste into; kept in History")
+                refusalNote: eligibility?.secureStateUnknown() == true ? Self.fieldUncheckedNote
+                    : "Nothing to paste into; kept in History")
             return
         }
         let target = ReadyPasteTarget(app: app, insertion: captureDictationInsertionHandler(),
@@ -5538,7 +5551,8 @@ public final class VoiceState {
             return
         }
         if let ownedTarget, !ownedTargetIsCurrent(ownedTarget) {
-            finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
+            finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                refusalNote: Self.refusalNote(for: ownedTarget.eligibility))
             return
         }
         if let pasteHandler {
@@ -5615,7 +5629,8 @@ public final class VoiceState {
                 ])
                 if let ownedTarget {
                     guard ownedTargetIsCurrent(ownedTarget) else {
-                        finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID); return
+                        finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                            refusalNote: Self.refusalNote(for: ownedTarget.eligibility)); return
                     }
                 } else { targetAppActivator(pasteTarget) }
                 lastPasteTargetApp = pasteTarget
@@ -5633,7 +5648,8 @@ public final class VoiceState {
                         return
                     }
                     if let ownedTarget, !ownedTargetIsCurrent(ownedTarget) {
-                        finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID); return
+                        finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                            refusalNote: Self.refusalNote(for: ownedTarget.eligibility)); return
                     }
                     if plan == .autoPaste, let legacyReadyMatches, !legacyReadyMatches() {
                         finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
@@ -5765,7 +5781,8 @@ public final class VoiceState {
                         details["reason"] = rejectionReason ?? "eligible"
                         logDiagnostic("paste_typing_eligibility", details: details)
                         guard rejectionReason == nil else {
-                            finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
+                            finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                                refusalNote: Self.refusalNote(for: typingEligibility))
                             return
                         }
                     }
@@ -5823,7 +5840,8 @@ public final class VoiceState {
                         case .posted: typed = true
                         case .failed: typed = false
                         case .focusChanged:
-                            self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID); return
+                            self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                                refusalNote: Self.refusalNote(for: ownedTarget.eligibility)); return
                         }
                     } else if (plan == .autoPaste || allowAXInsertion), let guardedTextTypingHandler = self.guardedTextTypingHandler {
                         switch guardedTextTypingHandler(deliveredText, pasteTarget.processIdentifier) {
@@ -5853,10 +5871,13 @@ public final class VoiceState {
                     )
                     }
                     if !self.beginListDelivery(text, app: pasteTarget, operationID: operationID, declined: { [self] in
+                        let current = self.focusedTargetEligibilityProvider()
                         guard !self.secureInputEnabledProvider(), self.frontmostAppProvider()?.processIdentifier == pasteTarget.processIdentifier,
-                              self.focusedTargetEligibilityProvider()?.isSecure != true,
+                              current?.isSecure != true, current?.secureStateUnknown() != true,
                               ownedTarget.map({ self.ownedTargetIsCurrent($0) }) != false else {
-                            self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID); return
+                            self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                                refusalNote: Self.refusalNote(for: current?.secureStateUnknown() == true
+                                    ? current : ownedTarget?.eligibility)); return
                         }
                         deliverTyping()
                     }) { deliverTyping() }
@@ -5870,11 +5891,20 @@ public final class VoiceState {
         }
     }
 
+    static let fieldUncheckedMessage = "Couldn't check the field, try again"
+    static let fieldUncheckedNote = "Not pasted: field check failed; kept in History"
+
+    /// Why a target that was accepted is refused now, for the notch and History.
+    private static func refusalNote(for eligibility: DictationFocusedTargetEligibility?) -> String {
+        eligibility?.secureStateUnknown() == true ? fieldUncheckedNote : PasteRecoveryFeedback.notInserted
+    }
+
     private func ownedTargetIsCurrent(_ target: ReadyPasteTarget) -> Bool {
         guard let current = frontmostAppProvider(), let captured = target.app,
               current.processIdentifier == captured.processIdentifier,
               Self.sameApp(current, captured) else { return false }
-        guard !secureInputEnabledProvider(), target.eligibility?.isSecure != true else { return false }
+        guard !secureInputEnabledProvider(), target.eligibility?.isSecure != true,
+              target.eligibility?.secureStateUnknown() != true else { return false }
         if let matchesFocus = target.matchesFocus { return matchesFocus() }
         return false
     }

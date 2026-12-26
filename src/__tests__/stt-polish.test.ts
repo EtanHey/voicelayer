@@ -175,7 +175,7 @@ describe("stt-polish", () => {
   });
 
   it("distinguishes a refused connection from a request timeout and a busy HTTP server", async () => {
-    const probe = Bun.serve({ port: 0, fetch: () => Response.json({}) });
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({}) });
     const endpoint = `http://127.0.0.1:${probe.port}/v1/chat/completions`;
     probe.stop(true);
     const env = { QA_VOICE_STT_POLISH_ENDPOINT: endpoint, QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG };
@@ -183,7 +183,7 @@ describe("stt-polish", () => {
     expect(refused).toMatchObject({ status: "failed", failureKind: "connection-refused", text: "keep every word" });
 
     for (const busy of [false, true]) {
-      const http = Bun.serve({ port: 0, fetch: async (request) => {
+      const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
         if (request.method === "GET") return Response.json({ data: [] });
         if (busy) return new Response("busy", { status: 503 });
         await Bun.sleep(150);
@@ -206,7 +206,7 @@ describe("stt-polish", () => {
       if (ms && ms >= 18_000) timers.push(ms);
       return originalTimeout(handler, ms, ...args);
     }) as typeof setTimeout);
-    const http = Bun.serve({ port: 0, fetch: async (request) => {
+    const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
       if (request.method === "GET") return Response.json({ data: [] });
       await Bun.sleep(25);
       return Response.json({ choices: [{ message: { content: text } }] });
@@ -228,7 +228,7 @@ describe("stt-polish", () => {
 
   it.each(["dictation", "voice_ask"] as const)("only requests recovery from the %s finalizer on connection refusal", async (surface) => {
     const recovery = spyOn(polishServerManager, "recoverDefaultSTTPolishServerAfterFailure").mockImplementation(() => {});
-    const probe = Bun.serve({ port: 0, fetch: () => Response.json({}) });
+    const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({}) });
     const refusedEndpoint = `http://127.0.0.1:${probe.port}/v1/chat/completions`;
     probe.stop(true);
     try {
@@ -238,7 +238,7 @@ describe("stt-polish", () => {
       expect(recovery).toHaveBeenCalledTimes(1);
       expect(recovery.mock.calls[0][1]).toEqual({ failureKind: "connection-refused" });
       for (const scenario of ["health-timeout", "request-timeout", "busy"]) {
-        const http = Bun.serve({ port: 0, fetch: async (request) => {
+        const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
           if (scenario === "busy") return new Response("busy", { status: 503 });
           if (scenario === "health-timeout" || request.method === "POST") await Bun.sleep(150);
           return Response.json({ data: [] });
@@ -282,7 +282,7 @@ describe("stt-polish", () => {
     const budget = text.length * 20;
     let clock = 0, posts = 0;
     const clockSpy = spyOn(performance, "now").mockImplementation(() => clock);
-    const http = Bun.serve({ port: 0, fetch: (request) => {
+    const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (request) => {
       if (request.method === "GET") return Response.json({ data: [] });
       posts++; clock += scenario === "noop" ? Math.ceil(budget / 2) : budget - 1_000;
       return Response.json({ choices: [{ message: { content: scenario === "noop" ? text : "keep these" } }] });
@@ -299,7 +299,7 @@ describe("stt-polish", () => {
   it("R1 F3 aborts a slow retry at the shared deadline and preserves all words", async () => {
     const text = "keep these spoken words ".repeat(20).trim();
     let posts = 0;
-    const http = Bun.serve({ port: 0, fetch: async (request) => {
+    const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
       if (request.method === "GET") return Response.json({ data: [] });
       posts++; await Bun.sleep(posts === 1 ? 1_500 : 5_000);
       return Response.json({ choices: [{ message: { content: text } }] });
@@ -1281,7 +1281,8 @@ describe("stt-polish", () => {
     expect(result.text).toContain("before the veldkora veldnora from the Velcpora-L, but");
     expect(result.text).toContain("veldbora is veldcora ant and");
     expect(result.text).toContain("velceora—there's a cc-velcdora");
-    expect(exactWords(result.text)).toBe(exactWords(cleanedText));
+    // Polish gives cleanup's pronoun "1 of them" its word back.
+    expect(exactWords(result.text)).toBe(exactWords(cleanedText.replaceAll(" 1 ", " one ")));
   });
 
   // T8A: invented commands, count preservation only; no spaced-slash allowance.
@@ -1442,13 +1443,13 @@ describe("stt-polish", () => {
     });
 
     // Before w43 the whole take came back raw. Now only the sentence whose
-    // "0" became "no" stays raw; the last sentence keeps its polish, "1" included.
+    // "0" became "no" stays raw; the last sentence keeps its polish, "one" included.
     expect(result).toMatchObject({
       status: "partial",
       polished: true,
       polishedText: polished,
       error: "polish response changed lexical content or order",
-      text: "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's 0 numbering and there's no corrections. The .at file seems to be 1 of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.",
+      text: "Yeah, it seems like quotes are not happening anymore, where in the past they did happen generally. There's 0 numbering and there's no corrections. The .at file seems to be one of the only things that's fixed; other than punctuation, it seems to work now pretty reliably.",
     });
   });
 
@@ -2026,6 +2027,12 @@ describe("stt-polish", () => {
     ["it took six seconds", "It took 6 seconds.", "It took six seconds."],
     ["twenty six people came", "26 people came.", "Twenty six people came."],
     ["pick this one please", "Pick this 1, please.", "Pick this one, please."],
+    ["but the next 1 went through", "But the next one went through.", "But the next one went through."],
+    ["we need 6 and the first 1 failed", "We need six, and the first one failed.", "We need 6, and the first one failed."],
+    ["open step 1 now", "Open step one now.", "Open step 1 now."],
+    ["1 of 3 failed", "One of three failed.", "1 of 3 failed."],
+    ["1, 2, and 3 failed", "One, two, and three failed.", "1, 2, and 3 failed."],
+    ["it takes 1 or 2 days", "It takes one or two days.", "It takes 1 or 2 days."],
     ["use the third option", "Use the 3rd option.", "Use the third option."],
     ["take the 21st train", "Take the twenty-first train.", "Take the 21st train."],
     ["1. Wait six seconds.\n2. Wait 6 more.", "1. Wait 6 seconds.\n2. Wait six more.", "1. Wait six seconds.\n2. Wait 6 more."],
@@ -2121,6 +2128,7 @@ describe("stt-polish", () => {
   it("calls an OpenAI-compatible local polish endpoint when configured", async () => {
     const requests: Record<string, unknown>[] = [];
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2151,6 +2159,7 @@ describe("stt-polish", () => {
         },
       });
 
+      expect(result.reason).toBeUndefined();
       expect(result.text).toBe(
         "Also, do /whats-new and output that as your summary.",
       );
@@ -2205,6 +2214,7 @@ describe("stt-polish", () => {
     const responses = ["Please compare the painted lanterns in the imaginary orchard.", retryCandidate];
     const requests: Record<string, unknown>[] = [];
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2262,6 +2272,7 @@ describe("stt-polish", () => {
       (_, index) => `word${index}`,
     ).join(" ");
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2297,6 +2308,7 @@ describe("stt-polish", () => {
 
   it("waits for a reachable slow HTTP polish completion instead of falling back", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2341,6 +2353,7 @@ describe("stt-polish", () => {
 
   it("skips an unreachable HTTP polish endpoint after a fast health probe", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2380,6 +2393,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2415,6 +2429,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2452,6 +2467,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "we finished the pull request and deployed it to staging after every required test passed so the team can review everything tomorrow morning";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2493,6 +2509,7 @@ describe("stt-polish", () => {
       "every ribbon has a different pattern and every turtle follows the same " +
       "winding path through the garden until the last lantern turns violet";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2528,6 +2545,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "can you veleeora me what you did and how you did it because i need to know now for the velefora velegora";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2563,6 +2581,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "what do i need to know about how do i configure this and why does it fail because the report is due tomorrow and the team needs an answer";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2598,6 +2617,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "can you explain what Alice did the first time and how Bob did the rollout and why Carol did the final check because the report is due tomorrow and the team needs answers";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2633,6 +2653,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did you finish the pull request do you know whether tests passed is it ready for the whole team to review right now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2668,6 +2689,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did you see the deployment today did Alice restart the server after lunch did Bob verify the service afterward";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2703,6 +2725,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did Alice restart the server today did Bob verify the deployment after lunch because the report is due tomorrow did Carol notify the whole team afterward";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2739,6 +2762,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did your skill weave lead finish, did it do a full weave did you consume it what happened here on your watch because i need the answer right now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2775,6 +2799,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "we finished the pull request and deployed it to staging after every required test passed and the team reviewed all the logs right?";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async () => {
         await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -2810,6 +2835,7 @@ describe("stt-polish", () => {
   it("preserves endpoint query parameters on the HTTP health probe", async () => {
     let healthSearch = "";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2854,6 +2880,7 @@ describe("stt-polish", () => {
     const requests: Array<{ method: string; pathname: string; body?: Record<string, unknown> }> =
       [];
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2923,6 +2950,7 @@ describe("stt-polish", () => {
 
   it("returns failed status when warmup receives an invalid completion payload", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2952,6 +2980,7 @@ describe("stt-polish", () => {
     const polishedText =
       "Did your skill weave lead finish? Did it do a full weave? Did you consume it? What happened here on your watch?";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -2998,6 +3027,7 @@ describe("stt-polish", () => {
     const requests: Record<string, unknown>[] = [];
     const cleanedText = "Can I close you?";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -3039,6 +3069,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "Fixed the bug. Ran the tests. Opened the PR. Wrote the report. Notified the lead.";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -3080,6 +3111,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -3121,6 +3153,7 @@ describe("stt-polish", () => {
     const cleanedText =
       "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: async (request) => {
         const url = new URL(request.url);
@@ -3164,6 +3197,7 @@ describe("stt-polish", () => {
 
   it("accepts the mlx_lm.server response shape where message is a string", async () => {
     const server = Bun.serve({
+      hostname: "127.0.0.1",
       port: 0,
       fetch: (request) => {
         const url = new URL(request.url);
@@ -3635,7 +3669,7 @@ describe("R2 partial long-take recovery", () => {
     let posts = 0;
     const text = "Keep every amber word in this complete sentence. ".repeat(100);
     const recovery = spyOn(polishServerManager, "recoverDefaultSTTPolishServerAfterFailure").mockImplementation(() => {});
-    const http = Bun.serve({ port: 0, fetch: async request => {
+    const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async request => {
       if (request.method !== "POST") return Response.json({ data: [] });
       posts++;
       if (posts > 1) return Response.json({ choices: [] });

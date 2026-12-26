@@ -35,7 +35,7 @@ describe("L7 cut-off meaning at the shared delivery boundary", () => {
     it("normalizes a model-proposed prose em dash at final delivery on " + surface, async () => {
       const input = "Keep all words here - this clause must survive.";
       const candidate = "Keep all words here—this clause must survive.";
-      const server = Bun.serve({ port: 0, fetch: request => request.method !== "POST"
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => request.method !== "POST"
         ? Response.json({ data: [] }) : Response.json({ choices: [{ message: { content: candidate } }] }) });
       try {
         const result = await finalizeTranscriptionResultForSurface(input, surface, {
@@ -47,7 +47,7 @@ describe("L7 cut-off meaning at the shared delivery boundary", () => {
       } finally { server.stop(true); }
     });
     it.each(["applied", "shadowed", "rejected", "failed", "timeout"])("preserves cut-off meaning after %s polish on " + surface, async status => {
-      const server = Bun.serve({ port: 0, fetch: request => {
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => {
         if (request.method !== "POST") return Response.json({ data: [] });
         if (status === "timeout") return new Promise<Response>(() => {});
         if (status === "failed") return new Response("fixture unavailable", { status: 503 });
@@ -92,7 +92,7 @@ describe("R2 dash meaning", () => {
 
 it.each(["dictation", "voice_ask"] as const)("protects an original dash cutoff against model punctuation on %s", async surface => {
   const raw = "I was go— going home and keeping every spoken word.";
-  const server = Bun.serve({ port: 0, fetch: request => request.method !== "POST"
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: request => request.method !== "POST"
     ? Response.json({ data: [] }) : Response.json({ choices: [{ message: { content: raw.replace("—", ",") } }] }) });
   try {
     const result = await finalizeTranscriptionResultForSurface(raw, surface, {

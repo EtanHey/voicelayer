@@ -153,7 +153,8 @@ function uncoveredInternalSpeech(gaps: SpeechGap[], probabilities: number[], inf
 
 export interface ParakeetBackendDeps {
   fallbackBackend: STTBackend;
-  transcribe?: (path: string) => Promise<ParakeetResponse>;
+  /** requestedAt: when the take was asked for (performance.now()). A repair pass has none; it starts its own clock. */
+  transcribe?: (path: string, requestedAt?: number) => Promise<ParakeetResponse>;
   isAvailable?: () => boolean;
   unload?: () => Promise<void>;
   env?: () => NodeJS.ProcessEnv;
@@ -176,10 +177,13 @@ export class ParakeetBackend implements STTBackend {
   }
 
   async transcribe(audioPath: string, options?: STTTranscribeOptions): Promise<STTResult> {
-    const result = this.queue.then(() => {
+    const requestedAt = options?.requestedAt ?? performance.now(); // Before the queue: waiting in it counts.
+    // Held from the call, so no silent wake-up starts while this request waits here or runs. A background file's
+    // hold ends when it is cancelled, not when the queue reaches it.
+    const result = parakeetServer.foreground(() => this.queue.then(() => {
       if (options?.backgroundFile) options.signal?.throwIfAborted();
-      return this.transcribeReserved(audioPath, options);
-    });
+      return this.transcribeReserved(audioPath, { ...options, requestedAt });
+    }), options?.backgroundFile ? options.signal : undefined);
     this.queue = result.catch(() => {});
     return result;
   }
@@ -234,7 +238,7 @@ export class ParakeetBackend implements STTBackend {
     const env = this.deps.env?.() ?? process.env;
     const backgroundFile = options?.backgroundFile === true;
     let background: { deadline: number; signal: AbortSignal } | undefined;
-    const decode = this.deps.transcribe ?? ((path: string) => parakeetServer.transcribe(path, background));
+    const decode = this.deps.transcribe ?? ((path: string, requestedAt?: number) => parakeetServer.transcribe(path, background, requestedAt));
     const probe = (path: string) => this.deps.speechProbe?.(path) ?? probeParakeetSpeech(path, background?.signal);
     const language = parakeetLanguage(options, env);
     let languageWarning: STTResult["languageWarning"] = language === "auto" ? "auto-language-unverified" :
@@ -328,7 +332,7 @@ export class ParakeetBackend implements STTBackend {
           signal: AbortSignal.any([AbortSignal.timeout(fileBudgetMs), ...(options.signal ? [options.signal] : [])]),
         };
       }
-      const result = returned = await decode(inputPath);
+      const result = returned = await decode(inputPath, options?.requestedAt);
       background?.signal.throwIfAborted();
       await finishLanguage();
       if (info.allZero) return zeroPCM(result);
