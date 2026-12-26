@@ -24,14 +24,14 @@ CONSTANTS Takes, Sound, Limit, Mutant,
           Rare \* Which of "crash", "quit", "restart", "lose", "full", "refuse", "pause" and "alone" may happen.
 ASSUME Takes \subseteq Nat \ {0}
 VARIABLES st, wants, started, open, said, heard, hush, maybe, held, wire, got, mem, disk, arch, lost,
-          left, due, stopping, ending, ended, paused, d, sox, recovery, bar, told, offer, slot, news, expired, quit, alone, bad
+          left, due, stopping, ending, ended, paused, d, sox, recovery, bar, told, offer, slot, news, expired, drain, quit, alone, bad
 device == <<started, open, said>>
 inBar == <<heard, hush, maybe, held>>
 onTheWay == <<wire, got, mem, disk, arch, lost>>
 clock == <<left, due>>
 ends == <<stopping, ending, ended>>
 daemon == <<d, sox, recovery>>
-slots == <<slot, news, expired>>
+slots == <<slot, news, expired, drain>>
 shown == <<bar, told, offer, slots>>
 life == <<quit, alone>>
 vars == <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, shown, life, bad>>
@@ -50,6 +50,9 @@ Waiting(t) == st[t] = "claimed" /\ \E u \in Older(t): st[u] \in {"claimed", "pla
 \* `slot`: the take the bar waits for, from a claim behind an older take until the daemon has opened it. While it is taken
 \* the bar refuses the next press. `news`: takes whose limit has run out and main has not heard yet; `expired`, a ghost.
 FreeOf(t) == slot' = IF slot = t THEN 0 ELSE slot
+\* `drain`: the takes he has ended and the bar still waits for. Until an older one is out of it the next is not asked for.
+Drained(t) == drain' = drain \ {t}
+Behind(t) == drain \cap Older(t) # {}
 \* The daemon records, or is about to, with its own recorder.
 SoxTurn == Mutant # "besideSox" /\ (sox # 0 \/ \E t \in Takes: st[t] \in {"noMic", "plain"})
 \* The device is closed for a take that no longer uses it.
@@ -67,7 +70,7 @@ Init == /\ st = [t \in Takes |-> "none"] /\ wants = No /\ started = No /\ open =
         /\ d = [t \in Takes |-> "none"] /\ sox = 0
         /\ recovery = -1 \* The one recovery file: an earlier take's.
         /\ bar = 0 /\ told = {} /\ offer = [t \in Takes |-> 0] /\ quit = FALSE /\ bad = {}
-        /\ alone = {} /\ slot = 0 /\ news = {} /\ expired = {}
+        /\ alone = {} /\ slot = 0 /\ news = {} /\ expired = {} /\ drain = {}
 
 (* ---- steps several actions share ---- *)
 \* The takes in S are wiped. What an older take shared with such a press is the older one's again, unless another
@@ -133,7 +136,7 @@ Claim(t) == /\ ~quit /\ st[t] \in {"pressed", "none"} /\ \A u \in Older(t): st[u
                  \* No limit while he speaks. It starts where the take ends, or now if its device is already gone.
                  /\ left' = [LimitFor({u \in Takes: ends1(u)}) EXCEPT
                               ![t] = IF ending[t] \/ Mutant = "limitFromStart" THEN Running ELSE -1]
-            /\ UNCHANGED <<open, said, hush, onTheWay, due, stopping, ended, paused, daemon, told, offer, news, expired, life, bad>>
+            /\ UNCHANGED <<open, said, hush, onTheWay, due, stopping, ended, paused, daemon, told, offer, news, expired, drain, life, bad>>
 
 \* VoiceBar could not open: it offers nothing, and only then does the daemon use sox. Main hears of a press before the
 \* next one is made.
@@ -145,7 +148,8 @@ ClaimPlain(t) == /\ ~quit /\ st[t] = "noMic" /\ \A u \in Takes: u > t => st[u] =
 Stop(t) == /\ Dictation(t) \/ st[t] = "plain"
            /\ ~stopping[t] /\ stopping' = [stopping EXCEPT ![t] = TRUE]
            /\ left' = LimitFor({t}) /\ bar' = IF bar = t THEN 0 ELSE bar
-           /\ UNCHANGED <<st, wants, device, inBar, onTheWay, due, ending, ended, paused, daemon, told, offer, slots, life, bad>>
+           /\ drain' = drain \union {t}
+           /\ UNCHANGED <<st, wants, device, inBar, onTheWay, due, ending, ended, paused, daemon, told, offer, slot, news, expired, life, bad>>
 
 Pause(t) == /\ "pause" \in Rare /\ Dictation(t) /\ Hearing(t) /\ ~stopping[t] /\ d[t] = "reading"
             /\ paused' = [paused EXCEPT ![t] = ~@]
@@ -156,9 +160,12 @@ Tell(t) == /\ bar = t /\ (ending[t] \/ st[t] \in {"kept", "gone", "done"})
            /\ Mutant # "silentEnd" /\ bar' = 0
            /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, told, offer, slots, life, bad>>
 
-\* The daemon refused the take, or it was cancelled while it waited behind the older one.
+\* The daemon refused the take, or it was cancelled while it waited behind the older one. One that waits behind it is asked
+\* for now, and stays on the bar.
 NotFetched(t) == /\ st[t] = "claimed" /\ FreeOf(t)
-                 /\ UNCHANGED <<due, stopping, ended, paused, daemon, bar, told, offer, news, expired, life, bad>>
+                 /\ IF Mutant = "stuckDrain" THEN UNCHANGED drain ELSE Drained(t)
+                 /\ bar' = IF Mutant = "refusalTakesTheBar" THEN 0 ELSE bar
+                 /\ UNCHANGED <<due, stopping, ended, paused, daemon, told, offer, news, expired, life, bad>>
                  /\ IF Mutant = "eraseUnfetched" THEN Wipe({t}, "gone") /\ UNCHANGED ending
                     ELSE Keep({t}) /\ UNCHANGED <<device, inBar, onTheWay>>
 
@@ -178,30 +185,35 @@ KeepAlone(t) == /\ Mutant # "askRace" /\ t \in alone /\ st[t] = "claimed" /\ ~st
                 /\ bar' = IF bar = t THEN 0 ELSE bar \* Nothing after this on the line: ELSE would take it in.
                 /\ alone' = alone \ {t} /\ FreeOf(t)
                 /\ bad' = bad \union (IF Waiting(t) THEN {"waitingCut"} ELSE {})
-                /\ UNCHANGED <<device, inBar, onTheWay, due, stopping, ended, paused, daemon, offer, news, expired, quit>>
+                /\ UNCHANGED <<device, inBar, onTheWay, due, stopping, ended, paused, daemon, offer, news, expired, drain, quit>>
 
 \* Main hears that a limit has run out: he is told, and nothing waits for that take any more.
 HearExpired(t) == /\ t \in news /\ news' = news \ {t}
                   /\ told' = IF Mutant = "silentExpiry" THEN told ELSE told \union {t}
                   /\ bar' = IF bar = t THEN 0 ELSE bar
                   /\ IF Mutant = "stuckSlot" THEN UNCHANGED slot ELSE FreeOf(t)
+                  /\ Drained(t)
                   /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, offer, expired, life, bad>>
 
 \* The bar waits for a take the recorder no longer has: its device did not open, or the daemon went away.
 FreeSlot(t) == /\ slot = t /\ st[t] \in {"kept", "gone", "done"} /\ t \notin news /\ Mutant # "stuckSlot" /\ slot' = 0
-               /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, bar, told, offer, news, expired, life, bad>>
+               /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, bar, told, offer, news, expired, drain, life, bad>>
 
-Quit == /\ "quit" \in Rare /\ ~quit /\ quit' = TRUE /\ alone' = {}
+\* The daemon asks for a take whose device did not open, finds nothing and says so.
+Answered(t) == /\ t \in drain /\ st[t] = "gone" /\ d[t] \in {"none", "closed"} /\ Drained(t)
+               /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, daemon, bar, told, offer, slot, news, expired, life, bad>>
+
+Quit == /\ "quit" \in Rare /\ ~quit /\ quit' = TRUE /\ alone' = {} /\ drain' = {}
         /\ \A t \in Takes: st[t] # "pressed" \* Shutdown discards the presses first.
         /\ Keep({t \in Takes: Dictation(t)})
-        /\ UNCHANGED <<device, inBar, onTheWay, due, stopping, ended, paused, daemon, shown, bad>>
+        /\ UNCHANGED <<device, inBar, onTheWay, due, stopping, ended, paused, daemon, bar, told, offer, slot, news, expired, bad>>
 
 \* VoiceBar is gone without a word. macOS closes its device. What was only in its memory is lost: a known limit.
-Crash == /\ "crash" \in Rare /\ ~quit /\ quit' = TRUE /\ alone' = {}
+Crash == /\ "crash" \in Rare /\ ~quit /\ quit' = TRUE /\ alone' = {} /\ drain' = {}
          /\ st' = [t \in Takes |-> IF st[t] \in {"pressed", "claimed", "fetched", "kept", "noMic"} THEN "gone" ELSE st[t]]
          /\ wants' = No /\ open' = FALSE /\ left' = [t \in Takes |-> -1] /\ bar' = 0
          /\ lost' = lost \union All(held) \union All(maybe) /\ held' = None /\ maybe' = None
-         /\ UNCHANGED <<started, said, heard, hush, wire, got, mem, disk, arch, due, ends, paused, daemon, told, offer, slots, bad>>
+         /\ UNCHANGED <<started, said, heard, hush, wire, got, mem, disk, arch, due, ends, paused, daemon, told, offer, slot, news, expired, bad>>
 
 (* ---- the recorder's queues and the clock ---- *)
 \* A dictation that only now begins to hear (over a speaker) ends the older one too.
@@ -270,7 +282,7 @@ Expire(t) == /\ Mutant # "splitExpiry" /\ st[t] \in {"pressed", "claimed"} /\ le
              /\ news' = IF st[t] = "claimed" THEN news \union {t} ELSE news
              /\ expired' = IF st[t] = "claimed" THEN expired \union {t} ELSE expired
              /\ alone' = alone \ {t}
-             /\ UNCHANGED <<due, stopping, ended, paused, daemon, bar, told, offer, slot, quit>>
+             /\ UNCHANGED <<due, stopping, ended, paused, daemon, bar, told, offer, slot, drain, quit>>
              /\ IF st[t] = "pressed" THEN Wipe({t}, "gone") /\ UNCHANGED ending
                 ELSE Keep({t}) /\ UNCHANGED <<device, inBar, onTheWay>>
 
@@ -290,7 +302,7 @@ Send(t) == /\ st[t] = "fetched" /\ held[t] # {}
 (* ---- the daemon ---- *)
 \* It takes the starts in order, one at a time.
 Connect(t) == /\ st[t] = "claimed" \/ (Mutant = "serveUnclaimed" /\ st[t] = "pressed")
-              /\ Free(t) /\ \A u \in Older(t): st[u] \notin {"claimed", "plain"}
+              /\ Free(t) /\ ~Behind(t) /\ \A u \in Older(t): st[u] \notin {"claimed", "plain"}
               /\ st' = [st EXCEPT ![t] = "fetched"] /\ d' = [d EXCEPT ![t] = "asked"]
               /\ left' = [left EXCEPT ![t] = -1]
               /\ wants' = [wants EXCEPT ![t] = @ \/ (~started[t] /\ ~ending[t])]
@@ -300,7 +312,7 @@ Connect(t) == /\ st[t] = "claimed" \/ (Mutant = "serveUnclaimed" /\ st[t] = "pre
 \* The device is open, so its format is known.
 Header(t) == /\ d[t] = "asked" /\ started[t] /\ st[t] \in {"fetched", "kept"} /\ d' = [d EXCEPT ![t] = "reading"]
              /\ FreeOf(t)
-             /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, sox, recovery, bar, told, offer, news, expired, life, bad>>
+             /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, sox, recovery, bar, told, offer, news, expired, drain, life, bad>>
 
 \* Eight seconds without a header, or a header still on its way: the start fails and says why. VoiceBar is told to
 \* stop. Its microphone may be open, so nothing else starts before the connection ends, and what comes is kept.
@@ -310,7 +322,7 @@ HeaderLimit(t) == /\ d[t] = "asked" /\ d' = [d EXCEPT ![t] = "late"]
                   /\ told' = IF Mutant = "silentFailure" THEN told ELSE told \union {t}
                   \* A recovery file is offered only if this take wrote it.
                   /\ offer' = [offer EXCEPT ![t] = IF recovery = t \/ Mutant = "anyRecovery" THEN recovery ELSE 0]
-                  /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ending, ended, paused, sox, recovery, news, expired, life, bad>>
+                  /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ending, ended, paused, sox, recovery, news, expired, drain, life, bad>>
 
 \* Both cut the paused speech.
 Receive(t) == /\ wire[t] # {} /\ d[t] \in {"reading", "late"} /\ wire' = [wire EXCEPT ![t] = {}]
@@ -328,7 +340,7 @@ End(t) == /\ d[t] \in {"asked", "reading"} /\ Over(t) /\ d' = [d EXCEPT ![t] = "
           /\ recovery' = IF got[t] # {} THEN t ELSE recovery
           /\ told' = IF d[t] = "asked" /\ Mutant # "silentFailure" THEN told \union {t} ELSE told
           /\ st' = [st EXCEPT ![t] = IF @ = "fetched" THEN "done" ELSE @]
-          /\ FreeOf(t)
+          /\ FreeOf(t) /\ Drained(t)
           /\ UNCHANGED <<wants, device, inBar, wire, mem, disk, lost, clock, ends, paused, sox, bar, offer, news, expired, life, bad>>
 
 \* Five seconds of silence on the line after Stop: the take goes on without the rest, which becomes its own recording.
@@ -344,9 +356,9 @@ StopLimit(t) == /\ d[t] = "reading" /\ stopping[t] /\ ~Over(t) /\ d' = [d EXCEPT
 \* What came late is a file before anything else.
 LateEnd(t) == /\ d[t] = "late" /\ Over(t) /\ d' = [d EXCEPT ![t] = "closed"]
               /\ st' = [st EXCEPT ![t] = IF @ = "fetched" THEN "done" ELSE @]
-              /\ mem' = [mem EXCEPT ![t] = {}]
+              /\ mem' = [mem EXCEPT ![t] = {}] /\ Drained(t)
               /\ disk' = IF Mutant = "lateWithoutFile" THEN disk ELSE [disk EXCEPT ![t] = @ \union mem[t]]
-              /\ UNCHANGED <<wants, device, inBar, wire, got, arch, lost, clock, ends, paused, sox, recovery, shown, life, bad>>
+              /\ UNCHANGED <<wants, device, inBar, wire, got, arch, lost, clock, ends, paused, sox, recovery, bar, told, offer, slot, news, expired, life, bad>>
 
 \* At once, and at every daemon start. A failed archive write leaves the file where it is.
 Import(t) == /\ disk[t] # {} /\ Mutant # "neverImported" /\ disk' = [disk EXCEPT ![t] = {}]
@@ -357,15 +369,15 @@ Import(t) == /\ disk[t] # {} /\ Mutant # "neverImported" /\ disk' = [disk EXCEPT
 \* Only for a take VoiceBar never offered. The mutant also uses it when an offered one does not come.
 \* Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses.
 Closing == open /\ Using = {} /\ \E u \in Takes: st[u] = "kept"
-SoxStarts(t) == /\ \/ /\ st[t] = "plain" /\ ~stopping[t] /\ Free(t) /\ ~Closing
+SoxStarts(t) == /\ \/ /\ st[t] = "plain" /\ ~stopping[t] /\ Free(t) /\ ~Behind(t) /\ ~Closing
                       /\ \A u \in Older(t): st[u] \notin {"claimed", "fetched"}
                    \/ Mutant = "soxFallback" /\ sox = 0 /\ d[t] = "asked" /\ (Over(t) \/ ~started[t])
                 /\ sox' = t
                 /\ UNCHANGED <<st, wants, device, inBar, onTheWay, clock, ends, paused, d, recovery, shown, life, bad>>
 
 SoxEnds(t) == /\ st[t] = "plain" /\ sox \in {0, t} /\ stopping[t]
-              /\ sox' = 0 /\ st' = [st EXCEPT ![t] = "done"]
-              /\ UNCHANGED <<wants, device, inBar, onTheWay, clock, ends, paused, d, recovery, shown, life, bad>>
+              /\ sox' = 0 /\ st' = [st EXCEPT ![t] = "done"] /\ Drained(t)
+              /\ UNCHANGED <<wants, device, inBar, onTheWay, clock, ends, paused, d, recovery, bar, told, offer, slot, news, expired, life, bad>>
 
 \* A restart or crash: every connection ends. What was not sent is kept, also what still waited to be asked for. What the
 \* daemon had only in its memory or on the line is lost, as with sox.
@@ -375,10 +387,10 @@ DaemonGone == /\ "restart" \in Rare /\ \E t \in Takes: st[t] = "claimed" \/ d[t]
                    /\ wants' = [t \in Takes |-> t \notin S /\ wants[t]]
                    /\ ending' = [t \in Takes |-> t \in S \/ ending[t]]
                    /\ left' = [t \in Takes |-> IF t \in S THEN -1 ELSE left[t]]
-              /\ d' = [t \in Takes |-> IF d[t] = "none" THEN "none" ELSE "closed"] /\ sox' = 0 /\ bar' = 0
+              /\ d' = [t \in Takes |-> IF d[t] = "none" THEN "none" ELSE "closed"] /\ sox' = 0 /\ bar' = 0 /\ drain' = {}
               /\ lost' = lost \union All(wire) \union All(got) \union All(mem)
               /\ wire' = None /\ got' = None /\ mem' = None
-              /\ UNCHANGED <<device, inBar, disk, arch, due, stopping, ended, paused, recovery, told, offer, slots, life, bad>>
+              /\ UNCHANGED <<device, inBar, disk, arch, due, stopping, ended, paused, recovery, told, offer, slot, news, expired, life, bad>>
 
 Recorder == Open \/ Close \/ \E t \in Takes: \/ TailEnds(t) \/ Announce(t) \/ Expire(t) \/ Write(t) \/ Send(t)
                                              \/ OpenFails(t) \/ Full(t) \/ ExpiryChecks(t) \/ ExpiryRemoves(t)
@@ -387,12 +399,12 @@ Daemon == DaemonGone \/ \E t \in Takes: \/ Connect(t) \/ Header(t) \/ HeaderLimi
 Next == Recorder \/ Daemon \/ Tick \/ Hear \/ Lose \/ Quit \/ Crash
         \/ \E t \in Takes: \/ Press(t) \/ Refuse(t) \/ Discard(t) \/ Claim(t) \/ ClaimPlain(t) \/ Stop(t)
                            \/ Pause(t) \/ Tell(t) \/ NotFetched(t) \/ LeftAlone(t) \/ KeepAlone(t)
-                           \/ HearExpired(t) \/ FreeSlot(t)
-\* Main (Tell, KeepAlone, HearExpired, FreeSlot) and the archive (Import) are fair only for the rules that need them.
+                           \/ HearExpired(t) \/ FreeSlot(t) \/ Answered(t)
+\* Main (Tell, KeepAlone, HearExpired, FreeSlot, Answered) and the archive (Import) are fair only for the rules that need them.
 Spec == /\ Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(Open) /\ WF_vars(Close)
         /\ \A t \in Takes: /\ WF_vars(TailEnds(t)) /\ WF_vars(Announce(t)) /\ WF_vars(Expire(t)) /\ WF_vars(Write(t))
                            /\ WF_vars(Tell(t)) /\ WF_vars(Import(t)) /\ WF_vars(KeepAlone(t))
-                           /\ WF_vars(HearExpired(t)) /\ WF_vars(FreeSlot(t))
+                           /\ WF_vars(HearExpired(t)) /\ WF_vars(FreeSlot(t)) /\ WF_vars(Answered(t))
 
 Places(t) == held[t] \union wire[t] \union got[t] \union mem[t] \union disk[t] \union arch[t]
 \* Every sound a dictation was given is in the archive, on its way there, or went with a process that died.
@@ -423,6 +435,9 @@ ClaimedIsNeverDiscarded == "claimDiscarded" \notin bad
 OnlyDictationsLeave == "leaked" \notin bad
 \* Nothing cuts a take that waits its turn behind another one.
 WaitingIsNeverCut == "waitingCut" \notin bad
+\* The dictation he speaks is the one on the bar, so its release is heard, whatever happens to an older one.
+HisTakeIsShown == \A t \in Takes: (/\ Dictation(t) /\ ~stopping[t] /\ ~ending[t]
+                                   /\ \A u \in Takes: u > t => st[u] \in {"none", "pressed", "noMic", "refused"}) => bar = t
 \* A take nobody will fetch does not go on, though his key is down or it is locked on.
 NobodyElseEnds == \A t \in Takes: (t \in alone /\ Speaking(t)) ~> (~wants[t] \/ st[t] = "fetched")
 \* With main and the daemon stalled for good, the microphone still closes once his key is up.
@@ -435,5 +450,7 @@ TheBarStopsToo == \A t \in Takes: (bar = t /\ (ending[t] \/ st[t] \in {"kept", "
 \* Main hears of every limit that ran out, and a take that is over never blocks the next press for good.
 ExpiredIsTold == \A t \in Takes: (t \in expired) ~> (t \in told)
 TheSlotIsFreed == \A t \in Takes: (slot = t /\ st[t] \in {"kept", "gone", "done"}) ~> (slot # t)
+\* The bar does not wait for a take that is over, so the next one is asked for.
+TheDrainEnds == \A t \in Takes: (t \in drain /\ st[t] \in {"kept", "gone", "done"} /\ d[t] \in {"none", "closed"}) ~> (t \notin drain)
 FilesReachTheArchive == \A t \in Takes: (disk[t] # {}) ~> (disk[t] = {})
 =============================================================================

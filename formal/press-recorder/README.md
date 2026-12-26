@@ -21,6 +21,13 @@ for it (`HearExpired`). `slot` is the one take the bar waits for: while it is ta
 take can end must free it (`FreeSlot` for one the recorder no longer has). The first version of this model did not have the
 first case and the second did not have the others, and neither had the code.
 
+`drain` is the other wait: the takes he has ended and the bar still waits for. Until an older one is out of it, the next
+dictation is not asked for. So every way a take can end must also take it out of `drain` (`TheDrainEnds`): the daemon's end, a
+refusal (`NotFetched`), a limit that ran out (`HearExpired`), a device that did not open (`Answered`) and a daemon that went
+away. And whatever happens to the older take, the one he speaks stays on the bar, or its release would not be heard
+(`HisTakeIsShown`). The model did not have this wait until a review found that a refused start left the next dictation waiting
+for ever.
+
 Status 2026-12-25: `results/run.json` is the receipt. It counts only if its hashes match these files; the shared checker says
 so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
 every invariant, and `Progress` (133,492 states). With them, `Progress` was run once more by hand with every rare event and
@@ -35,9 +42,10 @@ Run: `bash formal/press-recorder/check.sh`.
 
 ## What the seven `Progress` configs cover, and what they do not
 
-`Progress` used to be one config with all seven rare events. With the rules of 25 December it no longer fits the 180 s per
+`Progress` used to be one config with all seven rare events. With the rules of 25 December it no longer fitted the 180 s per
 config. The seven configs keep every temporal rule and split the rare events in threes, so that every single event and every
-pair of events is checked. Each of the seven broken variants of these rules is caught in each of the seven groups.
+pair of events is checked. Each of the eight broken variants of these rules is caught in each of the seven groups:
+`by-hand/GROUPS.md` has the table and the hash of the model it was made from, `by-hand/groups.py` makes it again.
 
 No committed config checks the temporal rules with four or more kinds of rare event in one run, or with these threes:
 crash + quit + lose; crash + quit + full; crash + quit + refuse; crash + quit + pause; crash + restart + lose; crash + restart + full; crash + restart + refuse; crash + restart + pause; crash + lose + refuse; crash + lose + pause; crash + full + refuse; crash + full + pause; quit + restart + lose; quit + restart + full; quit + restart + refuse; quit + restart + pause; quit + lose + full; quit + lose + pause; quit + full + refuse; quit + refuse + pause; restart + lose + full; restart + lose + refuse; restart + full + pause; restart + refuse + pause; lose + full + refuse; lose + full + pause; lose + refuse + pause; full + refuse + pause.
@@ -83,6 +91,7 @@ run it again from this folder:
 | LateDiscardMutant (a late discard also ends a claimed take) | `ClaimedIsNeverDiscarded` fails |
 | ServeUnclaimedMutant (a press can be fetched before it is a dictation) | `OnlyDictationsLeave` fails |
 | CutWaitingMutant (the rule also takes one that waits its turn) | `WaitingIsNeverCut` fails |
+| RefusalTakesTheBarMutant (a refused older take clears the bar of the one he speaks) | `HisTakeIsShown` fails |
 | NoLimitForeverMutant (an ownerless take has no running limit) | `OwnerlessEnds` fails (temporal) |
 | NeverCloseMutant (the device stays open after its last take) | `ClosesUnused` fails (temporal) |
 | NeverWrittenMutant (a kept take never becomes a file) | `KeptIsWritten` fails (temporal) |
@@ -91,6 +100,7 @@ run it again from this folder:
 | SilentExpiryMutant (the limit keeps a dictation he has ended, and nobody tells him) | `NothingFailsSilently` fails |
 | UntoldExpiryMutant (the same mistake, against the rule that he is told in the end) | `ExpiredIsTold` fails (temporal) |
 | StuckSlotMutant (the bar goes on waiting for a take that is over, so every later press is refused) | `TheSlotIsFreed` fails (temporal) |
+| StuckDrainMutant (the bar goes on waiting for a refused take, so the next is never asked for) | `TheDrainEnds` fails (temporal) |
 | AskRaceMutant (no rule: only a refusal that is heard ends such a take) | `NobodyElseEnds` fails (temporal) |
 
 Two places where the model says less than `VoiceState.swift`. It would pass with either fault in the code, so only a test

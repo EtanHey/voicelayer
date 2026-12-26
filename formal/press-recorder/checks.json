@@ -200,6 +200,11 @@
       "target": "WaitingIsNeverCut",
       "kind": "invariant"
     },
+    "RefusalTakesTheBarMutant": {
+      "role": "mutant",
+      "target": "HisTakeIsShown",
+      "kind": "invariant"
+    },
     "AskRaceMutant": {
       "role": "mutant",
       "target": "NobodyElseEnds",
@@ -218,6 +223,11 @@
     "StuckSlotMutant": {
       "role": "mutant",
       "target": "TheSlotIsFreed",
+      "kind": "temporal"
+    },
+    "StuckDrainMutant": {
+      "role": "mutant",
+      "target": "TheDrainEnds",
       "kind": "temporal"
     }
   },
@@ -243,7 +253,9 @@
     "WaitingIsNeverCut",
     "NobodyElseEnds",
     "ExpiredIsTold",
-    "TheSlotIsFreed"
+    "TheSlotIsFreed",
+    "HisTakeIsShown",
+    "TheDrainEnds"
   ],
   "unusedConfigs": [
     "by-hand/ProgressWhole.cfg"
