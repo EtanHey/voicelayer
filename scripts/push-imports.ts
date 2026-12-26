@@ -111,7 +111,7 @@ for node in ast.walk(ast.parse(sys.stdin.read())):
 for (const path of changed) {
   if (lstatSync(path).isSymbolicLink()) throw Error("Changed symlink " + path);
   if (/(^|\/)(bunfig.toml|tsconfig.json|package.json|bun.lockb?)$/.test(path) ||
-      /^(\.githooks\/|scripts\/(run_tests\.sh|queue-heavy-suite\.py|pre_push_.*\.py|push-imports\.ts|release_only_diff\.py)$)/.test(path) ||
+      /^(\.githooks\/|scripts\/(run_tests\.sh|queue-heavy-suite\.py|pre_push_.*\.py|bun-seconds\.json|push-imports\.ts|release_only_diff\.py)$)/.test(path) ||
       /(^|\/)(setup|helpers?|preload)(\/|\.)/.test(path) || /(^|\/)(package-lock.json|yarn.lock|pnpm-lock.yaml)$/.test(path) ||
       /^(src\/__tests__|tests)\/(?!fixtures\/)(?!.*[._](test|spec)\.)/.test(path))
     throw Error("Test environment changed");

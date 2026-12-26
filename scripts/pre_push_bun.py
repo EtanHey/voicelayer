@@ -183,7 +183,10 @@ def retry(report):
     for i, name in enumerate(failed):
         require(git("rev-parse", "HEAD") == head and git("status", "--porcelain") == "", "checkout changed")
         out = report.with_name(f"alone-{i}.xml")
-        result = subprocess.run(["bun", "test", "./" + name, "--reporter=junit", f"--reporter-outfile={out}"])
+        env = os.environ.copy()
+        if env.get("VOICELAYER_BUN_PARTS") != "1":
+            env.pop("VOICELAYER_PUSH_RANGE", None)
+        result = subprocess.run(["bun", "test", "./" + name, "--reporter=junit", f"--reporter-outfile={out}"], env=env)
         if result.returncode:
             continue
         alone, failures = results(out)
