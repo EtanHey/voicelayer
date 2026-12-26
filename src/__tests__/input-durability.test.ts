@@ -20,6 +20,8 @@ import {
   writeFileSync,
 } from "fs";
 import * as fsModule from "fs";
+import * as recognizerState from "../recognizer-state";
+import * as recognizerWake from "../recognizer-wake";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -847,6 +849,47 @@ describe("input recording durability", () => {
       expect(metadata.input_device_uid).toBeUndefined();
       expect(deviceSpy).toHaveBeenCalledTimes(2);
     } finally { deviceSpy.mockRestore(); }
+  });
+
+  it("reads no recognizer setting for the wake-up until the recorder has delivered audio, then once", async () => {
+    const { waitForInput } = await import("../input");
+    const events: string[] = [];
+    const recovery = recognizerState.recognizerRecovery;
+    const settingsSpy = spyOn(recognizerState, "recognizerRecovery").mockImplementation(() => {
+      if (new Error().stack?.includes("recognizer-wake.ts")) events.push("wake reads settings");
+      return recovery();
+    });
+    const recorder = installFakeRecorder([], true, () => { events.push("recorder opens"); });
+    try {
+      const recording = waitForInput(5000, "standard", true, { archiveSource: "voicebar" });
+      await recorder.waitForSpawn();
+      await Bun.sleep(150);
+      expect(events).toEqual(["recorder opens"]);
+      recorder.push(makePcmChunk());
+      await waitUntil(() => events.length > 1, "wake-up after the first chunk");
+      for (let chunk = 0; chunk < 2; chunk++) recorder.push(makePcmChunk());
+      await Bun.sleep(50);
+      expect(events).toEqual(["recorder opens", "wake reads settings"]);
+      recorder.end();
+      await recording;
+    } finally { settingsSpy.mockRestore(); }
+  });
+
+  it("ends the wake-up with the capture, and starts none when the recorder delivers nothing", async () => {
+    const { waitForInput } = await import("../input");
+    const events: string[] = [];
+    const wakeSpy = spyOn(recognizerWake, "wakeRecognizerAtRecordingStart").mockImplementation(() => {
+      events.push("wake");
+      return { captureEnded: () => { events.push("ended"); }, settled: new Promise<void>(() => {}) };
+    });
+    try {
+      installFakeRecorder([], false);
+      await waitForInput(500, "standard", true, { archiveSource: "voicebar" }).catch(() => {});
+      expect(events).toEqual([]);
+      installFakeRecorder([makePcmChunk(), makePcmChunk()], false);
+      await waitForInput(500, "standard", true, { archiveSource: "voicebar" });
+      expect(events).toEqual(["wake", "ended"]);
+    } finally { wakeSpy.mockRestore(); }
   });
 
   for (const failure of ["crash", "hang"] as const) {

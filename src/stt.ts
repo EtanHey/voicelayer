@@ -121,6 +121,8 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   languageMode?: LanguageMode;
   /** A file RPC can only use the selected daemon recognizer. */
   backgroundFile?: boolean;
+  /** When this request came in (performance.now()), before it waited for anything. */
+  requestedAt?: number;
 }
 
 export interface STTBackend extends SpeechToTextBackend {
@@ -3578,8 +3580,9 @@ const activeBackendRequests = new Set<Promise<STTResult>>();
  */
 function observeRecognizerBackend<T extends STTBackend>(backend: T): T {
   const transcribe = backend.transcribe.bind(backend);
-  const observed: STTBackend["transcribe"] = async (path, options) => {
-    await beginRecognizerRequestAfterMaintenance(options?.signal);
+  const observed: STTBackend["transcribe"] = async (path, given) => {
+    const options = { ...given, requestedAt: given?.requestedAt ?? performance.now() };
+    await beginRecognizerRequestAfterMaintenance(options.signal);
     try {
       if (backend.name.startsWith("whisper")) {
         if (readRecognizerStatus().engines.whisper.phase !== "ready") noteRecognizerEngine("whisper", { phase: "loading", error: null });

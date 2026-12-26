@@ -313,7 +313,7 @@ describe("release_only_diff.py on a real diff (the skip side)", () => {
 // ---- workflow wiring (structure: a skipped step can never be one that was meant to run) -----
 
 type Step = { name?: string; uses?: string; run?: string; if?: string; id?: string; "continue-on-error"?: boolean; with?: Record<string, string> };
-type Job = { name?: string; needs?: string; if?: string; "runs-on"?: string; steps: Step[]; outputs?: Record<string, string> };
+type Job = { name?: string; needs?: string | string[]; if?: string; "runs-on"?: string; steps: Step[]; outputs?: Record<string, string> };
 const workflow = (file: string) => Bun.YAML.parse(readFileSync(join(repoRoot, ".github", "workflows", file), "utf8")) as { jobs: Record<string, Job> };
 const GUARD = "needs.changes.outputs.release_only";
 
@@ -324,8 +324,12 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
 
       test("reports under the same required check name, behind the `changes` job, and still runs when `changes` fails", () => {
         expect(job().name ?? jobId).toBe(check);
-        expect(job().needs).toBe("changes");
-        expect(job().if).toBe("${{ !cancelled() }}"); // no answer from `changes` must mean "run", never "skipped"
+        expect([job().needs].flat()).toContain("changes");
+        // no answer from `changes` must mean "run", never "skipped". Swift has one more clause, for pushes
+        // to main only; main-tree-proven.test.ts covers it.
+        expect(job().if).toBe(jobId === "swift"
+          ? "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}"
+          : "${{ !cancelled() }}");
       });
 
       test("first step is the loud success line, and EVERY other step is skipped only when release_only == 'true'", () => {

@@ -103,7 +103,7 @@ describe("whisper-server", () => {
     });
 
     it("keeps a malformed successful health body unavailable", async () => {
-      const server = Bun.serve({ port: 0, fetch: () => Response.json({ ready: true }) });
+      const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => Response.json({ ready: true }) });
       try {
         expect(await probeWhisperServerHealth(server.port)).toBeNull();
       } finally {
@@ -947,6 +947,7 @@ usage: whisper-server [options]
       alive: () => Promise<boolean>;
     } {
       const server = Bun.serve({
+        hostname: "127.0.0.1",
         port: 0,
         fetch(req) {
           if (new URL(req.url).pathname === "/health") {

@@ -6,6 +6,11 @@
 set -u
 set -o pipefail
 
+# --without-swift: the pre-push hook found that the push cannot reach the Swift suite
+# (scripts/pre_push_swift_scope.py). Everything else runs. Any other argument changes nothing.
+run_swift=1
+[ "${1:-}" = "--without-swift" ] && run_swift=0
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FLOW_BAR_DIR="$ROOT_DIR/flow-bar"
 FIXTURE_DIR="$FLOW_BAR_DIR/Tests/VoiceBarTests/Fixtures"
@@ -125,20 +130,24 @@ for fixture in zero_rms.wav clean_speech.wav high_noise.wav; do
 done
 record_status "fixture inventory" "$missing_fixture"
 
-printf '\n== Swift build ==\n'
-swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_build_status=$?
-record_status "swift build" "$swift_build_status"
+if [ "$run_swift" -eq 1 ]; then
+  printf '\n== Swift build ==\n'
+  swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+  swift_build_status=$?
+  record_status "swift build" "$swift_build_status"
 
-printf '\n== XCTest ==\n'
-VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_test_status=$?
+  printf '\n== XCTest ==\n'
+  VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+  swift_test_status=$?
 
-if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
-  printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
-  swift_test_status=$((swift_test_status | 1))
+  if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
+    printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
+    swift_test_status=$((swift_test_status | 1))
+  fi
+  record_status "swift test" "$swift_test_status"
+else
+  printf '\n== Swift ==\n[skip] swift build and swift test: the push cannot reach them (see the [pre-push] line above)\n'
 fi
-record_status "swift test" "$swift_test_status"
 
 printf '\n== Bun MCP daemon boot ==\n'
 # Start exactly once, after Swift; the early supervisor has only been cleaning.

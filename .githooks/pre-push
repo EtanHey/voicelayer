@@ -49,10 +49,20 @@ if [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; the
   fi
 fi
 
+# Swift suite only if the push can reach it. scripts/pre_push_swift_scope.py compares the whole branch
+# with the destination's main, prints one line saying what is skipped and why, and exits non-zero for
+# every doubt. An older checkout without that script runs everything. Bun always runs.
+suite_args=()
+if [ -f scripts/pre_push_swift_scope.py ] && command -v python3 >/dev/null; then
+  if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_swift_scope.py "${1:-}" "${2:-}"; then
+    suite_args=(--without-swift)
+  fi
+fi
+
 # Guard 2 — regression harness
 [ ! -f scripts/run_tests.sh ] && { echo "⚠️  no scripts/run_tests.sh — skipping"; exit 0; }
 if command -v python3 >/dev/null; then
-  python3 scripts/queue-heavy-suite.py -- bash scripts/run_tests.sh
+  python3 scripts/queue-heavy-suite.py -- bash scripts/run_tests.sh ${suite_args[@]+"${suite_args[@]}"}
 else
   echo "VoiceLayer suite queue refused: python3 required; no unqueued fallback" >&2
   exit 1

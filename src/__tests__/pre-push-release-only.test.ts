@@ -116,7 +116,7 @@ describe("the hook still runs the full suites for everything that is not a gated
     const r = push("proof");
     expect(r.code).toBe(0);
     expect(r.suiteRan).toBe(true);
-    expect(r.err).toContain("full suites run");
+    expect(r.err).toContain("not a release-only push");
     expect(r.err).toContain("src/tts.ts");
     expect(r.err).not.toContain("RELEASE-ONLY PUSH");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
