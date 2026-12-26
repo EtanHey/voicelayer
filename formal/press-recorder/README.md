@@ -28,10 +28,10 @@ away. And whatever happens to the older take, the one he speaks stays on the bar
 (`HisTakeIsShown`). The model did not have this wait until a review found that a refused start left the next dictation waiting
 for ever.
 
-Status 2026-12-25: `results/run.json` is the receipt. It counts only if its hashes match these files; the shared checker says
-so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
+Status 2026-12-26: `results/run.json` is the receipt, recorded on an M4 in 14 minutes: 11 configs pass and each of the 32
+broken variants breaks its rule. It counts only if its hashes match these files; the shared checker says so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
 every invariant, and `Progress` (133,492 states). With them, `Progress` was run once more by hand with every rare event and
-a take left alone, against every temporal rule: 282,309 states, no error. The larger of the first two does not fit the shared checker's 180 s per config, so the
+a take left alone, against every temporal rule: 282,309 states, no error. The larger of the first two did not fit the 180 s per config of that time, so the
 committed `Overlap` and `ThirdPress` leave the rare events out (`Rare`: a crash, quit, daemon restart, lost or refused
 microphone, full memory, Pause) and `Complete` has them all with two sounds.
 
