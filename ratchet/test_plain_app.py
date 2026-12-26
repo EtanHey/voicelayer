@@ -273,7 +273,8 @@ class PlainAppTests(unittest.TestCase):
 
         def damaged(source, target):
             copyfile(source, target)
-            if Path(target).name == "VoiceBar":
+            # Only the kept app's copy: shutil.copy2 brings a fresh build through here too.
+            if Path(source).name.startswith("VoiceBar-"):
                 os.truncate(target, 9)
         with patch.object(harness.shutil, "copyfile", damaged):
             code, _ = self.call("copy")
