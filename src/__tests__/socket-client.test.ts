@@ -125,6 +125,22 @@ describe("socket-client", () => {
     } catch {}
   });
 
+  it("schedules the transcription keepalive ping every 30 seconds", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const intervals = spyOn(globalThis, "setInterval");
+    try {
+      client.connectToBar(TEST_SOCKET);
+      expect(await waitFor(client.isConnected)).toBe(true);
+      const ping = intervals.mock.calls.find(([, delay]) => delay === 30_000);
+      expect(ping).toBeDefined();
+      ping![0]();
+      expect(await waitFor(() => parseReceived(mockServer!).some(event => event.type === "ping"))).toBe(true);
+    } finally {
+      intervals.mockRestore();
+    }
+  });
+
   it("PRIV11 PRIV1 logs speak_text metadata without selected text or extra user fields", async () => {
     mockServer = createMockVoiceBarServer(TEST_SOCKET);
     const client = await import("../socket-client");

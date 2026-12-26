@@ -96,8 +96,7 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil; window.close() }
         VLOrderTestWindow(window)
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        try waitForSpeechLayout(host, name: name)
         let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
         if let dir = ProcessInfo.processInfo.environment["VOICEBAR_TRACK_S_PNG_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -105,6 +104,37 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
         }
         return bitmap
+    }
+
+    /// The grouped Form mounts its native threshold field after the host has its final size.
+    /// Require the same visible field frame on consecutive layout passes across a run-loop turn.
+    private static func waitForSpeechLayout(_ host: NSView, name: String) throws {
+        func thresholdFrame(in view: NSView) -> NSRect? {
+            if let field = view as? NSTextField, field.stringValue == "400",
+               !field.isHiddenOrHasHiddenAncestor, !field.visibleRect.isEmpty {
+                let frame = field.convert(field.bounds, to: host)
+                if frame.intersects(host.bounds) { return frame }
+            }
+            for child in view.subviews {
+                if let frame = thresholdFrame(in: child) { return frame }
+            }
+            return nil
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        var previous: NSRect?
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            let frame = thresholdFrame(in: host)
+            if let frame, frame == previous { return }
+            previous = frame
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        } while clock.now < deadline
+        throw NSError(domain: "SpeechDrawerTrackSSnapshotTests", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "\(name): threshold field did not settle in the drawer within 3 seconds"
+        ])
     }
 
     /// The drawer at its default height (what Etan sees when he opens the tab) and a tall render of the whole pane.
