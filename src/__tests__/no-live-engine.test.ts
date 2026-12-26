@@ -80,7 +80,7 @@ test("a run started with a state dir outside the test run folders gets its own",
   const runRoot = process.env.VOICELAYER_TEST_RUN_ROOT!;
   // Beside the run folders, not in one: it stands in for a real home.
   const home = mkdtempSync(join(dirname(runRoot), "synthetic-home-"));
-  const outside = join(home, ".voicelayer"), linked = testTmp("state-link"), kept = testTmp("state-kept");
+  const outside = join(home, ".voicelayer"), linked = join(runRoot, "state-link"), kept = join(runRoot, "state-kept");
   const secretPath = (state: string) => {
     const child = withChildFixtureEnv({ VOICELAYER_STATE_DIR: state }, () => Bun.spawnSync(
       [process.execPath, "--preload", join(import.meta.dir, "setup/preload.ts"), "-e", printSecretPath],

@@ -421,9 +421,14 @@ for (const mode of ["disconnect", "timeout", "busy-timeout", "SIGINT", "SIGTERM"
     writeFileSync(daemonFixture, `
 import { createMcpDaemon } from ${JSON.stringify(join(import.meta.dir, "../mcp-daemon.ts"))};
 import { FileTranscriptionError } from ${JSON.stringify(join(import.meta.dir, "../file-transcription-protocol.ts"))};
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync, renameSync } from "node:fs";
+const seen = ${JSON.stringify(seen)};
 await createMcpDaemon({ socketPath: ${JSON.stringify(socket)}, speechControl: async () => {
-  appendFileSync(${JSON.stringify(seen)}, ".");
+  if (existsSync(seen)) appendFileSync(seen, ".");
+  else {
+    appendFileSync(seen + ".pending", ".");
+    renameSync(seen + ".pending", seen);
+  }
   if (${mode === "busy-timeout"}) throw new FileTranscriptionError("busy");
   await new Promise(() => {});
   throw new Error("unreachable");
@@ -483,13 +488,15 @@ for (const [signal, exitCode] of [["SIGTERM", 143], ["SIGINT", 130]] as const) {
     const fixture = join(root, "signal-fixture.ts");
     writeFileSync(fixture, `
 import { runTranscribeCli } from ${JSON.stringify(join(import.meta.dir, "../cli/transcribe.ts"))};
-import { writeFileSync } from "node:fs";
+import { renameSync, writeFileSync } from "node:fs";
 const sidecar = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { env: process.env, stdout: "ignore", stderr: "ignore" });
 process.exit(await runTranscribeCli([${JSON.stringify(audio)}], {
   getBackend: async () => ({ name: "slow", isAvailable: async () => true,
     transcribe: async () => new Promise(resolve => {
       if (${settles}) process.once(${JSON.stringify(signal)}, () => resolve({ text: "late result", backend: "slow", durationMs: 1 }));
-      writeFileSync(${JSON.stringify(ready)}, String(sidecar.pid));
+      const ready = ${JSON.stringify(ready)};
+      writeFileSync(ready + ".pending", String(sidecar.pid));
+      renameSync(ready + ".pending", ready);
     }) }),
   shutdown: async () => {
     sidecar.kill("SIGTERM"); await sidecar.exited;
