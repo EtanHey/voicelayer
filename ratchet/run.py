@@ -640,8 +640,8 @@ def lock_case(run, ending, client_script):
             if faults or client.poll() not in (None, 0):
                 raise RuntimeError('missing lock boundary: ' + repr(faults) + run.log('sdk-' + ending))
             return any(predicate(frame) for _, frame in frames)
-        # Both waits share the daemon cap. Charge marker polling time to the Ask.
-        cap.wait(ask_path.exists, 20, 'the test client did not start')
+        # 45 s cap - 17 s startup - 6 s capture leaves 22 s for the 21 s hold and overhead.
+        cap.wait(ask_path.exists, 17, 'the test client did not start')
         marker_age = max(0, time.time() - ask_path.stat().st_mtime)
         cap.wait(lambda: has_frame(lambda f: f.get('type') == 'state' and f.get('state') == 'recording'),
                  6 - marker_age)
