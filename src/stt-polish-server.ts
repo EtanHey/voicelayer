@@ -5,6 +5,7 @@ import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledE
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
 import { accessSync, constants } from "fs";
+import { POLISH_OWNER_RETRIES } from "./presence-residency";
 
 import { processingEnv } from "./processing-settings";
 import { resolveBinary } from "./resolve-binary";
@@ -73,6 +74,10 @@ export interface EnsureSTTPolishServerOptions {
   sleep?: (ms: number) => Promise<void>;
   startupTimeoutMs?: number;
   log?: (message: string) => void;
+  /** Presence only: false on a fresh return, which may watch an owner it already gave up on. */
+  presenceRetry?: boolean;
+  /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
+  ownerWatchChecks?: number;
   /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
@@ -428,7 +433,12 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
 }
 
 const reapedOwnerPids = new Set<number>();
-let ownerWatch: { pid: number; timer?: ReturnType<typeof setTimeout> } | null = null;
+type OwnerWatch = { pid: number; timer?: ReturnType<typeof setTimeout>; checksLeft?: number };
+let ownerWatch: OwnerWatch | null = null;
+/** The owner whose presence-limited watch ran out during this return; a fresh return clears it. */
+let presenceWatchSpent: number | null = null;
+/** Set when the daemon begins to quit; no path spawns a polish child after that. */
+let shuttingDown = false;
 /**
  * Bumped by every stop. A launch captures it at start and re-checks it after
  * each await: a stale launch spawns nothing more, terminates what it spawned,
@@ -479,6 +489,8 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
 
 export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
+  shuttingDown = false;
+  presenceWatchSpent = null;
   cacheCapSupport.clear();
   polishBaseline = null;
   awaitingModelLoad = false;
@@ -495,12 +507,20 @@ export function resetSTTPolishServerManagerForTests(): void {
 let presenceStart: object | null = null;
 export function sttPolishServerResident(): boolean { return polishProcess !== null || presenceStart !== null; }
 
+/** Done, owed after a refusal (retried soon), or owed because 8080 has an
+ * owner that does not answer health yet (retried with backoff). */
+export type PresencePolishWarm = boolean | "owner-unready";
+
 /** Background only. Do not book voice or hold a model-use guard: F5 can join
- * the launch and park must be able to cancel it, even before a child exists. */
-export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+ * the launch and park must be able to cancel it, even before a child exists.
+ * The update gate is checked under a brief admission that ends before the
+ * launch: a drain must not wait up to the 120 s startup timeout for a load
+ * that holds no take. An update's quit stops the server with the daemon. */
+export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<PresencePolishWarm> {
   return asPresenceMaintenance(async () => {
     const start = {};
     presenceStart = start;
+    if (!options.presenceRetry) presenceWatchSpent = null;
     // Let the caller start recognizer admission first, even on a cold boot.
     await Promise.resolve();
     if (presenceStart !== start) return true;
@@ -508,14 +528,17 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
       const env = options.env ?? processingEnv();
       if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) ||
           getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT || modelIdlePolicy(env).unload_when_idle) return true;
-      return await withFreshAsyncVoiceAdmission(async () => {
-        if (presenceStart !== start) return true;
+      const admitted = await withFreshAsyncVoiceAdmission(() => {
         if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
-        try { if (readInstallerGateState().kind !== "OPEN") return false; }
+        try { return readInstallerGateState().kind === "OPEN"; }
         catch { return false; }
-        const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
-        return status.status !== "starting";
       }, { maxWaitMs: 0 });
+      // A contended gate lock runs the check on a later turn. A park in between
+      // bumped the generation, and this start must not capture the new one.
+      if (presenceStart !== start) return true;
+      if (!admitted) return false;
+      const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false, ownerWatchChecks: POLISH_OWNER_RETRIES });
+      return status.status === "starting" ? "owner-unready" : true;
     } catch (error) {
       if (error instanceof UpdateBusyError || error instanceof VoiceAdmissionCancelledError) return false;
       (options.log ?? console.error)('[voicelayer] {"event":"presence_polish_failed"}');
@@ -528,6 +551,35 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
 
 export function stopSTTPolishServer(): void {
   resetSTTPolishServerManager(true);
+}
+
+/** Daemon quit: SIGTERM, this long, SIGKILL, this long again (600 ms in all). VoiceBar gives the daemon
+ * 1.0 s after its own SIGTERM before SIGKILL, and the installer allows 5 s for both participants to exit. */
+export const POLISH_SHUTDOWN_STEP_MS = 300;
+
+/**
+ * Stop the child this daemon spawned and wait for its exit, even mid-launch.
+ * Never touches an adopted or foreign owner, and nothing starts a child after
+ * this. False when the exit could not be confirmed (logged only).
+ */
+export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  shuttingDown = true;
+  const children = [...new Set([polishProcess, stoppingPolishProcess])].filter((proc): proc is ManagedPolishProcess => proc !== null);
+  cancelSTTPolishLaunch();
+  let confirmed = true;
+  for (const proc of children) {
+    stoppingPolishProcess = proc;
+    let exited = false;
+    try {
+      proc.kill?.("SIGTERM");
+      exited = await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_SHUTDOWN_STEP_MS, options);
+    } catch { exited = false; }
+    if (!exited) { confirmed = false; continue; }
+    if (polishProcess === proc) polishProcess = null;
+    if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
+  }
+  if (!confirmed) (options.log ?? console.error)('[voicelayer] {"event":"polish_shutdown_unconfirmed"}');
+  return confirmed;
 }
 
 /**
@@ -571,6 +623,8 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
       error: `Polish server unload unconfirmed (PID ${stoppingPolishProcess.pid})` });
   }
 
+  // The daemon is quitting: nothing starts a child again.
+  if (shuttingDown) return { status: "disabled" };
   const generation = polishGeneration;
   if (polishLaunch) {
     queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
@@ -683,6 +737,7 @@ async function startAndWaitForPolishServer(
 
   if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
   ownerWatch = null;
+  if (shuttingDown) return { status: "disabled" };
   const proc = spawnPolishServer(args, options);
   polishProcess = proc;
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
@@ -916,8 +971,12 @@ function isPolishProcessAlive(pid: number, options: EnsureSTTPolishServerOptions
 
 function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolishServerOptions, generation: number): STTPolishServerStatus {
   if (ownerWatch && ownerWatch.pid !== pid) { clearTimeout(ownerWatch.timer); ownerWatch = null; }
+  // A take or Settings reaching the same owner keeps watching it: lift a presence limit.
+  if (ownerWatch && options.ownerWatchChecks === undefined) ownerWatch.checksLeft = undefined;
+  // Presence already used up its watch on this owner during this return: do not start another.
+  if (!ownerWatch && options.ownerWatchChecks !== undefined && presenceWatchSpent === pid) return { status: "starting", pid };
   if (!ownerWatch) {
-    const watch: { pid: number; timer?: ReturnType<typeof setTimeout> } = { pid };
+    const watch: OwnerWatch = { pid, checksLeft: options.ownerWatchChecks };
     let degraded = false;
     const arm = (ms: number) => {
       watch.timer = setTimeout(check, ms);
@@ -935,6 +994,8 @@ function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolis
       }
       if (!degraded) { degraded = true; publishSTTPolishServerStatus({ status: "timeout" }); }
       if (!alive) { ownerWatch = null; return; }
+      // Presence's watch ends with the same bound as its retries; the next return starts again.
+      if (watch.checksLeft !== undefined && --watch.checksLeft <= 0) { ownerWatch = null; presenceWatchSpent = pid; return; }
       arm(options.ownerWatchIntervalMs ?? 5_000);
     };
     ownerWatch = watch;

@@ -312,25 +312,32 @@ printf '%s' "$daemon_files" | sed 's/^/[voicelayer-verify]   - /'
 if [ "$VERIFY_MODE" = "corpus" ]; then
   corpus_root="${VOICELAYER_VERIFY_CORPUS_ROOT:-${HOME:-}/.local/share/voicelayer/recordings}"
   corpus_manifest="${VOICELAYER_VERIFY_CORPUS_MANIFEST:-$REPO_ROOT/scripts/corpus-replay-manifest.txt}"
-  corpus_work_dir="$(mktemp -d "${TMPDIR:-/tmp}/voicelayer-corpus-verify.XXXXXX")"
+  corpus_helper="$SCRIPT_DIR/lib/corpus-work.py"
+  corpus_work_dir="$(python3 "$corpus_helper" create "${TMPDIR:-/tmp}" "$$")"
+  corpus_watchdog=""
   artifact="$VERIFY_DIR/verified-runtime-${safe_branch}-${short_sha}.txt"
   rm -f "$artifact"
   # shellcheck disable=SC2329 # Invoked indirectly by the trap below.
   cleanup_corpus_verify() {
-    local status=$? logs_dir
+    local status=$? logs_dir retention=discard
+    trap '' INT TERM
+    if [ -n "$corpus_watchdog" ]; then
+      mkdir "$corpus_work_dir/.cancel" 2>/dev/null || true
+      wait "$corpus_watchdog" || true
+    fi
     # The runner flushes combined daemon stdout/stderr before returning. Retain
     # failures by exact head, but discard staged recordings and ephemeral state.
-    if [ "$status" -ne 0 ] && [ -f "$corpus_work_dir/daemon.log" ]; then
+    if [ "$status" -ne 0 ] && [ ! -L "$corpus_work_dir/daemon.log" ] && [ -f "$corpus_work_dir/daemon.log" ]; then
       if mkdir -p "$VERIFY_DIR" &&
         logs_dir="$(mktemp -d "$VERIFY_DIR/failed-corpus-${safe_branch}-${short_sha}.XXXXXX")" &&
         cp "$corpus_work_dir/daemon.log" "$logs_dir/daemon.log"; then
         printf '[voicelayer-verify] failed-run daemon log retained: %s/daemon.log\n' "$logs_dir" >&2
       else
-        printf '[voicelayer-verify] log archival failed; retaining work directory: %s\n' "$corpus_work_dir" >&2
-        return "$status"
+        retention=keep-log
+        printf '[voicelayer-verify] log archival failed; retaining only daemon.log in %s\n' "$corpus_work_dir" >&2
       fi
     fi
-    rm -rf "$corpus_work_dir"
+    python3 "$corpus_helper" remove "$corpus_work_dir" "$$" "$retention"
     return "$status"
   }
   trap cleanup_corpus_verify EXIT
@@ -373,15 +380,19 @@ if [ "$VERIFY_MODE" = "corpus" ]; then
   printf '[voicelayer-verify] isolated state root: %s\n' "$VOICELAYER_STATE_DIR"
 
   if [ -n "${VOICELAYER_VERIFY_CORPUS_RUNNER:-}" ]; then
-    "$VOICELAYER_VERIFY_CORPUS_RUNNER" "$CORPUS_COUNT" "$corpus_root" "$corpus_manifest"
+    runner=("$VOICELAYER_VERIFY_CORPUS_RUNNER" "$CORPUS_COUNT" "$corpus_root" "$corpus_manifest")
   else
-    bun run "$REPO_ROOT/src/corpus-replay-verify.ts" \
+    runner=(bun run "$REPO_ROOT/src/corpus-replay-verify.ts" \
       --count "$CORPUS_COUNT" \
       --corpus-root "$corpus_root" \
       --manifest "$corpus_manifest" \
       --work-dir "$corpus_work_dir" \
-      --repo-root "$REPO_ROOT"
+      --repo-root "$REPO_ROOT")
   fi
+  python3 "$corpus_helper" run "$corpus_work_dir" "$$" "${runner[@]}" &
+  corpus_watchdog=$!
+  wait "$corpus_watchdog"
+  corpus_watchdog=""
   live_whisper_pid_after="$(live_whisper_default_port_pids)"
   printf '[voicelayer-verify] live whisper-server :8178 pid(s) after: %s\n' "$live_whisper_pid_after"
   if [ "$live_whisper_pid_before" != "$live_whisper_pid_after" ]; then

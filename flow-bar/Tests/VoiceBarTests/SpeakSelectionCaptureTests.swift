@@ -378,11 +378,13 @@ final class SpeakSelectionCaptureTests: XCTestCase {
                 ax.queryFocus = {
                     SelectionFocusAX.decodeFocus(AXUIElementCreateApplication(0)) { key in
                         if key == kAXRoleAttribute { return (.success, "AXTextField" as CFString) }
+                        if key == SecureFieldEvidence.protectedAttribute { return (.noValue, nil) }
                         return !late || reads > 0 ? (status, value) : (.success, nil)
                     }
                 }
-                XCTAssertNil(SpeakSelectionCapture.preflight(ax, recover: false, copyExemptApp: nil).blockReason,
-                             "Ordinary selection admission stays unchanged")
+                // Since the w95 review, ordinary selection refuses the same failed reads.
+                XCTAssertEqual(SpeakSelectionCapture.preflight(ax, recover: false, copyExemptApp: nil)
+                    .blockReason?.outcome, allowed || late ? nil : .fieldUnchecked)
                 let state = VoiceState()
                 state.isConnected = true
                 state.sendCommand = { _ in sends += 1 }
@@ -393,7 +395,7 @@ final class SpeakSelectionCaptureTests: XCTestCase {
                         complete(result)
                         XCTAssertEqual(reads, allowed || late ? 1 : 0)
                         XCTAssertEqual(sends, allowed ? 1 : 0)
-                        XCTAssertEqual(result.outcome, allowed ? .completed : .captureFailed)
+                        XCTAssertEqual(result.outcome, allowed ? .completed : .fieldUnchecked)
                         done.fulfill()
                     }
                 }

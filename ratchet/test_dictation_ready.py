@@ -806,5 +806,138 @@ class DictationReadyTests(unittest.TestCase):
                          [f"words: take {entry['clip']} lost 1 and added 1 words against the plain path"])
 
 
+class WorkflowTests(unittest.TestCase):
+    """The workflow's own shell steps, run on the merge commit GitHub would make (w87)."""
+    TEXT = (Path(__file__).resolve().parents[1] / dr.WORKFLOW).read_text()
+    CLOSURE_EDIT = ("src/input.ts", 'import { z } from "./stt-polish";\nexport const y = 3;\n')
+
+    def setUp(self):
+        """main: a branch point from before the row, then the row, its checker, a receipt and a ceiling."""
+        self.repo = Repo()
+        self.addCleanup(shutil.rmtree, self.repo.path)
+        config = (self.repo.path / dr.CONFIG).read_text()
+        self.repo.git("rm", "-q", dr.CONFIG)
+        self.old = self.repo.commit("before the row")
+        self.repo.write(dr.CONFIG, config)
+        self.repo.write(dr.CHECKER, MODULE.read_text())
+        self.repo.write(dr.WORKFLOW, "name: fixture\n")
+        measured = self.repo.commit("the row")
+        self.repo.receipt(receipt_for(self.repo.path, measured))
+        self.main = self.repo.config(pins=PINS, ceiling_ms=1000)
+
+    def topic(self, start="main"):
+        self.repo.git("switch", "-q", "-C", "topic", start)
+
+    def edit(self, path, text):
+        self.repo.write(path, text)
+        return self.repo.commit("edit " + path)
+
+    def run_workflow(self, event_head=None):
+        """(exit code, result or None, output) for topic merged into main, base first."""
+        head = self.repo.git("rev-parse", "topic")
+        self.repo.git("switch", "-q", "--detach", "main")
+        self.repo.git("merge", "-q", "--no-ff", "-m", "merge", "topic")
+        merge = self.repo.git("rev-parse", "HEAD")
+        clone = Path(tempfile.mkdtemp(prefix="clone-", dir=SCRATCH))
+        self.addCleanup(shutil.rmtree, clone)
+        self.repo.git("clone", "-q", "--no-local", "--single-branch", "-b", "main", str(self.repo.path), str(clone))
+        # The event may name an older base than the one GitHub merged into.
+        self.repo.git("-C", str(clone), "checkout", "-q", "--detach", self.old)
+        steps = []
+        for block in self.TEXT.split("        run: |\n")[1:]:
+            lines = []
+            for line in block.splitlines():
+                if not line.startswith(" " * 10):
+                    break
+                lines.append(line[10:])
+            steps.append("\n".join(lines))
+        self.assertEqual(len(steps), 2)
+        env = dict(self.repo.env, GITHUB_EVENT_NAME="pull_request", GITHUB_SHA=merge, HEAD_SHA=event_head or head)
+        for step in steps:
+            done = subprocess.run(["bash", "-e", "-c", step], cwd=clone, env=env, capture_output=True, text=True)
+            if done.returncode:
+                break
+        saved = clone / ".verified/dictation-ready/result.json"
+        if not event_head:
+            self.assertEqual(self.repo.git("-C", str(clone), "rev-parse", "HEAD"), self.repo.git("rev-parse", "main"))
+        return done.returncode, json.loads(saved.read_text()) if saved.exists() else None, done.stdout + done.stderr
+
+    def assertRun(self, code, status):
+        actual, result, output = self.run_workflow()
+        self.assertEqual((actual, result and result["status"]), (code, status), output)
+        return result, output
+
+    def test_the_trigger_is_one_github_allows_on_a_public_repository(self):
+        events = self.TEXT.split("\non:\n")[1].split("\nconcurrency:")[0]
+        self.assertIn("  pull_request:\n    branches: [main, integration/2.4]", events)
+        self.assertNotIn("pull_request_target", events)
+        self.assertIn("permissions:\n  contents: read\njobs:", self.TEXT)
+        self.assertIn("persist-credentials: false", self.TEXT)
+        self.assertNotIn("{{ secrets", self.TEXT)
+
+    def test_untouched_dictation_on_a_branch_older_than_the_row_is_inherited(self):
+        self.topic(self.old)
+        self.edit("src/unrelated.ts", "export const unrelated = 3;\n")
+        with self.assertRaisesRegex(RuntimeError, "row config"):
+            dr.check(dr.Git(self.repo.path), "topic", "main")  # the head alone, as before w87
+        self.assertRun(0, "INHERITED")
+
+    def test_dictation_change_without_a_receipt_is_stale_even_on_an_old_branch(self):
+        self.topic(self.old)
+        self.edit(*self.CLOSURE_EDIT)
+        result, output = self.assertRun(0, "STALE")
+        self.assertEqual(result["closure_changed"], ["src/input.ts"])
+        self.assertIn("STALE::", output)
+
+    def test_receipt_measured_on_the_branch_counts_until_the_base_changes_dictation(self):
+        self.topic()
+        measured = self.edit(*self.CLOSURE_EDIT)
+        self.repo.receipt(receipt_for(self.repo.path, measured, measured_at="2026-12-24"))
+        result, _ = self.assertRun(0, "PASS")
+        self.assertEqual(result["measured_sha"], measured)
+        self.repo.git("switch", "-q", "main")
+        self.edit("src/tts.ts", 'import "./tts/markdown-to-speech";\nexport const pause = 2;\n')
+        self.assertRun(0, "STALE")
+
+    def test_ceiling_edits_are_judged_against_the_base(self):
+        self.topic()
+        self.repo.config(ceiling_ms=2000)
+        result, _ = self.assertRun(1, "FAIL")
+        self.assertIn("loosened: ceiling 1000.0 ms at base, 2000.0 ms at head", result["failures"])
+        self.topic()
+        self.repo.config(ceiling_ms=900)
+        self.assertRun(0, "PASS")
+        self.edit(*self.CLOSURE_EDIT)
+        self.repo.git("branch", "-f", "topic", "HEAD")
+        result, _ = self.assertRun(1, "FAIL")
+        self.assertIn("policy: this pull request changes ceiling_ms", result["failures"][-1])
+
+    def test_the_base_checker_judges_and_flags_edits_to_itself_and_the_workflow(self):
+        for path, text in ((dr.CHECKER, "raise SystemExit('the pull request checker ran')\n"), (dr.WORKFLOW, "name: edited\n")):
+            with self.subTest(path):
+                self.topic()
+                self.edit(path, text)
+                result, output = self.assertRun(0, "PASS")
+                self.assertEqual(result["policy_review"], [path])
+                self.assertIn("POLICY CHANGED::", output)
+
+    def test_a_merge_of_another_head_fails_before_it_is_judged(self):
+        self.topic()
+        self.edit("src/unrelated.ts", "export const unrelated = 3;\n")
+        code, result, output = self.run_workflow(event_head=self.old)
+        self.assertEqual((code, result), (1, None), output)
+
+    def test_a_base_without_the_checker_passes_and_says_so(self):
+        self.topic()
+        self.repo.git("switch", "-q", "main")
+        self.repo.git("rm", "-q", dr.CHECKER)
+        self.repo.commit("no checker")
+        self.repo.git("switch", "-q", "topic")
+        self.edit("README.md", "edited\n")
+        code, result, output = self.run_workflow()
+        self.assertEqual((code, result), (0, None), output)
+        self.assertIn("nothing trusted to run", output)
+
+
 if __name__ == "__main__":
     unittest.main()
