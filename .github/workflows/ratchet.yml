@@ -49,6 +49,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,15 +65,29 @@ jobs:
   ratchet:
     name: ratchet
     needs: [changes, receipts]
-    # A skipped or cancelled dependency must still reach the required check.
-    if: ${{ always() }}
-    runs-on: ${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}
+    # Run even if a job before this one failed or was skipped: the required check then says so itself.
+    # A run that a newer push replaced starts nothing.
+    if: ${{ !cancelled() }}
+    # Without passing receipt tests this job only fails, so it does not wait for a Mac.
+    runs-on: ${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 30
     steps:
       - name: Release-only PR, required job passes without running
         if: needs.changes.outputs.release_only == 'true'
         run: |
           echo "::notice title=RELEASE-ONLY PR::this diff touches only release-proofs/ (the release gate's allow-list); ratchet is reported green WITHOUT running its steps. Branch protection is unchanged."
+
+      - name: Require passing dictation receipt tests
+        id: require_receipts
+        env:
+          RECEIPTS: ${{ needs.receipts.result }}
+          RELEASE_ONLY: ${{ needs.changes.outputs.release_only }}
+        run: |
+          if [[ "$RECEIPTS" == success || ( "$RECEIPTS" == skipped && "$RELEASE_ONLY" == true ) ]]; then
+            exit 0
+          fi
+          echo "::error::Dictation receipt test result was ${RECEIPTS:-missing}"
+          exit 1
 
       - uses: actions/checkout@v4
         with:
@@ -212,15 +227,3 @@ jobs:
           path: .verified/ratchet/
           include-hidden-files: true
           if-no-files-found: error
-      - name: Require passing dictation receipt tests
-        id: require_receipts
-        if: always()
-        env:
-          RECEIPTS: ${{ needs.receipts.result }}
-          RELEASE_ONLY: ${{ needs.changes.outputs.release_only }}
-        run: |
-          if [[ "$RECEIPTS" == success || ( "$RECEIPTS" == skipped && "$RELEASE_ONLY" == true ) ]]; then
-            exit 0
-          fi
-          echo "::error::Dictation receipt test result was ${RECEIPTS:-missing}"
-          exit 1

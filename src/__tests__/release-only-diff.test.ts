@@ -327,7 +327,7 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
         expect([job().needs].flat()).toContain("changes");
         // no answer from `changes` must mean "run", never "skipped". Swift has one more clause, for pushes
         // to main only; main-tree-proven.test.ts covers it.
-        expect(job().if).toBe(jobId === "ratchet" ? "${{ always() }}" : jobId === "swift"
+        expect(job().if).toBe(jobId === "swift"
           ? "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}"
           : "${{ !cancelled() }}");
       });
@@ -348,7 +348,6 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
   test("the macOS jobs move to a hosted ubuntu runner (no macOS queue) only on a release-only PR", () => {
     const expected = "${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}";
     expect(workflow("ci.yml").jobs.swift["runs-on"]).toBe(expected);
-    expect(workflow("ratchet.yml").jobs.ratchet["runs-on"]).toBe(expected);
     expect(workflow("ci.yml").jobs.test["runs-on"]).toBe("ubuntu-latest");
   });
 
@@ -405,15 +404,17 @@ describe("Ratchet receipt tests", () => {
     put("ratchet/test_dictation_ready.py", "import unittest\nclass Receipt(unittest.TestCase):\n    def test_duplicate(self): self.fail()\n");
     const run = Bun.spawnSync(["python3", "ratchet/mac_tests.py", "-v"], { cwd: dir, env: process.env });
     expect(run.exitCode, run.stderr.toString()).toBe(0);
-    expect(run.stderr.toString()).toContain("test_unassigned.New.test_new");
+    expect(run.stderr.toString()).toContain("test_new (test_unassigned.New");
     expect(run.stderr.toString()).toContain("Ran 1 test ");
   });
 
   test("the required check rejects missing or unsuccessful results except a release-only skip", () => {
     expect(ratchet.needs).toEqual(["changes", "receipts"]);
-    const gate = ratchet.steps.at(-1) as Step & { env: Record<string, string> };
+    // Second step: a failed receipt run ends the job at once, on Ubuntu, instead of after the Mac work.
+    const gate = ratchet.steps[1] as Step & { env: Record<string, string> };
+    expect(ratchet["runs-on"]).toBe("${{ (needs.changes.outputs.release_only == 'true' || needs.receipts.result != 'success') && 'ubuntu-latest' || 'macos-26' }}");
     expect(gate.id).toBe("require_receipts");
-    expect(gate.if).toBe("always()");
+    expect(gate.if).toBeUndefined();
     expect(gate["continue-on-error"]).toBeFalsy();
     expect(gate.env).toEqual({
       RECEIPTS: "${{ needs.receipts.result }}",
