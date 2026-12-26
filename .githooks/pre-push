@@ -43,6 +43,17 @@ fi
 # runs the full suites as before. It prints one loud line saying why.
 refs_input=""
 [ -t 0 ] || refs_input="$(cat)"
+unset VOICELAYER_PUSH_RANGE
+retry_script=scripts/pre_push_bun.py
+history_script="$retry_script"
+# The shared hook can serve a worktree that predates retries.
+if [ ! -f "$history_script" ]; then
+  history_script="${BASH_SOURCE[0]%/*}/../scripts/pre_push_bun.py"
+fi
+if [ -f "$history_script" ]; then
+  VOICELAYER_PUSH_RANGE="$(printf '%s\n' "$refs_input" | python3 -B "$history_script" check "${2:-}")" || exit 1
+  export VOICELAYER_PUSH_RANGE
+fi
 if [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; then
   if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_release_only.py "${1:-}" "${2:-}"; then
     exit 0

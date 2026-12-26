@@ -76,6 +76,8 @@ REACHES_SWIFT = frozenset({
     "scripts/guard-no-docslocal.sh",
     "scripts/guard-no-personal-device-names.sh",
     "scripts/pre_push_release_only.py",
+    "scripts/pre_push_bun.py",
+    "scripts/push-imports.ts",
     "scripts/pre_push_swift_scope.py",
     "scripts/queue-heavy-suite.py",
     "scripts/release_only_diff.py",

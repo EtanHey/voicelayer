@@ -27,4 +27,5 @@ test("package and hook roots cover every tracked Bun test", () => {
   const gateRoots = gate.match(/^\s*VOICELAYER_FIXTURE_DIR="\$FIXTURE_DIR" bun test (.+)$/m);
   expect(gateRoots).not.toBeNull();
   expect(gateRoots![1].trim().split(/\s+/)).toEqual(roots);
+  expect(gate).toContain(`bun test ${roots.join(" ")} --reporter=junit`);
 }, SUBPROCESS_TEST_TIMEOUT_MS);
