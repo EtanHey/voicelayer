@@ -36,6 +36,22 @@ export class ParakeetServiceError extends Error {
   }
 }
 
+/** One finished decode in numbers: never text, a path or an id. */
+export interface DecodeRow {
+  /** The wake-up's second of silence, not a take. */
+  silent: boolean;
+  audio_ms: number;
+  /** From the request's arrival at the recognizer to the moment the worker got it: other takes, and any load. */
+  waited_ms: number;
+  /** The model's own time. */
+  inference_ms: number;
+  /** The worker's graphics memory, where the model lives, that macOS had compressed when the decode began; null when unknown. */
+  pushed_out_mb: number | null;
+  /** What was decompressed, and what came back from swap, during the decode. */
+  decompressed_mb: number | null;
+  swapped_in_mb: number | null;
+}
+
 export interface ParakeetServerOptions {
   /** Tests may use an isolated protocol-only child; no model imports. */
   command?: string[] | (() => string[] | null);
@@ -52,6 +68,8 @@ export interface ParakeetServerOptions {
   /** Daemon registration in production; explicit isolated owner in lab tools. */
   canLaunch?: () => boolean;
   onState?: (phase: "loading" | "ready" | "sleeping" | "error", error?: string) => void;
+  /** Runs before the reply is handed on, so it must be quick. */
+  onDecode?: (row: DecodeRow) => void;
 }
 
 type Reply = Record<string, unknown>;
@@ -146,6 +164,17 @@ export class ParakeetServer {
 
   private notify(phase: "loading" | "ready" | "sleeping" | "error", reason?: string): void {
     try { this.options.onState?.(phase, reason); } catch { console.error("[voicelayer] Could not publish recognizer state"); }
+  }
+
+  private logDecode(silent: boolean, waitedMs: number, reply: Reply): void {
+    if (!this.options.onDecode) return;
+    const memory = (typeof reply.memory === "object" && reply.memory !== null ? reply.memory : {}) as Record<string, unknown>;
+    const mb = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+    try {
+      this.options.onDecode({ silent, audio_ms: Math.round(Number(reply.input_frames) / 16), waited_ms: Math.round(waitedMs),
+        inference_ms: Math.round(Number(reply.inference_s) * 1000), pushed_out_mb: mb(memory.pushed_out_mb),
+        decompressed_mb: mb(memory.decompressed_mb), swapped_in_mb: mb(memory.swapped_in_mb) });
+    } catch { /* A number that cannot be logged is not the take's problem. */ }
   }
 
   private unexpected(child: Child, error: ParakeetServiceError): void {
@@ -376,6 +405,7 @@ export class ParakeetServer {
     const yields = () => this.foregroundHolds > 0 || !wanted();
     if (yields()) return "yielded";
     this.wakes.add(wanted);
+    const asked = performance.now();
     try {
       return await this.residency.use(() => this.serial(async (): Promise<WakeOutcome> => {
         if (yields()) return "yielded";
@@ -383,8 +413,10 @@ export class ParakeetServer {
         const child = await this.loadForWake();
         if (yields() || child.lateFileReply !== undefined) return load ? "loaded" : "yielded";
         try {
-          await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true,
+          const waitedMs = performance.now() - asked;
+          const reply = await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true,
             expire => { this.expireEarly = expire; });
+          this.logDecode(true, waitedMs, reply);
         } catch (error) {
           if (child.lateFileReply !== undefined && this.child === child) await this.stopPreserving(error);
           throw error;
@@ -395,7 +427,8 @@ export class ParakeetServer {
     } finally { this.wakes.delete(wanted); }
   }
 
-  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
+  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal },
+    requestedAt = performance.now()): Promise<ParakeetResponse> { // Earlier than now if the take already waited somewhere.
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
       this.throwSharedLoadFailure();
@@ -407,6 +440,7 @@ export class ParakeetServer {
       const budgetMs = background && Math.floor(background.deadline - performance.now());
       if (budgetMs !== undefined && budgetMs <= 0) throw new Error("Parakeet file decode budget exhausted");
       try {
+        const waitedMs = performance.now() - requestedAt;
         const result = await this.command(child, {
           op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
         }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);
@@ -429,6 +463,7 @@ export class ParakeetServer {
           result.attemptEvidence = { ...(typeof result.attemptEvidence === "object" && result.attemptEvidence !== null ? result.attemptEvidence : {}), timesValid: false };
         }
         if (child.proc.exitCode !== null && child.proc.exitCode !== 0) throw new ParakeetServiceError("ERROR", result, "Parakeet child failed after response");
+        this.logDecode(false, waitedMs, result);
         return result as unknown as ParakeetResponse;
       } catch (error) {
         if (!background) await this.stopPreserving(error);
@@ -507,7 +542,9 @@ export const parakeetServer = new ParakeetServer({ canLaunch: () => daemonParent
     if (phase === "sleeping") confirmRecognizerCleanup("parakeet");
     if (error === "cleanup-unconfirmed") markRecognizerCleanupUnconfirmed("parakeet");
     noteRecognizerEngine("parakeet", { phase, ...(phase === "ready" ? { available: true } : {}), error: error ?? null });
-  } });
+  },
+  // The app log, not the event journal: its database can wait a second, and his text comes right after this.
+  onDecode: row => console.error(`[voicelayer] ${JSON.stringify({ event: "recognizer_decode", t_ms: Date.now(), ...row })}`) });
 export async function shutdownParakeetEngines(): Promise<void> {
   // Also abort a one-shot Whisper fallback, before a failing P request can
   // dispatch another model during daemon shutdown.
