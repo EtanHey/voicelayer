@@ -210,7 +210,17 @@ printf '\n== Bun tests ==\n'
   # Bun 1.3.9 has no discovery-ignore option. Explicit directories retain all
   # tracked Bun tests without scanning docs.local (even its nested src/tests).
   # https://github.com/oven-sh/bun/blob/bun-v1.3.9/docs/test/discovery.mdx
-  VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ]; then
+    export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
+    report="$RUN_DIR/bun.xml"
+    bun test ./src ./tests ./site ./formal --reporter=junit --reporter-outfile="$report"
+    result=$?
+    # Signals and runner errors must never become an ordinary test failure.
+    [ "$result" = 1 ] || exit "$result"
+    python3 -B scripts/pre_push_bun.py retry "$report"
+  else
+    VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  fi
 )
 bun_status=$?
 

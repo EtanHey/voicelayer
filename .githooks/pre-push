@@ -43,6 +43,16 @@ fi
 # runs the full suites as before. It prints one loud line saying why.
 refs_input=""
 [ -t 0 ] || refs_input="$(cat)"
+unset VOICELAYER_PUSH_RANGE
+retry_script=scripts/pre_push_bun.py
+history_script="$retry_script"
+# The shared hook can serve a worktree that predates retries.
+if [ ! -f "$history_script" ]; then
+  history_script="${BASH_SOURCE[0]%/*}/../scripts/pre_push_bun.py"
+fi
+if [ -f "$history_script" ]; then
+  python3 -B "$history_script" check || exit 1
+fi
 if [ -f scripts/pre_push_release_only.py ] && command -v python3 >/dev/null; then
   if printf '%s\n' "$refs_input" | python3 -B scripts/pre_push_release_only.py "${1:-}" "${2:-}"; then
     exit 0
@@ -60,6 +70,10 @@ if [ -f scripts/pre_push_swift_scope.py ] && command -v python3 >/dev/null; then
 fi
 
 # Guard 2 — regression harness
+if [ -f "$retry_script" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ]; then
+  VOICELAYER_PUSH_RANGE="$(printf '%s\n' "$refs_input" | python3 -B "$retry_script" range "${2:-}")" || VOICELAYER_PUSH_RANGE=""
+  export VOICELAYER_PUSH_RANGE
+fi
 [ ! -f scripts/run_tests.sh ] && { echo "⚠️  no scripts/run_tests.sh — skipping"; exit 0; }
 if command -v python3 >/dev/null; then
   python3 scripts/queue-heavy-suite.py -- bash scripts/run_tests.sh ${suite_args[@]+"${suite_args[@]}"}
