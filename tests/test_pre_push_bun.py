@@ -1,4 +1,8 @@
-"""Exercise the hook and its Bun stage in disposable repos. Optional --before REV compares old behavior."""
+"""Exercise the hook and its Bun stage in disposable repos.
+
+--before REV compares a hook with the inline Bun stage, before scripts/pre_push_bun.py
+was added (for example 53b053e9b). The old fixture omits that helper.
+"""
 import os
 import json
 import shutil
@@ -14,6 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 BEFORE = sys.argv.pop(sys.argv.index("--before") + 1) if "--before" in sys.argv else None
 if BEFORE:
     sys.argv.remove("--before")
+    if subprocess.check_output(["git", "ls-tree", "--", BEFORE, "scripts/pre_push_bun.py"], cwd=ROOT):
+        raise SystemExit(f"--before {BEFORE} contains scripts/pre_push_bun.py; use an earlier revision such as 53b053e9b")
 
 TEST = """import {test, expect} from 'bun:test';
 import {appendFileSync, existsSync} from 'node:fs';
@@ -124,6 +130,17 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         return result.returncode
 
     old = False
+
+    def test_before_refuses_split_hook(self):
+        result = subprocess.run(
+            [sys.executable, __file__, "--before", "HEAD", "Hook.test_previous_hook"],
+            capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.splitlines(), [
+            "--before HEAD contains scripts/pre_push_bun.py; use an earlier revision such as 53b053e9b"
+        ])
 
     def test_previous_hook(self):
         self.old = True

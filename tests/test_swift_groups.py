@@ -30,22 +30,56 @@ class SwiftGroups(unittest.TestCase):
             (Path(root) / "VoiceBarPackageTests.xctest").mkdir()
             log = io.StringIO()
             original = subprocess.Popen
+            children = []
+
+            def running(pid):
+                # A killed orphan can remain a zombie until the CI container's PID 1 reaps it.
+                state = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)],
+                                       capture_output=True, text=True, timeout=2).stdout.strip()
+                try:
+                    os.kill(pid, 0)
+                except ProcessLookupError:
+                    return False
+                return not state.startswith("Z")
+
             def stand_in(args, **kwargs):
                 case = args[3].replace("/", " ")
-                command = f"""import time
+                command = f"""import os, subprocess, sys, time
+worker = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(15)"])
+with open(str(os.getpid()), "w") as f:
+    print(worker.pid, file=f)
 print("frame=17 t=0.283Test Case '-[{case}]' started.", flush=True)
-time.sleep(2)
-print("Test Case '-[{case}]' passed (2 seconds)", flush=True)
+time.sleep(10)
+print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
 """
-                return original([sys.executable, "-c", command], **kwargs)
-            with patch.object(subprocess, "check_output", side_effect=["\n".join(self.cases), root]), \
-                    patch.object(subprocess, "Popen", side_effect=stand_in), \
-                    patch.object(runner, "SILENCE", 0.5, create=True), contextlib.redirect_stdout(log):
-                self.assertEqual(runner.main(), 1)
+                child = original([sys.executable, "-c", command], cwd=root, **kwargs)
+                children.append(child)
+                return child
+
+            started = time.monotonic()
+            try:
+                with patch.object(subprocess, "check_output", side_effect=["\n".join(self.cases), root]), \
+                        patch.object(subprocess, "Popen", side_effect=stand_in), \
+                        patch.object(runner, "SILENCE", 0.5), contextlib.redirect_stdout(log):
+                    self.assertEqual(runner.main(), 1)
+                self.assertLess(time.monotonic() - started, 5)
+                self.assertEqual(len(children), len(self.cases))
+                for child in children:
+                    self.assertEqual(child.poll(), -signal.SIGKILL)
+                    pid = int((Path(root) / str(child.pid)).read_text())
+                    deadline = time.monotonic() + 1
+                    while running(pid) and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertFalse(running(pid), f"grandchild {pid} survived silence timeout")
+            finally:
+                for child in children:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.killpg(child.pid, signal.SIGKILL)
+                    child.wait(timeout=2)
             for group, case in zip(("notch", "settings", "rest"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
-            self.assertNotIn("passed (2 seconds)", log.getvalue())
+            self.assertNotIn("passed (10 seconds)", log.getvalue())
 
     cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
              "VoiceBarUITests.SettingsPolishS5Tests/testB",
@@ -128,7 +162,8 @@ class HookGroups(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        # macOS reaches its temporary folder through a link; the shell under test prints the real path.
+        self.root = Path(tmp.name).resolve()
         scripts = self.root / "scripts"
         scripts.mkdir()
         source = Path(runner.__file__).parent
