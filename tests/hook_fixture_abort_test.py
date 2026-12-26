@@ -335,12 +335,45 @@ _spec.loader.exec_module(supervisor)
 
 
 class SupervisorCompletion(unittest.TestCase):
-    """Controlled observations plus a native Linux exit/read interleaving.
+    """Controlled observations plus native macOS and Linux identity reads.
 
     The zero-byte environ branch is locked by the forced ps -> environ
     observation below, not by the native zombie test: a WNOWAIT zombie's
     environ open fails with EACCES (the OSError path), never a b"" read.
     """
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires KERN_PROCARGS2')
+    def test_darwin_empty_system_environment_waits_without_signalling(self):
+        # EOF controls exactly when the system program leaves its own group.
+        # Supply an empty env even on Macs that expose system programs' envp.
+        for release in (True, False):
+            with self.subTest(release=release), subprocess.Popen(
+                    ['/bin/cat'], stdin=subprocess.PIPE, env={}, start_new_session=True) as child:
+                def processes():
+                    if child.poll() is not None:
+                        return []
+                    identity = supervisor.process_identity(child.pid)
+                    argv, env = identity if identity is not None else ([], None)
+                    return [(child.pid, os.getpid(), os.getpgid(child.pid), argv, env)]
+
+                def retry(seconds):
+                    nonlocal elapsed
+                    elapsed += seconds
+                    if release:
+                        child.stdin.close()
+                        self.assertEqual(child.wait(timeout=5), 0)
+
+                elapsed = 0.0
+                with patch.object(supervisor, 'processes', processes), \
+                     patch.object(supervisor, 'time', monotonic=lambda: elapsed, sleep=retry), \
+                     patch.object(supervisor.os, 'killpg') as send, patch.object(supervisor, 'audit'):
+                    result = supervisor.reap_group(child.pid, Path('/isolated'))
+                    send.assert_not_called()
+                    self.assertEqual(result.state, 'gone' if release else 'unverifiable')
+                    self.assertGreater(elapsed, 0)
+                    if not release:
+                        self.assertIsNone(child.poll())
+                        self.assertAlmostEqual(elapsed, 2, delta=0.05)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'requires native /proc exit semantics')
     def test_linux_native_zombie_environ_is_unavailable_identity(self):
@@ -477,6 +510,8 @@ class SupervisorCompletion(unittest.TestCase):
                 self.assertEqual(result.state, 'unverifiable' if observation == 'unknown' else 'refused')
                 self.assertTrue(result.reason)
                 self.assertLessEqual(elapsed, 2.05)
+                if observation == 'mismatch':
+                    self.assertEqual(elapsed, 0)
 
     def test_persistent_post_term_refusal_is_not_completion(self):
         for observation in ('unknown', 'empty-env', 'mismatch', 'scope'):
