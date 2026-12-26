@@ -22,7 +22,7 @@ let pins: NonNullable<Parameters<typeof corpus>[2]>;
 
 beforeEach(() => {
   mkdirSync(testTmp(), { recursive: true });
-  box = mkdtempSync(testTmp("corpus-setup-"));
+  box = mkdtempSync(testTmp("corpus's setup-"));
   root = join(box, "root");
   downloads = join(root, "p1-download");
   archive = join(downloads, "test-clean.tar.gz");
@@ -49,12 +49,13 @@ beforeEach(() => {
   writeFileSync(join(bin, "curl"), `#!/bin/sh
 [ "$1" = --stub ] && { echo stub; exit 0; }
 while [ "$1" != -o ]; do shift; done
-printf '%s\\t%s\\n' "$2" "$3" >> '${box}/curl.log'
-read mode < '${box}/mode'
+box="\${0%/*}/.."
+printf '%s\\t%s\\n' "$2" "$3" >> "$box/curl.log"
+read mode < "$box/mode"
 case "$mode" in
-  good) /bin/cp '${upstream}' "$2" ;;
-  interrupted) /bin/cp '${box}/damaged' "$2"; exit 18 ;;
-  damaged) /bin/cp '${box}/damaged' "$2" ;;
+  good) /bin/cp "$box/upstream.tar.gz" "$2" ;;
+  interrupted) /bin/cp "$box/damaged" "$2"; exit 18 ;;
+  damaged) /bin/cp "$box/damaged" "$2" ;;
 esac
 `, { mode: 0o755 });
   writeFileSync(join(bin, "ffmpeg"), `#!/bin/sh

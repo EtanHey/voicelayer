@@ -14,9 +14,13 @@ const savedTarget = process.env.VOICELAYER_UPDATE_TARGET_SHA;
 const SLOW_PROCESS_READERS_TEST_TIMEOUT_MS = 30_000;
 afterEach(() => {
   process.env.VOICELAYER_UPDATE_GATE_PATH = originalGate;
-  // Assigning undefined would store the text "undefined" for every later file.
-  if (savedTarget === undefined) delete process.env.VOICELAYER_UPDATE_TARGET_SHA; else process.env.VOICELAYER_UPDATE_TARGET_SHA = savedTarget;
+  restoreTarget(savedTarget);
 });
+function restoreTarget(saved: string | undefined) {
+  // Assigning undefined would store the text "undefined" for every later file.
+  if (saved === undefined) delete process.env.VOICELAYER_UPDATE_TARGET_SHA;
+  else process.env.VOICELAYER_UPDATE_TARGET_SHA = saved;
+}
 function fixture() {
   const root = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "ip-")), gate = join(root, "g");
   process.env.VOICELAYER_UPDATE_GATE_PATH = gate;
@@ -308,9 +312,13 @@ test("post-COMMIT drain UNKNOWN is retried before one quit and installation", as
   } finally { process.env.VOICELAYER_TEST_INSTALL_PROOF = savedProof; }
 });
 
-test("the target SHA is left as this file found it", () => {
-  expect(process.env.VOICELAYER_UPDATE_TARGET_SHA).toBe(savedTarget);
-});
+for (const saved of ["b".repeat(40), undefined]) {
+  test(`restore target SHA when originally ${saved === undefined ? "absent" : "set"}`, () => {
+    process.env.VOICELAYER_UPDATE_TARGET_SHA = "a".repeat(40);
+    restoreTarget(saved);
+    expect(process.env.VOICELAYER_UPDATE_TARGET_SHA).toBe(saved);
+  });
+}
 
 test("process readers stay outside G1 lock, acknowledgement and verifier (FLAKE-G1)", async () => {
   const f = fixture(), read = f.deps.processIdentity, parent = f.deps.processParent;
