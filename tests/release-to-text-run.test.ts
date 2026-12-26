@@ -1,7 +1,7 @@
 // The "release to text" bench started for real in a throwaway checkout and home folder, with its --dry stand-ins:
 // no model, no microphone, no live path. Every clip is the same two seconds of tracked speech.
 import { beforeAll, describe, expect, it } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { testTmp } from "../src/__tests__/setup/test-tmp";
@@ -113,6 +113,22 @@ describe.skipIf(process.platform !== "darwin")("a run", () => {
       const again = await start("asked", ...more).end();
       expect([again.code, again.text.includes("Use a new name"), run.lines("pairs.jsonl").length]).toEqual([1, true, pairs.length]);
     } finally { writeFileSync(saved, runtime); }
+  }, 60_000);
+
+  it("goes on after a line that was cut off in the middle", async () => {
+    const whole: string[] = [];
+    for (const part of [1, 2]) {
+      const run = start("torn");
+      await until(() => run.lines("pairs.jsonl").length > whole.length + 1);
+      writeFileSync(run.file("recording"), "");
+      await run.end();
+      unlinkSync(run.file("recording"));
+      const lines = run.lines("pairs.jsonl");
+      expect(lines.slice(0, whole.length)).toEqual(whole);
+      expect(new Set(lines.map(line => JSON.parse(line).id)).size).toBe(lines.length);
+      whole.splice(0, whole.length, ...lines);
+      if (part === 1) appendFileSync(run.file("pairs.jsonl"), lines[0]!.slice(0, 40));
+    }
   }, 60_000);
 
   it("throws away the pair a short dictation fell into, and stops the load", async () => {

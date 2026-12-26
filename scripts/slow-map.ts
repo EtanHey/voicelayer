@@ -6,7 +6,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFile
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
 import { sleep } from "bun";
-import { bindRun, settingsHash, sha256, sourceTree, yieldToDictation } from "./bench-run";
+import { bindRun, cutTornLine, settingsHash, sha256, sourceTree, yieldToDictation } from "./bench-run";
 
 export type Side = "today" | "fixes";
 interface Decode { clip: string; ms: number; by: string; out_mb: number | null; back_mb: number | null }
@@ -111,6 +111,7 @@ async function main() {
     clips: Object.fromEntries(CLIPS.map(clip => [clip.id, sha256(readFileSync(join(corpus, clip.id + ".wav")))])), settings, bun: Bun.version });
   const mine = identity();
   bindRun(file.replace(/jsonl$/, "run.json"), file, mine);
+  cutTornLine(file);
   // Every try is a new process that reads the code again, so an edit during the run would mix two versions too.
   const unchanged = () => { if (JSON.stringify(identity()) !== JSON.stringify(mine)) { console.log("Stopped: the code or the clips changed during the run"); process.exit(1); } };
   const began = Date.now(), LAST = Date.parse(option("--until") ?? "9999-01-01");

@@ -11,7 +11,7 @@ import { cpus, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { frozenPCM, type Clip } from "./dictation-corpus";
 import { startPrivateMLX } from "./dictation-arm";
-import { DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
+import { cutTornLine, DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
 import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Ran, type Take } from "./release-to-text";
 
@@ -111,6 +111,7 @@ export async function releaseToTextArm() {
   const task: Task = JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
   const file = (name: string) => join(task.directory, name);
   const look = await yieldToDictation(task.dry ? file("recording") : undefined);
+  for (const name of ["pairs", "loads", "servers", "busy-time", "changed-words"]) cutTornLine(file(name + ".jsonl"));
   const lines = <T>(name: string) => existsSync(file(name)) ? readLines<T>(readFileSync(file(name), "utf8")) : [];
 
   const products = new Map<string, Awaited<ReturnType<typeof product>>>();

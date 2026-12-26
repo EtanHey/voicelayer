@@ -85,6 +85,8 @@ test("saved rows never decide for other code, other clips or other settings", as
   writeFileSync(join(corpus, clip), clip.slice(0, -4));
   process.env.VOICELAYER_PARAKEET_PYTHON_FOR_THIS_TEST = "x";
   try { await refused("another setting", run(first)); } finally { delete process.env.VOICELAYER_PARAKEET_PYTHON_FOR_THIS_TEST; }
+  // A stop in the middle of a write leaves half a line. It is cut off, and the whole rows stay.
+  writeFileSync(join(out, "rows.jsonl"), finished + '{"state":"lo');
   expect((await run(first)).code).toBe(0);
   expect(readFileSync(join(out, "rows.jsonl"), "utf8")).toBe(finished);
 }, 60_000);

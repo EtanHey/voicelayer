@@ -1,6 +1,6 @@
 /** What the two dictation benches share: what a run's saved rows belong to, and giving way to a dictation. */
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export const sha256 = (value: string | Uint8Array) => new Bun.CryptoHasher("sha256").update(value).digest("hex");
@@ -32,6 +32,12 @@ export function bindRun(file: string, rows: string, identity: Record<string, unk
   const saved: Record<string, unknown> = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
   const other = [...new Set([...Object.keys(saved), ...Object.keys(identity)])].filter(key => JSON.stringify(saved[key]) !== JSON.stringify(identity[key]));
   if (other.length) throw new Error(`The saved rows belong to another run (${other.join(", ")} differ). Use a new name.`);
+}
+// A stop in the middle of a write leaves half a line, and the next row would be glued to it. Cut it off before writing on.
+export function cutTornLine(file: string): void {
+  if (!existsSync(file)) return;
+  const bytes = readFileSync(file), whole = bytes.lastIndexOf(10) + 1;
+  if (whole < bytes.length) truncateSync(file, whole);
 }
 
 /** A bench's exit code when it gave way to a dictation. */
