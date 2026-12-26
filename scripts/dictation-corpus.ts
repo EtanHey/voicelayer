@@ -51,12 +51,17 @@ export async function ensureArchive(archive: string, expectedDigest: string, dow
   }
 }
 
-export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env): Promise<Clip[]> {
+const published = { clips: manifest, archiveDigest: digest };
+
+// Tests build a synthetic set, so they bring their own pins. Everything else gets the published ones.
+export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env, testPins?: typeof published): Promise<Clip[]> {
+  if (testPins && process.env.VOICELAYER_TEST_ISOLATED !== "1") throw new Error("Corpus pins are fixed outside isolated tests");
+  const pins = testPins ?? published;
   // The baseline must survive worktree removal. Only render scratch belongs in root.
   const override = env.VOICELAYER_BENCH_CORPUS_DIR?.trim();
   const dir = override ? resolve(override) : join(env.HOME || homedir(), ".local/share/voicelayer-bench/dictation-corpus");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const clips = manifest.map(entry => {
+  const clips = pins.clips.map(entry => {
     if (!/^(synthetic-\d+|\d+-\d+-\d+)$/.test(entry.id)) throw new Error("Invalid fixture id");
     return { ...entry, wav: join(dir, entry.id + ".wav") };
   });
@@ -90,7 +95,7 @@ export async function corpus(root: string, env: NodeJS.ProcessEnv = process.env)
     const downloads = join(root, "p1-download");
     mkdirSync(downloads, { recursive: true, mode: 0o700 });
     const archive = join(downloads, "test-clean.tar.gz");
-    await ensureArchive(archive, digest, path =>
+    await ensureArchive(archive, pins.archiveDigest, path =>
       run("curl", "-q", "-fsSL", "--proto", "=https", "--max-filesize", "400000000", "-o", path, source));
     const sample = mkdtempSync(join(downloads, "sample-"));
     const paths = books.map(({ id }) => {

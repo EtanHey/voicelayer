@@ -21,6 +21,28 @@ async function runStubbed(mode: string, preSleep = "0", privateInput = true) {
 
   stub("sleep", "exit 0\n"); // Makes the old runner's 120 failed polls terminate promptly.
   stub("sysctl", "echo '{ 0.00 0.00 0.00 }'\n");
+  if (mode === "capture-retry") {
+    // Substitute only the runner's clock. Subprocess waits and ready-file timestamps stay real.
+    writeFileSync(join(bin, "python3"), `#!${Bun.which("python3")}
+import os, runpy, sys, time
+sys.argv.pop(0)
+run = runpy.run_path(sys.argv[0])["run"]
+class Clock:
+    offset = 0
+    def monotonic(self):
+        return time.monotonic() + self.offset
+    def sleep(self, seconds):
+        if seconds != 20:
+            return time.sleep(seconds)
+        with open(os.environ["FIXTURE_CALLS"], "a") as calls:
+            print("sleep", seconds, file=calls)
+        self.offset += seconds
+    def time(self):
+        return time.time()
+run.__globals__["time"] = Clock()
+sys.exit(run())
+`, { mode: 0o755 });
+  }
   stub("bun", `
 echo "$$" >> "$FIXTURE_COLLECTOR_PIDS"
 echo collector >> "$FIXTURE_CALLS"
@@ -124,9 +146,11 @@ test("pre-key driver refusal reaps the live collector without releasing Option",
 }, 15_000);
 
 test("retries a capture failure after a key and publishes the second attempt's private proof", async () => {
+  const started = performance.now();
   const { result, calls, running, modes, hasProof } = await runStubbed("capture-retry");
+  expect(performance.now() - started).toBeLessThan(10_000);
   expect(result.exitCode).toBe(0);
-  expect(calls).toEqual(["collector", "driver", "release-option", "collector", "driver", "release-option"]);
+  expect(calls).toEqual(["collector", "driver", "release-option", "sleep 20", "collector", "driver", "release-option"]);
   expect(running).toEqual([]);
   expect(modes).toEqual([0o700]);
   expect(hasProof).toBe(true);

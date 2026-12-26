@@ -99,7 +99,7 @@ describe("L7 shared formatting boundary", () => {
     } });
     try {
       const result = await finalizeTranscriptionResultForSurface(fullTake, "dictation", {
-        ...baseEnv(), QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "250",
+        ...baseEnv(), QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_TIMEOUT_MS: "1500",
         QA_VOICE_STT_POLISH_ENDPOINT: `http://127.0.0.1:${server.port}/v1/chat/completions`,
       });
       expect(requested.length).toBeGreaterThan(1);

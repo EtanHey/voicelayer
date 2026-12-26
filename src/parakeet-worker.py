@@ -5,10 +5,12 @@ model diagnostics go to stderr. Importing this file does not import MLX/load a m
 """
 import argparse
 import contextlib
+import ctypes
 import json
 import math
 import os
 from pathlib import Path
+import struct
 import sys
 import threading
 import time
@@ -27,6 +29,51 @@ def watch_parent(pid):
     while os.getppid() == pid:
         time.sleep(0.5)
     os._exit(0)  # Never outlive the exact parent that supplied our private pipes.
+
+
+TASK_VM_INFO, TASK_VM_INFO_WORDS, WORDS_WITH_SWAPINS = 22, 93, 89  # mach/task_info.h, in 32-bit words
+# Where each number sits in struct task_vm_info (packed to 4 bytes): (offset, struct format).
+# Not the plain `compressed` at 120: the model lives in graphics memory, and that count stays high after the
+# model is back and awake (measured: 2.4 GB "compressed" while 0 MB of the graphics memory was).
+TASK_VM_INFO_FIELDS = {
+    "page_size": (12, "<i"),
+    "ledger_tag_graphics_footprint_compressed": (280, "<q"),
+    "decompressions": (344, "<i"),
+    "ledger_swapins": (348, "<q"),
+}
+
+
+def memory_fields(info):
+    """The task_vm_info numbers we use, by their names in Apple's header."""
+    return {name: struct.unpack_from(kind, info, offset)[0] for name, (offset, kind) in TASK_VM_INFO_FIELDS.items()}
+
+
+def memory_counts():
+    """This process's bytes: graphics memory compressed now, ever decompressed, ever read back from swap. None if unknown.
+
+    macOS compresses a resting model and may then move it to swap. Bringing it back counts as neither a page-in
+    nor a disk read of this process; only the kernel's own task numbers show it. Reading them needs no root.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        system = ctypes.CDLL(None)
+        info, words = ctypes.create_string_buffer(4 * TASK_VM_INFO_WORDS), ctypes.c_uint(TASK_VM_INFO_WORDS)
+        refused = system.task_info(ctypes.c_uint.in_dll(system, "mach_task_self_"), TASK_VM_INFO, info, ctypes.byref(words))
+        if refused or words.value < WORDS_WITH_SWAPINS:  # An older macOS does not count these.
+            return None
+        now = memory_fields(info)
+        return now["ledger_tag_graphics_footprint_compressed"], now["decompressions"] * now["page_size"], now["ledger_swapins"]
+    except Exception:
+        return None  # A number we cannot read never costs a transcript.
+
+
+def memory_cost(before, after):
+    """How much of the model was pushed out when a decode began, and what came back during it."""
+    if before is None or after is None:
+        return None
+    return {"pushed_out_mb": before[0] >> 20, "decompressed_mb": (after[1] - before[1]) >> 20,
+            "swapped_in_mb": (after[2] - before[2]) >> 20}
 
 
 def read_pcm(path):
@@ -184,8 +231,10 @@ def serve(model, mx, np, source, output):
                 if budget_ms is not None and (type(budget_ms) is not int or not 0 < budget_ms <= 8000):
                     raise ValueError("Invalid file transcription budget")
                 deadline = None if budget_ms is None else time.monotonic() + budget_ms / 1000
+                before = memory_counts()
                 with contextlib.redirect_stdout(sys.stderr):
                     value = decode(model, mx, np, Path(request["audio_path"]).resolve(strict=True), deadline=deadline)
+                value["memory"] = memory_cost(before, memory_counts())
             elif op == "shutdown":
                 output.write(json.dumps({"id": request_id, "ok": True}) + "\n")
                 output.flush()

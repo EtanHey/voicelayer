@@ -27,6 +27,7 @@ import { homedir } from "os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
 import { beginModelUse } from "../model-residency";
+import { requireIsolatedOverride } from "../test-isolation";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
 const DAEMON_TIMEOUT_MS = 30_000; // 30s timeout for synthesis
@@ -452,11 +453,13 @@ export function clearProfileCache(): void {
  * The daemon and TypeScript bridge both default to ~/.voicelayer/daemon.secret.
  */
 export function getDaemonAuthTokenFilePath(): string {
-  return (
+  const configured =
     process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE ||
-    process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE ||
-    DEFAULT_DAEMON_AUTH_TOKEN_FILE
-  );
+    process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE;
+  if (configured) return configured;
+  // An isolated test that lost its redirect must not present the resident token.
+  requireIsolatedOverride(process.env, "VOICELAYER_TTS_AUTH_TOKEN_FILE");
+  return DEFAULT_DAEMON_AUTH_TOKEN_FILE;
 }
 
 /**

@@ -70,7 +70,7 @@ describe("voice_ask blocking-length guard", () => {
       } as never),
     );
     spies.push(spyOn(input, "clearInput").mockImplementation(() => {}));
-    spies.push(spyOn(input, "clearStopSignal").mockImplementation(() => {}));
+    spies.push(spyOn(sessionBooking, "clearStopSignal").mockImplementation(() => {}));
     speakSpy = spyOn(tts, "speak").mockResolvedValue({
       displayText: "spoken",
       engine: "edge-tts",
