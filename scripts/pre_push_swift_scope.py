@@ -3,7 +3,7 @@
 
 Called by .githooks/pre-push after the release-only check, with the same stdin and arguments.
 Exit 0 = nothing in the push can reach the Swift build or a Swift test, so run_tests.sh is started
-with --without-swift. Exit 1 = run everything. Bun always runs. GitHub's required
+with --without-swift. Exit 1 = run Swift. Bun scope is decided separately. GitHub's required
 `Swift (VoiceBar)` job still runs the Swift suite on every PR before it can merge.
 
 The question is asked about the whole branch, never about the last push: the diff goes from the
@@ -97,12 +97,19 @@ def covers(names, path: str) -> bool:
     return any(path.startswith(name) if name.endswith("/") else path == name for name in names)
 
 
-def why_swift(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
-    """Why this diff entry needs the Swift suite, or None if it cannot reach it."""
+def uncertain_entry(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
     if status not in ALLOWED_STATUSES:
         return f"{path} is {status!r} (only added or modified files can skip Swift)"
     if new_mode not in REGULAR_MODES or (status == "M" and old_mode != new_mode):
         return f"{path} changed git mode {old_mode} -> {new_mode}"
+    return None
+
+
+def why_swift(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
+    """Why this diff entry needs the Swift suite, or None if it cannot reach it."""
+    reason = uncertain_entry(status, path, old_mode, new_mode)
+    if reason:
+        return reason
     if covers(REACHES_SWIFT, path):
         return f"{path} is read by the Swift tests or runs them"
     if not covers(OTHER_AREAS, path):
@@ -152,7 +159,7 @@ def main(argv: list[str]) -> int:
         print(f"[pre-push] Swift suite RUNS: {why}", file=sys.stderr)
         return 1
     print(
-        "[pre-push] SWIFT SUITE SKIPPED by rule, not by --no-verify; Bun runs in full, and GitHub runs Swift before the merge. "
+        "[pre-push] SWIFT SUITE SKIPPED by rule, not by --no-verify; Bun runs, and GitHub runs Swift before the merge. "
         + "; ".join(reasons),
         file=sys.stderr,
     )
