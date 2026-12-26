@@ -55,20 +55,22 @@ async function child() {
   if (!registerParakeetDaemonOwner() || !isCurrentProcessLockOwner()) throw new Error("The private daemon owner was refused");
   const backend = await stt.getBackend();
   const wake = side === "fixes" ? (await load("recognizer-wake")).wakeRecognizerAtRecordingStart : null;
+  const decoded = (clip: { id: string }, start: number, result: { backend: unknown }): Decode => ({ clip: clip.id, ms: Math.round(performance.now() - start),
+    by: String(result.backend).slice(0, 80), out_mb: memory?.pushed_out_mb ?? null, back_mb: memory?.decompressed_mb ?? null });
   /** One dictation: the recording takes as long as the clip (the fixes may wake the model there), then the release. */
   const dictate = async (n: number): Promise<Decode> => {
     const clip = CLIPS[n % CLIPS.length]!, waking = wake?.();
     await sleep(dry ? 20 : clip.seconds * 1_000);
     waking?.captureEnded();
     memory = undefined;
-    const start = performance.now(), result = await backend.transcribe(join(corpus, clip.id + ".wav"));
-    return { clip: clip.id, ms: Math.round(performance.now() - start), by: String(result.backend).slice(0, 80), out_mb: memory?.pushed_out_mb ?? null, back_mb: memory?.decompressed_mb ?? null };
+    const start = performance.now();
+    return decoded(clip, start, await backend.transcribe(join(corpus, clip.id + ".wav")));
   };
   const started = performance.now();
   await parakeetServer.start();
   const load_ms = Math.round(performance.now() - started);
-  const at = performance.now(), first = CLIPS[from % CLIPS.length]!, loaded = await backend.transcribe(join(corpus, first.id + ".wav"));
-  const fresh: Decode = { clip: first.id, ms: Math.round(performance.now() - at), by: String(loaded.backend), out_mb: memory?.pushed_out_mb ?? null, back_mb: memory?.decompressed_mb ?? null };
+  const at = performance.now(), first = CLIPS[from % CLIPS.length]!;
+  const fresh = decoded(first, at, await backend.transcribe(join(corpus, first.id + ".wav")));
   const quiet = [await dictate(from + 1), await dictate(from + 2)], tries: Decode[] = [], shares: number[] = [];
   let polishes = 0, busy = true, loop: Promise<unknown> = Promise.resolve();
   if (state === "lock") {
@@ -103,14 +105,17 @@ async function main() {
   if (!corpus || CLIPS.some(clip => !existsSync(join(corpus, clip.id + ".wav")))) throw new Error("--corpus needs the folder of prepared clips");
   const name = option("--name") ?? "rows";
   if (!/^[a-z0-9-]{1,48}$/.test(name)) throw new Error("--name takes small letters, digits and dashes");
-  const out = join(here, "docs.local/slow-map"), scratch = join(here, ".build.noindex/map");
+  const out = join(here, "docs.local/slow-map", dry ? "dry" : ""), scratch = join(here, ".build.noindex/map");
   mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
-  const file = join(out, (dry ? "dry-" : "") + name + ".jsonl");
-  if (dry && existsSync(file)) unlinkSync(file);
-  const settings = settingsHash(), identity = () => ({ today: sourceTree(here, "src", "scripts"), fixes: sourceTree(resolve(fixes), "src"),
+  const file = join(out, name + ".jsonl"), about = join(out, name + ".run.json");
+  if (dry && existsSync(file)) {  // A dry run starts afresh, but only over a dry run's own rows.
+    if (!existsSync(about) || JSON.parse(readFileSync(about, "utf8")).dry !== true) throw new Error("These rows are not a dry run's. Use a new name.");
+    unlinkSync(file);
+  }
+  const settings = settingsHash(), identity = () => ({ dry, today: sourceTree(here, "src", "scripts"), fixes: sourceTree(resolve(fixes), "src"),
     clips: Object.fromEntries(CLIPS.map(clip => [clip.id, sha256(readFileSync(join(corpus, clip.id + ".wav")))])), settings, bun: Bun.version });
   const mine = identity();
-  bindRun(file.replace(/jsonl$/, "run.json"), file, mine);
+  bindRun(about, file, mine);
   cutTornLine(file);
   // Every try is a new process that reads the code again, so an edit during the run would mix two versions too.
   const unchanged = () => { if (JSON.stringify(identity()) !== JSON.stringify(mine)) { console.log("Stopped: the code or the clips changed during the run"); process.exit(1); } };
@@ -141,7 +146,8 @@ async function main() {
       helper = Bun.spawn(["/bin/bash", between], { env: process.env, stdout: "ignore", stderr: "ignore", detached: true });
       const limit = setTimeout(endHelper, end - Date.now());
       await helper.exited;
-      clearTimeout(limit); helper = undefined;
+      clearTimeout(limit);
+      endHelper();  // Also what it left in the background: that would be in the next try's way.
       inTime();
     }
     if (job.state === "graphics" && !polish) {
@@ -158,6 +164,7 @@ async function main() {
     const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
+    inTime();  // The polish server's start and the hashing take time too.
     const proc = running = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
       SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model } : {}),
       ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),

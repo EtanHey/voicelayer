@@ -38,8 +38,8 @@ function checkout(name: string, source: string): string {
 function bench(name: string) {
   const here = checkout(name, "// today");
   cpSync(resolve(import.meta.dir, "../scripts"), join(here, "scripts"), { recursive: true });
-  const corpus = join(here, "clips"), out = join(here, "docs.local/slow-map");
-  mkdirSync(corpus); mkdirSync(out, { recursive: true });
+  const corpus = join(here, "clips"), out = join(here, "docs.local/slow-map"), dry = join(out, "dry");
+  mkdirSync(corpus); mkdirSync(dry, { recursive: true });
   for (const clip of manifest) writeFileSync(join(corpus, clip.id + ".wav"), clip.id);
   const start = (fixes: string, ...more: string[]) => Bun.spawn([process.execPath, "--no-env-file", join(here, "scripts/slow-map.ts"), "--fixes", fixes, "--corpus", corpus, ...more],
     { env: process.env, stdout: "pipe", stderr: "pipe" });
@@ -48,16 +48,16 @@ function bench(name: string) {
     const [out, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
     return { code, text: out + error };
   };
-  return { here, corpus, out, start, run };
+  return { here, corpus, out, dry, start, run };
 }
 const finished = jobs.map(job => JSON.stringify({ state: job.state, side: job.side, n: job.from, load_ms: 1, fresh: { ms: 1 }, quiet: [{ ms: 100 }, { ms: 100 }],
   tries: Array.from({ length: Math.max(2, job.to - job.from) }, () => ({ ms: job.side === "today" ? 2_000 : 90 })), graphics_pct: null, polishes: 0 }) + "\n").join("");
 
 test("a dictation keeps the first try from starting", async () => {
-  const { out, run } = bench("dictation"), fixes = checkout("dictation-fix", "// one");
-  writeFileSync(join(out, "recording"), "");  // stands for the recorder's process in a dry run
+  const { dry, run } = bench("dictation"), fixes = checkout("dictation-fix", "// one");
+  writeFileSync(join(dry, "recording"), "");  // stands for the recorder's process in a dry run
   const { code, text } = await run(fixes, "--dry");
-  expect([code, text.trim(), existsSync(join(out, "dry-rows.jsonl"))]).toEqual([76, "Stopped: a dictation is running", false]);
+  expect([code, text.trim(), existsSync(join(dry, "rows.jsonl"))]).toEqual([76, "Stopped: a dictation is running", false]);
 }, 60_000);
 
 /** A helper that would take a minute, with a child of its own that ignores a polite stop. */
@@ -72,22 +72,61 @@ async function until(done: () => boolean) {
 }
 
 test("the helper between two tries ends with the time that is left, and no try starts after it", async () => {
-  const { here, out, run } = bench("late"), fixes = checkout("late-fix", "// one"), between = helper(here);
+  const { here, dry, run } = bench("late"), fixes = checkout("late-fix", "// one"), between = helper(here);
   const began = Date.now(), { code, text } = await run(fixes, "--dry", "--until", new Date(began + 4_000).toISOString(), "--between", between.script);
-  expect([code, text.includes("Time is up"), existsSync(join(out, "dry-rows.jsonl"))]).toEqual([75, true, false]);
+  expect([code, text.includes("Time is up"), existsSync(join(dry, "rows.jsonl"))]).toEqual([75, true, false]);
   expect(between.pids().length).toBe(2);
   await until(() => !between.alive().length);
   expect(Date.now() - began).toBeLessThan(15_000);
 }, 90_000);
 
 test("the helper and what it started end with the run", async () => {
-  const { here, out, start } = bench("stopped"), fixes = checkout("stopped-fix", "// one"), between = helper(here);
+  const { here, dry, start } = bench("stopped"), fixes = checkout("stopped-fix", "// one"), between = helper(here);
   const child = start(fixes, "--dry", "--between", between.script);
   await until(() => between.pids().length === 2);
-  writeFileSync(join(out, "recording"), "");
+  writeFileSync(join(dry, "recording"), "");
   expect(await child.exited).toBe(76);
   await until(() => !between.alive().length);
 }, 90_000);
+
+test("what a helper leaves behind ends when it returns, before the next try", async () => {
+  const { here, run } = bench("returned"), fixes = checkout("returned-fix", "// one"), between = helper(here);
+  writeFileSync(between.script, readFileSync(between.script, "utf8").replace(/wait\n$/, `until [ $(wc -l < "${join(here, "pids")}") -eq 2 ]; do sleep 0.05; done\n`));
+  // This throwaway checkout has no recognizer, so the first try itself fails at once.
+  expect((await run(fixes, "--dry", "--between", between.script)).text).toContain("lock today 0 ended with 1");
+  expect([between.pids().length, between.alive()]).toEqual([2, []]);
+}, 60_000);
+
+test("no try starts when the time ran out while it was being prepared", async () => {
+  const { here, run } = bench("prepared"), fixes = checkout("prepared-fix", "// one"), slow = join(here, "slow");
+  const bin = join(here, "bin"), path = process.env.PATH, script = join(here, "between.sh");
+  mkdirSync(bin);  // The first git call after the helper takes longer than the time that is left.
+  writeFileSync(join(bin, "git"), `#!/bin/sh\nif [ -e "${slow}" ]; then rm "${slow}"; sleep 6; fi\nexec "${Bun.which("git")}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(script, `touch "${slow}"\n`);
+  process.env.PATH = bin + ":" + path;
+  try {
+    const { code, text } = await run(fixes, "--dry", "--until", new Date(Date.now() + 5_000).toISOString(), "--between", script);
+    expect([code, text.trim().slice(0, 17)]).toEqual([75, "Time is up before"]);
+  } finally { process.env.PATH = path; }
+}, 60_000);
+
+test("a dry run and a real run never share rows, whatever their names", async () => {
+  const { dry, out, run } = bench("modes"), fixes = checkout("modes-fix", "// one"), early = ["--until", "2020-01-01T00:00"];
+  await run(fixes, "--name", "dry-x", ...early);
+  writeFileSync(join(out, "dry-x.jsonl"), finished);
+  await run(fixes, "--dry", "--name", "x", ...early);
+  expect(existsSync(join(out, "dry-x.jsonl"))).toBe(true);
+  expect(readFileSync(join(out, "dry-x.jsonl"), "utf8")).toBe(finished);
+  // Moved by hand into the other mode's place, rows still say which mode they come from.
+  for (const end of ["jsonl", "run.json"]) cpSync(join(out, "dry-x." + end), join(dry, "y." + end));
+  expect((await run(fixes, "--dry", "--name", "y", ...early)).text).toContain("not a dry run's");
+  expect(readFileSync(join(dry, "y.jsonl"), "utf8")).toBe(finished);
+  await run(fixes, "--dry", "--name", "z", ...early);
+  writeFileSync(join(out, "z.jsonl"), finished);
+  cpSync(join(dry, "z.run.json"), join(out, "z.run.json"));
+  const { code, text } = await run(fixes, "--name", "z");
+  expect([code, text.includes("| Verdict |"), text.includes("belong to another run")]).toEqual([1, false, true]);
+}, 60_000);
 
 test("saved rows never decide for other code, other clips or other settings", async () => {
   const { here, corpus, out, run } = bench("bound"), first = checkout("first-fix", "// one"), other = checkout("other-fix", "// two");
