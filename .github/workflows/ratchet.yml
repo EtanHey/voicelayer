@@ -45,11 +45,27 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .trusted/scripts/release_only_diff.py --base "$BASE_SHA" --head "$HEAD_SHA" --github-output "$GITHUB_OUTPUT"
 
+  receipts:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Dictation receipt tests
+        run: PYTHONPATH=ratchet python3 -m unittest -v test_dictation_ready
+
   ratchet:
     name: ratchet
-    needs: changes
-    # Run even if the classifier job failed: no answer means everything runs.
-    if: ${{ !cancelled() }}
+    needs: [changes, receipts]
+    # A skipped or cancelled dependency must still reach the required check.
+    if: ${{ always() }}
     runs-on: ${{ needs.changes.outputs.release_only == 'true' && 'ubuntu-latest' || 'macos-26' }}
     timeout-minutes: 30
     steps:
@@ -90,7 +106,7 @@ jobs:
           echo "harness=$harness" >> "$GITHUB_OUTPUT"
         if: needs.changes.outputs.release_only != 'true'
       - name: Harness safety and comment validation
-        run: python3 -m unittest discover -s ratchet -p 'test_*.py'
+        run: python3 ratchet/mac_tests.py -v
         if: needs.changes.outputs.release_only != 'true'
       - name: Assert stable identity after Python
         env:
@@ -196,3 +212,15 @@ jobs:
           path: .verified/ratchet/
           include-hidden-files: true
           if-no-files-found: error
+      - name: Require passing dictation receipt tests
+        id: require_receipts
+        if: always()
+        env:
+          RECEIPTS: ${{ needs.receipts.result }}
+          RELEASE_ONLY: ${{ needs.changes.outputs.release_only }}
+        run: |
+          if [[ "$RECEIPTS" == success || ( "$RECEIPTS" == skipped && "$RELEASE_ONLY" == true ) ]]; then
+            exit 0
+          fi
+          echo "::error::Dictation receipt test result was ${RECEIPTS:-missing}"
+          exit 1
