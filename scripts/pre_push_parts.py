@@ -13,11 +13,82 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 
-from pre_push_bun import Refuse, require, results
+from pre_push_bun import Refuse, git, require, results
 
 WEIGHTS = Path(__file__).with_name("bun-seconds.json")
 PIN = re.compile(r"hook|pre-push|preload|orphan|update-gate|corpus-replay|test-isolation|private-corpus|noindex")
 SIGNALS = (signal.SIGHUP, signal.SIGINT, signal.SIGTERM)
+ORPHAN = "tests/hook-orphan-daemon.test.ts"
+REACHES_ORPHAN = frozenset({
+    # Hook, suite inputs, release gate and the CI fallback.
+    ".githooks/", ".github/", "release-proofs/", "launchd/", "flow-bar/",
+    "package.json", "bun.lock", "bunfig.toml", "tsconfig.json",
+    "scripts/run_tests.sh", "scripts/supervise-test-daemon.py", "scripts/queue-heavy-suite.py",
+    "scripts/guard-no-docslocal.sh", "scripts/guard-no-personal-device-names.sh",
+    "scripts/apply-voicebar-f5-hidutil.sh", "scripts/pre_push_prerequisites.py",
+    "scripts/pre_push_release_only.py", "scripts/release_only_diff.py", "scripts/t3-optf5-proof.ts",
+    "scripts/pre_push_swift_scope.py", "scripts/pre_push_bun.py", "scripts/pre_push_parts.py",
+    "scripts/bun-seconds.json", "scripts/push-imports.ts",
+    # Harness, senders and preloads.
+    ORPHAN, "tests/test_hook_orphan_daemon.sh", "tests/check_hook_process_snapshot.py",
+    "tests/pre-push-orphan-scope.test.ts", "tests/test_pre_push_orphan.py",
+    "tests/hook-term-sender.c", "tests/hook_fixture_registry.py", "tests/hook_fixture_abort_test.py",
+    "tests/hook_fixture_registry_test.py", "tests/hook_fixture_registry_cleanup_test.py",
+    "tests/bunfig.toml", "src/bunfig.toml", "src/__tests__/bunfig.toml", "src/__tests__/setup/",
+    "src/bun-test-process.ts", "src/test-isolation.ts", "src/resolve-binary.ts",
+    # Daemon startup, parent death, lock ownership, signals and sockets.
+    "src/mcp-server-daemon.ts", "src/mcp-daemon.ts", "src/mcp-socket-owner.ts", "src/paths.ts",
+    "src/daemon-startup.ts", "src/daemon-heartbeat.ts", "src/daemon-parent-watchdog.ts",
+    "src/daemon-disable-poll.ts", "src/daemon-health.ts", "src/process-lock.ts",
+    "src/socket-client.ts", "src/socket-outbound-queue.ts", "src/control-layer-journal.ts",
+    "src/log-rotation.ts", "src/speech-control.ts", "src/recording-provenance.ts",
+    # Boot probes, child ownership and shutdown.
+    "src/presence-daemon.ts", "src/presence-residency.ts", "src/recognizer-boot-warmup.ts",
+    "src/recognizer-controller.ts", "src/stt.ts", "src/parakeet-server.ts", "src/parakeet-worker.py",
+    "src/whisper-server.ts", "src/whisper-server-ownership.ts", "src/stt-polish-server.ts",
+    "src/polish_copy_ahead.py", "src/stt-polish-daemon-status.ts", "src/tts.ts", "src/tts-health.ts",
+    "src/tts/generation-process.ts", "src/speech-archive-live.ts", "src/speech-archive-worker.ts",
+    "src/speech-archive-recovery-worker.ts", "src/file-transcription.ts",
+    # Update recovery, admission and drain.
+    "src/update-gate.ts", "src/update-gate-admission.ts", "src/update-gate-bootstrap.ts",
+    "src/update-gate-drain-status.ts", "src/update-gate-installer.ts", "src/update-gate-owner.ts",
+    "src/update-gate-installer-participant.ts", "src/update-gate-native-participant.ts",
+    "src/update-gate-storage.ts", "src/voice-operation-reservation.ts", "src/session-booking.ts",
+})
+
+
+def can_omit_orphan():
+    # Only the hook supplies this range, after checking every ref against HEAD and
+    # finding the merge base with current destination main. Recheck after queueing.
+    try:
+        base, head = os.environ.get("VOICELAYER_PUSH_RANGE", "").split()
+        if not all(re.fullmatch("[0-9a-f]{40}", sha) for sha in (base, head)):
+            return False
+        if git("rev-parse", "HEAD") != head or git("status", "--porcelain") != "":
+            return False
+        from pre_push_swift_scope import OTHER_AREAS, covers, diff_entries, uncertain_entry
+        entries = diff_entries(".", base, head, require_ancestor=True)
+        return bool(entries) and all(
+            not uncertain_entry(*entry) and covers(OTHER_AREAS, entry[1])
+            and not covers(REACHES_ORPHAN, entry[1])
+            and Path(entry[1]).name not in {"bunfig.toml", "tsconfig.json", "package.json", "bun.lock", "bun.lockb"}
+            for entry in entries)
+    except (ImportError, OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def retained_checks():
+    result = subprocess.run(["python3", "-B", "tests/hook_fixture_abort_test.py", "SupervisorCompletion", "-v"],
+                            stderr=subprocess.PIPE, text=True, timeout=60, env=dict(os.environ, PYTHON_COLORS="0"))
+    if result.returncode:
+        print(result.stderr, file=sys.stderr)
+    require(result.returncode == 0 and re.search(r"^Ran [1-9]\d* tests? in ", result.stderr, re.M),
+            "SupervisorCompletion failed or ran no tests")
+    if sys.platform == "darwin":
+        require(re.search(r"^test_darwin_empty_system_environment_waits_without_signalling "
+                          r"\([^)]*SupervisorCompletion[^)]*\) \.\.\. ok$", result.stderr, re.M),
+                "native macOS supervisor check did not pass")
+    subprocess.run(["bash", "tests/test_hook_orphan_daemon.sh", "--native-check"], check=True, timeout=15)
 
 
 def discover():
@@ -60,8 +131,9 @@ def partition(files):
     return [[n for n in files if (n in first) == flag] for flag in (True, False)]
 
 
-def check(files, parts):
-    require(len(parts) == 2 and all(parts) and Counter(parts[0] + parts[1]) == Counter(files),
+def check(files, parts, omitted=False):
+    require(len(parts) == 2 and all(parts) and
+            Counter(parts[0] + parts[1] + ([ORPHAN] if omitted else [])) == Counter(files),
             "missing or duplicate Bun input")
     for part in parts:
         selected = set(part)
@@ -121,9 +193,15 @@ def stop(children):
 
 
 def run(directory):
-    files = discover()
+    inventory = discover()
+    omitted = ORPHAN in inventory and can_omit_orphan()
+    files = [name for name in inventory if not omitted or name != ORPHAN]
     parts = partition(files)
-    check(files, parts)
+    check(inventory, parts, omitted)
+    if omitted:
+        retained_checks()
+        print(f"[pre-push] Skipping {ORPHAN}: branch changes do not affect hook cleanup. "
+              "GitHub runs it on non-release PRs.", flush=True)
     print(f"[pre-push] Bun inventory: {len(files)} files ({len(parts[0])} + {len(parts[1])})", flush=True)
     children, starts, elapsed = [], [], {}
     cancelled = []

@@ -47,7 +47,7 @@ cleanup() {
   fi
   # The detached supervisor may itself have been SIGKILLed. Read its child's
   # persisted identity and reap the verified run group BEFORE deleting state.
-  if ! python3 "$ROOT_DIR/scripts/supervise-test-daemon.py" --cleanup "$RUN_DIR"; then
+  if ! python3 "$ROOT_DIR/scripts/supervise-test-daemon.py" --cleanup "$RUN_DIR" --check-run; then
     printf '[fail] daemon cleanup failed; retaining %s\n' "$RUN_DIR" >&2
     exit 1
   fi

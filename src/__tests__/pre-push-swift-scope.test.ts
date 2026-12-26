@@ -250,7 +250,7 @@ describe("the real hook skips Swift only when nothing can reach it", () => {
     const lines = r.err.split("\n").filter((line) => line.includes("SWIFT SUITE SKIPPED"));
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain("refs/heads/feat: 3 changed file(s) since main");
-    expect(lines[0]).toContain("Bun runs in full");
+    expect(lines[0]).toContain("Bun runs, and GitHub runs Swift before the merge");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   test("a red suite still refuses the push when Swift is skipped", () => {
