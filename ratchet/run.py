@@ -30,8 +30,8 @@ ROWS = {
 # The one build command of every row. A kept app is only taken for exactly these arguments.
 APP_BUILD = ("--package-path", "flow-bar", "--product", "VoiceBar", "-j", "2")
 # Variables that make the same swift command build something else.
-APP_BUILD_ENV = ("CC", "CPATH", "CXX", "DEVELOPER_DIR", "LIBRARY_PATH", "MACOSX_DEPLOYMENT_TARGET",
-                 "SDKROOT", "SWIFTFLAGS", "SWIFT_EXEC", "TOOLCHAINS")
+APP_BUILD_ENV = ("CC", "CPATH", "CPLUS_INCLUDE_PATH", "CXX", "C_INCLUDE_PATH", "DEVELOPER_DIR", "LIBRARY_PATH",
+                 "MACOSX_DEPLOYMENT_TARGET", "OBJC_INCLUDE_PATH", "SDKROOT", "SWIFTFLAGS", "SWIFT_EXEC", "TOOLCHAINS")
 
 
 def command(args, **kwargs):
@@ -175,17 +175,28 @@ def file_sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def app_identity(source):
-    """Everything that decides which app the build makes; None when flow-bar is not as committed."""
+def find_swift():
+    found = shutil.which("swift")
+    return Path(os.path.abspath(found)) if found else None
+
+
+def app_identity(source, ref, swift):
+    """Everything that decides which app the build makes. Raises when the checkout is not exactly ref."""
     env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     git = ["git", "-C", str(source)]
-    if command([*git, "status", "--porcelain", "--ignored", "--untracked-files=all", "--",
-                "flow-bar", ":(exclude)flow-bar/.build"], env=env):
-        return None
-    tools = (["swift", "--version"], ["xcode-select", "-p"], ["xcrun", "--show-sdk-path"],
+    commit = command([*git, "rev-parse", "HEAD"], env=env)
+    if commit != ref:
+        raise RuntimeError("the row checkout is at " + commit + ", not at the measured commit")
+    # Files git ignores count only in flow-bar, where the build could read them.
+    for options in (["--", "."], ["--ignored", "--", "flow-bar"]):
+        changed = command([*git, "status", "--porcelain", "--untracked-files=all", *options,
+                           ":(exclude)flow-bar/.build"], env=env)
+        if changed:
+            raise RuntimeError("the row checkout is not as committed: " + ", ".join(changed.splitlines()[:5]))
+    tools = ([str(swift), "--version"], ["xcode-select", "-p"], ["xcrun", "--show-sdk-path"],
              ["xcrun", "--show-sdk-build-version"])
-    return dict(commit=command([*git, "rev-parse", "HEAD"], env=env),
-                inputs=command([*git, "rev-parse", "HEAD:flow-bar"], env=env),
+    return dict(commit=commit, inputs=command([*git, "rev-parse", "HEAD:flow-bar"], env=env),
+                compiler=dict(path=str(swift), sha256=file_sha256(swift)),
                 toolchain=[command(tool, cwd=source, stderr=subprocess.STDOUT) for tool in tools],
                 environment={key: os.environ[key] for key in APP_BUILD_ENV if key in os.environ},
                 flags=list(APP_BUILD))
@@ -203,23 +214,23 @@ class PlainApp:
         self.root, self.receipt = root, root / "receipt.json"
 
     def take(self, identity, target):
-        """Copy the kept app to target. Returns None when it was taken, else why it was not."""
+        """Copy the kept app to target. Returns its SHA-256, or None and why it was not taken."""
         if not self.receipt.exists():
-            return "no plain app kept yet"
+            return None, "no plain app kept yet"
         try:
             kept = json.loads(self.receipt.read_text())
             changed = [key for key in identity if kept[key] != identity[key]]
             if changed:
-                return "the kept app has a different " + ", ".join(changed)
+                return None, "the kept app has a different " + ", ".join(changed)
             shutil.copyfile(self.root / ("VoiceBar-" + kept["sha256"]), target)
             if file_sha256(target) == kept["sha256"]:
                 target.chmod(0o700)
-                return None
+                return kept["sha256"], None
             reason = "the kept app does not match its receipt"
         except (OSError, ValueError, KeyError, TypeError) as error:
             reason = "the kept app is not readable (" + type(error).__name__ + ")"
         target.unlink(missing_ok=True)
-        return reason
+        return None, reason
 
     def keep(self, identity, binary, digest):
         # The receipt is written last and names the bytes, so an interrupted write is never taken.
@@ -232,8 +243,8 @@ class PlainApp:
 
 
 class Run:
-    def __init__(self, ref, output, plain=None):
-        self.ref, self.output, self.plain = sha(ref), output, plain
+    def __init__(self, ref, output, plain=None, swift=None):
+        self.ref, self.output, self.plain, self.swift = sha(ref), output, plain, swift
         output.write_text("")
         self.root = scratch_root()
         self.procs, self.files, self.caps = [], [], []
@@ -317,30 +328,30 @@ class Run:
     def build(self):
         # Outside a repo/bundle: app cannot autolaunch a second, sanitized daemon.
         self.binary = self.root / "VoiceBar"
-        # A patched row (overlay_hash set) neither takes nor keeps the plain app.
-        shares = self.plain is not None and self.overlay_hash is None
-        identity = app_identity(self.source) if shares else None
-        if identity and identity["commit"] != self.ref:
-            raise RuntimeError("the row checkout is not at the measured commit")
-        reason = (self.plain.take(identity, self.binary) if identity else
-                  "flow-bar is not as committed" if shares else "this row does not share its app")
-        if reason:
+        if self.swift is None:
+            raise RuntimeError("missing swift is FAIL")
+        if self.overlay_hash is not None:
+            # A patched row neither takes nor keeps the plain app.
+            self.note("building the app: this row patches it")
+            return self.compile()
+        identity = app_identity(self.source, self.ref, self.swift)
+        self.binary_hash, reason = (self.plain.take(identity, self.binary) if self.plain else
+                                    (None, "this row does not share its app"))
+        if self.binary_hash:
+            self.note("took the plain app of this commit, SHA-256 " + self.binary_hash)
+        else:
             self.note("building the app: " + reason)
             self.compile()
-        self.binary_hash = file_sha256(self.binary)
-        if not reason:
-            self.note("took the plain app of this commit, SHA-256 " + self.binary_hash)
-        elif identity and app_identity(self.source) == identity:
-            try:
-                self.plain.keep(identity, self.binary, self.binary_hash)
-                self.note("kept the plain app, SHA-256 " + self.binary_hash)
-            except OSError as error:
-                self.note("could not keep the app (" + type(error).__name__ + "); the next plain row builds its own")
-        elif identity:
-            self.note("did not keep the app: its inputs changed during the build")
-        if identity:
-            self.output.with_suffix(".plain-app.json").write_text(json.dumps(
-                dict(identity, sha256=self.binary_hash, built_by_this_row=bool(reason)), indent=2) + "\n")
+            if app_identity(self.source, self.ref, self.swift) != identity:
+                raise RuntimeError("the tools changed during the build")
+            if self.plain:
+                try:
+                    self.plain.keep(identity, self.binary, self.binary_hash)
+                    self.note("kept the plain app, SHA-256 " + self.binary_hash)
+                except OSError as error:
+                    self.note("could not keep the app (" + type(error).__name__ + "); the next plain row builds its own")
+        self.output.with_suffix(".plain-app.json").write_text(json.dumps(
+            dict(identity, sha256=self.binary_hash, built_by_this_row=reason is not None), indent=2) + "\n")
 
     def note(self, text):
         with self.output.open("a") as log:
@@ -348,9 +359,14 @@ class Run:
 
     def compile(self):
         with self.output.open("a") as log:
-            subprocess.run(["swift", "build", *APP_BUILD], cwd=self.source, stdout=log, stderr=log, check=True)
-        path = command(["swift", "build", *APP_BUILD[:2], "--show-bin-path"], cwd=self.source)
-        shutil.copy2(Path(path) / "VoiceBar", self.binary)
+            subprocess.run([str(self.swift), "build", *APP_BUILD], cwd=self.source, stdout=log, stderr=log, check=True)
+        built = Path(command([str(self.swift), "build", *APP_BUILD[:2], "--show-bin-path"], cwd=self.source)) / "VoiceBar"
+        self.binary_hash = file_sha256(built)
+        shutil.copy2(built, self.binary)
+
+    def check_app(self):
+        if file_sha256(self.binary) != self.binary_hash:
+            raise RuntimeError("the row's app is not the app that was built for it")
 
     def launch(self, argv, env=None, logname="app"):
         env = env or self.env
@@ -367,9 +383,11 @@ class Run:
         return proc
 
     def app(self, env=None):
+        self.check_app()
         return self.launch([str(self.binary)], env)
 
     def daemon(self, socket_path, pressure=False, logname="daemon"):
+        self.check_app()
         argv = ["bun", "run", "src/mcp-server-daemon.ts"]
         if pressure:
             argv = ["bun", "run", "--preload", str(self.root / "pressure.ts"), "src/mcp-server-daemon.ts"]
@@ -998,11 +1016,11 @@ def main(argv=None):
 
 
 def measure(args, plain):
-    results = []
+    results, swift = [], find_swift()
     for row in ([args.row] if args.row else ROWS):
         run, value, error, defaults_before = None, 1, None, None
         try:
-            run = Run(args.ref, args.output / (row + ".build.log"), plain)
+            run = Run(args.ref, args.output / (row + ".build.log"), plain, swift)
             if row == "socket-isolation":
                 run.instrument()
             if row == "recents-newest-after-retranscribe":

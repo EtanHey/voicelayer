@@ -33,17 +33,23 @@ mkdir -p flow-bar/.build/debug
 chmod 755 flow-bar/.build/debug/VoiceBar
 '''
 BUN = '''#!/bin/sh
-[ -e "${0%/*}/dirty-checkout" ] && echo '// extra' > flow-bar/Sources/VoiceBar/Extra.swift
+here="${0%/*}"
+[ -e "$here/extra-app-source" ] && echo '// extra' > flow-bar/Sources/VoiceBar/Extra.swift
+[ -e "$here/extra-daemon-source" ] && echo '// extra' > extra.ts
+[ -e "$here/ignored-app-source" ] && mkdir -p flow-bar/ignored && echo '// extra' > flow-bar/ignored/Extra.swift
 exit 0
 '''
 
 
 class PlainAppTests(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
+        # Short, because the runner refuses socket paths of 100 bytes and more.
+        parent = Path.home() / ".vlv"
+        parent.mkdir(mode=0o700, exist_ok=True)
+        directory = tempfile.TemporaryDirectory(prefix="pdv-", dir=parent)
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
-        self.repo, self.tools, self.home = (self.root / name for name in ("repo", "tools", "home"))
+        self.repo, self.tools, self.home = (self.root / name for name in ("repo", "tools", "h"))
         for path in (self.repo, self.tools, self.home):
             path.mkdir()
         for name, text in (("swift", SWIFT), ("bun", BUN), ("xcrun", "#!/bin/sh\necho sdk\n"),
@@ -58,7 +64,7 @@ class PlainAppTests(unittest.TestCase):
                      "ratchet/fixture-whisper-server.py"):
             (self.repo / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(CHECKOUT / name, self.repo / name)
-        (self.repo / ".gitignore").write_text("flow-bar/.build/\n")
+        (self.repo / ".gitignore").write_text("flow-bar/.build/\nflow-bar/ignored/\n")
         self.git("init", "--quiet")
         self.commit = self.save()
         self.ran, lock = [], threading.Lock()
@@ -66,7 +72,8 @@ class PlainAppTests(unittest.TestCase):
         def scenario(run, row):
             with lock:
                 self.ran.append((row, run.root, hashlib.sha256(run.binary.read_bytes()).hexdigest()))
-            subprocess.run([str(run.binary)], check=True)
+            # Like the real rows: the Ask lock row starts a daemon only, the others start the app.
+            (run.daemon(run.root / "v.sock").proc if row == LOCK else run.app()).wait(20)
             faults = run.source / "faults"
             return int(faults.exists() and row in faults.read_text().split())
         for item in (patch.object(harness, "REPO", self.repo),
@@ -213,17 +220,85 @@ class PlainAppTests(unittest.TestCase):
                 self.assertEqual((code, self.builds() - before), (0, 2))
                 self.assertIn("the kept app has a different " + name, self.log(name + "-2", HISTORY))
 
-    def test_app_with_changed_inputs_is_neither_taken_nor_kept(self):
-        for name, reason in (("dirty-checkout", "flow-bar is not as committed"),
-                             ("change-inputs", "its inputs changed during the build")):
+    def test_plain_row_fails_when_its_checkout_is_not_its_commit(self):
+        for name, found in (("extra-app-source", "Extra.swift"), ("extra-daemon-source", "extra.ts"),
+                            ("ignored-app-source", "flow-bar/ignored/"), ("change-inputs", "SocketServer.swift")):
             with self.subTest(name):
                 (self.tools / name).touch()
-                before = self.builds()
+                self.addCleanup((self.tools / name).unlink, True)
                 code, rows = self.call(name)
-                self.assertEqual((code, self.builds() - before), (0, 5))
-                self.assertIn(reason, self.log(name, HISTORY))
-                self.assertEqual(len({item["app_binary_sha256"] for item in rows.values()}), 5)
+                alone, single = self.call(name + "-alone", "--row", LOCK)
                 (self.tools / name).unlink()
+                # A row with an intended patch keeps it.
+                self.assertEqual({row: item["status"] for row, item in rows.items()},
+                                 {row: "FAIL" if row in PLAIN else "PASS" for row in rows})
+                self.assertEqual((code, alone, single[LOCK]["status"]), (1, 1, "FAIL"))
+                for row in PLAIN:
+                    self.assertIn("not as committed", rows[row]["error"])
+                    self.assertIn(found, rows[row]["error"])
+
+    def test_plain_row_fails_on_a_clean_checkout_of_another_commit(self):
+        (self.repo / "outside-the-app").write_text("changed\n")
+        other, setup = self.save(), harness.Run.setup
+
+        def elsewhere(run, output):
+            setup(run, output)
+            subprocess.run(["git", "-C", str(run.source), "checkout", "--quiet", "--detach", other], check=True)
+        with patch.object(harness.Run, "setup", elsewhere):
+            for name, args in (("shared", ("--plain-app", str(self.shared()))), ("alone", ())):
+                with self.subTest(name):
+                    code, rows = self.call(name, "--row", HISTORY, *args)
+                    self.assertEqual((code, rows[HISTORY]["status"]), (1, "FAIL"))
+                    self.assertIn("not at the measured commit", rows[HISTORY]["error"])
+
+    def test_app_swapped_after_its_check_fails_the_row(self):
+        take = harness.PlainApp.take
+
+        def swapped(plain, identity, target):
+            answer = take(plain, identity, target)
+            if target.exists():
+                target.write_text("#!/bin/sh\nexit 0\n")
+            return answer
+        with patch.object(harness.PlainApp, "take", swapped):
+            code, rows = self.call("swapped")
+        self.assertEqual({row for row, item in rows.items() if item["status"] == "FAIL"}, {HISTORY, LOCK})
+        self.assertEqual(code, 1)
+        for row in (HISTORY, LOCK):
+            self.assertIn("not the app that was built for it", rows[row]["error"])
+            # The result still names the app that was expected, not the one that was found.
+            self.assertEqual(rows[row]["app_binary_sha256"], rows[NDJSON]["app_binary_sha256"])
+
+    def test_damage_while_copying_is_built_again(self):
+        copyfile = shutil.copyfile
+
+        def damaged(source, target):
+            copyfile(source, target)
+            if Path(target).name == "VoiceBar":
+                os.truncate(target, 9)
+        with patch.object(harness.shutil, "copyfile", damaged):
+            code, _ = self.call("copy")
+        self.assertEqual((code, self.builds()), (0, 5))
+        self.assertIn("does not match its receipt", self.log("copy", LOCK))
+
+    def test_another_swift_with_the_same_version_builds_again(self):
+        folder, first = self.shared(), self.root / "first"
+        self.call("one", "--row", NDJSON, "--plain-app", str(folder))
+        first.mkdir()
+        (first / "swift").write_text(f'#!/bin/sh\necho "$*" >> "{first}/used"\nexec "{self.tools}/swift" "$@"\n')
+        (first / "swift").chmod(0o700)
+        with patch.dict(os.environ, PATH=f"{first}:{os.environ['PATH']}"):
+            code, _ = self.call("two", "--row", HISTORY, "--plain-app", str(folder))
+        self.assertEqual((code, self.builds()), (0, 2))
+        self.assertIn("the kept app has a different compiler", self.log("two", HISTORY))
+        self.assertIn("--version", (first / "used").read_text())
+        self.assertIn("--product VoiceBar", (first / "used").read_text())
+
+    def test_swift_replaced_during_the_build_fails_the_row(self):
+        with (self.tools / "swift").open("a") as script:
+            script.write('cp "$0" "$0.new"; echo "# other" >> "$0.new"; mv "$0.new" "$0"\n')
+        code, rows = self.call("tools", "--row", HISTORY)
+        self.assertEqual((code, rows[HISTORY]["status"]), (1, "FAIL"))
+        self.assertIn("the tools changed", rows[HISTORY]["error"])
 
     def test_a_full_disk_while_keeping_costs_a_build_and_no_row(self):
         with patch.object(harness.PlainApp, "keep", side_effect=OSError(28, "No space left on device")):
@@ -266,7 +341,7 @@ class PlainAppTests(unittest.TestCase):
             writer = pool.submit(write)
             while not done.is_set() and not writer.done():
                 target = self.root / "taken"
-                if plain.take(identity, target) is None:
+                if plain.take(identity, target)[0]:
                     taken.append(harness.file_sha256(target))
             writer.result()
         self.assertTrue(taken)

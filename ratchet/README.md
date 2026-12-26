@@ -86,13 +86,17 @@ daemons, sockets, HOME, cleanup and result.
 The kept app lives in a new private `~/.vlv/pdv-app-*` folder that one Ratchet call makes and removes.
 `run.py` makes one for the head. `base_cache.py` makes another for BASE and passes it to BASE's own
 harness with `--plain-app`; an older harness without that option gets nothing and builds five apps.
+A killed call can leave its folder behind; no later call looks for it.
 Nothing built from a head is used for BASE or the other way round, and stored baseline rows carry
 results, never apps.
 
-The receipt beside the app names the commit, the `flow-bar` tree, the tool versions and SDK, the build
-variables, the flags and the SHA-256. If any differs, or the copy is missing or damaged, the row builds
-its own app and says why in `<row>.build.log`. `<row>.build.plain-app.json` records which app a plain row
-used and whether it built it. A checkout whose `flow-bar` is not as committed neither takes nor keeps one.
+The receipt beside the app names the commit, the `flow-bar` tree, the path and SHA-256 of the `swift` that
+ran, the tool versions and SDK, the build variables, the flags and the app's SHA-256. If any differs, or the
+copy is missing or damaged, the row builds its own app and says why in `<row>.build.log`.
+`<row>.build.plain-app.json` records which app a plain row used and whether it built it.
+
+A plain row is FAIL when its checkout is at another commit or not exactly as committed, before or after the
+build. Every row is FAIL when its app no longer has the recorded SHA-256 when the app or a daemon starts.
 
 ### Baseline cache
 
