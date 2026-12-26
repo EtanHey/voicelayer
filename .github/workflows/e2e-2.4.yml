@@ -8,7 +8,49 @@ on:
 permissions:
   contents: read
 jobs:
+  tested:
+    # The name records which commit this run tests: on a PR, the merge commit GitHub made for it.
+    # GitHub writes it, not our code. After the merge, the same job on main looks up that PR run
+    # (scripts/main_tree_proven.py, taken from main BEFORE the merge) and answers proven=true only
+    # if it tested exactly the files now on main, green, with this same workflow file. No answer
+    # means everything runs. On a PR it decides nothing. Same text in ci, formal and e2e-2.4.
+    name: Tested commit ${{ github.sha }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      proven: ${{ steps.decide.outputs.proven }}
+    steps:
+      - run: echo "This run tests $GITHUB_SHA"
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        with:
+          ref: ${{ github.event.before }}
+          path: .trusted
+          persist-credentials: false
+      - name: Did the PR's own run test exactly these files?
+        id: decide
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BEFORE_SHA: ${{ github.event.before }}
+        run: python3 -I -B .trusted/scripts/main_tree_proven.py --before "$BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
+
   isolated:
+    needs: tested
+    # On main only: skipped if the PR's own run already tested exactly these files (see `tested`).
+    # A PR never skips it, and no answer from `tested` means it runs.
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}
     runs-on: macos-26
     timeout-minutes: 25
     steps:
