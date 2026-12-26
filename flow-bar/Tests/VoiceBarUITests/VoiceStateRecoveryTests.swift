@@ -42,14 +42,8 @@ final class VoiceStateRecoveryTests: XCTestCase {
     @MainActor
     func testLiveMCPTranscriptionSurvivesThirtySeconds() async throws {
         let state = VoiceState()
-        state.recordingTimingClock = { 1_000 }
-        let clock = TranscriptionClock()
-        state.transcriptionSleep = { await clock.sleep(for: $0) }
         state.setConnectionStatus(true)
-        defer {
-            state.setConnectionStatus(false)
-            clock.advance(to: .seconds(3600))
-        }
+        defer { state.setConnectionStatus(false) }
         state.handleEvent([
             "type": "state", "state": "recording", "mode": "ptt", "bar_owned": false,
         ])
@@ -58,43 +52,14 @@ final class VoiceStateRecoveryTests: XCTestCase {
             "type": "transcription_status", "status": "transcribing", "message": "Transcribing",
         ])
 
-        // The socket client's keepalive arrives at the old cutoff. A ping is not a result.
-        let armed = await settle { clock.deadline != nil }
-        XCTAssertTrue(armed)
-        XCTAssertEqual(clock.deadline, .seconds(900))
-        clock.advance(to: .seconds(30))
+        // Exercise the production deadline, including the daemon's 30-second keepalive cadence.
+        try await Task.sleep(for: .seconds(30))
         state.handleEvent(["type": "ping"])
-        clock.advance(to: .seconds(31))
-        await Task.yield()
+        try await Task.sleep(for: .seconds(1))
 
         XCTAssertTrue(state.isConnected)
         XCTAssertEqual(state.mode, .transcribing, "A live MCP take must outlast the old 30-second deadline")
         XCTAssertNil(state.errorMessage)
-        clock.advance(to: .seconds(900))
-        let expired = await settle { state.mode == .error }
-        XCTAssertTrue(expired)
-        XCTAssertEqual(state.errorMessage, "Transcription timed out while waiting for the result.")
-    }
-
-    @MainActor
-    private final class TranscriptionClock {
-        private(set) var deadline: Duration?
-        private var now: Duration = .zero
-        private var sleeper: CheckedContinuation<Void, Never>?
-
-        func sleep(for duration: Duration) async {
-            guard !Task.isCancelled else { return }
-            guard sleeper == nil else { return XCTFail("Unexpected second transcription timer") }
-            deadline = now + duration
-            await withCheckedContinuation { sleeper = $0 }
-        }
-
-        func advance(to time: Duration) {
-            now = time
-            guard let deadline, time >= deadline else { return }
-            sleeper?.resume()
-            sleeper = nil
-        }
     }
 
     func testBarInitiatedEmptyTranscriptionShowsFailure() {

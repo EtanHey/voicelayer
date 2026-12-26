@@ -1810,9 +1810,6 @@ public final class VoiceState {
 
     // MCP/Ask takes can need minutes of chunked STT, just like bar and History takes.
     public var transcriptionTimeout: Duration = .seconds(900)
-    @ObservationIgnored var transcriptionSleep: @MainActor (Duration) async throws -> Void = {
-        try await Task.sleep(for: $0)
-    }
     public var barInitiatedTranscriptionTimeout: Duration = .seconds(900)
     public var barInitiatedSafetyTimeout: Duration = .seconds(3660)
     public var recordStartAckTimeout: Duration = .seconds(2)
@@ -5036,9 +5033,8 @@ public final class VoiceState {
         let baseTimeout = usesExtendedTimeout ? barInitiatedTranscriptionTimeout : transcriptionTimeout
         let knownAudioMs = [lastCaptureDurationMs, daemonSttAudioMs].compactMap { $0 }.max()
         let timeout = Self.transcriptionWait(base: baseTimeout, captureDurationMs: knownAudioMs)
-        let sleep = transcriptionSleep
         transcriptionTimeoutTask = Task { @MainActor [weak self] in
-            try? await sleep(timeout)
+            try? await Task.sleep(for: timeout)
             guard let self, !Task.isCancelled, mode == .transcribing else { return }
             failTranscription(message: "Transcription timed out while waiting for the result.")
         }
