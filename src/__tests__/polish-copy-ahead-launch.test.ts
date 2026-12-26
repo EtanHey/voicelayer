@@ -25,7 +25,9 @@ describe("copy-ahead launch", () => {
     const binary = join(dir, "mlx_lm.server");
     const files: Record<string, string> = {
       "mlx_lm/__init__.py": "",
-      "mlx_lm/server.py": `OPTIONS = ["--prompt-cache-size"]
+      "mlx_lm/server.py": `from argparse import ArgumentParser
+ArgumentParser().add_argument("--prompt-cache-size")
+# parser.add_argument("--prompt-cache-bytes")
 class ResponseGenerator:
     def _generate(self): pass
     def _next_request(self, timeout=None): pass

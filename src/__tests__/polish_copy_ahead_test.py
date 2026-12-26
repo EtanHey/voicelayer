@@ -15,6 +15,57 @@ import polish_copy_ahead as ahead
 
 
 class Residency(unittest.TestCase):
+    def test_reset_failure_retries_without_renewing(self):
+        for failures in (1, 3):
+            limits, waits, clock = [], [], [0]
+
+            def set_limit(value):
+                limits.append(value)
+                if value == 0 and limits.count(0) <= failures:
+                    raise RuntimeError()
+
+            mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                                 get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                                 set_wired_limit=set_limit)
+
+            class Generator:
+                requests = SimpleQueue()
+                _stop = _is_distributed = False
+
+                def _next_request(self, timeout=None):
+                    waits.append(timeout)
+
+                def _serve_single(self, item):
+                    pass
+
+                def _generate(self):
+                    item = (None, None, SimpleNamespace(max_tokens=80))
+                    self._serve_single(item)
+                    clock[0] = 601
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    self._next_request(.1)
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    return list(limits)
+
+            with patch("time.monotonic", lambda: clock[0]), contextlib.redirect_stderr(io.StringIO()) as log:
+                ahead.install_hold(Generator, mx)
+                before_exit = Generator()._generate()
+            self.assertEqual(before_exit, [192 << 20] + [0] * (failures + 1))
+            self.assertEqual(limits, before_exit)
+            self.assertEqual(len(log.getvalue().splitlines()), 1)
+            if failures == 3:
+                self.assertEqual(waits[1:], [.5, .5])
+
+    def test_removed_flag_in_comment_is_not_an_argument(self):
+        source = 'parser.add_argument("--prompt-cache-size")\n# parser.add_argument("--prompt-cache-bytes")'
+        args = ["--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
+        with patch("importlib.util.find_spec", return_value=SimpleNamespace(submodule_search_locations=["."])), \
+                patch("builtins.open", return_value=io.StringIO(source)):
+            ahead.drop_unknown_limits(args)
+        self.assertEqual(args, ["--prompt-cache-size", "1"])
+
     def test_wait_only_between_requests(self):
         events = []
         clock = [0]

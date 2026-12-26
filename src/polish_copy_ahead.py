@@ -1,5 +1,6 @@
 """Copy-ahead greedy decoding for VoiceLayer's installed mlx_lm.server."""
 from contextvars import ContextVar
+import ast
 from copy import copy
 import importlib
 import importlib.metadata
@@ -277,10 +278,12 @@ def install_hold(generator, mx):
         # server.main sets the entire recommended working set at startup.
         # Restoring that value here would rewire the model on expiry.
         if owner._hold_until:
-            owner._hold_until = 0
             mx.set_wired_limit(0)
+            owner._hold_until = 0
 
     def disable(owner):
+        if owner._hold_failed:
+            return  # Subsequent idle waits retry release once each.
         owner._hold_failed = True
         say("memory hold unavailable")
         try:
@@ -326,10 +329,11 @@ def install_hold(generator, mx):
         # the idle queue wait. A put wakes it immediately, even at expiry.
         if timeout is None or not owner._hold_until:
             return take(owner, timeout)
-        item = take(owner, max(0, min(.5, owner._hold_until - time.monotonic())))
+        delay = .5 if owner._hold_failed else max(0, min(.5, owner._hold_until - time.monotonic()))
+        item = take(owner, delay)
         if item is None and not owner._stop and owner.requests.empty():
             try:
-                if time.monotonic() >= owner._hold_until:
+                if owner._hold_failed or time.monotonic() >= owner._hold_until:
                     release(owner)
                 else:
                     mx.eval(mx.array([1]) + 1)
@@ -472,11 +476,17 @@ def drop_unknown_limits(args):
     try:
         folder = importlib.util.find_spec("mlx_lm").submodule_search_locations[0]
         with open(os.path.join(folder, "server.py"), encoding="utf-8") as file:
-            source = file.read()
+            tree = ast.parse(file.read())
+        declared = {
+            arg.value for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "add_argument"
+            for arg in call.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        }
     except Exception:
-        source = ""
+        declared = set()
     for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
-        if option in args and option not in source:
+        if option in args and option not in declared:
             at = args.index(option)
             del args[at:at+2]
 
