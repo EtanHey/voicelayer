@@ -51,12 +51,12 @@ export async function startPrivateMLX(home: string, model: string, cacheArgs: st
     }
     await Bun.sleep(200);
   }
-  const { port, pid, version } = JSON.parse(readFileSync(ready, "utf8"));
+  const { port, pid, version, mlx } = JSON.parse(readFileSync(ready, "utf8"));
   if (server.pid !== pid || !Number.isInteger(port) || port < 1024 || [8080, 8880].includes(port)) {
     server.kill();
     throw new Error("Invalid private MLX listener");
   }
-  return { server, binary, version: String(version), endpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
+  return { server, binary, version: String(version), mlx: String(mlx), endpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
 }
 
 // Imported only by a fresh child with isolated HOME and state already installed.

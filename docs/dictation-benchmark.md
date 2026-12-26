@@ -79,6 +79,8 @@ It does not run the capture loop. The wait after release is a sleep of the produ
 
 To compare two versions of the code instead of a setting, give the new arm another checkout with `--new-code ../other-checkout`. Each arm then runs the recognizer, rules and polish server of its own `src/`. The bench, the clips and the imitated wait after release stay the same for both. The report counts clips whose delivered words changed, apart from commas and capitals, and keeps both texts of those public clips in `changed-words.jsonl`.
 
+Both arms start the first `mlx_lm.server` the app would find. The bench gives its worker an empty home folder, so Python packages in your own `~/Library/Python` are not seen there, and the server can load an older MLX than the app does. The report names the versions each server started with. If copy-ahead does not install, the bench stops instead of comparing two equal arms. `--polish-server FILE` gives both arms another server.
+
 ## Slow recognitions on purpose
 
 `scripts/slow-map.ts` makes a slow state happen and times recognitions in it, with this checkout's code and with another checkout that has the fixes:

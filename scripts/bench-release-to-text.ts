@@ -2,10 +2,12 @@
  * "Release to text" on this Mac, calm and busy: two arms of the same code, clip by clip.
  *
  *   bun --no-env-file scripts/bench-release-to-text.ts NAME [--level calm|loaded] [--passes 3]
- *     [--today TARGET:NAME=value] [--new TARGET:NAME=value] [--new-code CHECKOUT] [--beside] [--dry]
+ *     [--today TARGET:NAME=value] [--new TARGET:NAME=value] [--new-code CHECKOUT] [--polish-server FILE] [--beside] [--dry]
  *   bun --no-env-file scripts/bench-release-to-text.ts NAME --report
  *
  * --new-code runs the new arm from another checkout's src/; the bench itself and the clips stay this one's.
+ * --polish-server names the mlx_lm.server of both arms; without it each arm takes the first the app would find.
+ * The worker has an empty home folder, so Python packages in the user's own folder are not seen by that one.
  * TARGET is recognizer, polish or client. With no --new, both arms are today's code and the
  * difference is the bench's own noise. A second start with the same words continues the run.
  * Models, sockets, state and archive are private. Nothing is sent to 8080 or 8880.
@@ -26,7 +28,7 @@ const root = join(project, ".build.noindex");
 export function parseArgs(argv: string[]) {
   const [name, ...rest] = argv;
   if (!/^[a-z0-9-]{1,48}$/.test(name ?? "")) throw new Error("Expected a run name of small letters, digits and dashes");
-  const options = { name: name!, level: "calm" as Level, passes: 3, today: [] as string[], new: [] as string[], beside: false, dry: false, report: false, newCode: undefined as string | undefined };
+  const options = { name: name!, level: "calm" as Level, passes: 3, today: [] as string[], new: [] as string[], beside: false, dry: false, report: false, newCode: undefined as string | undefined, polishServer: undefined as string | undefined };
   for (let i = 0; i < rest.length; i++) {
     const flag = rest[i]!;
     if (flag === "--beside" || flag === "--dry" || flag === "--report") { options[flag.slice(2) as "beside" | "dry" | "report"] = true; continue; }
@@ -37,6 +39,7 @@ export function parseArgs(argv: string[]) {
     else if (flag === "--today") options.today.push(value);
     else if (flag === "--new") options.new.push(value);
     else if (flag === "--new-code") options.newCode = resolve(value);
+    else if (flag === "--polish-server") options.polishServer = resolve(value);
     else throw new Error("Unknown option: " + flag);
   }
   return { ...options, arms: { today: parseSettings(options.today), new: parseSettings(options.new) } };
@@ -63,6 +66,9 @@ async function main() {
     const text = report({ pairs: saved<Pair>("pairs.jsonl"), loads: saved<PassLoad>("loads.jsonl"), clips: config.clips, header: [
       `# Release to text: ${options.name}${config.dry ? " (DRY: stand-ins, no real time in here)" : ""}`, "",
       `${config.cpu}, commit ${named(config)}. Today: ${arm(config.arms.today)}. New: ${config.newCode ? `the code of ${named(config.newCode)}, ` : ""}${arm(config.arms.new)}.`,
+      ...(config.polishServer ? [`Both arms use the polish server ${config.polishServer.replace(homedir(), "~")}.`] : []),
+      ...new Set(saved<{ arm: string; mlx_lm: string; mlx: string; log?: string }>("servers.jsonl")
+        .map(s => `Polish server first started for the ${s.arm} arm, by its own start: MLX-LM ${s.mlx_lm} with MLX ${s.mlx}${s.log ? `, "${s.log}"` : ""}.`)),
       "The wait after release is imitated and the same for both arms: a 250 ms drain plus half of a 50 ms poll.",
     ] });
     writeFileSync(file("report.md"), text);
@@ -75,7 +81,7 @@ async function main() {
   const unknown = unknownSettings(options.arms, sources);
   if (unknown.length) throw new Error("This checkout does not read " + unknown.join(", ") + ", so both arms would be the same");
   const clips = (await corpus(root)).map(({ id, seconds }) => ({ id, seconds }));
-  const config = JSON.stringify({ ...version(project, "src", "scripts"), ...(options.newCode ? { newCode: version(options.newCode, "src") } : {}),
+  const config = JSON.stringify({ ...version(project, "src", "scripts"), ...(options.newCode ? { newCode: version(options.newCode, "src") } : {}), ...(options.polishServer ? { polishServer: options.polishServer } : {}),
     cpu: execFileSync("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim(), bun: Bun.version,
     arms: options.arms, beside: options.beside, dry: options.dry, clips }, null, 2);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -86,7 +92,7 @@ async function main() {
     VOICELAYER_STT_POLISH_WARMUP_TIMEOUT_MS: "30000",
     ...(options.dry ? { DRY_MS: "20" } : {}),
   }, { processing: false });
-  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, level: options.level, passes: options.passes,
+  const task: Task = { directory, clips: await corpus(root), arms: options.arms, code, polishServer: options.polishServer, level: options.level, passes: options.passes,
     beside: options.beside, dry: options.dry, calmWaitMs: 180_000 };
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.

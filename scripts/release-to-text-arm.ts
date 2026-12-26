@@ -23,6 +23,8 @@ export interface Task {
   directory: string; clips: Clip[]; arms: Record<ArmName, ArmSettings>;
   // The checkout whose src/ each arm runs.
   code: Record<ArmName, string>;
+  // One mlx_lm.server for both arms, instead of the one the app would find on this Mac.
+  polishServer?: string;
   level: Level; passes: number; beside: boolean; dry: boolean; calmWaitMs: number;
 }
 
@@ -45,7 +47,7 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
 
 /** The command a checkout's daemon would launch its polish server with under these settings, never run
  * and never asked of 8080: the launch is refused at the moment it would start. */
-export async function polishLaunch(settings: Record<string, string>, root = join(import.meta.dir, "..")) {
+export async function polishLaunch(settings: Record<string, string>, root = join(import.meta.dir, ".."), binary?: string) {
   const { ensureSTTPolishServer } = await import(join(root, "src/stt-polish-server")) as typeof import("../src/stt-polish-server");
   const env: Record<string, string> = { QA_VOICE_STT_POLISH: "on" };
   for (const [key, value] of Object.entries({ ...process.env, ...settings })) {
@@ -54,6 +56,7 @@ export async function polishLaunch(settings: Record<string, string>, root = join
   }
   let command: string[] | undefined;
   const outcome = await ensureSTTPolishServer({ env, isEndpointReady: async () => false, startupTimeoutMs: 1, appendEvent: () => {}, log: () => {},
+    ...(binary ? { findBinary: () => binary } : {}),
     spawn: args => { command ??= args; throw new Error("captured"); } }).then(status => status.status, error => String(error));
   if (!command) throw new Error("This checkout did not name a polish server to launch: " + outcome);
   const port = command.indexOf("--port");
@@ -149,16 +152,16 @@ export async function releaseToTextArm() {
         await withEnv(settings.recognizer, () => engine.start());
       }
       if (!polishers.has(p)) {
-        const launch = await polishLaunch(settings.polish, root);
+        const launch = await polishLaunch(settings.polish, root, task.polishServer);
         const launched = basename(launch.args[0]!), tag = String(polishers.size);
         if (task.dry) launch.args.splice(0, launch.args.length, standIn, "polish");
-        const { server, endpoint } = await startPrivateMLX(home, own.polish.DEFAULT_POLISH_MODEL, [], { launch, tag, env: { ...process.env, ...settings.polish } });
+        const { server, endpoint, version, mlx } = await startPrivateMLX(home, own.polish.DEFAULT_POLISH_MODEL, [], { launch, tag, env: { ...process.env, ...settings.polish } });
         polishers.set(p, { server, endpoint, launched });
         await own.polish.requestPolishWarmupOverHttp(endpoint, own.processing.processingEnv(), 120_000);
         // The launcher falls back to stock generation by itself, and then both arms would be the same.
-        if (!task.dry && /copy_ahead/.test(launched) && !readFileSync(join(home, `mlx${tag}.log`), "utf8").includes("copy-ahead installed")) {
-          throw new Error("The polish server started without copy-ahead");
-        }
+        const copyAhead = /^copy-ahead .*$/m.exec(readFileSync(join(home, `mlx${tag}.log`), "utf8"))?.[0];
+        appendFileSync(file("servers.jsonl"), JSON.stringify({ arm: name, launched, mlx_lm: version, mlx, ...(copyAhead ? { log: copyAhead } : {}) }) + "\n");
+        if (!task.dry && /copy_ahead/.test(launched) && copyAhead !== "copy-ahead installed") throw new Error("The polish server started without copy-ahead: " + copyAhead);
       }
       arms[name] = { product: own, recognizer: recognizers.get(r)!, polish: polishers.get(p)!, client: settings.client };
     }

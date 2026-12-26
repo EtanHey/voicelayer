@@ -29,7 +29,7 @@ def publish_port(server):
     temporary = ready.with_suffix(".pending")
     temporary.write_text(json.dumps(dict(
         port=server.server_port, pid=os.getpid(),
-        version=importlib.metadata.version("mlx-lm"),
+        version=importlib.metadata.version("mlx-lm"), mlx=importlib.metadata.version("mlx"),
     )))
     temporary.replace(ready)
 
