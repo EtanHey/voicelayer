@@ -714,7 +714,7 @@ final class SpeakSelectionCapture {
             guard let burstApp, !anotherAppCameForward else { return false }
             return frontmostApp() == burstApp
         }
-        func burstOwnerEvidence(_ text: String?) -> String? {
+        func ownerEvidence(_ text: String?) -> String? {
             // An unavailable selection leaves only the pinned foreground process as evidence.
             guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
             let expected = Self.lettersAndDigits(in: axSelection)
@@ -744,18 +744,19 @@ final class SpeakSelectionCapture {
                 finish(.clipboardChanged, expectedChangeCount: observedChangeCount)
                 return
             }
-            guard isBurst ? burstAppIsFrontmost() : pinnedAppStayedInFront() else {
+            let text = try? read.get()
+            let stayedInFront = isBurst ? burstAppIsFrontmost() : pinnedAppStayedInFront()
+            let evidence = isBurst || !stayedInFront ? ownerEvidence(text) : nil
+            // After a switch, one change is still ours if it holds the selection that was read before the Copy.
+            guard stayedInFront || (!isBurst && evidence == "ax_match") else {
                 refuseClipboardChange(at: isBurst ? "burst_focus_changed" : "post_read_focus_changed")
                 return
             }
-            let text = try? read.get()
-            if isBurst {
-                guard let evidence = burstOwnerEvidence(text) else {
-                    refuseClipboardChange(at: "burst_content_mismatch")
-                    return
-                }
-                clipboardDetails["owner_evidence"] = evidence
+            guard !isBurst || evidence != nil else {
+                refuseClipboardChange(at: "burst_content_mismatch")
+                return
             }
+            clipboardDetails["owner_evidence"] = evidence
             // From here the change is our own Copy, so the old clipboard goes back whatever the read gave.
             guard isCurrent() else {
                 clipboardDetails["cancelled_at"] = "post_read"
@@ -800,8 +801,9 @@ final class SpeakSelectionCapture {
                         return
                     }
                     // One change can also be the user's own copy in another app: neither read it aloud nor restore
-                    // over it. A burst has checked its app above.
-                    guard isBurst || pinnedAppStayedInFront() else {
+                    // over it. Only a selection that was read before can still show it is ours, once the text is
+                    // here. A burst has checked its app above.
+                    guard isBurst || pinnedAppStayedInFront() || axSelection?.isEmpty == false else {
                         refuseClipboardChange(at: "poll_focus_changed")
                         return
                     }

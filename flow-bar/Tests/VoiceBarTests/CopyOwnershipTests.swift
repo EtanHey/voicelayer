@@ -47,14 +47,14 @@ final class CopyOwnershipTests: XCTestCase {
     }
 
     /// One Option+F5 press through the wiring the app uses. `onSnapshot` runs on main while the old clipboard is saved.
-    private func press(_ desk: Desk, _ board: NSPasteboard, state: VoiceState = VoiceState(),
+    private func press(_ desk: Desk, _ board: NSPasteboard, state: VoiceState = VoiceState(), selection: String? = nil,
                        onSnapshot: @escaping () -> Void = {}, copy: @escaping () -> Void,
                        read: (() throws -> String?)? = nil, seconds: TimeInterval = 4) -> Report {
         let snapshot = SelectionPasteboardSnapshot.readOnMain(name: board.name.rawValue)
         let capture = SpeakSelectionCapture(focusAX: desk.ax, snapshotReader: {
             DispatchQueue.main.sync(execute: onSnapshot)
             return snapshot
-        }, readAXSelection: { nil }, pasteboard: board, postCopy: { copy(); return true },
+        }, readAXSelection: { selection }, pasteboard: board, postCopy: { copy(); return true },
            readCopiedString: read ?? copiedText(on: board), schedule: {
                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + $0, execute: $1)
            })
@@ -103,6 +103,90 @@ final class CopyOwnershipTests: XCTestCase {
                 XCTAssertNil(desk.report, "\(name): the watch ends with the read")
             }
         }
+    }
+
+    /// The selection as the app showed it, and as its Copy gives it.
+    private static let selected = "Fresh bread needs flour, water and time.", copied = "Fresh **bread** needs flour, water and time."
+
+    private func makeFileBoard() -> NSPasteboard {
+        let board = NSPasteboard.withUniqueName()
+        board.clearContents()
+        let file = NSPasteboardItem()
+        file.setString("file:///photo.png", forType: .fileURL)
+        XCTAssertTrue(board.writeObjects([file]))
+        return board
+    }
+
+    private func contents(_ board: NSPasteboard) -> [[String: Data]] {
+        (board.pasteboardItems ?? []).map { item in
+            Dictionary(uniqueKeysWithValues: item.types.map { ($0.rawValue, item.data(forType: $0) ?? Data()) })
+        }
+    }
+
+    private func onMain(_ work: () -> Void) {
+        if Thread.isMainThread { work() } else { DispatchQueue.main.sync(execute: work) }
+    }
+
+    /// An app whose text could be read before the Copy: the copied text itself shows whose it is.
+    func testSwitchingAwayAfterAGoodCopyStillReadsItAndPutsTheOldFileBack() {
+        for duringRead in [false, true] {
+            for comesBack in [false, true] {
+                let name = "during the read: \(duringRead), comes back: \(comesBack)"
+                let desk = Desk(), board = makeFileBoard()
+                defer { board.releaseGlobally() }
+                desk.bundle = "com.t3tools.t3code"
+                let old = contents(board)
+                let leave = { desk.activate(Self.appB); if comesBack { desk.activate(Self.appA) } }
+                let report = press(desk, board, selection: Self.selected, copy: {
+                    self.write(Self.copied, on: board)
+                    if !duringRead { leave() }
+                }, read: {
+                    let text = copiedText(on: board)()
+                    if duringRead { self.onMain(leave) }
+                    return text
+                })
+                XCTAssertEqual(report.spoken, [Self.copied], name)
+                XCTAssertEqual(contents(board), old, name)
+                XCTAssertEqual(report.result.diagnosticDetails["owner_evidence"], "ax_match", name)
+            }
+        }
+    }
+
+    func testAfterASwitchAnyOtherChangeIsStillLeftAlone() {
+        for scenario in ["own copy instead of ours", "own copy after ours", "own copy during the read", "text never came"] {
+            let desk = Desk(), board = makeFileBoard()
+            defer { board.releaseGlobally() }
+            desk.bundle = "com.t3tools.t3code"
+            let copyInB = { desk.activate(Self.appB); self.write("Something else from app B", on: board) }
+            let report = press(desk, board, selection: Self.selected, copy: {
+                if scenario != "own copy instead of ours" { self.write(Self.copied, on: board) }
+                if scenario == "text never came" { desk.activate(Self.appB) }
+                else if scenario != "own copy during the read" { copyInB() }
+            }, read: {
+                let text = copiedText(on: board)()
+                if scenario == "own copy during the read" { self.onMain(copyInB) }
+                return scenario == "text never came" ? nil : text
+            })
+            XCTAssertEqual(report.spoken, [], scenario)
+            XCTAssertEqual(report.result.outcome, .clipboardChanged, scenario)
+            XCTAssertEqual(board.string(forType: .string),
+                           scenario == "text never came" ? Self.copied : "Something else from app B", scenario)
+        }
+    }
+
+    func testF5AfterASwitchPutsTheOldFileBackAndReadsNothing() {
+        let desk = Desk(), board = makeFileBoard(), state = VoiceState()
+        defer { board.releaseGlobally() }
+        desk.bundle = "com.t3tools.t3code"
+        let old = contents(board)
+        let report = press(desk, board, state: state, selection: Self.selected, copy: {
+            self.write(Self.copied, on: board)
+            desk.activate(Self.appB)
+            state.hotkeyPhase = .holding
+        })
+        XCTAssertEqual(report.spoken, [])
+        XCTAssertNil(report.result.text)
+        XCTAssertEqual(contents(board), old)
     }
 
     /// macOS repeats the pinned app's own activation, for example when one of its windows is clicked.
