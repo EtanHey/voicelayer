@@ -4,7 +4,7 @@
   "hashes": {
     "formal/teleprompter-a-handle/TeleprompterAHandle.tla": "94ea89d6737892866b2c01d664688f7d955a1082cf8a60390a9cdb524baa2785",
     "formal/teleprompter-a-handle/checks.json": "8c4cf617695c93de6ad193b79f47554d6571100eda44b3fd287b131e070ae322",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/teleprompter-a-handle/ShrinkReleaseMutant.cfg": "1791cb30ab0b2f853459a62be79a803f1a66c66bcf50ac4ed1849343f03950c9",
     "formal/teleprompter-a-handle/AsyncReleaseMutant.cfg": "41fa547357b57d5a28a43a347511fd583b7cab696022178130639fab13a3c720",
@@ -16,7 +16,7 @@
     "flow-bar/Sources/VoiceBarUI/NotchDragBar.swift": "f244b8dd806b21dce8e6479d788b25a49bc5de41f676fb36693f867fe6056fa8",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "8d509942d7e93f1fb14ba197ee765b706d31d35ad48d1e1ab5fb38b218d96d15",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchMorphPrototype.swift": "bd89c862237fabb4ae42d9ae460175d188f30737b50767f62ef4ff593ff73199",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "01d38543c6a06432d8131c9ee8ca03db5f1bf56a05d65b850fa2cb41a2b4f5f8",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "aafa619483ca60923eecdebfbad944f18cf3550acf393ca2ec3c89dcc3b32660",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

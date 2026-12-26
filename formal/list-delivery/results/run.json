@@ -4,8 +4,8 @@
   "hashes": {
     "formal/list-delivery/ListDelivery.tla": "4705f326198473ae90ac370e9100bbef07ca5dbb43147344a1aa726c45267832",
     "formal/list-delivery/checks.json": "cccabb28c3fe3b97b7277597c1586882e88a75535ce5bcaf9cd47328e0172e6b",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/list-delivery/LateAX.cfg": "1ebdd47e505518ed43cfaf7de75e63d3bb143f6f328a61ec1042eddefa485291",
     "formal/list-delivery/Silent.cfg": "f3f3e959640f427173516eea695279665e8e9b97e21f7d51b97f962663ea4ca3",
     "formal/list-delivery/FocusGeneration.cfg": "08d9ebc4fe41de41c1f12b7aaf8133714e356960d6246bb3bf265bac67f81604",
@@ -38,7 +38,7 @@
     "formal/list-delivery/AgedCheck.cfg": "f72379708b9e5a60cdf6bc3b74a546d66158e32d78209f570dfc631e8f577456",
     "formal/list-delivery/check.sh": "4864496b21f4edb9293be442fae78c38c5dcf1b96f40bf538b5ac5ffd5b1b0fd",
     "formal/list-delivery/README.md": "35277702fdcde3497becf4f73e8667f89b843d6ecfd0dd05856ff3ab9e6d44ce",
-    "formal/tlc_support.py": "8c5dad35602a3a631acc61b07ed2246eeb40ef2b3a6b3a9c72c5b207c95386ec",
+    "formal/tlc_support.py": "949e373ef7cd513ba3a3250d70b752eaa6f7fc67d28cb9ddfc289a2bd8feed20",
     "formal/tlc.lock.json": "3e37914f1398c6073444c37c6c8df70eb3030c14d269e808791e1d1b25467d34",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },

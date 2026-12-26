@@ -4,8 +4,8 @@
   "hashes": {
     "formal/ask-delivery/AskDelivery.tla": "e341202dbca5f8de5cce42e1c2929432b7c4794f820356ef88e16b6bdaa2256c",
     "formal/ask-delivery/checks.json": "3a6d0774b1cc688e37f82bd7a9aea099aff5ecbfdbf20debd0c7ef348468348f",
-    "formal/check-model.py": "d9f934af7f7d106a33c4b7fcfd19c0dab3951741f3a4b12f114c03641de19cc1",
-    "formal/graph_retention.py": "14c4f44fd37991b94cd1bd0e83a6571039dc81d7688b3ff74dc898455f2b7ef7",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/ask-delivery/Recovery.cfg": "a94b71f5cd798e0a826c600b2d880cc8b4de4d3ed9ae9310d63e0ba474249a89",
     "formal/ask-delivery/TaskScopeLeak.cfg": "a1f6dfeea8e5e7fa4b69a5236bc49e179ab42473d368180221bba9b3ed441f8b",
     "formal/ask-delivery/CompleteOnAccept.cfg": "7f1fa334ea26aa2591c14b5992afa12564b3342ec2b80109167b220fe0c914bc",
@@ -17,7 +17,7 @@
     "formal/ask-delivery/NewIdPerClaim.cfg": "ef6f9b5d6d12fd2a89bb7b61cf733e7e5f70d1995b8ee550bf5492e82b387098",
     "formal/ask-delivery/check.sh": "56516962a7396f2a9ac916d8add02afcdfc8ef617cd4d0069097bd80ff6f6606",
     "formal/ask-delivery/README.md": "f9d03e2de29cb116a67dfb1c3292d5b2c0baf7e944414e5320e8d8883babaa08",
-    "formal/tlc_support.py": "8c5dad35602a3a631acc61b07ed2246eeb40ef2b3a6b3a9c72c5b207c95386ec",
+    "formal/tlc_support.py": "949e373ef7cd513ba3a3250d70b752eaa6f7fc67d28cb9ddfc289a2bd8feed20",
     "formal/tlc.lock.json": "3e37914f1398c6073444c37c6c8df70eb3030c14d269e808791e1d1b25467d34",
     "src/ask-delivery.ts": "41f8800b8e811f07ba8c8f7b4c27d80f705c3ac6588d95005ffc8b5396c64c02",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"

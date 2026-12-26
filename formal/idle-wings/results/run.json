@@ -4,14 +4,14 @@
   "hashes": {
     "formal/idle-wings/IdleWings.tla": "7280f14fa8a488dcb50ff10c90bf03498469da230f75558374343b8b9dd6ce49",
     "formal/idle-wings/checks.json": "5c4badd5302d8da46f1ab1930ed8b06bd818aa35aaa7fecc01a60723b98bcc2d",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/idle-wings/Old.cfg": "8a29643e67030a73aa7c571a78561b6223a7ab48c926f6fa9a57aeb547a86fae",
     "formal/idle-wings/MutantNoResume.cfg": "b16f546b1729de2adea5b5fbdaa60eb44ae298a6a94e60a85bc5325668b26ddf",
     "formal/idle-wings/Fixed.cfg": "3b502f7dd707b735a8838b2e942ecb303227c20edbf12c11063070aeae375996",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "02a8b430650b9e987a4fe7275121fc224234d2d5a143991e8b9211225ac19a9a",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
     "flow-bar/Sources/VoiceBarUI/FloatingPanel.swift": "1a41217c2c04c83b9ea0f46c47c96f551b080016892d79f217e4322c67da0898",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "01d38543c6a06432d8131c9ee8ca03db5f1bf56a05d65b850fa2cb41a2b4f5f8",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "aafa619483ca60923eecdebfbad944f18cf3550acf393ca2ec3c89dcc3b32660",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

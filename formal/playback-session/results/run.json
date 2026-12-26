@@ -4,7 +4,7 @@
   "hashes": {
     "formal/playback-session/PlaybackSession.tla": "a29c40d8265386a1d41e50c5074fecb9c3494bcf3d9127ea8a7dfdda90993ab0",
     "formal/playback-session/checks.json": "0e6f2313138e58a3a86e312e79cfb51f5430aae1fd530bf804a068d8e2ce06b6",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/playback-session/ZombieMutant.cfg": "6db2541826eb6e63989404e8d0b60bd62f02378ebe7f904688d5c009af3432da",
     "formal/playback-session/AskClearsQueueMutant.cfg": "c52c09fec38dec786995ad9f33ac8c136601bac5dcf4ba5612f3341d1336c000",
@@ -33,7 +33,7 @@
     "src/playback/ledger.ts": "1882ab3872f3bb2a1c076a4cd1446112f128d63f06b2dc5bfa16d38f57aad165",
     "src/__tests__/playback-session.test.ts": "17b75406021a2e56ccc54496432f13166e005a6315c4d2b968023aa573d5193c",
     "src/tts.ts": "af78770e2e4c4d19ff3a96245d49545305eef76f662101526b2bb195fc4f9f15",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "02a8b430650b9e987a4fe7275121fc224234d2d5a143991e8b9211225ac19a9a",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
     "src/ask-prompt-interruption.ts": "ae5fe55a32db24b0264a95b8ce8649350736de102d89e529e9cb191b64c3c6cc",
     "src/handlers.ts": "fb0066481d14a924c66d76f0c0ab9836d2d803727140aefc32bb123efd250fef",
     "src/f5-capture.ts": "3f445b9fd24ea92d9eb176c39f06f3bfd9a37eeca9ab537326aaa5540ded8740",
@@ -216,8 +216,8 @@
       "kind": "temporal",
       "target": "ParkedEventuallyReleased",
       "status": "EXPECTED_FAIL",
-      "generated": 138858,
-      "distinct": 45288
+      "generated": 187893,
+      "distinct": 60174
     },
     "AskCancelsReadMutant": {
       "role": "mutant",

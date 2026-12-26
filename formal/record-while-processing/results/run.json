@@ -4,7 +4,7 @@
   "hashes": {
     "formal/record-while-processing/RecordWhileProcessing.tla": "da505eb1fd0fca588419cc40a55b46757d72918e71087795f1fc131db95221f8",
     "formal/record-while-processing/checks.json": "4f766cfad885a89c306c1722bc9f05093d6766e0765b48891d939973d313d11b",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/record-while-processing/MutSupersede.cfg": "d1ce59b6d68c906682dc196c77fe8e762274362bd79d68ebfe82e70d7700384a",
     "formal/record-while-processing/ProductClock.cfg": "40a247229480fdef374322164c07a1b05b5678e011708cded539848cb74b8669",
@@ -62,13 +62,13 @@
     "formal/record-while-processing/MutRejectRecord.cfg": "1cf72febd29735f32339b1f429b5a5b2a13ee272debd75f48b00955dbc42c3ec",
     "formal/record-while-processing/OldUnguardedCancel.cfg": "70dbca0c9a0d9ef0b2086f42f3d24c1794a3328e705cb506a81ff2756c8808d2",
     "formal/record-while-processing/Fixed.cfg": "4933ae51c46ec4d14dc2310d2ab6ba63907bd9a81cb7a5e1eea77aba1b7b7c68",
-    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift": "1d08395def11369015f49c993dad2c0019aae3b304a597d6239d4f8ad4307a8d",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "02a8b430650b9e987a4fe7275121fc224234d2d5a143991e8b9211225ac19a9a",
-    "src/input.ts": "597d9552ea61681aef20a20bcd5bb45da7b1e79b4ec0c0e8cdb31c8f59a64733",
+    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift": "9613d82770ebf4f511626aa2983ac88f9942a1f841ccfe496bc52f55b761ef2b",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
+    "src/input.ts": "5416b44dd24c8f1298b058f02b8c85fec1778cb6190eea32d69de6db2265f596",
     "src/socket-handlers.ts": "73ae9dd1e20470410e0fb26a17e72f65ad0c62d556357531cecf25e2fa644595",
     "src/recording-state.ts": "db2b9617e38ed6da0fea264ead439f3a4ba88619252b84ac76bbb420274b90da",
     "src/session-booking.ts": "8354241ad3c54e1b2333630c095178e2da77dce049e8ca3a44ae55c5653b5b62",
-    "src/mcp-server-daemon.ts": "99f3090618382f47224cc190c431bfd7155bc9f90a952d649bd71aec2ca883fb",
+    "src/mcp-server-daemon.ts": "0684e2440c0c11d22994debc06839c7423d80186fb39299fafdd790a804e2db7",
     "src/recording-jobs.ts": "61a418c983c2b243416d9dc53d54a00765b126991f024aa11434e3b0cb5be334",
     "src/recording-take-queue.ts": "781306092e4ed6b22eedff048023059867f26682b98ad0bd470f11484621bb7b",
     "flow-bar/Sources/VoiceBar/SynthesizedKeyEvents.swift": "b580e09f10dcad78e683b2e76a8d01c4309256a1222ee235eab4cc3431a2a368",
@@ -451,24 +451,24 @@
       "kind": "temporal",
       "target": "ProcessingSettles",
       "status": "EXPECTED_FAIL",
-      "generated": 210476,
-      "distinct": 9403
+      "generated": 327816,
+      "distinct": 14085
     },
     "MutNoOverlapProgress": {
       "role": "mutant",
       "kind": "temporal",
       "target": "OverlapPastes",
       "status": "EXPECTED_FAIL",
-      "generated": 191836,
-      "distinct": 9541
+      "generated": 281043,
+      "distinct": 13455
     },
     "MutNoIdle": {
       "role": "mutant",
       "kind": "temporal",
       "target": "EventuallyIdle",
       "status": "EXPECTED_FAIL",
-      "generated": 301359,
-      "distinct": 13329
+      "generated": 411154,
+      "distinct": 17094
     },
     "MutHeldDecode": {
       "role": "mutant",
@@ -491,16 +491,16 @@
       "kind": "temporal",
       "target": "OverlapPastes",
       "status": "EXPECTED_FAIL",
-      "generated": 214584,
-      "distinct": 9971
+      "generated": 256397,
+      "distinct": 12072
     },
     "MutNoDecodeFairness": {
       "role": "mutant",
       "kind": "temporal",
       "target": "EventuallyIdle",
       "status": "EXPECTED_FAIL",
-      "generated": 290304,
-      "distinct": 13040
+      "generated": 351415,
+      "distinct": 15228
     },
     "MutSpeechNoRenew": {
       "role": "mutant",
@@ -563,8 +563,8 @@
       "kind": "temporal",
       "target": "NoStaleGuard",
       "status": "EXPECTED_FAIL",
-      "generated": 244286,
-      "distinct": 10753
+      "generated": 323169,
+      "distinct": 13935
     },
     "ConcurrentGlobalCancel": {
       "role": "mutant",

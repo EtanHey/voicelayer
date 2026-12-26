@@ -4,7 +4,7 @@
   "hashes": {
     "formal/notch-presentation/NotchPresentation.tla": "887cacf684390fdbaf43d3b93b5b8abbef7cff43fa13e4ef5418e915178c72a2",
     "formal/notch-presentation/checks.json": "aa16eb1b8fb5ba95fb48582cdc95d68ea435994b85f643a3c65f022452c8dc39",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/notch-presentation/MutantNoShell.cfg": "bc37b20cedc1993180f1e4bf4c708c191c4a41e54fcda27c7aaa31cb26a5b66d",
     "formal/notch-presentation/MutWideWing.cfg": "b22f3ef5491a57166731040142c9090c0ea4acba918d6dc52ffd676c5169dca3",
@@ -35,9 +35,9 @@
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchContract.swift": "a1e4c99625f3bc76ae96b53207381542f4f60e5f36ec4ea74e61c355e06f3a77",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchFeedback.swift": "8e428b5146453dc84889641dfa0870b18f89a6f4698de0ef2135120be7dcfed5",
     "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "12521f3a096a3eb9fc9948603263abefff1aa5fead86c60a6e51d45c5cec3d06",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "02a8b430650b9e987a4fe7275121fc224234d2d5a143991e8b9211225ac19a9a",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
     "flow-bar/Sources/VoiceBarUI/BarView.swift": "dd2095e9573469bcab749e73e85ce715c614327262980e217ce759d7b6658eb8",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "01d38543c6a06432d8131c9ee8ca03db5f1bf56a05d65b850fa2cb41a2b4f5f8",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "aafa619483ca60923eecdebfbad944f18cf3550acf393ca2ec3c89dcc3b32660",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 153533,
-      "distinct": 27555
+      "generated": 221320,
+      "distinct": 33283
     },
     "MutTypedTab": {
       "role": "mutant",
