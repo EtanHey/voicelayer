@@ -41,8 +41,9 @@ export interface PresenceDeps {
    * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried.
    * `retry` reruns only the steps still owed; a return (no `retry`) warms every step again. */
   warm(retry?: boolean): Promise<boolean>;
-  /** Independent of recognizer admission. False only for a refusal or an unreachable owner. */
-  warmPolish?(): Promise<boolean>;
+  /** Independent of recognizer admission. False for a refusal (retried on the next tick);
+   * "owner-unready" when 8080 has an owner that does not answer health (retried with backoff). */
+  warmPolish?(retry?: boolean): Promise<boolean | "owner-unready">;
   /** A live clone engine of ours could not report its activity on the last read: a client may be
    * synthesizing on 8880 right now, so the park waits for a fresh sample. */
   cloneActivityUnknown?(): boolean;
@@ -53,6 +54,10 @@ export type PresenceTick = "unknown" | "present" | "voice-active" | "busy" | "pa
 
 /** After an incomplete park (a guard refused), wait this long before trying again. */
 export const PARK_RETRY_MS = 60_000;
+/** An unready owner on 8080 is rechecked after 3, 6, 12, 24, 48 and 60 s (about 2.5 min),
+ * then left to the manager's own owner watch until the next return. */
+export const POLISH_OWNER_RETRIES = 6;
+const POLISH_OWNER_RETRY_MAX_MS = 60_000;
 
 export class PresenceResidency {
   private parked = false;
@@ -61,6 +66,9 @@ export class PresenceResidency {
   private warmOwed = false;
   private polishOwed = false;
   private polishWork: Promise<void> | null = null;
+  /** Unready-owner answers since the last fresh polish start, and when the next recheck is due. */
+  private polishOwnerChecks = 0;
+  private polishRetryAt = -Infinity;
   /** When the current park finished; voice use after it is a return even with no keyboard. */
   private parkedAt = -Infinity;
   /** A park is being held back for unknown clone activity (logged once per streak). */
@@ -101,14 +109,14 @@ export class PresenceResidency {
       // Unreadable keyboard/mouse never unloads anything, but voice use after a park still proves he is here,
       // and recent voice still proves it for a warm-up that a busy reply refused.
       if (this.voiceReturned()) return this.voiceReturn(null);
-      if (this.parked || !this.isWarmOwed || voiceIdle >= threshold || this.deps.busy()) return "unknown";
+      if (this.parked || !this.retryDue() || voiceIdle >= threshold || this.deps.busy()) return "unknown";
       this.deps.log("presence_warm_retry", { hid_idle_s: null, by: "voice" });
       return this.warm(true);
     }
 
     if (hid < threshold) {
       if (!this.parked) {
-        if (!this.isWarmOwed || this.deps.busy()) return "present";
+        if (!this.retryDue() || this.deps.busy()) return "present";
         this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
         return this.warm(true);
       }
@@ -122,7 +130,7 @@ export class PresenceResidency {
     if (voiceIdle < threshold) {
       // Present by voice alone (an Ask, a read-aloud on 8880), the keyboard still idle: a warm-up a busy
       // reply refused is retried here too once the busy guard clears, not only after keyboard input.
-      if (this.parked || !this.isWarmOwed || this.deps.busy()) return "voice-active";
+      if (this.parked || !this.retryDue() || this.deps.busy()) return "voice-active";
       this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
       return this.warm(true);
     }
@@ -166,20 +174,33 @@ export class PresenceResidency {
 
   // A slow launch must not hold up other steps or a park. The manager cancels
   // it on park. A late settlement cannot change what a later return owes.
-  private startPolish(): void {
+  private startPolish(retry = false): void {
     if (!this.deps.warmPolish) return;
     this.polishOwed = false;
-    const work = this.deps.warmPolish().then(done => {
-      if (this.polishWork === work) this.polishOwed = !done;
+    if (!retry) this.polishOwnerChecks = 0;
+    const work = this.deps.warmPolish(retry).then(done => {
+      if (this.polishWork !== work) return;
+      this.polishRetryAt = -Infinity;
+      if (done !== "owner-unready") { this.polishOwed = !done; return; }
+      // Someone else's server on 8080 that never answers: back off, then stop asking.
+      this.polishOwnerChecks++;
+      this.polishOwed = this.polishOwnerChecks <= POLISH_OWNER_RETRIES;
+      if (this.polishOwed) {
+        this.polishRetryAt = this.deps.now() + Math.min(POLISH_OWNER_RETRY_MAX_MS, 3_000 * 2 ** (this.polishOwnerChecks - 1));
+      } else this.deps.log("presence_polish_owner_unready", { checks: this.polishOwnerChecks, retrying: false });
     }, () => this.deps.log("presence_polish_failed")).finally(() => {
       if (this.polishWork === work) this.polishWork = null;
     });
     this.polishWork = work;
   }
 
+  /** A refused step, or a polish recheck whose backoff has run out, is due on this tick. */
+  private retryDue(): boolean { return this.warmOwed || this.polishDue(); }
+  private polishDue(): boolean { return this.polishOwed && this.deps.now() >= this.polishRetryAt; }
+
   /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
   private warm(retry = false): Promise<"warming"> {
-    if (!retry || this.polishOwed) this.startPolish();
+    if (!retry || this.polishDue()) this.startPolish(retry);
     if (retry && !this.warmOwed) return Promise.resolve("warming");
     this.warmOwed = true;
     return this.run(this.deps.warm(retry).then(done => { this.warmOwed = !done; }, error => {
@@ -196,12 +217,13 @@ export class PresenceResidency {
 
   /** Poll cadence: fast while parked (catch the return edge), otherwise just before the threshold. */
   nextDelayMs(): number {
-    if (this.parked || this.isWarmOwed || this.polishWork) return 3_000;
+    if (this.parked || this.warmOwed || this.polishWork) return 3_000;
+    const polishWait = this.polishOwed ? Math.max(3_000, this.polishRetryAt - this.deps.now()) : Infinity;
     const hid = this.deps.hidIdleSeconds();
-    if (hid === null) return 60_000;
+    if (hid === null) return Math.min(60_000, polishWait);
     const voiceIdle = (this.deps.now() - this.deps.lastVoiceActivityMs()) / 1000;
     const remaining = this.deps.awaySeconds() - Math.min(hid, voiceIdle);
-    return Math.round(Math.min(60, Math.max(3, remaining)) * 1000);
+    return Math.min(Math.round(Math.min(60, Math.max(3, remaining)) * 1000), polishWait);
   }
 }
 
