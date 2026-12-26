@@ -3705,6 +3705,17 @@ public final class VoiceState {
         }
     }
 
+    /// The daemon that was asked for a waiting take is gone or replaced, and it never said that its microphone was open. Nobody
+    /// answers for it any more. It is not sent again: the old daemon may have begun it. VoiceBar's own sound of it is kept by
+    /// the recorder, which then says so; without one, nothing was recorded. Returns whether there was such a take.
+    private func giveUpUnconfirmedStart() -> Bool {
+        guard case let .opening(request) = deferredBarRecording else { return false }
+        forgetSentTake(request.takeID)
+        if pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
+        if request.recorder == nil { keptDictationNotice = (Self.keptNotice(hasSound: false).message, 10) } // He spoke this one.
+        return true
+    }
+
     /// He has ended this take, and the daemon's microphone is not in it: nothing more has to finish before the next one.
     private func endDrain(of takeID: String) {
         guard stoppingBarTakeID == takeID, microphoneTakeID != takeID else { return }
@@ -4766,7 +4777,8 @@ public final class VoiceState {
         self.readsPressRecorder = readsPressRecorder
         askedDaemonIsCurrent = false
         acceptedTakeID = nil
-        let hadOwnedWork = microphoneTakeID != nil || !processingJobIDs.isEmpty
+        let gaveUpStart = giveUpUnconfirmedStart()
+        let hadOwnedWork = gaveUpStart || microphoneTakeID != nil || !processingJobIDs.isEmpty
         resetRecordingJobConnectionState()
         if hadOwnedWork { enterIdleState(clearQueue: false) }
     }
@@ -4805,6 +4817,7 @@ public final class VoiceState {
             // The bar says disconnected, so nothing records: what he said becomes a file for the archive.
             pressRecording?.keepUnfetched()
             if case let .queued(request) = deferredBarRecording, request.recorder != nil { dropWaitingTake(request) }
+            _ = giveUpUnconfirmedStart()
             heldSoundTakeID = nil
             acceptedTakeID = nil
         }

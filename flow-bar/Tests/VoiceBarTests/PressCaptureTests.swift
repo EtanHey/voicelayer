@@ -568,6 +568,54 @@ import XCTest
         XCTAssertFalse(app.voiceState.hasWaitingTake)
     }
 
+    /// With VoiceBar's own recorder the sound of such a take is kept, fetched or not, and the bar lets go of it at the moment
+    /// the daemon is gone or another one says hello, not when the file is there.
+    func testATakeItsDaemonNeverConfirmedKeepsItsSoundAndLetsGoOfTheBarAtOnce() throws {
+        for takeover in [false, true] {
+            for fetched in [false, true] {
+                for ended in [false, true] {
+                    let label = "\(takeover ? "another daemon" : "daemon gone"), \(fetched ? "fetched" : "not fetched"), \(ended ? "ended" : "held")"
+                    sent = []
+                    var limits = PressRecorder.Limits()
+                    limits.ownerless = 2
+                    let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
+                    play([(0, .down), (300, .up)], context)
+                    runMain { !self.stops.isEmpty }
+                    let second = GestureStateMachine.stopReleaseDebounceMs + 20
+                    play(ended ? [(second, .down), (second + 500, .up)] : [(second, .down)], context)
+                    runMain { app.voiceState.queuedRecordingTakeID != nil && (!ended || app.voiceState.mode == .transcribing) }
+                    showJobs(app, "idle", microphone: nil)
+                    XCTAssertEqual(records.count, 2, label)
+                    guard records.count == 2, let takeID = records[1]["take_id"] as? String else { continue }
+                    runMain(0.3)
+                    var reader = try fetched ? XCTUnwrap(RecorderReader(records[1]["recorder"]), label) : nil
+                    if fetched { runMain(0.2) }
+                    XCTAssertTrue(app.voiceState.hasWaitingTake, label)
+                    reader = nil // The daemon that read it is gone, and its connection with it.
+                    XCTAssertNil(reader)
+                    if !takeover { app.voiceState.setConnectionStatus(false) }
+                    app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+                    XCTAssertFalse(app.voiceState.hasWaitingTake, "\(label): at that moment")
+                    app.voiceState.setConnectionStatus(true)
+                    showJobs(app, "idle", microphone: nil)
+                    if !ended { play([(0, .up)], context) }
+                    let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+                    runMain(4) { KeptFile.all(beside: path).contains { $0.name.contains(takeID) } }
+                    XCTAssertGreaterThan(KeptFile.all(beside: path).first { $0.name.contains(takeID) }?.samples.count ?? 0, 3200, "\(label): what he said is a file")
+                    runMain(2) { !microphone.isOpen }
+                    XCTAssertFalse(microphone.isOpen, label)
+                    play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+                    runMain(2) { self.records.count == 3 }
+                    runMain(0.3)
+                    XCTAssertEqual(records.count, 3, "\(label): the next press is sent once")
+                    XCTAssertEqual(records.filter { $0["take_id"] as? String == takeID }.count, 1, "\(label): never a second time")
+                    play([(0, .up)], context)
+                    runMain(0.2)
+                }
+            }
+        }
+    }
+
     /// The place is free at once, however long the microphone takes to close: it is still closing when the next daemon is there and he presses again.
     func testAPressWhileTheLostDaemonsMicrophoneIsStillClosing() throws {
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)

@@ -114,6 +114,29 @@ covers them (`PressCaptureTests`):
   `testCancellingTheAskDoesNotSilenceTheHoldItReplaced`, and `testCancellingTheAskLeavesTheTakeThatIsOpeningAlone` for a
   second take the daemon has only just been asked for.
 
+## Steps the model leaves out
+
+The model checks where every piece of sound goes, who may hold the microphone, and that the bar does not wait for ever for a
+take that is over. It takes several steps of `VoiceState.swift` as one, or not at all, so it says nothing about a fault inside
+them. A review of 26 December listed them:
+
+- **From waiting to recording.** In the code a dictation waits (`.queued`), is sent (`.opening`) and is confirmed by the
+  daemon. The model has no `.opening`: `Connect` is the daemon taking the start, not the bar sending it. It has no connection
+  either, no check of what a daemon can do, and no reply that comes late or for another take. The review found a fault exactly
+  there: a daemon that went away after such a start was sent, and before it answered, left the bar waiting, and every later
+  press was refused. In the model `DaemonGone` ends that take in one step, so it could not show this. Tests cover it:
+  `testAStartItsDaemonNeverConfirmedDoesNotHoldUpEveryLaterPress` (`RecordingJobOwnershipTests`) and
+  `testATakeItsDaemonNeverConfirmedKeepsItsSoundAndLetsGoOfTheBarAtOnce` (`PressCaptureTests`).
+- **Two takes that end.** The model lets the second dictation be claimed before the first has ended, and keeps every take he
+  has ended in one set (`drain`), also one that still waits. The code has one stopping take and holds back the stop of the
+  second until its microphone is open.
+- **A refusal.** `NotFetched` stands for a refusal and for a cancelled waiting take. It keeps the sound and frees the bar in one
+  step, and it may come before anything was sent. The code matches the take, stops its timers, keeps the sound, frees the bar
+  and chooses the message one after the other.
+- **A start without VoiceBar's sound.** `ClaimPlain` never waits behind an older take, though in the code it can. No rule here
+  says that such a start is answered in the end.
+- **He sees and presses.** Taps, holds and locks are single steps, and how long a message stays is not modelled.
+
 Lost by design, and only there: what a process had in its memory or on the line when it died (`Crash`, `DaemonGone`).
 
 Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses. Without

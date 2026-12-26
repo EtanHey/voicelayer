@@ -81,6 +81,51 @@ final class RecordingJobOwnershipTests: XCTestCase {
         }
     }
 
+    /// The next one had been sent, and its microphone was not open yet, when the daemon died or another one took over. Nobody
+    /// answers for it any more: he is told, it is never sent again, and the press after it is an ordinary one.
+    func testAStartItsDaemonNeverConfirmedDoesNotHoldUpEveryLaterPress() throws {
+        for takeover in [false, true] {
+            for answered in [false, true] {
+                for ended in [false, true] {
+                    let label = "\(takeover ? "another daemon" : "daemon gone"), \(answered ? "accepted" : "unanswered"), \(ended ? "ended" : "held")"
+                    let state = makeState()
+                    var commands: [[String: Any]] = []
+                    var records: [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+                    state.frontmostAppProvider = { nil }
+                    state.sendCommand = { commands.append($0) }
+                    state.record(pressToTalk: true)
+                    let first = try XCTUnwrap(records.first)
+                    state.stop()
+                    state.record(pressToTalk: true)
+                    if ended { state.stop() }
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": first["id"] ?? ""])
+                    XCTAssertEqual(records.count, 2, "\(label): the next one is sent")
+                    XCTAssertTrue(state.hasWaitingTake, label)
+                    if answered { state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records.last?["id"] ?? ""]) }
+                    if !takeover { state.setConnectionStatus(false) }
+                    state.prepareForCommandOwner()
+                    XCTAssertFalse(state.hasWaitingTake, "\(label): nobody answers for it any more")
+                    state.setConnectionStatus(true)
+                    snapshot(state, jobs: [])
+                    XCTAssertEqual(records.count, 2, "\(label): never sent a second time")
+                    state.keepDictationsNobodyAwaits() // The app calls it after every change of the bar.
+                    XCTAssertEqual(state.errorMessage, "The microphone did not open. Nothing was recorded. Try again.", label)
+                    state.record(pressToTalk: true)
+                    XCTAssertEqual(records.count, 3, "\(label): the press after it is sent once")
+                    XCTAssertEqual(Set(records.compactMap { $0["take_id"] as? String }).count, 3, label)
+                    XCTAssertEqual(state.mode, .recording, label)
+                    XCTAssertNil(state.errorMessage, label)
+                    guard records.count == 3, let id = records[2]["take_id"] as? String else { continue }
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records[2]["id"] ?? ""])
+                    micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+                    let before = commands.count
+                    state.stop()
+                    XCTAssertEqual(commands.dropFirst(before).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String }, [id], label)
+                }
+            }
+        }
+    }
+
     func testOwnedLiveFinalKeepsPolishMetadataWithoutHistoryPartialOrDuplicateOverwrite() {
         let state = makeState()
         state.frontmostAppProvider = { nil }
