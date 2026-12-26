@@ -27,6 +27,11 @@ ROWS = {
     "voice-ask-lock-suspends-timeout": ("a2e25844fd98be78293ff3133122a6df0b0a50c8",
                                          "7677d52e5045970485f0dd5c141f8c069f66e9d9"),
 }
+# The one build command of every row. A kept app is only taken for exactly these arguments.
+APP_BUILD = ("--package-path", "flow-bar", "--product", "VoiceBar", "-j", "2")
+# Variables that make the same swift command build something else.
+APP_BUILD_ENV = ("CC", "CPATH", "CXX", "DEVELOPER_DIR", "LIBRARY_PATH", "MACOSX_DEPLOYMENT_TARGET",
+                 "SDKROOT", "SWIFTFLAGS", "SWIFT_EXEC", "TOOLCHAINS")
 
 
 def command(args, **kwargs):
@@ -158,15 +163,79 @@ class DaemonLifetime:
         self.timer.join(1)
 
 
+def scratch_root(prefix="pdv-"):
+    parent = Path.home() / ".vlv"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.is_symlink() or parent.resolve() != parent:
+        raise RuntimeError("scratch parent must be a physical absolute path")
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
+def file_sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def app_identity(source):
+    """Everything that decides which app the build makes; None when flow-bar is not as committed."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = ["git", "-C", str(source)]
+    if command([*git, "status", "--porcelain", "--ignored", "--untracked-files=all", "--",
+                "flow-bar", ":(exclude)flow-bar/.build"], env=env):
+        return None
+    tools = (["swift", "--version"], ["xcode-select", "-p"], ["xcrun", "--show-sdk-path"],
+             ["xcrun", "--show-sdk-build-version"])
+    return dict(commit=command([*git, "rev-parse", "HEAD"], env=env),
+                inputs=command([*git, "rev-parse", "HEAD:flow-bar"], env=env),
+                toolchain=[command(tool, cwd=source, stderr=subprocess.STDOUT) for tool in tools],
+                environment={key: os.environ[key] for key in APP_BUILD_ENV if key in os.environ},
+                flags=list(APP_BUILD))
+
+
+class PlainApp:
+    """The first unpatched app of one commit, kept for the later plain rows of one Ratchet call.
+
+    The folder is private to that call. An app whose receipt or bytes differ is never taken.
+    """
+    def __init__(self, root):
+        status = root.lstat()
+        if root.is_symlink() or not root.is_dir() or status.st_uid != os.getuid() or status.st_mode & 0o077:
+            raise RuntimeError("the folder for the plain app is not private")
+        self.root, self.receipt = root, root / "receipt.json"
+
+    def take(self, identity, target):
+        """Copy the kept app to target. Returns None when it was taken, else why it was not."""
+        if not self.receipt.exists():
+            return "no plain app kept yet"
+        try:
+            kept = json.loads(self.receipt.read_text())
+            changed = [key for key in identity if kept[key] != identity[key]]
+            if changed:
+                return "the kept app has a different " + ", ".join(changed)
+            shutil.copyfile(self.root / ("VoiceBar-" + kept["sha256"]), target)
+            if file_sha256(target) == kept["sha256"]:
+                target.chmod(0o700)
+                return None
+            reason = "the kept app does not match its receipt"
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            reason = "the kept app is not readable (" + type(error).__name__ + ")"
+        target.unlink(missing_ok=True)
+        return reason
+
+    def keep(self, identity, binary, digest):
+        # The receipt is written last and names the bytes, so an interrupted write is never taken.
+        for name, write in (("VoiceBar-" + digest, lambda path: shutil.copyfile(binary, path)),
+                            (self.receipt.name, lambda path: path.write_text(
+                                json.dumps(dict(identity, sha256=digest), indent=2) + "\n"))):
+            partial = self.root / (name + "." + str(os.getpid()) + ".partial")
+            write(partial)
+            os.replace(partial, self.root / name)
+
+
 class Run:
-    def __init__(self, ref, output):
-        self.ref, self.output = sha(ref), output
+    def __init__(self, ref, output, plain=None):
+        self.ref, self.output, self.plain = sha(ref), output, plain
         output.write_text("")
-        parent = Path.home() / ".vlv"
-        parent.mkdir(mode=0o700, exist_ok=True)
-        if parent.is_symlink() or parent.resolve() != parent:
-            raise RuntimeError("scratch parent must be a physical absolute path")
-        self.root = Path(tempfile.mkdtemp(prefix="pdv-", dir=parent))
+        self.root = scratch_root()
         self.procs, self.files, self.caps = [], [], []
         self.source = self.root / "source"
         self.overlay_hash = None
@@ -246,14 +315,40 @@ class Run:
         self.overlay_hash = hashlib.sha256(patch.encode()).hexdigest()
 
     def build(self):
-        with self.output.open("a") as log:
-            subprocess.run(["swift", "build", "--package-path", "flow-bar", "--product", "VoiceBar", "-j", "2"],
-                           cwd=self.source, stdout=log, stderr=log, check=True)
-        path = command(["swift", "build", "--package-path", "flow-bar", "--show-bin-path"], cwd=self.source)
         # Outside a repo/bundle: app cannot autolaunch a second, sanitized daemon.
         self.binary = self.root / "VoiceBar"
+        # A patched row (overlay_hash set) neither takes nor keeps the plain app.
+        identity = app_identity(self.source) if self.plain and self.overlay_hash is None else None
+        if identity and identity["commit"] != self.ref:
+            raise RuntimeError("the row checkout is not at the measured commit")
+        reason = self.plain.take(identity, self.binary) if identity else "this row does not share its app"
+        if reason:
+            self.note("building the app: " + reason)
+            self.compile()
+        self.binary_hash = file_sha256(self.binary)
+        if not reason:
+            self.note("took the plain app of this commit, SHA-256 " + self.binary_hash)
+        elif identity and app_identity(self.source) == identity:
+            try:
+                self.plain.keep(identity, self.binary, self.binary_hash)
+                self.note("kept the plain app, SHA-256 " + self.binary_hash)
+            except OSError as error:
+                self.note("could not keep the app (" + type(error).__name__ + "); the next plain row builds its own")
+        elif identity:
+            self.note("did not keep the app: its inputs changed during the build")
+        if identity:
+            self.output.with_suffix(".plain-app.json").write_text(json.dumps(
+                dict(identity, sha256=self.binary_hash, built_by_this_row=bool(reason)), indent=2) + "\n")
+
+    def note(self, text):
+        with self.output.open("a") as log:
+            log.write("[ratchet] " + text + "\n")
+
+    def compile(self):
+        with self.output.open("a") as log:
+            subprocess.run(["swift", "build", *APP_BUILD], cwd=self.source, stdout=log, stderr=log, check=True)
+        path = command(["swift", "build", *APP_BUILD[:2], "--show-bin-path"], cwd=self.source)
         shutil.copy2(Path(path) / "VoiceBar", self.binary)
-        self.binary_hash = hashlib.sha256(self.binary.read_bytes()).hexdigest()
 
     def launch(self, argv, env=None, logname="app"):
         env = env or self.env
@@ -876,24 +971,36 @@ def resident_defaults_fingerprint():
                 sha256=hashlib.sha256(result.stdout + b"\0" + result.stderr).hexdigest())
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--ref", default="HEAD")
     # The measured row is judged from its committed M1 receipt (ratchet/dictation_ready.py);
     # it is not in ROWS, which hosted CI executes and caches as behaviour rows.
     parser.add_argument("--row", choices=[*ROWS, "dictation-ready-le20s"])
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    parser.add_argument("--plain-app", type=Path,
+                        help="private folder that --row calls of one commit share their plain app in; its maker removes it")
+    args = parser.parse_args(argv)
     args.output.mkdir(parents=True, exist_ok=True)
     if args.row == "dictation-ready-le20s":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import dictation_ready
         return dictation_ready.main(["check", "--ref", args.ref, "--output", str(args.output / "result.json")])
+    if args.row or args.plain_app:
+        return measure(args, PlainApp(args.plain_app) if args.plain_app else None)
+    folder = scratch_root("pdv-app-")
+    try:
+        return measure(args, PlainApp(folder))
+    finally:
+        shutil.rmtree(folder)
+
+
+def measure(args, plain):
     results = []
     for row in ([args.row] if args.row else ROWS):
         run, value, error, defaults_before = None, 1, None, None
         try:
-            run = Run(args.ref, args.output / (row + ".build.log"))
+            run = Run(args.ref, args.output / (row + ".build.log"), plain)
             if row == "socket-isolation":
                 run.instrument()
             if row == "recents-newest-after-retranscribe":
