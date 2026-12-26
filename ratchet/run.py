@@ -134,7 +134,7 @@ class DaemonLifetime:
         self.check()
         return max(.001, min(seconds, self.deadline - time.monotonic()))
 
-    def wait(self, predicate, timeout):
+    def wait(self, predicate, timeout, error='deadline expired; missing binary/socket/event is FAIL'):
         end = time.monotonic() + self.budget(timeout)
         while time.monotonic() < end:
             self.check()
@@ -142,7 +142,7 @@ class DaemonLifetime:
                 return
             time.sleep(min(.05, self.budget(.05)))
         self.check()
-        raise RuntimeError('deadline expired; missing binary/socket/event is FAIL')
+        raise RuntimeError(error)
 
     def finish(self):
         if self.proc.poll() is None:
@@ -631,6 +631,8 @@ def lock_case(run, ending, client_script):
     try:
         cap.wait(lambda: (run.root / 'm.sock').exists(), 3)
         result_path = run.root / ('sdk-' + ending + '.json')
+        ask_path = Path(str(result_path) + '.ask')
+        ask_path.unlink(missing_ok=True)
         rec_path = run.root / 'rec.json'
         rec_path.unlink(missing_ok=True)
         client = run.launch(['bun', str(client_script), str(result_path)], logname='sdk-' + ending)
@@ -638,7 +640,11 @@ def lock_case(run, ending, client_script):
             if faults or client.poll() not in (None, 0):
                 raise RuntimeError('missing lock boundary: ' + repr(faults) + run.log('sdk-' + ending))
             return any(predicate(frame) for _, frame in frames)
-        cap.wait(lambda: has_frame(lambda f: f.get('type') == 'state' and f.get('state') == 'recording'), 6)
+        # 45 s cap - 17 s startup - 6 s capture leaves 22 s for the 21 s hold and overhead.
+        cap.wait(ask_path.exists, 17, 'the test client did not start')
+        marker_age = max(0, time.time() - ask_path.stat().st_mtime)
+        cap.wait(lambda: has_frame(lambda f: f.get('type') == 'state' and f.get('state') == 'recording'),
+                 6 - marker_age)
         capture_started = next(when for when, frame in frames
                                if frame.get('type') == 'state' and frame.get('state') == 'recording')
         command_id = 'lock-' + ending

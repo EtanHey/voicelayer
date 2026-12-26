@@ -383,6 +383,8 @@ class SdkSocketTests(unittest.TestCase):
                             else:
                                 self.assertEqual(request['method'], 'tools/call')
                                 self.assertEqual(request['params']['name'], 'voice_ask')
+                                self.assertTrue((root / 'sdk.json.ask').is_file())
+                                self.assertFalse(output.exists())
                                 result = {'content': [{'type': 'text', 'text': 'Synthetic אבג'}]}
                             frame = (json.dumps(dict(jsonrpc='2.0', id=request['id'], result=result), ensure_ascii=False) + '\n').encode()
                             for i in range(0, len(frame), 3):

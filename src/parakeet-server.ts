@@ -36,18 +36,40 @@ export class ParakeetServiceError extends Error {
   }
 }
 
+/** One finished decode in numbers: never text, a path or an id. */
+export interface DecodeRow {
+  /** The wake-up's second of silence, not a take. */
+  silent: boolean;
+  audio_ms: number;
+  /** From the request's arrival at the recognizer to the moment the worker got it: other takes, and any load. */
+  waited_ms: number;
+  /** The model's own time. */
+  inference_ms: number;
+  /** The worker's graphics memory, where the model lives, that macOS had compressed when the decode began; null when unknown. */
+  pushed_out_mb: number | null;
+  /** What was decompressed, and what came back from swap, during the decode. */
+  decompressed_mb: number | null;
+  swapped_in_mb: number | null;
+}
+
 export interface ParakeetServerOptions {
   /** Tests may use an isolated protocol-only child; no model imports. */
   command?: string[] | (() => string[] | null);
   startupMs?: number;
   requestMs?: number;
   stopMs?: number;
+  wakeMs?: number;
+  wakeAbandonMs?: number;
+  /** How long a foreground request waits for a silent decode already running. */
+  earlyYieldMs?: number;
   idleSeconds?: () => number;
   unloadWhenIdle?: () => boolean;
   isBusy?: () => boolean;
   /** Daemon registration in production; explicit isolated owner in lab tools. */
   canLaunch?: () => boolean;
   onState?: (phase: "loading" | "ready" | "sleeping" | "error", error?: string) => void;
+  /** Runs before the reply is handed on, so it must be quick. */
+  onDecode?: (row: DecodeRow) => void;
 }
 
 type Reply = Record<string, unknown>;
@@ -63,7 +85,18 @@ interface Child {
   fault: ParakeetServiceError | null;
   stopping: boolean;
   unexpectedNotified: boolean;
+  /** Wall clock of its last finished decode (sleep counts as idle); unset until it has decoded once. */
+  lastDecodeAt?: number;
 }
+
+/** `yielded`: a real decode was waiting, or the take had ended. `loaded`: loaded the model, then yielded. */
+export type WakeOutcome = "woken" | "loaded-and-woken" | "loaded" | "yielded";
+/** A silent decode this late is stuck: the worker is retired. */
+const WAKE_REPLY_MS = 15_000;
+/** How long a wake-up's load goes on after the last recording or decode that wanted it. */
+const WAKE_ABANDON_MS = 10_000;
+/** The longest a foreground request waits for a silent decode already running; then a fresh worker takes it. */
+export const EARLY_YIELD_MS = 3_000;
 
 /** Same multilingual v3 checkpoint as the measured SPEED lane. No download. */
 export const DEFAULT_PARAKEET_CHECKPOINT = "mlx-community/parakeet-tdt-0.6b-v3";
@@ -133,6 +166,17 @@ export class ParakeetServer {
     try { this.options.onState?.(phase, reason); } catch { console.error("[voicelayer] Could not publish recognizer state"); }
   }
 
+  private logDecode(silent: boolean, waitedMs: number, reply: Reply): void {
+    if (!this.options.onDecode) return;
+    const memory = (typeof reply.memory === "object" && reply.memory !== null ? reply.memory : {}) as Record<string, unknown>;
+    const mb = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0 ? Math.round(value) : null;
+    try {
+      this.options.onDecode({ silent, audio_ms: Math.round(Number(reply.input_frames) / 16), waited_ms: Math.round(waitedMs),
+        inference_ms: Math.round(Number(reply.inference_s) * 1000), pushed_out_mb: mb(memory.pushed_out_mb),
+        decompressed_mb: mb(memory.decompressed_mb), swapped_in_mb: mb(memory.swapped_in_mb) });
+    } catch { /* A number that cannot be logged is not the take's problem. */ }
+  }
+
   private unexpected(child: Child, error: ParakeetServiceError): void {
     if (child.stopping || this.child !== child || child.unexpectedNotified) return;
     child.unexpectedNotified = true; child.fault ??= error;
@@ -195,17 +239,20 @@ export class ParakeetServer {
     }
   }
 
-  private async command(child: Child, value: Reply, timeoutMs: number, allowLateFileReply = false): Promise<Reply> {
+  private async command(child: Child, value: Reply, timeoutMs: number, allowLateFileReply = false,
+    onSent?: (expire: () => void) => void): Promise<Reply> {
     if (child.fault) throw child.fault;
     if (child.proc.exitCode !== null) throw new ParakeetServiceError("ERROR", { process_exit: child.proc.exitCode }, "Parakeet child already exited");
     const id = ++this.sequence;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const reply = new Promise<Reply>((resolve, reject) => {
       child.pending.set(id, { resolve, reject });
-      timer = setTimeout(() => {
+      const expire = () => {
         if (allowLateFileReply) child.lateFileReply = id;
         child.pending.delete(id); reject(new ParakeetServiceError("TIMEOUT", { partial_stdout: child.partial, raw_stdout_base64: child.raw.toString("base64") }, "Parakeet request timeout"));
-      }, timeoutMs);
+      };
+      timer = setTimeout(expire, timeoutMs);
+      onSent?.(expire);
     });
     // A stream error can arrive while flush is pending. Keep its original
     // rejection handled and let the same command deadline bound both phases.
@@ -217,7 +264,7 @@ export class ParakeetServer {
     } finally { child.pending.delete(id); clearTimeout(timer); }
   }
 
-  private async ensure(loadOnly = false): Promise<Child> {
+  private async ensure(loadOnly = false, wake?: { onSent(expire: () => void): void; abandoned(): boolean }): Promise<Child> {
     assertRecognizerNotDownloading("parakeet");
     if (this.closed) throw new Error("Parakeet owner is shut down");
     if (!this.options.command && !this.options.canLaunch?.()) throw new Error("Parakeet must be owned by the VoiceBar MCP daemon");
@@ -245,12 +292,13 @@ export class ParakeetServer {
       this.fail(child, error); this.unexpected(child, error);
     });
     try {
-      const health = await this.command(child, { op: "health" }, this.options.startupMs ?? 300_000);
+      const health = await this.command(child, { op: "health" }, this.options.startupMs ?? 300_000, false, wake?.onSent);
       if (child.fault) throw child.fault;
       if (health.ready !== true || health.protocol !== 1 || health.pid !== proc.pid) throw new ParakeetServiceError("INVALID", health, "Parakeet health identity mismatch");
+      this.sharedLoadFailure = null;
       this.notify("ready");
       return child;
-    } catch (error) { await this.stopPreserving(error); this.notify("error", "parakeet-startup-failed"); throw error; }
+    } catch (error) { await this.stopPreserving(error); if (!wake?.abandoned()) this.notify("error", "parakeet-startup-failed"); throw error; }
   }
 
   async start(): Promise<void> {
@@ -260,6 +308,7 @@ export class ParakeetServer {
   async prepareFile(signal?: AbortSignal): Promise<void> {
     await this.residency.use(() => this.serial(async () => {
       signal?.throwIfAborted();
+      this.throwSharedLoadFailure();
       await this.ensure(true);
       signal?.throwIfAborted();
     }));
@@ -280,9 +329,109 @@ export class ParakeetServer {
     });
   }
 
-  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal }): Promise<ParakeetResponse> {
+  /** Foreground decodes not yet finished. */
+  private foregroundHolds = 0;
+
+  /** Ends the silent decode the worker is on, and only that one; null when there is none. */
+  private expireEarly: (() => void) | null = null;
+
+  /**
+   * A foreground decode (dictation, Ask, file, re-transcribe): no silent decode starts until it ends, and one already
+   * running gets EARLY_YIELD_MS from now. The timer looks up what to end when it fires, so it never ends a
+   * foreground request that followed. The hold ends with the work, or at once when `signal` aborts: a cancelled file
+   * may still be queued behind the very load that nobody wants any more.
+   */
+  async foreground<T>(work: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (signal?.aborted) return work();
+    this.foregroundHolds++;
+    const yieldTimer = setTimeout(() => this.expireEarly?.(), this.options.earlyYieldMs ?? EARLY_YIELD_MS);
+    let held = true;
+    const release = () => {
+      if (!held) return;
+      held = false;
+      clearTimeout(yieldTimer);
+      signal?.removeEventListener("abort", release);
+      if (--this.foregroundHolds === 0) this.sharedLoadFailure = null;
+    };
+    signal?.addEventListener("abort", release);
+    try { return await work(); } finally { release(); }
+  }
+
+  /** Milliseconds since the loaded model last decoded; null when it is not loaded or has never decoded. */
+  decodeIdleMs(): number | null {
+    const at = this.pid === null ? undefined : this.child?.lastDecodeAt;
+    return at === undefined ? null : Math.max(0, Date.now() - at);
+  }
+
+  /** `wanted` of every wake-up called and not yet finished. */
+  private readonly wakes = new Set<() => boolean>();
+  /**
+   * A wake-up's load that failed while foreground decodes waited for it: the outcome of every one of them. It stays
+   * until no foreground decode is left or a load succeeds, so one that joins while the others still hold shares it
+   * too. An unload does not clear it: the first decode's fallback unloads before the next one has read it.
+   */
+  private sharedLoadFailure: { error: unknown } | null = null;
+
+  /** One load serves them all: a waiting decode goes to its fallback now, never through a second load. */
+  private throwSharedLoadFailure(): void {
+    if (this.sharedLoadFailure) throw this.sharedLoadFailure.error;
+  }
+
+  /** The load a wake-up starts. Given up once no recording and no foreground decode has wanted it for a while. */
+  private async loadForWake(): Promise<Child> {
+    let expire: (() => void) | undefined, abandoned = false, unwantedMs = 0;
+    const abandonMs = this.options.wakeAbandonMs ?? WAKE_ABANDON_MS, stepMs = Math.min(1000, abandonMs / 4);
+    const watch = setInterval(() => {
+      const needed = this.foregroundHolds > 0 || [...this.wakes].some(wanted => wanted());
+      unwantedMs = needed ? 0 : unwantedMs + stepMs;
+      if (unwantedMs >= abandonMs && expire && !abandoned) { abandoned = true; expire(); }
+    }, stepMs);
+    try { return await this.ensure(false, { onSent: value => { expire = value; }, abandoned: () => abandoned }); }
+    catch (error) {
+      // Giving up is not a failed load: a decode that arrives after it starts its own.
+      if (abandoned) throw new Error("Load abandoned: no recording wants it");
+      if (this.foregroundHolds > 0) this.sharedLoadFailure = { error };
+      throw error;
+    } finally { clearInterval(watch); }
+  }
+
+  /**
+   * One silent decode so the next real one finds the model warm, loading it first if needed.
+   * It never starts ahead of a waiting decode or once `wanted` is false. One that outlives its limit, or a waiting
+   * decode's patience, still owes its reply: whole or partial, those bytes would land in the next request's saved
+   * evidence, so the worker is retired before any other request uses it, and that request starts a fresh one.
+   */
+  async wake(silentPath: string, wanted: () => boolean): Promise<WakeOutcome> {
+    const yields = () => this.foregroundHolds > 0 || !wanted();
+    if (yields()) return "yielded";
+    this.wakes.add(wanted);
+    const asked = performance.now();
+    try {
+      return await this.residency.use(() => this.serial(async (): Promise<WakeOutcome> => {
+        if (yields()) return "yielded";
+        const load = this.pid === null;
+        const child = await this.loadForWake();
+        if (yields() || child.lateFileReply !== undefined) return load ? "loaded" : "yielded";
+        try {
+          const waitedMs = performance.now() - asked;
+          const reply = await this.command(child, { op: "transcribe", audio_path: silentPath }, this.options.wakeMs ?? WAKE_REPLY_MS, true,
+            expire => { this.expireEarly = expire; });
+          this.logDecode(true, waitedMs, reply);
+        } catch (error) {
+          if (child.lateFileReply !== undefined && this.child === child) await this.stopPreserving(error);
+          throw error;
+        } finally { this.expireEarly = null; }
+        child.lastDecodeAt = Date.now();
+        return load ? "loaded-and-woken" : "woken";
+      }));
+    } finally { this.wakes.delete(wanted); }
+  }
+
+  async transcribe(audioPath: string, background?: { deadline: number; signal?: AbortSignal },
+    requestedAt = performance.now()): Promise<ParakeetResponse> { // Earlier than now if the take already waited somewhere.
     return this.residency.use(() => this.serial(async () => {
       background?.signal?.throwIfAborted();
+      this.throwSharedLoadFailure();
       const child = background ? this.child : await this.ensure();
       if (!child || (background && (child.stopping || child.fault || child.lateFileReply !== undefined ||
           child.proc.exitCode !== null || (!this.options.command && !this.options.canLaunch?.())))) {
@@ -291,10 +440,12 @@ export class ParakeetServer {
       const budgetMs = background && Math.floor(background.deadline - performance.now());
       if (budgetMs !== undefined && budgetMs <= 0) throw new Error("Parakeet file decode budget exhausted");
       try {
+        const waitedMs = performance.now() - requestedAt;
         const result = await this.command(child, {
           op: "transcribe", audio_path: audioPath, ...(budgetMs === undefined ? {} : { budget_ms: budgetMs }),
         }, budgetMs === undefined ? this.options.requestMs ?? 120_000 : budgetMs + 2_000, background !== undefined);
         if (child.fault) throw child.fault;
+        child.lastDecodeAt = Date.now();
         if (typeof result.text !== "string" || result.complete !== true || result.sample_rate !== 16000 ||
             !Number.isSafeInteger(result.input_frames) || (result.input_frames as number) <= 0 ||
             !Number.isSafeInteger(result.covered_frames) || (result.covered_frames as number) < 0 ||
@@ -312,6 +463,7 @@ export class ParakeetServer {
           result.attemptEvidence = { ...(typeof result.attemptEvidence === "object" && result.attemptEvidence !== null ? result.attemptEvidence : {}), timesValid: false };
         }
         if (child.proc.exitCode !== null && child.proc.exitCode !== 0) throw new ParakeetServiceError("ERROR", result, "Parakeet child failed after response");
+        this.logDecode(false, waitedMs, result);
         return result as unknown as ParakeetResponse;
       } catch (error) {
         if (!background) await this.stopPreserving(error);
@@ -379,9 +531,10 @@ export const parakeetOwnerShutdownSignal = ownerShutdown.signal;
 /** Called only after mcp-server-daemon's parent and singleton-lock admission. */
 export function registerParakeetDaemonOwner(): boolean {
   const expected = process.env.VOICEBAR_PARENT_PID;
-  if (!expected || !/^[1-9][0-9]*$/.test(expected) || Number(expected) <= 1 || Number(expected) !== process.ppid || !isCurrentProcessLockOwner()) return false;
+  if (!expected || !/^[1-9][0-9]*$/.test(expected) || Number(expected) <= 1 || Number(expected) !== process.ppid) return false;
+  // Kept even if the lock cannot be confirmed at this instant: this runs once, and every launch checks the lock again.
   daemonParent = Number(expected);
-  return true;
+  return isCurrentProcessLockOwner();
 }
 
 export const parakeetServer = new ParakeetServer({ canLaunch: () => daemonParent !== null && process.ppid === daemonParent && isCurrentProcessLockOwner(),
@@ -389,7 +542,9 @@ export const parakeetServer = new ParakeetServer({ canLaunch: () => daemonParent
     if (phase === "sleeping") confirmRecognizerCleanup("parakeet");
     if (error === "cleanup-unconfirmed") markRecognizerCleanupUnconfirmed("parakeet");
     noteRecognizerEngine("parakeet", { phase, ...(phase === "ready" ? { available: true } : {}), error: error ?? null });
-  } });
+  },
+  // The app log, not the event journal: its database can wait a second, and his text comes right after this.
+  onDecode: row => console.error(`[voicelayer] ${JSON.stringify({ event: "recognizer_decode", t_ms: Date.now(), ...row })}`) });
 export async function shutdownParakeetEngines(): Promise<void> {
   // Also abort a one-shot Whisper fallback, before a failing P request can
   // dispatch another model during daemon shutdown.

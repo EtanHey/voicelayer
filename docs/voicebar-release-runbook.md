@@ -114,7 +114,9 @@ A parity test checks that the Python and TypeScript path rules agree.
 - **Required CI checks.** `ci.yml` (`test`, `Swift (VoiceBar)`) and `ratchet.yml` (`ratchet`) report
   success at their first step with a `RELEASE-ONLY PR` notice when the PR diff qualifies.
   The `changes` job loads the classifier from the PR base commit. The checks run in full when
-  classification is unavailable and on every push to `main`.
+  classification is unavailable. On a push to `main`, `test` and `ratchet` always run; Swift is skipped
+  only if the PR's own run already tested exactly the same files (`scripts/main_tree_proven.py`). A
+  release-only PR never counts as such a run, because it did not run the Swift tests.
 - **Publish workflow.** After the release gate passes, `publish.yml` runs the full Bun suite.
 
 The gate refuses, with a non-zero exit and a message naming the problem, when:

@@ -6,6 +6,11 @@
 set -u
 set -o pipefail
 
+# --without-swift: the pre-push hook found that the push cannot reach the Swift suite
+# (scripts/pre_push_swift_scope.py). Everything else runs. Any other argument changes nothing.
+run_swift=1
+[ "${1:-}" = "--without-swift" ] && run_swift=0
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FLOW_BAR_DIR="$ROOT_DIR/flow-bar"
 FIXTURE_DIR="$FLOW_BAR_DIR/Tests/VoiceBarTests/Fixtures"
@@ -47,6 +52,9 @@ cleanup() {
     exit 1
   fi
   # Opt in to retaining logs/state for debugging; never retain processes.
+  if [ -s "$RUN_DIR/alone-summary" ]; then
+    cat "$RUN_DIR/alone-summary" || exit 1
+  fi
   if [ "${VOICELAYER_RUN_TESTS_KEEP_RUN_DIR:-0}" != "1" ]; then
     rm -rf "$RUN_DIR"
   fi
@@ -125,20 +133,24 @@ for fixture in zero_rms.wav clean_speech.wav high_noise.wav; do
 done
 record_status "fixture inventory" "$missing_fixture"
 
-printf '\n== Swift build ==\n'
-swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_build_status=$?
-record_status "swift build" "$swift_build_status"
+if [ "$run_swift" -eq 1 ]; then
+  printf '\n== Swift build ==\n'
+  swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+  swift_build_status=$?
+  record_status "swift build" "$swift_build_status"
 
-printf '\n== XCTest ==\n'
-VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_test_status=$?
+  printf '\n== XCTest ==\n'
+  VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+  swift_test_status=$?
 
-if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
-  printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
-  swift_test_status=$((swift_test_status | 1))
+  if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
+    printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
+    swift_test_status=$((swift_test_status | 1))
+  fi
+  record_status "swift test" "$swift_test_status"
+else
+  printf '\n== Swift ==\n[skip] swift build and swift test: the push cannot reach them (see the [pre-push] line above)\n'
 fi
-record_status "swift test" "$swift_test_status"
 
 printf '\n== Bun MCP daemon boot ==\n'
 # Start exactly once, after Swift; the early supervisor has only been cleaning.
@@ -201,7 +213,19 @@ printf '\n== Bun tests ==\n'
   # Bun 1.3.9 has no discovery-ignore option. Explicit directories retain all
   # tracked Bun tests without scanning docs.local (even its nested src/tests).
   # https://github.com/oven-sh/bun/blob/bun-v1.3.9/docs/test/discovery.mdx
-  VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ]; then
+    export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
+    report="$RUN_DIR/bun.xml"
+    bun test ./src ./tests ./site ./formal --reporter=junit --reporter-outfile="$report" 2>&1 | tee "$RUN_DIR/bun.log"
+    codes=("${PIPESTATUS[@]}")
+    [ "${codes[1]}" = 0 ] || exit 1
+    result=${codes[0]}
+    # Signals and runner errors must never become an ordinary test failure.
+    [ "$result" = 1 ] || exit "$result"
+    python3 -B scripts/pre_push_bun.py retry "$report"
+  else
+    VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  fi
 )
 bun_status=$?
 

@@ -8,7 +8,7 @@ import { sttTestPaths } from "./setup/stt-env";
  * Fake polish processes only; no model.
  */
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
-import { afterEach, describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import * as polish from "../stt-polish-server";
 import { polishTranscriptionText, warmPolishEndpoint } from "../stt-polish";
 import { setRecordingState } from "../recording-state";
@@ -52,10 +52,15 @@ async function until(check: () => boolean, ms: number): Promise<boolean> {
   return check();
 }
 
+// Its length has its own tests below. Everywhere else the daemon looks at once, one timer turn after the use.
+beforeEach(() => P.setPolishMemorySettleMsForTests?.(0));
+const look = () => Bun.sleep(5);
+
 afterEach(() => {
   setRecordingState("idle");
   P.setPolishRssProbeForTests?.(null);
   P.setPolishBudgetPollMsForTests?.(null);
+  P.setPolishMemorySettleMsForTests?.(null);
   polish.resetSTTPolishServerManagerForTests();
 });
 
@@ -97,6 +102,7 @@ describe("polish baseline while the generation thread is still loading", () => {
       footprint = 2680;
       if (kind === "take") expect((await take()).status).toBe("applied");
       else expect((await warmPolishEndpoint(env)).status).toBe("warmed");
+      await look();
       expect(polish.lastPolishPromptCache()).toBeNull();
       footprint += 769;
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ action: "owed", baseline_rss_mb: 2680 });
@@ -166,18 +172,21 @@ describe("polish baseline while the generation thread is still loading", () => {
         footprint = 2680;
       }, options);
       await take();
+      await look();
       expect(polish.polishBudgetState()).toBe("ok");
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2434 });
       footprint = 2434 + 768;
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget" });
       footprint++;
       await polish.withSTTPolishServer(async () => {}, options);
+      await look();
       expect(polish.polishBudgetState()).toBe("owed");
       expect(servers.spawned).toHaveLength(1);
       footprint = 2434;
       setRecordingState("idle");
       expect(await until(() => polish.polishBudgetState() === "ok", 2_000)).toBe(true);
       await take();
+      await look();
       expect(polish.polishBudgetState()).toBe("ok");
       expect(servers.spawned).toHaveLength(2);
       expect(probe).toHaveBeenCalledTimes(2);
@@ -210,6 +219,7 @@ describe("polish baseline while the generation thread is still loading", () => {
     try {
       setRecordingState("transcribing");
       await polish.withSTTPolishServer(async () => { used = true; }, { ...options, env, sleep: async () => {} });
+      await look();
       expect(reads).toBe(1);
       expect(polish.polishBudgetState()).toBe("owed");
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ baseline_rss_mb: 2440 });
@@ -394,6 +404,7 @@ describe("polish baseline while the generation thread is still loading", () => {
       ready.resolve(true);
       expect(await take).toMatchObject({ text: "Keep both.", status: "applied" });
       expect(probe.mock.calls.map(([, init]) => init?.method)).toEqual(["GET", "POST"]);
+      await look();
       expect(reads).toEqual([2680]);
       expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", baseline_rss_mb: 2680 });
       footprint += 769;
@@ -493,6 +504,56 @@ describe("polish baseline while the generation thread is still loading", () => {
       await launch;
       probe.mockRestore();
     }
+  });
+});
+
+describe("the memory look waits until the server's memory has settled", () => {
+  useFakePolishProbe();
+  beforeEach(() => P.setPolishMemorySettleMsForTests?.(null));
+  const MiB = { start: 3000 };
+  // The server stays up: a restart that is owed cannot run while a take is transcribing.
+  async function ready(read: () => number) {
+    P.setPolishRssProbeForTests(async () => read());
+    const servers = fakeServers();
+    await polish.ensureSTTPolishServer(servers.options);
+    setRecordingState("transcribing");
+    return servers.options;
+  }
+
+  it("does not count memory macOS is still taking back when the reply arrives", async () => {
+    let back = Infinity;
+    // The M4 run's highest take: 1,066 MiB over the start with the reply, 591 a tenth of a second later.
+    const options = await ready(() => MiB.start + (back === Infinity ? 0 : performance.now() < back ? 1066 : 591));
+    await polish.withSTTPolishServer(async () => { back = performance.now() + 100; }, options);
+    await Bun.sleep(400);
+    expect(polish.polishBudgetState()).toBe("ok");
+    expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", rss_mb: MiB.start + 591 });
+  });
+
+  it("still restarts a server that keeps 60 MiB from every take, at the first take past the budget", async () => {
+    P.setPolishMemorySettleMsForTests?.(5);
+    let kept = 0;
+    const options = await ready(() => MiB.start + kept);
+    let takes = 0;
+    while (polish.polishBudgetState() === "ok" && takes < 20) {
+      await polish.withSTTPolishServer(async () => { takes++; kept += 60; }, options);
+      await Bun.sleep(25);
+    }
+    expect({ takes, state: polish.polishBudgetState() }).toEqual({ takes: 13, state: "owed" }); // 13 x 60 = 780
+  });
+
+  it("never looks while a request runs, and looks after the last one", async () => {
+    P.setPolishMemorySettleMsForTests?.(30);
+    const looks: boolean[] = [];
+    let running = false;
+    const options = await ready(() => { looks.push(running); return MiB.start + (running ? 2000 : 0); });
+    looks.length = 0;
+    await polish.withSTTPolishServer(async () => {}, options);
+    await polish.withSTTPolishServer(async () => { running = true; await Bun.sleep(100); running = false; }, options);
+    expect(looks).toEqual([]);
+    await Bun.sleep(100);
+    expect(looks).toEqual([false]);
+    expect(polish.polishBudgetState()).toBe("ok");
   });
 });
 

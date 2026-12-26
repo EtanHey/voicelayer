@@ -51,6 +51,7 @@ class UnixTransport implements Transport {
 const client = new Client({ name: 'ratchet-lock', version: '1.0.0' });
 try {
   await client.connect(new UnixTransport());
+  writeFileSync(process.argv[2] + '.ask', 'ready\n');
   const result = await client.callTool({ name: 'voice_ask', arguments: {
     message: 'Synthetic lock question?', voice: 'en-US-JennyNeural',
     timeout_seconds: 5, silence_mode: 'thoughtful', push_to_end: false,

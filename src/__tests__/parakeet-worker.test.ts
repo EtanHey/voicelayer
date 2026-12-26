@@ -47,6 +47,7 @@ model=Model();stream=io.StringIO(''.join(json.dumps(x)+'\\n' for x in [
  {'id':3,'op':'transcribe','audio_path':str(long)},{'id':4,'op':'health'},
  {'id':5,'op':'transcribe','audio_path':str(foreign)},{'id':6,'op':'health'},{'id':7,'op':'shutdown'}]))
 out=io.StringIO();assert w.serve(model,MX(),NP(),stream,out)==0;r=[json.loads(x) for x in out.getvalue().splitlines()]
+assert set(r[1]['memory'] or {'pushed_out_mb':0,'decompressed_mb':0,'swapped_in_mb':0})=={'pushed_out_mb','decompressed_mb','swapped_in_mb'}
 assert len(r)==7 and model.n==1 and model.windows==[(0,480000),(448000,963584)] and r[1]['text']=='' and r[2]['covered_frames']==963584 and r[2]['text']=='complete response' and not r[4]['ok'] and r[5]['ready']
 class Broken:
  def generate(self,*a,**k):raise MemoryError()

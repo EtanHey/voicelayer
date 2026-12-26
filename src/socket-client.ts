@@ -55,6 +55,10 @@ export function onCloneEngineMessage(listener: ((message: Record<string, unknown
   cloneEngineListener = listener;
   if (listener && lastCloneEngineSnapshot) listener(lastCloneEngineSnapshot);
 }
+/** Forget a fixture's snapshot, or the next suite's presence controller believes an engine is running. */
+export function resetCloneEngineSnapshotForTests(): void {
+  if (process.env.VOICELAYER_TEST_ISOLATED === "1") { cloneEngineListener = null; lastCloneEngineSnapshot = null; }
+}
 
 // A History AVAudioPlayer lives in VoiceBar, outside the daemon queue. Ask must
 // request its synchronous stop receipt, without making Ask depend on the app.
