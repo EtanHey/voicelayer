@@ -76,6 +76,28 @@ R4's recorder paces cumulative emitted PCM against a monotonic sample clock and 
 
 The committed `R4-{bug,fix,main}.json` receipts and `R4-replay-harness.sha256` pin the pre-change recorder fixture digest `088e55abd788afae02ef6a39bdd68e8047d7b4b78e064e89ad162c7b1ec18d88`. They remain historical evidence and do not measure this fixture revision. Receipt regeneration is scheduled for the M1 later; several hosted `ratchet` runs at the PR head are required before merge.
 
+### One plain app per commit
+
+R1, R3 and R4 use the app as committed. The first of them builds it. The others take a copy and check
+its SHA-256 in their own folder before use. R2 and Recents patch the app and always build their own, so
+a cold ref costs three Swift builds for five rows. Each row still has its own checkout, install, app copy,
+daemons, sockets, HOME, cleanup and result.
+
+The kept app lives in a new private `~/.vlv/pdv-app-*` folder that one Ratchet call makes and removes.
+`run.py` makes one for the head. `base_cache.py` makes another for BASE and passes it to BASE's own
+harness with `--plain-app`; an older harness without that option gets nothing and builds five apps.
+A killed call can leave its folder behind; no later call looks for it.
+Nothing built from a head is used for BASE or the other way round, and stored baseline rows carry
+results, never apps.
+
+The receipt beside the app names the commit, the `flow-bar` tree, the path and SHA-256 of the `swift` that
+ran, the tool versions and SDK, the build variables, the flags and the app's SHA-256. If any differs, or the
+copy is missing or damaged, the row builds its own app and says why in `<row>.build.log`.
+`<row>.build.plain-app.json` records which app a plain row used and whether it built it.
+
+A plain row is FAIL when its checkout is at another commit or not exactly as committed, before or after the
+build. Every row is FAIL when its app no longer has the recorded SHA-256 when the app or a daemon starts.
+
 ### Baseline cache
 
 Each clean BASE row is saved independently, only by push-to-main or dispatch on main.
