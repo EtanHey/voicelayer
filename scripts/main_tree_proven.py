@@ -75,14 +75,23 @@ def jobs_to_prove(workflow: str, sha: str) -> dict[str, list[str]]:
         groups = {}
         listed = []
         for group, model, _ in json.loads(git("show", f"{sha}:scripts/formal-groups.json")):
-            groups.setdefault(f"TLC and conformance ({group})", []).append(f"Check {model}")
+            # This trusted copy runs from before the merge. Never import the PR's scheduler.
+            if model == "speech-queue":
+                if group != model:
+                    raise Refuse("speech-queue needs its own jobs")
+                for part in ("replay", "isolated", "cross-1", "cross-2", "cross-3", "cross-4"):
+                    groups[f"TLC and conformance ({model}-{part})"] = [f"Check {model}"]
+            else:
+                if group.startswith("speech-queue-"):
+                    raise Refuse("reserved speech-queue job")
+                groups.setdefault(f"TLC and conformance ({group})", []).append(f"Check {model}")
             listed.append(model)
         if models and sorted(listed) == sorted(models):
             return {name: steps + ["Verify every model ran"] for name, steps in groups.items()}
     raise Refuse(f"no list of jobs to prove for {workflow}")
 
 
-def prove(workflow: str, sha: str, before: str) -> str:
+def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] = ()) -> str:
     commits = git("rev-list", "--parents", "-n", "1", sha).split()
     if len(commits) != 3:
         raise Refuse(f"{sha[:9]} is not a merge of one pull request")
@@ -115,6 +124,9 @@ def prove(workflow: str, sha: str, before: str) -> str:
         raise Refuse(f"main has other files than the tested commit {named[0][:9]}")
 
     needed = jobs_to_prove(workflow, sha)
+    if swift_steps:
+        # A later PR may reuse only real builds, even if main reused the Swift job.
+        needed["Swift (VoiceBar)"].extend(swift_steps)
     for name, steps in needed.items():
         found = [job for job in jobs if job["name"] == name]
         if len(found) != 1 or found[0]["conclusion"] != "success":

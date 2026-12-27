@@ -44,7 +44,7 @@ def repair(name, commit, hit, scope):
     require(re.fullmatch("[0-9a-f]{40}", commit), "give a full commit on destination main")
     # Use the push URL, which may differ from the fetch URL. Verify the fetched commit locally.
     url = git("remote", "get-url", "--push", "origin")
-    main = git("ls-remote", "--", url, "refs/heads/main") if url else None
+    main = git("ls-remote", "--", url, "refs/heads/main", timeout=5) if url else None
     tip = main.split()[0] if main else None
     require(tip and git("merge-base", "--is-ancestor", commit, tip) == "",
             "repair must be on destination main (fetch origin main first)")
@@ -120,13 +120,15 @@ def history(action, args=(), add=None):
             repair(name, commit, row["hits"][1][0], row["scope"])
             del rows[name]
         elif add:
-            name, commit, scope, report = add
+            names, commit, scopes, report = add
             now = int(time.time())
-            hits = rows.get(name, {}).get("hits", [])
-            require(len(hits) < 2, "repair required")
-            recent = [h for h in hits if now - h[0] <= WEEK] + [[now, commit]]
-            rows[name] = dict(scope=scope if len(recent) == 2 else [name], hits=recent)
-            log = evidence(path.parent, name, report)
+            logs = {}
+            for name in names:
+                hits = rows.get(name, {}).get("hits", [])
+                require(len(hits) < 2, "repair required")
+                recent = [h for h in hits if now - h[0] <= WEEK] + [[now, commit]]
+                rows[name] = dict(scope=scopes[name] if len(recent) == 2 else [name], hits=recent)
+                logs[name] = evidence(path.parent, name, report)
         else:
             raise Refuse("unknown action")
         with tempfile.NamedTemporaryFile("w", dir=common, delete=False) as tmp:
@@ -134,7 +136,8 @@ def history(action, args=(), add=None):
         os.replace(tmp.name, path)
         if add:
             with report.with_name("alone-summary").open("a") as out:
-                print(f"[pre-push] PASSED ONLY ALONE: {name}\n[pre-push] First failure: {log}", file=out)
+                for name, log in logs.items():
+                    print(f"[pre-push] PASSED ONLY ALONE: {name}\n[pre-push] First failure: {log}", file=out)
 
 
 def results(report):
@@ -185,10 +188,11 @@ def retry(report):
             continue
         alone, failures = results(out)
         if not failures and set(alone) == {name} and not (run[name] - alone[name]):
-            history("add", add=(name, head, scopes[name], report))
-            print(f"[pre-push] PASSED ONLY ALONE: {name}", flush=True)
             passed.append(name)
     require(len(passed) == len(failed), "isolated run failed or missed tests")
+    history("add", add=(passed, head, scopes, report))
+    for name in passed:
+        print(f"[pre-push] PASSED ONLY ALONE: {name}", flush=True)
 
 
 if __name__ == "__main__":
@@ -198,6 +202,6 @@ if __name__ == "__main__":
             retry(Path(sys.argv[2]))
         else:
             history(action, sys.argv[2:])
-    except (Refuse, OSError, KeyError, ValueError, ET.ParseError, subprocess.CalledProcessError) as error:
+    except (Refuse, OSError, KeyError, ValueError, ET.ParseError, subprocess.SubprocessError) as error:
         print(f"[pre-push] Bun retry refused: {error}", file=sys.stderr)
         sys.exit(1)

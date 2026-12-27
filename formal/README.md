@@ -6,7 +6,9 @@ Before pushing changes to a model or its hashed sources, record local TLC eviden
 
 ## Model jobs on GitHub
 
-The seven checks over 50 measured seconds run alone. The other 22 share one Linux runner. Five Linux jobs run without a parallelism limit. Only speech-queue, record-while-processing and notch-presentation build Swift, each in its own Mac job.
+The 22 short checks share one Linux runner. Only speech-queue replay, record-while-processing and notch-presentation build Swift, each in its own Mac job.
+
+Speech-queue uses the same input selection for all six jobs. Run `bash formal/speech-queue/check.sh` for the complete check. With `--part models`, Linux runs all isolated configs, controls, reachability and cross checks. CI divides this into `--shard isolated` and `--shard cross-1` through `cross-4`. Four equal shares of the measured 451.087 seconds project to about 10 minutes each with the usual slowdown and margin, before the 15-minute timeout floor. Actual durations depend on the mutants in each share. On Mac, `--part replay` regenerates five graphs from the same pinned TLC and runs the Bun and Swift checks. Main requires all six successful jobs from one matching tree. Keep the independent job list in `scripts/main_tree_proven.py` in sync when changing the partition.
 
 On a PR into main, each Mac job runs for changes in its folder or its checks.json sources. Shared runner, workflow, grouping and recognition changes run all three, as does an uncertain diff. The workflow reads `mac-models` at startup, so after adding it, push a commit or close and reopen the PR to run all groups, including on integration PRs. The job summary names skipped models. A skipped model prevents reuse of the PR run on main.
 

@@ -10,6 +10,20 @@ import time
 
 REPLAYS = {"record-while-processing", "notch-presentation"}
 SWIFT = REPLAYS | {"speech-queue"}
+SPEECH = "speech-queue"
+
+
+def speech_budgets():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "formal/speech-queue"))
+    from f5_checks import cross_shards
+    shards = cross_shards()
+    # M4 stage times in check.py. Replay regenerates at most the isolated set.
+    return {"replay": 195.936 + 74.705, "isolated": 74.705,
+            **{key: 451.087 / len(shards) for key in shards}}
+
+
+def budget(seconds, minimum=15):
+    return max(minimum, math.ceil(seconds * 3.6 * 1.5 / 60))
 
 
 def matrix(rows, found):
@@ -26,13 +40,12 @@ def matrix(rows, found):
         raise ValueError(f"Models and budgets disagree: {sorted(seen ^ found)}")
     return {"include": [
         dict(group=group, models=list(models), swift=bool(SWIFT.intersection(models)),
-             minutes=max(20 if "playback-session" in models else 15,
-                         math.ceil(sum(models.values()) * 3.6 * 1.5 / 60)))
+             minutes=budget(sum(models.values()), 20 if "playback-session" in models else 15))
         for group, models in groups.items()
     ]}
 
 
-def split(plan):
+def split(plan, picked=SWIFT):
     linux, mac = [], {}
     for row in plan["include"]:
         if not row["swift"]:
@@ -43,6 +56,19 @@ def split(plan):
             raise ValueError("Each Swift model needs a job of its own")
     if set(mac) != SWIFT:
         raise ValueError("Swift jobs and budgets disagree")
+    if SPEECH in picked:
+        for part, seconds in speech_budgets().items():
+            row = dict(group=f"{SPEECH}-{part}", models=[SPEECH], swift=part == "replay",
+                       minutes=budget(seconds))
+            if row["swift"]:
+                mac[SPEECH] = {"include": [row]}
+            else:
+                linux.append(row)
+    else:
+        del mac[SPEECH]
+    names = [row["group"] for row in linux] + [entry["include"][0]["group"] for entry in mac.values()]
+    if len(set(names)) != len(names):
+        raise ValueError("Duplicate formal job")
     return {"include": linux}, mac
 
 
@@ -65,13 +91,17 @@ def affected(paths):
            or Path(path).parent == Path("formal") for path in paths):
         return SWIFT
     picked = set()
-    for model in SWIFT:
+    # record-while-processing/check.sh runs both delegated checks before the union report.
+    owners = {model: model for model in SWIFT}
+    owners.update(dict.fromkeys(("record-while-processing-runtime", "ptt-silence-timeout"),
+                                "record-while-processing"))
+    for model, owner in owners.items():
         directory = Path("formal") / model
         sources = json.loads((directory / "checks.json").read_text())["sources"]
         if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s for s in sources):
             raise ValueError(f"Invalid sources for {model}")
         if any(path in sources or path.startswith(f"{directory}/") for path in paths):
-            picked.add(model)
+            picked.add(owner)
     return picked
 
 
@@ -98,24 +128,40 @@ def report(message):
         print(f"- {message}", file=summary)
 
 
+def identity(model):
+    if model != SPEECH:
+        return model
+    group = os.environ["FORMAL_GROUP"]
+    if group not in {f"{SPEECH}-{part}" for part in speech_budgets()}:
+        raise ValueError(f"Unknown speech-queue job: {group}")
+    return group
+
+
 def check(model):
+    key = identity(model)
+    args = []
+    if model == SPEECH:
+        part = key.removeprefix(SPEECH + "-")
+        args = ["--part", "replay"] if part == "replay" else ["--part", "models", "--shard", part]
     start = time.monotonic()
     passed = False
     try:
         for script in (["check.sh", "conformance.sh"] if model in REPLAYS else ["check.sh"]):
-            subprocess.run(["bash", f"formal/{model}/{script}"], check=True)
+            subprocess.run(["bash", f"formal/{model}/{script}", *args], check=True)
         passed = True
     finally:
-        report(f"{model}: {'PASS' if passed else 'FAIL'} in {time.monotonic() - start:.2f} s")
+        report(f"{key}: {'PASS' if passed else 'FAIL'} in {time.monotonic() - start:.2f} s")
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-        print(f"checked={model}", file=output)
+        print(f"checked={key}", file=output)
 
 
 def verify(models, steps):
+    if not models or len(models) != len(set(models)):
+        raise ValueError("Missing or repeated model")
     failed = []
     for model in models:
         step = steps.get(model, {})
-        if step.get("outcome") != "success" or step.get("outputs", {}).get("checked") != model:
+        if step.get("outcome") != "success" or step.get("outputs", {}).get("checked") != identity(model):
             failed.append(model)
     if failed:
         report("Failed or missing checks: " + ", ".join(failed))
@@ -127,8 +173,8 @@ if __name__ == "__main__":
         rows = json.loads(Path("scripts/formal-groups.json").read_text())
         plan = matrix(rows, {p.parent.name for p in Path("formal").glob("*/check.sh")})
         check_builds(Path("formal"))
-        linux, mac = split(plan)
         picked = selected(sys.argv[2], json.loads(sys.argv[3]))
+        linux, mac = split(plan, picked)
         for model in sorted(SWIFT - picked):
             report(f"Skipped {model} because this pull request changes none of its inputs.")
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
