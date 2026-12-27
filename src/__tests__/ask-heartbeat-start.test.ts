@@ -32,6 +32,8 @@ describe("voice_ask heartbeat starts with the flow", () => {
   let savedState: string | undefined;
   let awaitSpy: ReturnType<typeof spyOn>;
   let events: VoiceToolEvent[];
+  // Armed 180 s Ask timeouts. One left behind speaks up inside a later test file.
+  let askTimeouts: Set<unknown>;
   const ctx = (extra: Record<string, unknown> = {}) => ({
     heartbeatIntervalMs: TICK,
     emit: (event: VoiceToolEvent) => void events.push(event),
@@ -41,11 +43,23 @@ describe("voice_ask heartbeat starts with the flow", () => {
 
   beforeEach(() => {
     events = [];
+    askTimeouts = new Set();
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
     root = mkdtempSync(join(tmpdir(), "voicelayer-heartbeat-start-"));
     savedState = process.env.QA_VOICE_RECORDING_STATE_PATH;
     process.env.QA_VOICE_RECORDING_STATE_PATH = join(root, "recording-state.json");
     awaitSpy = spyOn(tts, "awaitCurrentPlayback").mockResolvedValue(undefined);
     spies = [
+      spyOn(globalThis, "setTimeout").mockImplementation(((run: () => void, ms?: number) => {
+        const timer = realSetTimeout(run, ms);
+        if (ms === 180_000) askTimeouts.add(timer);
+        return timer;
+      }) as typeof setTimeout),
+      spyOn(globalThis, "clearTimeout").mockImplementation(((timer?: Timer) => {
+        askTimeouts.delete(timer);
+        realClearTimeout(timer);
+      }) as typeof clearTimeout),
       spyOn(socketClient, "broadcast").mockImplementation(() => {}),
       spyOn(sessionBooking, "isVoiceBooked").mockReturnValue({
         booked: true,
@@ -64,6 +78,7 @@ describe("voice_ask heartbeat starts with the flow", () => {
     if (savedState === undefined) delete process.env.QA_VOICE_RECORDING_STATE_PATH;
     else process.env.QA_VOICE_RECORDING_STATE_PATH = savedState;
     rmSync(root, { recursive: true, force: true });
+    expect(askTimeouts.size).toBe(0);
   });
 
   /** After the call settles, no further frame may arrive. */
@@ -133,7 +148,8 @@ describe("voice_ask heartbeat starts with the flow", () => {
 
   it("stops when the call is cancelled mid-wait", async () => {
     const abort = new AbortController();
-    awaitSpy.mockImplementation(() => new Promise<void>(() => {}));
+    const playbackEnds = latch();
+    awaitSpy.mockImplementation(() => playbackEnds.promise);
     spies.push(spyOn(tts, "speak").mockResolvedValue(prompt()));
     const pending = handleConverse(
       { message: "Cancel me while waiting", timeout_seconds: 30 },
@@ -142,7 +158,10 @@ describe("voice_ask heartbeat starts with the flow", () => {
     await Bun.sleep(TICK * 4);
     expect(stages(events)).toContain("waiting");
     abort.abort();
-    await Promise.race([pending, Bun.sleep(1000)]);
+    await expectSilentAfterEnd();
+    // The real wait is bounded, so the cancelled Ask does end, and stays silent.
+    playbackEnds.resolve();
+    await pending;
     await expectSilentAfterEnd();
   });
 
