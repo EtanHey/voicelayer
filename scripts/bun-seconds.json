@@ -425,7 +425,7 @@
   "tests/heavy-suite-optin.test.ts": 0.651,
   "tests/heavy-suite-queue.test.ts": 0.343,
   "tests/hook-native-sender.test.ts": 1.726,
-  "tests/hook-orphan-daemon.test.ts": 296.465,
+  "tests/hook-orphan-daemon.test.ts": 200.7,
   "tests/hook-pid-publication.test.ts": 0.153,
   "tests/landing-page-polish.test.ts": 0.002,
   "tests/playwright-mcp-verify.test.ts": 0,
