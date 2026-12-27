@@ -945,6 +945,10 @@ function isCodeShaped(text: string): boolean {
   return /\b[a-z][\w$]*[A-Z][\w$]*\b/.test(text);
 }
 
+const SPACE_PRODUCT_NAMES = new Set([
+  "iPhone", "iPad", "iPadOS", "iOS", "macOS", "tvOS", "watchOS", "visionOS", "iCloud", "iMessage", "iMac", "eBay",
+]);
+
 // "Space" deletes a word. Require an immediate code operand and a following
 // token, with no sentence stop, layout command or removed filler in between.
 function replaceCodeSpaces(sentence: string): string {
@@ -952,7 +956,9 @@ function replaceCodeSpaces(sentence: string): string {
     const end = start + match.length;
     const left = /(?:^|\s)(\S+)[ \t]+$/u.exec(sentence.slice(0, start))?.[1];
     if (!left || /[.,;:!?]$/u.test(left)) return match;
-    if (!isCodeShaped(left) && !/\d|[a-z][A-Z]/u.test(left)) return match;
+    if (!isCodeShaped(left) || SPACE_PRODUCT_NAMES.has(left)) return match;
+    // Signs around a number can be currency or units, as in "$5" and "20%".
+    if (/\p{N}/u.test(left) && !/\p{L}/u.test(left)) return match;
     if (!/^[ \t]+[\p{L}\p{N}_$@#([{§=+*\/\\|<>%&-]/u.test(sentence.slice(end))) return match;
     return isSpokenAsNoun(sentence, start, end) || isMetaMention(sentence, start, end) ? match : " ";
   });
