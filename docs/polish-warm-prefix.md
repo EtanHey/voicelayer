@@ -6,6 +6,9 @@ Prefix warming defaults on. With polish and its recording-start warm-up enabled,
 
 ## Managed launch
 
+On macOS 15+, Parakeet and managed copy-ahead polish (MLX-LM 0.31.3 with MLX 0.31.2) request GPU residency for ten minutes after load or priming and after each use. Set `VOICELAYER_STT_HOLD_MEMORY=0` to disable both holds.
+Allow roughly 5 GiB combined. Each requests active bytes plus 64 MiB, capped at one eighth of Metal’s recommended working set. Parking and idle unload still take precedence.
+
 When the daemon starts with someone present, and on return from away, it starts the local polish server in the background alongside the recognizer. A take shares the owner check and launch. Maintenance leaves F5 free and does not move the voice activity clock. Boot while away skips this work. Model polish off, a custom endpoint or socket, `VOICELAYER_STT_POLISH_WARMUP=0` and Unload when idle all disable the early start. An existing listener keeps its port. A refusal or unreachable owner leaves only that step due for retry. A failed launch waits for demand or a new return. Parking or switching polish off cancels a pending start.
 
 This moves the memory cost of the managed `mlx-community/Qwen3-4B-Instruct-2507-4bit` model and its prompt cache to launch or return, even before the first dictation. Allow roughly 2.5 GiB for the primed process. The clone still follows its own keep-warm policy.

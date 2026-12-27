@@ -25,7 +25,12 @@ describe("copy-ahead launch", () => {
     const binary = join(dir, "mlx_lm.server");
     const files: Record<string, string> = {
       "mlx_lm/__init__.py": "",
-      "mlx_lm/server.py": `class ResponseGenerator:
+      "mlx_lm/server.py": `from argparse import ArgumentParser
+ArgumentParser().add_argument("--prompt-cache-size")
+# parser.add_argument("--prompt-cache-bytes")
+class ResponseGenerator:
+    def _generate(self): pass
+    def _next_request(self, timeout=None): pass
     def _serve_single(self, item): pass
 class APIHandler:
     def parse_request(self): pass
@@ -84,18 +89,20 @@ raise AssertionError("expected module entrypoint")
       expect(out, err).not.toBe("");
       const { patched, args } = JSON.parse(out);
       expect(args.slice(0, 2)).toEqual(["--model", "mlx-community/Qwen3-4B-Instruct-2507-4bit"]);
+      expect(args).toContain("--prompt-cache-size");
+      if (value === undefined) expect(args).not.toContain("--prompt-cache-bytes");
       return { launcher, patched, err };
     }
     const all = [true, true, true, true], none = [false, false, false, false];
     for (const mlx of ["0.31.2", "0.32.0"]) {
       expect(await start("0.31.3", mlx)).toEqual({ launcher: true, patched: all, err: "copy-ahead installed" });
-      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: true, patched: none, err: "" });
+      expect(await start("0.31.3", mlx, "0")).toEqual({ launcher: true, patched: none, err: "copy-ahead stock generation, memory hold off" });
     }
     for (const [lm, mlx] of [["0.31.3", "0.33.0"], ["0.31.2", "0.31.2"], ["0.32.0", "0.32.0"]] as const) {
       expect(await start(lm, mlx)).toEqual({ launcher: true, patched: none,
         err: `copy-ahead off: MLX-LM ${lm} with MLX ${mlx} is not a checked pair, using stock generation` });
     }
-    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: true, patched: none, err: "" });
+    expect(await start("0.31.3", "0.33.0", "off")).toEqual({ launcher: true, patched: none, err: "copy-ahead stock generation, memory hold off" });
   });
 
   describe("when a server ends without being stopped", () => {
