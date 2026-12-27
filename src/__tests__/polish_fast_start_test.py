@@ -22,7 +22,9 @@ CHUNKS = [b"\x01\x02" * 50, b"\x03\x04" * 50]
 
 class SavedFile(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.object(fast.shutil, "disk_usage", return_value=SimpleNamespace(free=8 << 30)))
+        roomy = patch.object(fast.shutil, "disk_usage", return_value=SimpleNamespace(free=8 << 30))
+        roomy.start()
+        self.addCleanup(roomy.stop)
         self.folder = tempfile.TemporaryDirectory(dir=os.environ.get("VOICELAYER_STATE_DIR"))
         self.addCleanup(self.folder.cleanup)
         self.path = os.path.join(self.folder.name, fast.NAME)

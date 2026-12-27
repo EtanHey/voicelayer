@@ -149,7 +149,9 @@ class FastStarts(unittest.TestCase):
         cls.model = tiny_model()
 
     def setUp(self):
-        self.enterContext(patch.object(fast.shutil, "disk_usage", return_value=SimpleNamespace(free=8 << 30)))
+        roomy = patch.object(fast.shutil, "disk_usage", return_value=SimpleNamespace(free=8 << 30))
+        roomy.start()
+        self.addCleanup(roomy.stop)
         folder = tempfile.TemporaryDirectory(dir=os.environ.get("VOICELAYER_STATE_DIR"))
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
