@@ -3,7 +3,7 @@
 import { isBuiltin } from "node:module";
 import { basename, dirname, relative } from "node:path";
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import ts from "typescript";
 
 const changed = new Set<string>(JSON.parse(readFileSync(0, "utf8")));
@@ -84,6 +84,22 @@ function dependencies(path: string) {
     }
     for (const literal of literals) collect(literal);
   } else {
+    if (path.endsWith(".py")) {
+      const modules = execFileSync("python3", ["-B", "-c", `
+import ast, sys
+for node in ast.walk(ast.parse(sys.stdin.read())):
+    if isinstance(node, ast.ImportFrom) and node.module:
+        print(node.module)
+    if isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            print(alias.name)
+`], { input: text, encoding: "utf8" });
+      for (const module of modules.trim().split("\n").filter(Boolean)) {
+        for (const part of module.split(".")) {
+          for (const file of names.get(part + ".py") ?? []) deps.add(file);
+        }
+      }
+    }
     // Only an argv identity comparison in the isolated fixture sweeper.
     collect(path === "scripts/supervise-test-daemon.py" ? text.replace(
       'return any(arg == "src/mcp-server-daemon.ts" or arg.endswith("/src/mcp-server-daemon.ts") for arg in argv)', "") : text);
@@ -93,6 +109,7 @@ function dependencies(path: string) {
 }
 
 for (const path of changed) {
+  if (lstatSync(path).isSymbolicLink()) throw Error("Changed symlink " + path);
   if (/(^|\/)(bunfig.toml|tsconfig.json|package.json|bun.lockb?)$/.test(path) ||
       /^(\.githooks\/|scripts\/(run_tests\.sh|queue-heavy-suite\.py|pre_push_.*\.py|push-imports\.ts|release_only_diff\.py)$)/.test(path) ||
       /(^|\/)(setup|helpers?|preload)(\/|\.)/.test(path) || /(^|\/)(package-lock.json|yarn.lock|pnpm-lock.yaml)$/.test(path) ||

@@ -104,6 +104,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ matrix.minutes }}
     env: &model-env
+      FORMAL_GROUP: ${{ matrix.group }}
       TLC: ${{ github.workspace }}/formal/tlc.sh
       PYTHONDONTWRITEBYTECODE: '1'
     steps: &model-steps
@@ -145,9 +146,11 @@ jobs:
       - name: Install Swift replay dependencies
         if: matrix.swift
         run: bun install --frozen-lockfile
-      - name: Show runner tool versions
+      - name: Verify checkout and show runner tool versions
         id: setup
-        run: java -version && python3 --version
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          java -version && python3 --version
       # Keep a separate result in the jobs API for each model. Continue after sibling failures.
       - name: Check speech-queue
         id: speech-queue
@@ -284,7 +287,7 @@ jobs:
   # Job conditions run before matrix expansion. Each single-model job can be
   # skipped by name, with at most three Mac runners across the workflow.
   speech-queue:
-    name: TLC and conformance (speech-queue)
+    name: TLC and conformance (${{ matrix.group }})
     needs: runners
     if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.speech-queue != '' }}
     strategy:
@@ -296,7 +299,7 @@ jobs:
     steps: *model-steps
 
   record-while-processing:
-    name: TLC and conformance (record-while-processing)
+    name: TLC and conformance (${{ matrix.group }})
     needs: runners
     if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.record-while-processing != '' }}
     strategy:
@@ -308,7 +311,7 @@ jobs:
     steps: *model-steps
 
   notch-presentation:
-    name: TLC and conformance (notch-presentation)
+    name: TLC and conformance (${{ matrix.group }})
     needs: runners
     if: ${{ !cancelled() && needs.runners.result == 'success' && needs.runners.outputs.notch-presentation != '' }}
     strategy:

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 BEFORE = sys.argv.pop(sys.argv.index("--before") + 1) if "--before" in sys.argv else None
@@ -62,8 +63,11 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
             return (ROOT / path).read_text()
 
         (root / "hook").write_text(source(".githooks/pre-push"))
-        for name in ["queue-heavy-suite.py", "pre_push_release_only.py", "release_only_diff.py",
-                     "pre_push_swift_scope.py", "pre_push_bun.py", "push-imports.ts"]:
+        scripts = ["queue-heavy-suite.py", "pre_push_release_only.py", "release_only_diff.py",
+                   "pre_push_swift_scope.py"]
+        if not self.old:
+            scripts.extend(["pre_push_bun.py", "push-imports.ts"])
+        for name in scripts:
             (root / "scripts" / name).write_text(source("scripts/" + name))
         if prerequisites:
             helper = "scripts/pre_push_prerequisites.py"
@@ -117,6 +121,66 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         return result.returncode
 
     old = False
+
+    def test_previous_hook(self):
+        self.old = True
+        with patch.object(sys.modules[__name__], "BEFORE", "53b053e9b45006b4c899862c484cfde04ec76df9"):
+            self.setup_repo()
+        self.assertNotEqual(self.push(), 0)
+        self.assertEqual(self.runs(), 1)
+
+    def test_clear_timeout(self):
+        self.setup_repo()
+        name = "tests/0.test.ts"
+        self.record.write_text(json.dumps({name: dict(scope=[name], hits=[[1, self.head], [2, self.head]])}))
+        before = self.record.read_bytes()
+        shim = self.root / ".git/bin/git"
+        shim.write_text(f'#!/bin/sh\nif [ "$1" = ls-remote ]; then exec sleep 6; fi\nexec "{shutil.which("git")}" "$@"\n')
+        shim.chmod(0o755)
+        result = self.command("clear", name, self.head)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("timed out", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual(before, self.record.read_bytes())
+
+    def test_partial(self):
+        self.setup_repo(count=2)
+        (self.root / "tests/1.test.ts").write_text(TEST.replace("expect(first)", "expect(true)"))
+        self.commit()
+        self.git("update-ref", "refs/heads/main", self.head)
+        (self.root / "notes").write_text("unrelated")
+        self.commit()
+        self.assertNotEqual(self.push(), 0)
+        self.assertEqual([self.runs(i) for i in range(2)], [2, 2])
+        self.assertEqual(json.loads(self.record.read_text()), {})
+        self.assertNotIn("PASSED ONLY ALONE", self.output)
+
+    def test_dependency(self):
+        for kind in ("symlink", "python"):
+            with self.subTest(kind=kind):
+                self.setup_repo()
+                src = self.root / "src"
+                if kind == "symlink":
+                    for side in ("left", "right"):
+                        (src / f"{side}.ts").write_text("export default true;")
+                    link = src / "retry-link.ts"
+                    link.symlink_to("left.ts")
+                    code = "import '../src/retry-link';"
+                else:
+                    (src / "worker.py").write_text("from merge_bridge import run")
+                    (src / "merge_bridge.py").write_text("run = 1")
+                    code = "'src/worker.py';"
+                (self.root / "tests/0.test.ts").write_text(code + TEST)
+                self.commit()
+                self.git("update-ref", "refs/heads/main", self.head)
+                if kind == "symlink":
+                    link.unlink()
+                    link.symlink_to("right.ts")
+                else:
+                    (src / "merge_bridge.py").write_text("run = 2")
+                self.commit()
+                self.assertNotEqual(self.push(), 0, self.output)
+                self.assertEqual(self.runs(), 1)
 
     def runs(self, i=0):
         return (self.root / f".git/{i}.test.ts").read_text().count("run")
@@ -257,8 +321,15 @@ if __name__ == "__main__":
         class Prior(Hook):
             old = True
 
-        baseline = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromTestCase(Prior))
-        if baseline.wasSuccessful():
-            raise SystemExit("expected the previous hook to fail the new tests")
+            def compare_retry(self):
+                self.setup_repo()
+                result = self.push()
+                if self.runs() != 1 or "PUSH BLOCKED" not in self.output:
+                    raise RuntimeError("old hook did not block after one failed run")
+                self.assertEqual(result, 0, self.output)
+
+        baseline = unittest.TextTestRunner(verbosity=2).run(Prior("compare_retry"))
+        if baseline.errors or not baseline.failures:
+            raise SystemExit("baseline must run the old hook and fail its retry assertion")
         del Prior
     unittest.main()
