@@ -169,6 +169,20 @@ os.killpg(os.getpgrp(), signal.SIGKILL)
     return guard
 
 
+def by_bundle(directory, cases):
+    """Swift 6.4 builds one bundle per test target; older tools build one for the package."""
+    targets = {}
+    for case in cases:
+        targets.setdefault(case.split(".")[0], []).append(case)
+    chosen = [(directory / f"{target}.xctest", part) for target, part in targets.items()]
+    if not any(bundle.is_dir() for bundle, _ in chosen):
+        chosen = [(directory / "VoiceBarPackageTests.xctest", cases)]
+    for bundle, _ in chosen:
+        if not bundle.is_dir():
+            raise SystemExit(f"Missing XCTest bundle {bundle}")
+    return chosen
+
+
 def main(hook=False):
     paths = ["--package-path", "flow-bar"]
     if hook:
@@ -186,12 +200,15 @@ def main(hook=False):
     directory = subprocess.check_output(
         ["swift", "build", *paths, "--show-bin-path"], text=True
     ).strip()
-    bundle = Path(directory) / "VoiceBarPackageTests.xctest"
-    if not bundle.is_dir():
-        raise SystemExit(f"Missing XCTest bundle {bundle}")
+    by_bundle(Path(directory), cases)  # A missing bundle ends the run before any test starts.
 
     def execute(name, group):
-        return stream(name, ["xcrun", "xctest", "-XCTest", ",".join(group), str(bundle)], hook)
+        code, output = 0, []
+        for bundle, chosen in by_bundle(Path(directory), group):
+            part, text = stream(name, ["xcrun", "xctest", "-XCTest", ",".join(chosen), str(bundle)], hook)
+            code = code or part
+            output.append(text)
+        return code, "\n".join(output)
 
     return run(cases, execute)
 

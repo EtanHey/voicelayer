@@ -204,6 +204,8 @@ if Path(__file__).name == "swift":
             print(case)
     sys.exit(0)
 assert args[:2] == ["xctest", "-XCTest"]
+bundle = Path(args[3])
+assert bundle.is_dir() and bundle.stem in ("VoiceBarPackageTests", args[2].split(".")[0])
 assert os.environ["VOICEBAR_SNAPSHOTS"] == "1"
 assert os.environ["VOICEBAR_SNAPSHOTS_RECORD"] == "0"
 case = args[2].replace("/", " ")
@@ -239,6 +241,29 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
             self.assertEqual((self.root / "calls").read_text().splitlines(),
                              ["build --build-tests", "test list --skip-build", "build --show-bin-path"])
             self.assertIn("Swift XCTest summary (3 listed)", output)
+
+    def test_one_bundle_per_target(self):
+        (self.root / "VoiceBarPackageTests.xctest").rmdir()
+        for target in ("VoiceBarTests", "VoiceBarUITests"):
+            (self.root / (target + ".xctest")).mkdir()
+        with self.launch("pass") as child:
+            output = child.communicate(timeout=10)[0]
+            self.assertEqual(child.returncode, 0, output)
+            self.assertIn("Swift XCTest summary (3 listed)", output)
+
+    def test_bundle_choice(self):
+        mixed = ["VoiceBarTests.A/a", "VoiceBarUITests.B/b", "VoiceBarTests.A/c"]
+        whole = self.root / "VoiceBarPackageTests.xctest"
+        self.assertEqual(runner.by_bundle(self.root, mixed), [(whole, mixed)])
+        unit = self.root / "VoiceBarTests.xctest"
+        unit.mkdir()
+        # One target's bundle alone never stands in for the other target.
+        with self.assertRaisesRegex(SystemExit, "Missing XCTest bundle .*VoiceBarUITests"):
+            runner.by_bundle(self.root, mixed)
+        ui = self.root / "VoiceBarUITests.xctest"
+        ui.mkdir()
+        self.assertEqual(runner.by_bundle(self.root, mixed),
+                         [(unit, [mixed[0], mixed[2]]), (ui, [mixed[1]])])
 
     def test_each_failure_and_missing(self):
         for mode in ("testA", "testB", "testC", "missing"):
