@@ -370,8 +370,12 @@ if len(sys.argv) > 2 and sys.argv[1].endswith("/scripts/supervise-test-daemon.py
     unreadable = int(os.environ["HOOK_UNREADABLE_PID"])
     observed = set()
     def fixture_identity(pid):
+        # The sweep only gets owned rows. Keep every PID in the raw snapshot
+        # for the group guard, but avoid decoding unrelated argv and envp.
+        if pid not in owned:
+            return None
         result = None if pid == unreadable else identity(pid)
-        if pid in owned and (pid, result is not None) not in observed:
+        if (pid, result is not None) not in observed:
             observed.add((pid, result is not None))
             module.audit("identity", "sweep fixture observation", target_pid=pid,
                          environment_readable=result is not None,

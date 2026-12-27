@@ -1,4 +1,5 @@
 """Abort real escape fixtures; teardown authority never includes an unrelated sentinel."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ def launch(args=None):
         if line.startswith('HOOK evidence: '):
             base = Path(line.strip().split(': ', 1)[1])
         if line.startswith('ABORT READY'):
-            return child, base
+            return child, base, line.strip()
     raise AssertionError(f'fixture failed to start: {child.wait()}')
 
 
@@ -46,7 +47,7 @@ def launch(args=None):
 sentinel = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'], stdin=subprocess.PIPE)
 try:
     for mode in ('INT', 'TERM', 'KILL', 'timeout', 'assertion', 'stale'):
-        child, base = launch()
+        child, base, _ = launch()
         fixture_pid = int((base / 'symlink-escape.pid').read_text())
         fixture_row = json.loads((base / f'fixture-{fixture_pid}.json').read_text())
         state = json.loads((base / 'fixture-registry.json').read_text())
@@ -120,7 +121,7 @@ def survivors(base):
 
 # The actual pre-exec launcher is paused before registration. The owner AND
 # guardian die; stale cleanup closes registration, then the launcher resumes.
-child, base = launch()
+child, base, _ = launch()
 state = json.loads((base / 'fixture-registry.json').read_text())
 env = dict(os.environ, HOOK_FIXTURE_RUN=str(base), HOOK_FIXTURE_TOKEN=state['token'],
            HOOK_FIXTURE_REGISTRATION_GATE='1')
@@ -150,9 +151,8 @@ finally:
         child.wait(timeout=5)
 
 
-for point in ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-swift-build',
-              'KILL-swift-test', 'KILL', 'KILL-late'):
-    child, base = launch(['--abort-lifecycle-check', point])
+def abort_lifecycle(point):
+    child, base, ready = launch(['--abort-lifecycle-check', point])
     try:
         # Readiness is emitted by the FULL harness after reaching the actual
         # lifecycle point, with its negatives, runner and real supervisor active.
@@ -166,8 +166,25 @@ for point in ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-s
             registry.sweep_index(Path(json.loads((base / 'fixture-registry.json').read_text())['index']).parent, root)
             return (base / 'fixture-cleanup.done').exists()
         assert wait(settled), 'cleanup did not settle'
+        assert ready == f'ABORT READY {point}', f'wrong kill point: {ready}'
         print(f'PASS full-harness abort {point}: zero run-tagged survivors', flush=True)
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+# Each harness has its own base, sockets, owner lease and guardian. The shared
+# index only recovers a released lease with a positively dead owner.
+points = ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-swift-build',
+          'KILL-swift-test', 'KILL', 'KILL-late')
+failures = []
+with ThreadPoolExecutor(max_workers=4) as pool:
+    jobs = {point: pool.submit(abort_lifecycle, point) for point in points}
+    for point, job in jobs.items():
+        try:
+            job.result()
+        except Exception as error:
+            failures.append(f'{point}: {error!r}')
+if failures:
+    raise AssertionError('full-harness abort failures: ' + '; '.join(failures))
