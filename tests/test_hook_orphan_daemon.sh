@@ -784,7 +784,8 @@ with path.open("w+") as lock:
                 if case == "KILL-late":
                     assert wait_until(lambda: Path(str(record) + ".suite").exists()), "suite never started"
                     os.kill(runner.pid, signal.SIGKILL)
-                status = runner.wait(timeout=22)
+                # The "timeout" case waits 15 s for a daemon by design; at load 28 it took 21 s.
+                status = runner.wait(timeout=60)
                 expected = {"failure": 1, "timeout": 1, "suite-failure": 1, "INT": 130, "TERM": 143,
                             "HUP": 129, "KILL": -9, "KILL-late": -9}.get(case, 0)
                 if case.startswith("KILL") and case != "KILL-supervisor":
