@@ -44,6 +44,11 @@ fi
 remote_timeout=0
 refs_input=""
 [ -t 0 ] || refs_input="$(cat)"
+while read -r local_ref _local_oid remote_ref _remote_oid; do
+  case "$local_ref $remote_ref" in
+    refs/tags/*|*" refs/tags/"*) export VOICELAYER_SWIFT_GROUPS=0 ;;
+  esac
+done <<< "$refs_input"
 unset VOICELAYER_PUSH_RANGE
 retry_script=scripts/pre_push_bun.py
 history_script="$retry_script"
