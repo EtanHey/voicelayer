@@ -191,7 +191,8 @@ if not sys.argv[1].startswith("--"):
 import os, subprocess, sys, time
 from pathlib import Path
 root = Path(__file__).parent
-args = sys.argv[1:]
+# Both spellings of the option mean the same to Swift.
+args = " ".join(sys.argv[1:]).replace("--scratch-path=", "--scratch-path ").split(" ")
 if Path(__file__).name == "swift":
     assert args[1:5] == ["--scratch-path", str(root / ".build.noindex/swift"),
                          "--package-path", str(root / "flow-bar")]

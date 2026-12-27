@@ -192,7 +192,7 @@ def main(hook=False):
     paths = ["--package-path", "flow-bar"]
     if hook:
         root = Path(__file__).resolve().parents[1]
-        paths = ["--scratch-path", str(root / ".build.noindex/swift"),
+        paths = [f"--scratch-path={root}/.build.noindex/swift",
                  "--package-path", str(root / "flow-bar")]
         status = subprocess.call(["swift", "build", *paths, "--build-tests"])
         if status:
