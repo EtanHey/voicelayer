@@ -26,15 +26,36 @@ export function observe(endpoint: string) {
   }));
 }
 
+/** Use the same checkout for the launch and the client's endpoint registration. */
+export async function polishLaunch(settings: Record<string, string>, root = join(import.meta.dir, ".."), binary?: string) {
+  const { findPolishServerBinary, polishLaunchSpec } = await import(join(root, "src/stt-polish-server")) as typeof import("../src/stt-polish-server");
+  const { processingEnv } = await import(join(root, "src/processing-settings")) as typeof import("../src/processing-settings");
+  const { bindPolishLaunch } = await import(join(root, "src/stt-polish")) as typeof import("../src/stt-polish");
+  const path = binary ?? findPolishServerBinary();
+  if (!path) throw new Error("No mlx_lm.server found. Supply --polish-server FILE.");
+  const env = { ...process.env, ...settings };
+  delete env.QA_VOICE_STT_POLISH_ENDPOINT;
+  delete env.QA_VOICE_STT_POLISH_SOCKET;
+  const spec = await polishLaunchSpec(path, 0, processingEnv(env), { env });
+  if (!spec) throw new Error("Cannot launch " + path + ": expected a Python shebang with an absolute executable path and a readable polish launcher");
+  return { ...spec, binary: path, bindPolishLaunch };
+}
+
 /** The private polish server: installed mlx_lm, OS-assigned loopback port, never 8080/8880. */
-export async function startPrivateMLX(home: string, model: string, cacheArgs: string[], options: { log?: boolean } = {}) {
-  const binary = "/opt/homebrew/bin/mlx_lm.server";
-  const python = readFileSync(binary, "utf8").split("\n")[0].slice(2);
-  if (!python.startsWith("/") || !python.includes("python")) throw new Error("MLX Python launcher required");
-  const ready = join(home, "ready.json");
-  const server = Bun.spawn([python, "-B", join(import.meta.dir, "dictation-mlx.py"), String(process.pid),
-    ready, binary, "--host", "127.0.0.1", "--port", "0", "--model", model, ...cacheArgs],
-    { env: process.env, stdout: "ignore", stderr: options.log === false ? "ignore" : Bun.file(join(home, "mlx.log")) });
+export async function startPrivateMLX(home: string, options: {
+  log?: boolean;
+  launch?: Awaited<ReturnType<typeof polishLaunch>>;
+  standIn?: string;
+  /** Names this server's files when one home runs two. */
+  tag?: string;
+} = {}) {
+  const { args, childEnv, binary, bindPolishLaunch } = options.launch ??
+    await polishLaunch({}, undefined, "/opt/homebrew/bin/mlx_lm.server");
+  const script = options.standIn ? [options.standIn, "polish"] : args.slice(2);
+  const ready = join(home, `ready${options.tag ?? ""}.json`);
+  const server = Bun.spawn([...args.slice(0, 2), join(import.meta.dir, "dictation-mlx.py"), String(process.pid), ready, ...script],
+    { env: childEnv, stdin: "pipe", stdout: "ignore",
+      stderr: options.log === false ? "ignore" : Bun.file(join(home, `mlx${options.tag ?? ""}.log`)) });
   const deadline = Date.now() + 120_000;
   while (!existsSync(ready)) {
     if (server.exitCode !== null || Date.now() > deadline) {
@@ -43,12 +64,14 @@ export async function startPrivateMLX(home: string, model: string, cacheArgs: st
     }
     await Bun.sleep(200);
   }
-  const { port, pid, version } = JSON.parse(readFileSync(ready, "utf8"));
+  const { port, pid, version, mlx } = JSON.parse(readFileSync(ready, "utf8"));
   if (server.pid !== pid || !Number.isInteger(port) || port < 1024 || [8080, 8880].includes(port)) {
     server.kill();
     throw new Error("Invalid private MLX listener");
   }
-  return { server, binary, version: String(version), endpoint: `http://127.0.0.1:${port}/v1/chat/completions` };
+  const endpoint = `http://127.0.0.1:${port}/v1/chat/completions`;
+  bindPolishLaunch(endpoint, childEnv.VOICELAYER_POLISH_CREDENTIAL, server.exited);
+  return { server, binary, version: String(version), mlx: String(mlx), endpoint };
 }
 
 // Imported only by a fresh child with isolated HOME and state already installed.
@@ -75,7 +98,6 @@ export async function arm() {
   });
   const path = join(home, "tmp", "decode.wav");
   const { DEFAULT_POLISH_MODEL, warmPolishEndpoint } = await import("../src/stt-polish");
-  const { polishCacheArgs } = await import("../src/stt-polish-server");
   const { clips, round, start, directory, probe, prefix }: {
     clips: Clip[]; round: number; start: number; directory: string; prefix: boolean; probe?: import("./dictation-prefix-probe").Probe;
   } = JSON.parse(readFileSync(join(home, "task.json"), "utf8"));
@@ -133,7 +155,7 @@ export async function arm() {
   process.on("SIGTERM", () => process.exit(143));
   process.on("SIGINT", () => process.exit(130));
   try {
-    const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }));
+    const mlx = await startPrivateMLX(home);
     server = mlx.server;
     const { binary, version, endpoint } = mlx;
     process.env.QA_VOICE_STT_POLISH_ENDPOINT = endpoint;

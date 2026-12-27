@@ -352,8 +352,7 @@ export async function realtimeArm() {
   process.env.QA_VOICE_STT_POLISH = "on";
   const { startPrivateMLX } = await import("./dictation-arm");
   const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
-  const { polishCacheArgs } = await import("../src/stt-polish-server");
-  const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }), { log: false });
+  const mlx = await startPrivateMLX(home, { log: false });
   const server = mlx.server;
   process.env.QA_VOICE_STT_POLISH_ENDPOINT = mlx.endpoint;
   // The app starts its managed polish server at launch and primes it before any take with one synthetic

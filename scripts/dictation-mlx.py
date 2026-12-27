@@ -12,6 +12,8 @@ import time
 owner = int(sys.argv[1])
 ready = Path(sys.argv[2])
 sys.argv = sys.argv[3:]
+if not getattr(sys.flags, "safe_path", False):
+    sys.path[0] = str(Path(sys.argv[0]).resolve().parent)
 
 
 def watch_parent():
@@ -29,7 +31,7 @@ def publish_port(server):
     temporary = ready.with_suffix(".pending")
     temporary.write_text(json.dumps(dict(
         port=server.server_port, pid=os.getpid(),
-        version=importlib.metadata.version("mlx-lm"),
+        version=importlib.metadata.version("mlx-lm"), mlx=importlib.metadata.version("mlx"),
     )))
     temporary.replace(ready)
 
