@@ -1,0 +1,358 @@
+"""Standard library only. No server, model, HTTP or user state."""
+import contextlib
+import io
+import os
+import secrets
+from pathlib import Path
+from queue import SimpleQueue
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import polish_copy_ahead as ahead
+
+
+class Residency(unittest.TestCase):
+    def test_reset_failure_retries_without_renewing(self):
+        for failures in (1, 3):
+            limits, waits, clock = [], [], [0]
+
+            def set_limit(value):
+                limits.append(value)
+                if value == 0 and limits.count(0) <= failures:
+                    raise RuntimeError()
+
+            mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                                 get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                                 set_wired_limit=set_limit)
+
+            class Generator:
+                requests = SimpleQueue()
+                _stop = _is_distributed = False
+
+                def _next_request(self, timeout=None):
+                    waits.append(timeout)
+
+                def _serve_single(self, item):
+                    pass
+
+                def _generate(self):
+                    item = (None, None, SimpleNamespace(max_tokens=80))
+                    self._serve_single(item)
+                    clock[0] = 601
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    self._next_request(.1)
+                    self._next_request(.1)
+                    self._serve_single(item)
+                    return list(limits)
+
+            with patch("time.monotonic", lambda: clock[0]), contextlib.redirect_stderr(io.StringIO()) as log:
+                ahead.install_hold(Generator, mx)
+                before_exit = Generator()._generate()
+            self.assertEqual(before_exit, [192 << 20] + [0] * (failures + 1))
+            self.assertEqual(limits, before_exit)
+            self.assertEqual(len(log.getvalue().splitlines()), 1)
+            if failures == 3:
+                self.assertEqual(waits[1:], [.5, .5])
+
+    def test_removed_flag_in_comment_is_not_an_argument(self):
+        source = 'parser.add_argument("--prompt-cache-size")\n# parser.add_argument("--prompt-cache-bytes")'
+        args = ["--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
+        with patch("importlib.util.find_spec", return_value=SimpleNamespace(submodule_search_locations=["."])), \
+                patch("builtins.open", return_value=io.StringIO(source)):
+            ahead.drop_unknown_limits(args)
+        self.assertEqual(args, ["--prompt-cache-size", "1"])
+
+    def test_wait_only_between_requests(self):
+        events = []
+        clock = [0]
+        mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                             get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                             set_wired_limit=events.append, array=lambda x: x[0],
+                             eval=lambda value: events.append("beat"))
+
+        class Generator:
+            requests = SimpleQueue()
+            _stop = _is_distributed = False
+            waiting = None
+
+            def _next_request(self, timeout=None):
+                return self.waiting
+
+            def _serve_single(self, item):
+                events.append("serve")
+
+            def _generate(self):
+                warm = (None, None, SimpleNamespace(max_tokens=1))
+                self._serve_single(warm)
+                clock[0] = 1
+                self.waiting = warm
+                self._next_request(.1)
+                self.waiting = None
+                self._next_request(None)  # active batch
+                self._next_request(.1)
+                clock[0] = 599
+                self._serve_single(warm)
+                clock[0] = 601
+                self._next_request(.1)
+                self._serve_single((None, None, SimpleNamespace(max_tokens=80)))
+
+        with patch("time.monotonic", lambda: clock[0]):
+            ahead.install_hold(Generator, mx)
+            Generator()._generate()
+        self.assertEqual(events, ["serve", 192 << 20, "beat", "serve", 0, "serve", 192 << 20, 0])
+
+
+class Layer:
+    def __init__(self):
+        self.ids = [90]
+        self.offset = 1
+
+    def trim(self, count):
+        self.offset -= count
+        return count
+
+
+class CopyAhead(unittest.TestCase):
+    def launch(self, lm, mlx, error=None):
+        argv = ["launcher", "/fixture/mlx_lm.server", "--port", "0"]
+        versions = {"mlx-lm": lm, "mlx": mlx}
+        errors = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.object(sys, "path", ["/launcher", "/other"]), \
+                patch.object(ahead.importlib.metadata, "version", side_effect=versions.get), \
+                patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead, "start_server") as run, \
+                patch.dict(os.environ, VOICELAYER_POLISH_CREDENTIAL=secrets.token_hex()), \
+                contextlib.redirect_stderr(errors):
+            ahead.main()
+            self.installed = install.call_args
+            self.assertEqual(run.call_count, 1)
+            self.assertNotIn("VOICELAYER_POLISH_CREDENTIAL", os.environ)
+            self.assertEqual(sys.argv, argv[1:])
+            return install.call_count, sys.path[:], errors.getvalue().splitlines()
+
+    def test_hold_is_specific_to_the_checked_metal_queue(self):
+        for version, mac, switch, enabled in [
+            ("0.31.2", "15.0", "1", True), ("0.31.2", "14.6", "1", False),
+            ("0.31.2", "26.0", "0", False), ("0.32.0", "26.0", "1", False),
+        ]:
+            with patch("platform.mac_ver", return_value=(mac, "", "")), patch.dict(
+                    os.environ, VOICELAYER_STT_HOLD_MEMORY=switch):
+                self.launch("0.31.3", version)
+                self.assertEqual(self.installed.args, (enabled,))
+
+    def test_only_checked_pairs_install(self):
+        for lm, mlx, count in [("0.31.3", "0.31.2", 1), ("0.31.3", "0.32.0", 1),
+                               ("0.31.3", "0.31.1", 0), ("0.31.3", "0.31.3", 0), ("0.31.3", "0.32.1", 0),
+                               ("0.31.3", "0.33.0", 0), ("0.31.2", "0.31.2", 0), ("0.32.2", "0.32.0", 0),
+                               ("0.31.2", "0.31.3", 0), ("unknown", "unknown", 0), (None, None, 0)]:
+            with self.subTest(lm=lm, mlx=mlx):
+                self.assertEqual(self.launch(lm, mlx)[0], count)
+
+    def test_console_import_path(self):
+        for mlx in ("0.31.2", "0.32.0", "unknown"):
+            self.assertEqual(self.launch("0.31.3", mlx)[1], ["/fixture", "/other"])
+
+    def test_startup_message(self):
+        for mlx in ("0.31.2", "0.32.0"):
+            self.assertEqual(self.launch("0.31.3", mlx)[2], ["copy-ahead installed"])
+        self.assertEqual(self.launch("0.31.3", "0.33.0")[2],
+                         ["copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"])
+        self.assertEqual(self.launch("0.31.3", "0.32.0", RuntimeError())[2],
+                         ["copy-ahead unavailable, using stock generation"])
+
+    def test_table_is_built_once_per_tokenizer(self):
+        built = []
+
+        class Detokenizer:
+            def __init__(self, tokenizer):
+                built.append(tokenizer)
+                self.clean_spaces = False
+                self.tokenmap = list(tokenizer)
+                self.reset()
+
+            def reset(self):
+                self.text = ""
+
+        ahead.share_table(Detokenizer)
+        one, two = ["a", "b"], ["a", "b"]
+        first, second = Detokenizer(one), Detokenizer(one)
+        first.text += "said"
+        self.assertEqual(second.text, "")
+        self.assertIs(first.tokenmap, second.tokenmap)
+        self.assertEqual(len(built), 1)
+        # Equal is not enough: a reloaded model brings its own tokenizer.
+        self.assertEqual(Detokenizer(two).tokenmap, two)
+        self.assertEqual(len(built), 2)
+
+    def test_proposal(self):
+        self.assertEqual(ahead.propose([1, 2, 3], [], 0, 2), (0, [1, 2]))
+        self.assertEqual(ahead.propose([1, 2, 1, 3], [1], 3, 4), (3, [3]))
+        self.assertEqual(ahead.propose([2, 7, 3, 7, 5], [3, 7], 1, 8), (4, [5]))
+        self.assertEqual(ahead.propose([1, 2], [7], 0, 4), (0, []))
+
+    def test_first_mismatch(self):
+        draft = list(range(31))
+        for i in range(32):
+            winners = draft[:i] + [99] + draft[i+1:] + ([0] if i < 31 else [])
+            self.assertEqual(ahead.verify(draft, winners), draft[:i] + [99])
+        with self.assertRaises(ValueError):
+            ahead.verify([1], [1])
+
+    def test_eligibility(self):
+        provider = SimpleNamespace(draft_model=None, tokenizer=SimpleNamespace(
+            encode=lambda *a, **kw: [1, 2], eos_token_ids={9}))
+        owner = SimpleNamespace(model_provider=provider, _is_distributed=False)
+        request = SimpleNamespace(request_type="chat", _voicelayer_stream=False, messages=[
+            {"content": "input\nVoiceLayer cleaned text to fix:\noutput"}])
+        for seed, temp, limit, enabled in [(0, 0, 12, True), (None, 0, 12, False),
+                                           (1, 0.3, 12, False), (0, 0, 1, False)]:
+            args = SimpleNamespace(seed=seed, max_tokens=limit, sampling=SimpleNamespace(temperature=temp))
+            self.assertEqual(bool(ahead.request_source(owner, (None, request, args))), enabled)
+
+        args = SimpleNamespace(seed=0, max_tokens=10, sampling=SimpleNamespace(temperature=0))
+        for stream in (True, None):
+            request._voicelayer_stream = stream
+            self.assertIsNone(ahead.request_source(owner, (None, request, args)))
+
+    def test_full_stock_replay_on_close_call(self):
+        for position, gap in [(0, 0.25), (1, 1.999), (2, 0.25), (3, 0.25), (4, 0.0), (4, 2.0)]:
+            with self.subTest(position=position, gap=gap), contextlib.redirect_stderr(io.StringIO()) as errors:
+                self.replay(position, gap)
+                self.assertEqual(errors.getvalue().splitlines(),
+                                 ["copy-ahead replaying this reply with stock generation"] if gap < 2.0 else [])
+
+    def test_late_model_failure_discards_partial_reply(self):
+        with contextlib.redirect_stderr(io.StringIO()) as errors:
+            self.replay(0, 5.0, fail_after_first=True)
+        self.assertEqual(errors.getvalue().splitlines(), ["copy-ahead unavailable, using stock generation",
+                                                          "copy-ahead replaying this reply with stock generation"])
+
+    def replay(self, position, gap, fail_after_first=False):
+        client = SimpleQueue()
+        saved = [90, 91, 92]
+        attempts = []
+        cache_rows = []
+        candidate = [1, 2, 8, 4, 9]
+        stock = [1, 2, 8, 6, 9]
+
+        decode = ahead.decode
+
+        def single(owner, item):
+            queue, _, _ = item
+            copying = ahead.current.get() is not None
+            attempts.append(copying)
+            self.assertTrue(client.empty())
+            self.assertEqual(saved, [90, 91, 92])
+            cache = [Layer()]
+            def forward(inputs, draft, work, terminal):
+                start = work[0].offset + len(inputs) - 3
+                work[0].ids[work[0].offset:] = inputs + draft
+                work[0].offset += len(inputs) + len(draft)
+                rows = [candidate[i] if i < len(candidate) else 0
+                        for i in range(start, start + len(draft) + 1)]
+                gaps = [gap if i == position else 5.0 for i in range(start, start + len(rows))]
+                return rows, rows, gaps
+            try:
+                if copying:
+                    def trial(*args):
+                        if fail_after_first:
+                            yield candidate[0], None
+                            raise ValueError()
+                        yield from decode([1, 2, 3, 4], [91, 92], cache, 5, {9}, forward)
+
+                    prompt = SimpleNamespace(tolist=lambda: [91, 92])
+                    options = dict(prompt_cache=cache, max_tokens=5, prompt_progress_callback=None,
+                                   prefill_step_size=128)
+                    with patch.object(ahead, "decode", trial):
+                        for token, _ in ahead.generate(None, None, [], {9}, prompt, None, options):
+                            queue.put(token)
+                    saved[:] = cache[0].ids[:cache[0].offset]
+                    cache_rows.extend(("batch", t) for t in saved[3:])
+                else:
+                    for token in stock:
+                        queue.put(token)
+                    saved.extend(stock)
+                    cache_rows.extend(("stock", t) for t in stock)
+                queue.put(None)
+            except Exception as error:
+                queue.put(error)
+
+        with patch.object(ahead, "request_source", return_value=([1], {9})):
+            settled = []
+            ahead.serve_single(single, None, (client, None, None), lambda: settled.append(client.empty()))
+        # Once, and before anything reached the client.
+        self.assertEqual(settled, [True])
+        retry = fail_after_first or gap < 2.0
+        expected = stock if retry else candidate
+        self.assertEqual(attempts, [True, False] if retry else [True])
+        self.assertEqual(list(iter(client.get_nowait, None)), expected)
+        self.assertTrue(client.empty())
+        self.assertEqual(saved, [90, 91, 92] + expected)
+        self.assertEqual(cache_rows, [("stock" if retry else "batch", t) for t in expected])
+
+    def exercise(self, source, gold, limit, close=None, fail_at=None):
+        cache = [Layer(), Layer()]
+        prompt = [91, 92]
+        calls = 0
+        delivered = []
+        def forward(inputs, draft, work, terminal):
+            nonlocal calls
+            calls += 1
+            for layer in work:
+                layer.ids[layer.offset:] = inputs + draft
+                layer.offset += len(inputs) + len(draft)
+            if calls == fail_at:
+                work[0].offset += 1
+            # Rows following a wrong input are deliberately meaningless.
+            start = work[0].offset - len(draft) - 3
+            winners = []
+            for i in range(len(draft) + 1):
+                j = start + i
+                winners.append(gold[j] if j < len(gold) and draft[:i] == gold[start:j] else 77)
+            # Invalid rows after a rejection must never trigger a close call.
+            gaps = [0.0 if token == 77 else 3.0 for token in winners]
+            return winners, winners, gaps
+
+        stream = ahead.decode(source, prompt, cache, limit, {9}, forward)
+        for token, row in stream:
+            self.assertEqual(token, row)
+            delivered.append(token)
+            self.assertEqual(delivered, gold[:len(delivered)])
+            for c in cache:
+                self.assertEqual(c.offset, 3 + len(delivered))
+                self.assertEqual(c.ids[:c.offset], [90] + prompt + delivered)
+            if len(delivered) == close:
+                stream.close()
+                break
+        self.assertEqual(delivered, gold[:close or limit])
+
+    def test_cache_at_every_stream_boundary(self):
+        gold = [1, 2, 8, 4, 5, 9]
+        for source in (gold, [1, 2, 3, 4, 5], [0], []):
+            for i in range(1, len(gold) + 1):
+                self.exercise(source, gold, i)
+                self.exercise(source, gold, 12, close=i)
+            self.exercise(source, gold, 12)
+
+    def test_cancel_inside_a_wide_pass(self):
+        # One pass proves 32 rows. The request stops after a few of them, and
+        # the prompt cache must end at the last token that was handed over.
+        gold = list(range(100, 140))
+        for close in (1, 5, 31, 32, 33):
+            self.exercise(gold, gold, 60, close=close)
+
+    def test_misaligned_cache_aborts_copy(self):
+        for i in (1, 2, 3):
+            with self.assertRaises(ValueError):
+                self.exercise([1, 2, 3, 4, 5], [1, 2, 8, 4, 5, 9], 6, fail_at=i)
+
+    def test_multiple_full_blocks(self):
+        gold = list(range(100, 201))
+        self.exercise(gold, gold, len(gold))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -933,7 +933,7 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...producerEnv() } });
     try {
       const deadline = Date.now() + 5000;
-      while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+      while ((!existsSync(ready) || existsSync(`${ready}.pending`)) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
       expect(existsSync(ready)).toBe(true);
       expect(existsSync(`${ready}.pending`)).toBe(false);
       expect(statSync(ready).mode & 0o777).toBe(0o600);

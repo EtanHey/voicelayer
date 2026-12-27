@@ -114,6 +114,11 @@ under `.test-tmp/<pid>-<nonce>/` (short names: macOS caps `sun_path` at 104 byte
 Suites that bind their own sockets use `testSocket()` with short basenames under
 the same `.test-tmp/<pid>-<nonce>/` root, so concurrent processes never share fixtures or
 touch the live `/tmp/voicelayer.sock` or `/tmp/voicelayer-mcp.sock`.
+On macOS the preload's kernel policy also refuses outbound TCP to the resident engines' ports,
+8880 (clone voice) and 8080 (polish), for the run and every child
+(`src/__tests__/setup/engine-network-fence.ts`), and the clone token file points at a missing file in
+the run folder. A test server on those two ports is refused too: use port 0. Not fenced:
+`QA_VOICE_GOLDEN_LIVE=1` runs, Linux, Python tests run on their own, and Swift tests.
 Every test child must pass `env: process.env` or an explicit isolated environment,
 including captured spawn functions and helper wrappers. Bun's default spawn env
 is its startup snapshot and omits preload mutations. The source guard derives test roots from package.json and scans colocated tests

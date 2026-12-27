@@ -1,6 +1,6 @@
 import { withChildFixtureEnv } from "../src/__tests__/setup/child-env";
 import { expect, test } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync, type SpawnSyncReturns } from "node:child_process";
@@ -97,7 +97,7 @@ for (const { suite, filter, passes } of [
   { suite: "deploy-check", filter: "readRepoGitCommit", passes: 3 },
 ]) {
   test(`${suite} fixtures resist inherited Git repository selection`, () => {
-    const root = mkdtempSync(join(tmpdir(), "voice-hostile-git-"));
+    const root = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "voice-hostile-git-"));
     try {
       const git = (args: string[]) => {
         const out = spawnSync("git", args, { env: cleanEnv, encoding: "utf8" });
@@ -116,6 +116,8 @@ for (const { suite, filter, passes } of [
         env: { ...cleanEnv, VOICELAYER_STATE_DIR: join(root, "state"), GIT_DIR: join(root, ".git"), GIT_INDEX_FILE: join(root, ".git/index") },
       }));
       assertChildSucceeded(suite, result, performance.now() - started);
+      // The nested preload creates the selected state folder, even if the suite never reads it.
+      expect(existsSync(join(root, "state"))).toBe(true);
       // A stale filter must fail rather than silently running zero fixtures.
       expect(result.stderr).toMatch(new RegExp(`^ ${passes} pass$`, "m"));
       expect(snapshot()).toEqual(before);

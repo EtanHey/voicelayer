@@ -57,6 +57,10 @@ def process_identity(pid):
                 argv.append(raw[offset:end])
                 offset = end + 1
             entries = raw[offset:].split(b"\0")
+            # macOS can expose argv but hide envp for live system tools like
+            # ioreg. Reobserve the whole group before authorizing any signal.
+            if not entries[0]:
+                return None
         elif sys.platform.startswith("linux"):
             argv = (Path("/proc") / str(pid) / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
             environ = (Path("/proc") / str(pid) / "environ").read_bytes()

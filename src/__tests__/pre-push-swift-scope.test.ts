@@ -105,7 +105,16 @@ function unknownMentions(file: string, text: string): string[] {
 }
 
 describe("the rule knows every repository file the Swift tests use", () => {
-  const testCode = tracked.filter((path) => path.startsWith("flow-bar/Tests/") && /\.(swift|py|c|h|m)$/.test(path));
+  const isTestSource = (path: string) => path.startsWith("flow-bar/Tests/") && /\.(swift|py|c|h|m|ts|js|mjs|sh)$/.test(path);
+  const testCode = tracked.filter(isTestSource);
+
+  test("script fixtures can introduce new repository dependencies", () => {
+    for (const ext of ["ts", "js", "mjs", "sh"]) {
+      const file = `flow-bar/Tests/Fixtures/read.${ext}`;
+      expect(isTestSource(file)).toBe(true);
+      expect(unknownMentions(file, '"../../src/stt.ts"')).not.toEqual([]);
+    }
+  });
 
   test("every name in the Swift test sources is known to the rule or reviewed here", () => {
     expect(testCode.length).toBeGreaterThan(300);
