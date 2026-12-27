@@ -834,6 +834,11 @@ public struct SettingsView: View {
     private let initialTermSheet: DictionaryTermEdit?
     /// A term deleted from Your terms that Undo can still put back (4 s; spec Dictionary).
     @State private var pendingDeletion: DictionaryPendingDeletion?
+    // Keep the deadline, keyboard Undo and deferred commit on the same clock in hosted tests.
+    var deletionNow: () -> Date = { Date() }
+    var deletionSleep: (TimeInterval) async throws -> Void = { delay in
+        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
     @State private var hoveredTermRowID: String?
     /// True once the user works the list (click, arrow, Delete) and until focus leaves the list and its row actions.
     /// Focus AppKit assigns on its own (the key-view loop, a window ordering front) never shows the selection
@@ -3102,10 +3107,10 @@ public struct SettingsView: View {
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.2), value: pendingDeletion)
         .task(id: pendingDeletion?.deadline) {
             guard let deadline = pendingDeletion?.deadline else { return }
-            let delay = deadline.timeIntervalSinceNow
-            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            let delay = deadline.timeIntervalSince(deletionNow())
+            if delay > 0 { try? await deletionSleep(delay) }
             guard !Task.isCancelled else { return }
-            DictionaryDeletion.commitIfExpired(now: Date(), pending: &pendingDeletion, commit: commitDeletion)
+            DictionaryDeletion.commitIfExpired(now: deletionNow(), pending: &pendingDeletion, commit: commitDeletion)
         }
         .modifier(DictionaryTermEditorPresentation(edit: $termSheet, inDrawer: notchEmbeddedTab != nil) { edit in
             DictionaryAddSheetView(edit: edit, existingEntries: localEntries, onSave: { saved in
@@ -3440,7 +3445,7 @@ public struct SettingsView: View {
         let rows = dictionaryDisplayIndex.entries(source: "personal", matching: dictionarySearch).map(\.rowID)
         let nextSelection = DictionaryDeletion.selection(afterRemoving: rowID, from: rows)
         guard DictionaryDeletion.begin(
-            canonical, localEntries: &localEntries, pending: &pendingDeletion, now: Date(), commit: commitDeletion
+            canonical, localEntries: &localEntries, pending: &pendingDeletion, now: deletionNow(), commit: commitDeletion
         ) != nil else { return }
         if selectedTermRowID == rowID { selectedTermRowID = nextSelection }
         if hoveredTermRowID == rowID { hoveredTermRowID = nil }
@@ -3452,7 +3457,7 @@ public struct SettingsView: View {
     }
 
     private func undoDeletion() {
-        guard let entry = DictionaryDeletion.undo(localEntries: &localEntries, pending: &pendingDeletion, now: Date())
+        guard let entry = DictionaryDeletion.undo(localEntries: &localEntries, pending: &pendingDeletion, now: deletionNow())
         else { return }
         selectedTermRowID = STTDictionaryDisplayEntry(source: "personal", entry: entry).rowID
         pendingScrollRowID = selectedTermRowID

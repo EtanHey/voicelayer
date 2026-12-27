@@ -28,7 +28,8 @@ final class DictionaryPaneTests: XCTestCase {
         XCTAssertTrue(section.contains(".focused($focusedEditorField, equals: .list)"))
         XCTAssertTrue(section.contains(
             ".keyboardShortcut(focusedEditorField == .search ? nil : KeyboardShortcut(\"z\", modifiers: .command))"))
-        XCTAssertTrue(section.contains("DictionaryDeletion.commitIfExpired(now: Date(), pending: &pendingDeletion"))
+        XCTAssertTrue(source.contains("var deletionNow: () -> Date = { Date() }"))
+        XCTAssertTrue(section.contains("DictionaryDeletion.commitIfExpired(now: deletionNow(), pending: &pendingDeletion"))
         let dismissal = try XCTUnwrap(section.components(separatedBy: "\n        .onDisappear {")
             .dropFirst().first?.components(separatedBy: "\n        }").first)
         XCTAssertTrue(dismissal.contains("termRemoval = nil"), "Leaving the tab dismisses confirmation")
