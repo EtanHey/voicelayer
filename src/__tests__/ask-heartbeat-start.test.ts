@@ -78,7 +78,9 @@ describe("voice_ask heartbeat starts with the flow", () => {
     if (savedState === undefined) delete process.env.QA_VOICE_RECORDING_STATE_PATH;
     else process.env.QA_VOICE_RECORDING_STATE_PATH = savedState;
     rmSync(root, { recursive: true, force: true });
-    expect(askTimeouts.size).toBe(0);
+    const leftArmed = askTimeouts.size;
+    for (const timer of askTimeouts) clearTimeout(timer as Timer); // Also when the case itself failed.
+    expect(leftArmed).toBe(0);
   });
 
   /** After the call settles, no further frame may arrive. */
