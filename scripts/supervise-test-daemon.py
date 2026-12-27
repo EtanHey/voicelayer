@@ -284,13 +284,13 @@ def cleanup_group(run_dir):
 
 def check_run_path(run_dir):
     # Diagnostic only. Never signal on argv evidence or echo the snapshot.
-    path = os.fsencode(run_dir)
+    path = re.compile(re.escape(os.fsencode(run_dir)) + rb"""(?=$|[/\s'"])""")
 
     def matching_pids():
         rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="])
         for row in rows.splitlines():
             fields = row.split(None, 1)
-            if len(fields) == 2 and path in fields[1]:
+            if len(fields) == 2 and path.search(fields[1]):
                 pid = int(fields[0])
                 if pid != os.getpid():  # our own --cleanup argument
                     yield pid

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the actual hook runner with cheap Swift/Bun-suite shims, no live audio.
 set -euo pipefail
+unset VOICELAYER_PUSH_RANGE
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PYTHONDONTWRITEBYTECODE=1
 exec python3 - "$ROOT" "$@" <<'PY'

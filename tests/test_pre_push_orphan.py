@@ -1,5 +1,6 @@
 """Run the real hook's Bun stage in a disposable repo and test cleanup independently."""
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -103,6 +104,19 @@ if __name__ == '__main__': unittest.main()
                             [("M", "release-proofs/v1.json", "100644", "100644")]):
                 diff.return_value = entries
                 self.assertFalse(parts.can_omit_orphan())
+
+    def test_run_path_boundary(self):
+        check = runpy.run_path(str(ROOT / "scripts/supervise-test-daemon.py"))["check_run_path"]
+        folder = b"/fixture/voicelayer-run-tests.1234"
+        with patch.object(subprocess, "check_output") as snapshot, patch.object(subprocess, "run") as name, \
+                patch("time.monotonic", side_effect=[0, 6] * 5):
+            name.return_value.stdout = b"helper"
+            snapshot.return_value = b"123 helper " + folder + b"5/bun.log"
+            check(folder)
+            for suffix in (b"", b"/bun.log", b'"', b" --flag"):
+                snapshot.return_value = b"123 helper " + folder + suffix
+                with self.assertRaisesRegex(RuntimeError, "pid=123 "):
+                    check(folder)
 
     def test_exiting_helper(self):
         with tempfile.TemporaryDirectory() as tmp:
