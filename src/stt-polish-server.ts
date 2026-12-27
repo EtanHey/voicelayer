@@ -83,7 +83,7 @@ export interface EnsureSTTPolishServerOptions {
   presenceRetry?: boolean;
   /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
   ownerWatchChecks?: number;
-  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
+  /** Test override for binary flag support. Only stock launches run `--help`. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
 
@@ -138,18 +138,28 @@ export const POLISH_PROMPT_CACHE_ENTRIES = 1;
 export const POLISH_PROMPT_CACHE_BYTES = 768 * 1024 * 1024; // passed for batched use; inert on our path
 export const POLISH_CACHE_GROWTH_BUDGET_BYTES = 768 * 1024 * 1024;
 type CacheCapSupport = { size: boolean; bytes: boolean };
-const cacheCapSupport = new Map<string, Promise<CacheCapSupport>>();
 
-/** Older mlx_lm builds reject unknown flags and would never start, so ask the binary first. */
-async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport> {
+// Older mlx_lm builds reject unknown flags. Copy-ahead checks its own installed package.
+async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport | null> {
   try {
     const proc = Bun.spawn([binary, "--help"], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 15_000);
-    const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    clearTimeout(timer);
-    return { size: out.includes("--prompt-cache-size"), bytes: out.includes("--prompt-cache-bytes") };
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill("SIGKILL"); } catch {}
+    }, 15_000);
+    try {
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+      ]);
+      const help = out + "\n" + err;
+      if (timedOut || code !== 0 || !/^\s*usage:/im.test(help)) return null;
+      return { size: help.includes("--prompt-cache-size"), bytes: help.includes("--prompt-cache-bytes") };
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
-    return { size: false, bytes: false };
+    return null;
   }
 }
 
@@ -162,14 +172,13 @@ export function polishCacheArgs(support: CacheCapSupport): string[] {
 }
 
 async function polishCacheCapArgs(binary: string, options: EnsureSTTPolishServerOptions): Promise<string[]> {
-  let support: Promise<CacheCapSupport>;
-  if (options.probeCacheCaps) {
-    support = options.probeCacheCaps(binary).then(value => typeof value === "boolean" ? { size: value, bytes: value } : value);
-  } else {
-    support = cacheCapSupport.get(binary) ?? binarySupportsCacheCaps(binary);
-    cacheCapSupport.set(binary, support);
+  // A package can change without its console script changing.
+  const support = await (options.probeCacheCaps ?? binarySupportsCacheCaps)(binary);
+  if (support === null) {
+    (options.log ?? console.error)("[voicelayer] Polish cache flags unknown, retrying on the next stock launch");
+    return [];
   }
-  return polishCacheArgs(await support);
+  return polishCacheArgs(typeof support === "boolean" ? { size: support, bytes: support } : support);
 }
 
 /** Byte budget decision, shared by the daemon and the real-server test. */
@@ -551,7 +560,6 @@ export function resetSTTPolishServerManagerForTests(): void {
   copyAheadCrashed = false;
   copyAheadSlowStarts = 0;
   presenceWatchSpent = null;
-  cacheCapSupport.clear();
   polishBaseline = null;
   awaitingModelLoad = false;
   budget = { state: "ok" };
@@ -1127,7 +1135,7 @@ export async function polishLaunchSpec(binary: string, port: number, env: STTPol
   const copyAhead = !copyAheadCrashed && /^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "");
   const args = [
     ...command, "--model", DEFAULT_POLISH_MODEL, "--host", DEFAULT_POLISH_HOST, "--port", String(port),
-    ...(await polishCacheCapArgs(binary, options)),
+    ...(copyAhead && !options.probeCacheCaps ? polishCacheArgs({ size: true, bytes: true }) : await polishCacheCapArgs(binary, options)),
   ];
   const childEnv: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.env ?? process.env)) {

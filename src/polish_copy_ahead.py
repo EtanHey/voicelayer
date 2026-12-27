@@ -1,8 +1,10 @@
 """Copy-ahead greedy decoding for VoiceLayer's installed mlx_lm.server."""
 from contextvars import ContextVar
+import ast
 from copy import copy
 import importlib
 import importlib.metadata
+import importlib.util
 import math
 import os
 import hmac
@@ -10,6 +12,8 @@ import io
 import json
 import sys
 import threading
+import platform
+import time
 
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
 # Any other pair may score words differently, so it turns the whole feature off.
@@ -264,7 +268,85 @@ def share_table(detokenizer):
     detokenizer.__init__ = init
 
 
-def install():
+def install_hold(generator, mx):
+    """MLX-LM 0.31.3 runs all three methods on its generation thread."""
+    generate_loop = generator._generate
+    single = generator._serve_single
+    take = generator._next_request
+
+    def release(owner):
+        # server.main sets the entire recommended working set at startup.
+        # Restoring that value here would rewire the model on expiry.
+        if owner._hold_until:
+            mx.set_wired_limit(0)
+            owner._hold_until = 0
+
+    def disable(owner):
+        if owner._hold_failed:
+            return  # Subsequent idle waits retry release once each.
+        owner._hold_failed = True
+        say("memory hold unavailable")
+        try:
+            release(owner)
+        except Exception:
+            pass
+
+    def loop(owner):
+        owner._hold_until = 0
+        owner._hold_limit = None
+        owner._hold_failed = owner._is_distributed
+        try:
+            return generate_loop(owner)
+        finally:
+            try:
+                release(owner)
+            except Exception:
+                disable(owner)
+
+    def serve(owner, item):
+        result = single(owner, item)
+        # The first prompt sizes the hold. Later one-token probes aren't takes.
+        if owner._hold_failed or (owner._hold_limit is not None and item[2].max_tokens == 1):
+            return result
+        try:
+            if owner._hold_limit is None:
+                # Drop unused warm-up buffers before MLX shrinks the set.
+                mx.clear_cache()
+                cap = mx.device_info()["max_recommended_working_set_size"] // 8
+                active = mx.get_active_memory()
+                if min(active, cap) <= 0:
+                    raise ValueError()
+                owner._hold_limit = min(active + (64 << 20), cap)
+            if not owner._hold_until:
+                mx.set_wired_limit(owner._hold_limit)
+            owner._hold_until = time.monotonic() + 600
+        except Exception:
+            disable(owner)
+        return result
+
+    def wait(owner, timeout=None):
+        # None is a nonblocking check within a live batch. Only replace
+        # the idle queue wait. A put wakes it immediately, even at expiry.
+        if timeout is None or not owner._hold_until:
+            return take(owner, timeout)
+        delay = .5 if owner._hold_failed else max(0, min(.5, owner._hold_until - time.monotonic()))
+        item = take(owner, delay)
+        if item is None and not owner._stop and owner.requests.empty():
+            try:
+                if owner._hold_failed or time.monotonic() >= owner._hold_until:
+                    release(owner)
+                else:
+                    mx.eval(mx.array([1]) + 1)
+            except Exception:
+                disable(owner)
+        return item
+
+    generator._generate = loop
+    generator._serve_single = serve
+    generator._next_request = wait
+
+
+def install(hold=False):
     from mlx_lm import server
     from mlx_lm.models.cache import KVCache
     from mlx_lm.models.qwen3 import Model
@@ -316,6 +398,8 @@ def install():
     server.APIHandler.handle_chat_completions = chat_request
     server.ResponseGenerator._serve_single = serve
     gen.generate_step = step
+    if hold:
+        install_hold(server.ResponseGenerator, mx)
 
 
 def unique_object(pairs):
@@ -384,6 +468,29 @@ def start_server(credential):
     server.main()
 
 
+def drop_unknown_limits(args):
+    """The daemon always passes both. An option MLX-LM does not know would end the server.
+
+    Read from the package this launch will run, so an update leaves no old answer.
+    """
+    try:
+        folder = importlib.util.find_spec("mlx_lm").submodule_search_locations[0]
+        with open(os.path.join(folder, "server.py"), encoding="utf-8") as file:
+            tree = ast.parse(file.read())
+        declared = {
+            arg.value for call in ast.walk(tree)
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute)
+            and call.func.attr == "add_argument"
+            for arg in call.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+        }
+    except Exception:
+        declared = set()
+    for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
+        if option in args and option not in declared:
+            at = args.index(option)
+            del args[at:at+2]
+
+
 def main():
     credential = os.environ.pop("VOICELAYER_POLISH_CREDENTIAL", "")
     if not credential:
@@ -394,11 +501,16 @@ def main():
     if not getattr(sys.flags, "safe_path", False):
         sys.path[0] = os.path.dirname(os.path.realpath(sys.argv[0]))
     if generation == "stock":
+        say("stock generation, memory hold off")
         return start_server(credential)
+    drop_unknown_limits(sys.argv)
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
-            install()
+            hold = (versions == ("0.31.3", "0.31.2")
+                    and os.environ.get("VOICELAYER_STT_HOLD_MEMORY") != "0"
+                    and int(platform.mac_ver()[0].split(".")[0] or 0) >= 15)
+            install(hold)
             say("installed")
         else:
             say("off: MLX-LM {} with MLX {} is not a checked pair, using stock generation".format(*versions))
