@@ -257,6 +257,10 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         self.assertEqual(runner.by_bundle(self.root, mixed), [(whole, mixed)])
         unit = self.root / "VoiceBarTests.xctest"
         unit.mkdir()
+        # A build by another Swift version left in the folder: neither kind is trusted.
+        with self.assertRaisesRegex(SystemExit, "Two kinds .*VoiceBarTests.xctest. Clear"):
+            runner.by_bundle(self.root, mixed)
+        whole.rmdir()
         # One target's bundle alone never stands in for the other target.
         with self.assertRaisesRegex(SystemExit, "Missing XCTest bundle .*VoiceBarUITests"):
             runner.by_bundle(self.root, mixed)

@@ -175,8 +175,13 @@ def by_bundle(directory, cases):
     for case in cases:
         targets.setdefault(case.split(".")[0], []).append(case)
     chosen = [(directory / f"{target}.xctest", part) for target, part in targets.items()]
-    if not any(bundle.is_dir() for bundle, _ in chosen):
-        chosen = [(directory / "VoiceBarPackageTests.xctest", cases)]
+    package = directory / "VoiceBarPackageTests.xctest"
+    if package.is_dir():
+        # Another Swift version's build is still in this folder, and which one is current is unknown.
+        if old := [bundle.name for bundle, _ in chosen if bundle.is_dir()]:
+            raise SystemExit(f"Two kinds of XCTest bundle in {directory}: {package.name} and "
+                             f"{', '.join(old)}. Clear this build folder, then run again")
+        chosen = [(package, cases)]
     for bundle, _ in chosen:
         if not bundle.is_dir():
             raise SystemExit(f"Missing XCTest bundle {bundle}")
