@@ -166,6 +166,17 @@ await child.exited;""")
         self.assertEqual(len((hook.root / ".git/settings").read_text().splitlines()), 1)
         self.assertNotIn("Bun part ", hook.output)
 
+    def test_without_waitid(self):
+        hook = self.fixture(0)
+        (hook.root / ".git/sitecustomize.py").write_text(
+            "import os\nif hasattr(os, 'waitid'): del os.waitid\n")
+        hook.env["PYTHONPATH"] = str(hook.root / ".git")
+        self.assertEqual(hook.push(), 0, hook.output)
+        self.assertIn("os.waitid", hook.output)
+        self.assertNotIn("Bun part ", hook.output)
+        self.assertEqual(len((hook.root / ".git/settings").read_text().splitlines()), 1)
+        self.assertEqual([hook.runs(i) for i in range(6)], [1]*6)
+
     def test_whole(self):
         for flag, value in [("VOICELAYER_BUN_PARTS", "1"), ("VOICELAYER_TEST_REQUIRE_SPEECH", "1")]:
             hook = self.fixture(0)

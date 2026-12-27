@@ -222,7 +222,10 @@ fi
 record_status "hidutil F5 relay plist" "$hidutil_plist_status"
 
 printf '\n== Bun tests ==\n'
-if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ] && [ "${VOICELAYER_BUN_PARTS:-}" != 1 ]; then
+if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ] && [ "${VOICELAYER_BUN_PARTS:-}" != 1 ] &&
+   python3 -B -c 'import os, sys
+if not hasattr(os, "waitid"):
+    sys.exit("[pre-push] Python lacks os.waitid, running the full Bun suite in one process")'; then
   # Bash defers traps during a foreground command. wait lets the hook forward
   # cancellation even when only the shell received the signal.
   cancel_parts() {
