@@ -27,31 +27,39 @@ final class AudioIngestionTests: XCTestCase {
 
     func testListeningModeAcceptsCleanSpeech() async throws {
         let virtualMic = VirtualAudioEngine(mockFile: "clean_speech.wav")
-        let gate = ListeningNoiseGate(expectedTranscript: "Run the tests and commit the changes")
+        let gate = ListeningNoiseGate()
 
         let result = try await gate.waitForSpeechCandidate(from: virtualMic, timeout: 0.5)
 
         XCTAssertTrue(result.didTriggerRecording)
         XCTAssertLessThanOrEqual(result.timeToFirstSpeech, 0.5)
-        XCTAssertEqual(result.transcription, "Run the tests and commit the changes")
+    }
+
+    func testFinalTranscriptionPreservesEveryWord() {
+        var saved: [RecentTranscriptionEntry] = []
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] },
+            recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] },
+            recentTranscriptionEntriesSaver: { saved = $0 }
+        )
+        let words = "Use red, no, blue for the fi… final label"
+        state.handleEvent(["type": "transcription", "text": words, "partial": false])
+
+        XCTAssertEqual(state.transcript, words)
+        XCTAssertEqual(saved.first?.text, words)
     }
 }
 
 private struct ListeningGateResult {
     let didTriggerRecording: Bool
     let timeToFirstSpeech: TimeInterval
-    let transcription: String?
 }
 
 private struct ListeningNoiseGate {
     // Backend speech-trigger sensitivity is intentionally stricter than the
     // pill waveform's visual animation threshold.
     private let floor: Float = 0.85
-    private let expectedTranscript: String?
-
-    init(expectedTranscript: String? = nil) {
-        self.expectedTranscript = expectedTranscript
-    }
 
     func waitForSpeechCandidate(
         from audioSource: AudioStreamable,
@@ -64,8 +72,7 @@ private struct ListeningNoiseGate {
             if buffer.normalizedAveragePower >= Double(floor) {
                 return ListeningGateResult(
                     didTriggerRecording: true,
-                    timeToFirstSpeech: elapsed,
-                    transcription: expectedTranscript
+                    timeToFirstSpeech: elapsed
                 )
             }
 
@@ -77,8 +84,7 @@ private struct ListeningNoiseGate {
 
         return ListeningGateResult(
             didTriggerRecording: false,
-            timeToFirstSpeech: elapsed,
-            transcription: nil
+            timeToFirstSpeech: elapsed
         )
     }
 }

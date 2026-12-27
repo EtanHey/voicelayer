@@ -59,24 +59,39 @@ def whole_list(answer: dict, key: str) -> list[dict]:
     return answer[key]
 
 
-def jobs_to_prove(workflow: str, sha: str) -> dict[str, str]:
-    """Each job main may skip, with the step that does the testing.
+def jobs_to_prove(workflow: str, sha: str) -> dict[str, list[str]]:
+    """Each job main may skip, with the steps that do the testing.
 
     The step matters: a release-only PR reports `Swift (VoiceBar)` green without running it.
     """
     if workflow == ".github/workflows/ci.yml":
-        return {"Swift (VoiceBar)": "Swift tests"}
+        return {"Swift (VoiceBar)": ["Swift tests"]}
     if workflow == ".github/workflows/e2e-2.4.yml":
-        return {"isolated": "Run bash scripts/e2e-2.4.sh --report .build.noindex/e2e-2.4/report.json"}
+        return {"isolated": ["Run bash scripts/e2e-2.4.sh --report .build.noindex/e2e-2.4/report.json"]}
     if workflow == ".github/workflows/formal.yml":
         files = git("ls-tree", "-r", "--name-only", sha, "--", "formal").splitlines()
         models = [match.group(1) for match in (re.fullmatch(r"formal/([^/]+)/check\.sh", path) for path in files) if match]
-        if models:
-            return {f"TLC and conformance ({model})": "Check formal runner, including exact-property mutants" for model in models}
+        # Read the merge's table as data only. Independently account for every check.sh.
+        groups = {}
+        listed = []
+        for group, model, _ in json.loads(git("show", f"{sha}:scripts/formal-groups.json")):
+            # This trusted copy runs from before the merge. Never import the PR's scheduler.
+            if model == "speech-queue":
+                if group != model:
+                    raise Refuse("speech-queue needs its own jobs")
+                for part in ("replay", "isolated", "cross-1", "cross-2", "cross-3", "cross-4"):
+                    groups[f"TLC and conformance ({model}-{part})"] = [f"Check {model}"]
+            else:
+                if group.startswith("speech-queue-"):
+                    raise Refuse("reserved speech-queue job")
+                groups.setdefault(f"TLC and conformance ({group})", []).append(f"Check {model}")
+            listed.append(model)
+        if models and sorted(listed) == sorted(models):
+            return {name: steps + ["Verify every model ran"] for name, steps in groups.items()}
     raise Refuse(f"no list of jobs to prove for {workflow}")
 
 
-def prove(workflow: str, sha: str, before: str) -> str:
+def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] = ()) -> str:
     commits = git("rev-list", "--parents", "-n", "1", sha).split()
     if len(commits) != 3:
         raise Refuse(f"{sha[:9]} is not a merge of one pull request")
@@ -109,12 +124,16 @@ def prove(workflow: str, sha: str, before: str) -> str:
         raise Refuse(f"main has other files than the tested commit {named[0][:9]}")
 
     needed = jobs_to_prove(workflow, sha)
-    for name, step in needed.items():
+    if swift_steps:
+        # A later PR may reuse only real builds, even if main reused the Swift job.
+        needed["Swift (VoiceBar)"].extend(swift_steps)
+    for name, steps in needed.items():
         found = [job for job in jobs if job["name"] == name]
         if len(found) != 1 or found[0]["conclusion"] != "success":
             raise Refuse(f"{name} was {found[0]['conclusion'] if found else 'missing'} in run {run['id']}")
-        if [each["conclusion"] for each in found[0]["steps"] if each["name"] == step] != ["success"]:
-            raise Refuse(f"{name} was green in run {run['id']} without running '{step}'")
+        for step in steps:
+            if [each["conclusion"] for each in found[0]["steps"] if each["name"] == step] != ["success"]:
+                raise Refuse(f"{name} was green in run {run['id']} without running '{step}'")
     return f"run {run['id']} tested the same files as {named[0][:9]} and was green in all {len(needed)} job(s) skipped here"
 
 

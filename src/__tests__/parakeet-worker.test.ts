@@ -4,6 +4,13 @@ import { mkdirSync, writeFileSync } from "fs";
 import { testTmp } from "./setup/test-tmp";
 import { join } from "path";
 
+test("Parakeet holds memory only between takes and releases it on expiry or exit", async () => {
+  const proc = Bun.spawn(["python3", "-B", join(import.meta.dir, "parakeet-hold.py")], {
+    env: process.env, stdout: "inherit", stderr: "inherit",
+  });
+  expect(await proc.exited).toBe(0);
+});
+
 test("Python worker persistence, full frames, errors and fatal stop", async () => {
   const root = testTmp("parakeet-python"); mkdirSync(root, { recursive: true });
   const script = join(root, "fake-runtime.py");

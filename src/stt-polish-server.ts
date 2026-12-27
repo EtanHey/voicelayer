@@ -1,4 +1,5 @@
 import { dlopen, ptr } from "bun:ffi";
+import { randomBytes } from "node:crypto";
 import { residencyBusy } from "./model-residency-busy";
 import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
@@ -13,6 +14,8 @@ import { resolveBinary } from "./resolve-binary";
 import { appendControlLayerEvent } from "./control-layer-journal";
 import {
   DEFAULT_POLISH_ENDPOINT,
+  bindPolishLaunch,
+  polishHttpOptions,
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
   getSTTPolishMode,
@@ -37,6 +40,7 @@ type StderrTail = {
 type SpawnPolishProcess = (
   args: string[],
   options: {
+    stdin: "pipe";
     stdout: "pipe";
     stderr: "pipe";
     env: Record<string, string>;
@@ -79,7 +83,7 @@ export interface EnsureSTTPolishServerOptions {
   presenceRetry?: boolean;
   /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
   ownerWatchChecks?: number;
-  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
+  /** Test override for binary flag support. Only stock launches run `--help`. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
 
@@ -96,12 +100,9 @@ let copyAheadSlowStarts = 0;
 // Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
 const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
 
-// On by default. The launcher itself runs the stock server on any version pair it does not list.
-// Any set value that is not a yes is a no, so a mistyped off switch still works.
 // Use the console script's own interpreter. A different python on PATH may
 // have a completely different MLX installation. Keep the script in argv for ps.
-function polishCommand(binary: string, env: STTPolishEnv, log: (message: string) => void): string[] {
-  if (copyAheadCrashed || !/^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "")) return [binary];
+function polishCommand(binary: string): string[] | null {
   try {
     const launcher = join(import.meta.dir, "polish_copy_ahead.py");
     accessSync(launcher, constants.R_OK);
@@ -114,9 +115,8 @@ function polishCommand(binary: string, env: STTPolishEnv, log: (message: string)
     } finally {
       closeSync(fd);
     }
-  } catch { /* Missing launcher or unreadable script. Keep stock startup. */ }
-  log("[voicelayer-polish] copy-ahead unavailable, using stock launcher");
-  return [binary];
+  } catch { /* Unavailable launcher or interpreter. */ }
+  return null;
 }
 
 /**
@@ -138,18 +138,28 @@ export const POLISH_PROMPT_CACHE_ENTRIES = 1;
 export const POLISH_PROMPT_CACHE_BYTES = 768 * 1024 * 1024; // passed for batched use; inert on our path
 export const POLISH_CACHE_GROWTH_BUDGET_BYTES = 768 * 1024 * 1024;
 type CacheCapSupport = { size: boolean; bytes: boolean };
-const cacheCapSupport = new Map<string, Promise<CacheCapSupport>>();
 
-/** Older mlx_lm builds reject unknown flags and would never start, so ask the binary first. */
-async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport> {
+// Older mlx_lm builds reject unknown flags. Copy-ahead checks its own installed package.
+async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport | null> {
   try {
     const proc = Bun.spawn([binary, "--help"], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 15_000);
-    const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    clearTimeout(timer);
-    return { size: out.includes("--prompt-cache-size"), bytes: out.includes("--prompt-cache-bytes") };
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill("SIGKILL"); } catch {}
+    }, 15_000);
+    try {
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+      ]);
+      const help = out + "\n" + err;
+      if (timedOut || code !== 0 || !/^\s*usage:/im.test(help)) return null;
+      return { size: help.includes("--prompt-cache-size"), bytes: help.includes("--prompt-cache-bytes") };
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
-    return { size: false, bytes: false };
+    return null;
   }
 }
 
@@ -162,14 +172,13 @@ export function polishCacheArgs(support: CacheCapSupport): string[] {
 }
 
 async function polishCacheCapArgs(binary: string, options: EnsureSTTPolishServerOptions): Promise<string[]> {
-  let support: Promise<CacheCapSupport>;
-  if (options.probeCacheCaps) {
-    support = options.probeCacheCaps(binary).then(value => typeof value === "boolean" ? { size: value, bytes: value } : value);
-  } else {
-    support = cacheCapSupport.get(binary) ?? binarySupportsCacheCaps(binary);
-    cacheCapSupport.set(binary, support);
+  // A package can change without its console script changing.
+  const support = await (options.probeCacheCaps ?? binarySupportsCacheCaps)(binary);
+  if (support === null) {
+    (options.log ?? console.error)("[voicelayer] Polish cache flags unknown, retrying on the next stock launch");
+    return [];
   }
-  return polishCacheArgs(await support);
+  return polishCacheArgs(typeof support === "boolean" ? { size: support, bytes: support } : support);
 }
 
 /** Byte budget decision, shared by the daemon and the real-server test. */
@@ -434,6 +443,14 @@ export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishP
 }
 
 let polishProcess: ManagedPolishProcess | null = null;
+let releasePolishLaunch: (() => void) | undefined;
+
+function clearPolishProcess() {
+  releasePolishLaunch?.();
+  releasePolishLaunch = undefined;
+  polishProcess = null;
+}
+
 let stoppingPolishProcess: ManagedPolishProcess | null = null;
 let polishLaunch: Promise<STTPolishServerStatus> | null = null;
 let queuedPolishDeadline = 0;
@@ -532,7 +549,7 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
   }
   if (!retainReapedOwners) {
     reapedOwnerPids.clear();
-    polishProcess = null;
+    clearPolishProcess();
     stoppingPolishProcess = null;
   }
 }
@@ -543,7 +560,6 @@ export function resetSTTPolishServerManagerForTests(): void {
   copyAheadCrashed = false;
   copyAheadSlowStarts = 0;
   presenceWatchSpent = null;
-  cacheCapSupport.clear();
   polishBaseline = null;
   awaitingModelLoad = false;
   budget = { state: "ok" };
@@ -628,7 +644,7 @@ export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishSer
       exited = await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_SHUTDOWN_STEP_MS, options);
     } catch { exited = false; }
     if (!exited) { confirmed = false; continue; }
-    if (polishProcess === proc) polishProcess = null;
+    if (polishProcess === proc) clearPolishProcess();
     if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
   }
   if (!confirmed) (options.log ?? console.error)('[voicelayer] {"event":"polish_shutdown_unconfirmed"}');
@@ -649,7 +665,7 @@ export async function stopSTTPolishServerAndWait(): Promise<void> {
   if (!(await escalatePolishProcessExit(proc, POLISH_STOP_EXIT_TIMEOUT_MS))) {
     throw new Error(`Polish server unload unconfirmed (PID ${proc.pid})`);
   }
-  if (polishProcess === proc) polishProcess = null;
+  if (polishProcess === proc) clearPolishProcess();
   if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
 }
 
@@ -761,18 +777,9 @@ async function startAndWaitForPolishServer(
   const existingPid = existingPolishOwner(options);
   if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
 
-  const command = polishCommand(binary, env, log);
-  const copyAhead = command.length > 1;
-  const args = [
-    ...command,
-    "--model",
-    DEFAULT_POLISH_MODEL,
-    "--host",
-    DEFAULT_POLISH_HOST,
-    "--port",
-    String(DEFAULT_POLISH_PORT),
-    ...(await polishCacheCapArgs(binary, options)),
-  ];
+  const spec = await polishLaunchSpec(binary, DEFAULT_POLISH_PORT, env, options);
+  if (!spec) return { status: "launch-failed", error: "Polish Python launcher unavailable" };
+  const { args, childEnv, copyAhead } = spec;
   if (cancelled()) return { status: "disabled" };
   appendEvent(
     "transcription.polish_server_starting",
@@ -793,7 +800,8 @@ async function startAndWaitForPolishServer(
   if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
   ownerWatch = null;
   if (shuttingDown) return { status: "disabled" };
-  const proc = spawnPolishServer(args, options);
+  const proc = spawnPolishServer(args, options, childEnv);
+  releasePolishLaunch = bindPolishLaunch(endpoint, childEnv.VOICELAYER_POLISH_CREDENTIAL, proc.exited);
   polishProcess = proc;
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
   polishBaseline = null;
@@ -812,7 +820,7 @@ async function startAndWaitForPolishServer(
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
       if (polishProcess !== proc && stoppingPolishProcess !== proc) return;
-      if (polishProcess === proc) polishProcess = null;
+      if (polishProcess === proc) clearPolishProcess();
       if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
       publishSTTPolishServerStatus({ status: "stopped" });
     },
@@ -1021,7 +1029,7 @@ function getDefaultPolishPortOwnerPids(
 function existingPolishOwner(options: EnsureSTTPolishServerOptions): number | undefined {
   if (polishProcess) {
     if (isPolishProcessAlive(polishProcess.pid, options)) return polishProcess.pid;
-    polishProcess = null;
+    clearPolishProcess();
   }
   // A terminating orphan can release its port before releasing its model.
   for (const pid of reapedOwnerPids) {
@@ -1118,18 +1126,34 @@ function isExecutableFile(path: string): boolean {
   }
 }
 
+export async function polishLaunchSpec(binary: string, port: number, env: STTPolishEnv,
+  options: EnsureSTTPolishServerOptions) {
+  const command = polishCommand(binary) ?? (options.spawn
+    ? ["python3", "-B", join(import.meta.dir, "polish_copy_ahead.py"), binary] : null);
+  if (!command) return null;
+  // The launcher checks version support separately. Only a recognized yes or an unset switch opts in.
+  const copyAhead = !copyAheadCrashed && /^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "");
+  const args = [
+    ...command, "--model", DEFAULT_POLISH_MODEL, "--host", DEFAULT_POLISH_HOST, "--port", String(port),
+    ...(copyAhead && !options.probeCacheCaps ? polishCacheArgs({ size: true, bytes: true }) : await polishCacheCapArgs(binary, options)),
+  ];
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(options.env ?? process.env)) {
+    if (typeof value === "string") childEnv[key] = value;
+  }
+  childEnv.VOICELAYER_POLISH_CREDENTIAL = randomBytes(32).toString("hex");
+  childEnv.VOICELAYER_POLISH_GENERATION = copyAhead ? "copy" : "stock";
+  return { args, copyAhead, childEnv };
+}
+
 function spawnPolishServer(
   args: string[],
   options: EnsureSTTPolishServerOptions,
+  env: Record<string, string>,
 ): ManagedPolishProcess {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(options.env ?? process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return (
-    options.spawn?.(args, { stdout: "pipe", stderr: "pipe", env }) ??
-    Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env })
-  );
+  // Keep the stdin writer open for this child's lifetime. It carries no data.
+  const pipes = { stdin: "pipe", stdout: "pipe", stderr: "pipe", env } as const;
+  return options.spawn?.(args, pipes) ?? Bun.spawn(args, pipes);
 }
 
 function drainPolishServerLogs(
@@ -1173,7 +1197,7 @@ async function isReady(
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1_500);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { ...polishHttpOptions(endpoint), signal: controller.signal });
     return response.ok;
   } catch {
     return false;

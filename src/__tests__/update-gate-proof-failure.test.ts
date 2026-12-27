@@ -5,7 +5,12 @@ import { initializeVoiceGate, initializeSupervisedVoiceGate, updateVoiceGate } f
 import { applyUpdateGateCommand, readInstallerGateState, readUpdateGateFile, withUpdateGateLock } from "../update-gate-storage";
 import { createVoiceDrainControl } from "../update-gate-native-participant";
 const savedGate = process.env.VOICELAYER_UPDATE_GATE_PATH, savedProof = process.env.VOICELAYER_TEST_INSTALL_PROOF;
-afterEach(() => { process.env.VOICELAYER_UPDATE_GATE_PATH = savedGate; process.env.VOICELAYER_TEST_INSTALL_PROOF = savedProof; });
+const savedTarget = process.env.VOICELAYER_UPDATE_TARGET_SHA;
+afterEach(() => {
+  process.env.VOICELAYER_UPDATE_GATE_PATH = savedGate; process.env.VOICELAYER_TEST_INSTALL_PROOF = savedProof;
+  // Assigning undefined would store the text "undefined" for every later file.
+  if (savedTarget === undefined) delete process.env.VOICELAYER_UPDATE_TARGET_SHA; else process.env.VOICELAYER_UPDATE_TARGET_SHA = savedTarget;
+});
 const lease = { generation: 1, operationId: "10000000-0000-4000-8000-000000000001",
   ownerId: "20000000-0000-4000-8000-000000000001", targetSha: "a".repeat(40) };
 async function fixture(request = true) {
@@ -79,31 +84,31 @@ test("R1 installer records durable COMMIT before a participant post-check can th
   const gate = await fixture(false), root = join(gate, "..");
   const proof = join(root, "proof.json"); writeFileSync(proof, JSON.stringify({ phase: "idle", ready: true }));
   process.env.VOICELAYER_TEST_INSTALL_PROOF = proof;
-  const savedSha = process.env.VOICELAYER_UPDATE_TARGET_SHA;
   process.env.VOICELAYER_UPDATE_TARGET_SHA = "a".repeat(40);
   const { runGatedInstall } = await import("../update-gate-installer");
   let quit = false;
-  try {
-    await expect(runGatedInstall(["must-not-spawn-after-fault"], {
-      async refresh(lease) {
-        const ack = { lease, activeOperations: 0 as const, openArchives: 0 as const };
-        return { phase: "idle", ready: true, native: ack, daemon: ack };
-      },
-      verify: () => true,
-      async withAcquisitionProof(read) {
-        const result = read();
-        if (readUpdateGateFile().kind === "COMMITTED") throw Error("postcommit sample failed");
-        return result;
-      },
-      async quit() { quit = true; },
-    })).rejects.toThrow("postcommit sample failed");
-    expect(quit).toBe(false);
-    expect(readUpdateGateFile().kind).toBe("COMMITTED");
-    expect(existsSync(gate + ".lock")).toBe(false);
-    const receipts = readdirSync(root).filter(name => name.startsWith("gate.recovery-"));
-    expect(receipts).toHaveLength(1);
-    expect(JSON.parse(readFileSync(join(root, receipts[0]!), "utf8")).reason).toBe("installer failed: Error: postcommit sample failed");
-  } finally { process.env.VOICELAYER_UPDATE_TARGET_SHA = savedSha; }
+  await expect(runGatedInstall(["must-not-spawn-after-fault"], {
+    async refresh(lease) {
+      const ack = { lease, activeOperations: 0 as const, openArchives: 0 as const };
+      return { phase: "idle", ready: true, native: ack, daemon: ack };
+    },
+    verify: () => true,
+    async withAcquisitionProof(read) {
+      const result = read();
+      if (readUpdateGateFile().kind === "COMMITTED") throw Error("postcommit sample failed");
+      return result;
+    },
+    async quit() { quit = true; },
+  })).rejects.toThrow("postcommit sample failed");
+  expect(quit).toBe(false);
+  expect(readUpdateGateFile().kind).toBe("COMMITTED");
+  expect(existsSync(gate + ".lock")).toBe(false);
+  const receipts = readdirSync(root).filter(name => name.startsWith("gate.recovery-"));
+  expect(receipts).toHaveLength(1);
+  expect(JSON.parse(readFileSync(join(root, receipts[0]!), "utf8")).reason).toBe("installer failed: Error: postcommit sample failed");
+});
+test("the target SHA is left as this file found it", () => {
+  expect(process.env.VOICELAYER_UPDATE_TARGET_SHA).toBe(savedTarget);
 });
 
 test("R1 persisted installer read distinguishes a held gate from a fault without orphaning G1", async () => {

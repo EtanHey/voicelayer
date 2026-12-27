@@ -27,7 +27,6 @@ EOS = 59
 MARKER = "\nVoiceLayer cleaned text to fix:\n"
 # The memory limit exists only on the GPU.
 importlib.import_module("mlx_lm.generate").wired_limit = lambda *args: contextlib.nullcontext()
-ahead.install()
 
 
 class Letters:
@@ -39,6 +38,9 @@ class Letters:
 
     def get_vocab(self):
         return self.vocab
+
+    def convert_ids_to_tokens(self, token):
+        return chr(65 + token)
 
     def encode(self, text, add_special_tokens=False):
         return [self.vocab.get(c, 0) for c in text]
@@ -59,6 +61,7 @@ def tiny_model():
 class RealServer(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        ahead.install()
         cls.model = tiny_model()
         cls.tokenizer = TokenizerWrapper(Letters(), BPEStreamingDetokenizer)
 

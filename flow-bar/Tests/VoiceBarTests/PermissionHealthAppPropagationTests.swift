@@ -1,5 +1,7 @@
 import OffscreenTestSupport
 import AppKit
+import AVFoundation
+import ObjectiveC
 import SwiftUI
 @testable import VoiceBar
 @testable import VoiceBarUI
@@ -34,6 +36,20 @@ final class PermissionHealthAppPropagationTests: XCTestCase {
     }
 
     func testRevokeAndRegrantReachSettingsTheNotchDotAndThePopoverWithoutRelaunch() throws {
+        // makeSettingsView supplies its own immutable AVFoundation reader,
+        // independent of the monitor. Pin its non-prompting status for this test.
+        let method = try XCTUnwrap(class_getClassMethod(AVCaptureDevice.self,
+                                                        #selector(AVCaptureDevice.authorizationStatus(for:))))
+        let granted: @convention(block) (AnyObject, NSString) -> Int = { _, _ in
+            AVAuthorizationStatus.authorized.rawValue
+        }
+        let replacement = imp_implementationWithBlock(granted)
+        let original = method_setImplementation(method, replacement)
+        defer {
+            method_setImplementation(method, original)
+            imp_removeBlock(replacement)
+        }
+
         var reading = PermissionHealthReading.allGranted
         var reads = 0
         let ticker = FakeTicker()
