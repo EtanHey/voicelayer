@@ -192,6 +192,8 @@ const fixtureEnv = (): Record<string, string> => {
   for (const [k, v] of Object.entries(process.env)) if (v !== undefined && !k.startsWith("GIT_")) clean[k] = v;
   return {
     ...clean, HOME: root, SUITE_RECORD: record, GIT_CEILING_DIRECTORIES: bundleFixtureRoot(),
+    // Set while the real push hook runs this suite. The fixtures are not that push.
+    VOICELAYER_PUSH_RANGE: "",
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
   };
 };
