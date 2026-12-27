@@ -7,6 +7,8 @@ import re
 import select
 import signal
 import subprocess
+import sys
+import threading
 import time
 
 # Only move audited, offscreen UI fixtures out of the default process. Keep
@@ -95,12 +97,12 @@ SILENCE = 600
 START = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' started")
 
 
-def stream(name, command):
+def stream(name, command, hook=False):
     last = "none"
     output = []
     pending = b""
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                          start_new_session=True) as child:
+                          start_new_session=not hook) as child:
         deadline = time.monotonic() + SILENCE
         while True:
             remaining = max(0, deadline - time.monotonic())
@@ -123,6 +125,8 @@ def stream(name, command):
                     break
             deadline = time.monotonic() + SILENCE
         print(f"[{name}] silent for {SILENCE}s, last started: {last}", flush=True)
+        if hook:
+            abort_hook()
         try:
             os.killpg(child.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -130,22 +134,92 @@ def stream(name, command):
         return 1, "\n".join(output)
 
 
-def main():
+def abort_hook(*_):
+    # Only after setsid: this group contains just this runner and its tools.
+    os.killpg(os.getpid(), signal.SIGKILL)
+
+
+def hook_session(parent, run_dir):
+    os.setsid()
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, abort_hook)
+
+    def watch():
+        stop = run_dir / "swift-stop"
+        while os.getppid() == parent and run_dir.is_dir() and not stop.exists():
+            time.sleep(0.1)
+        abort_hook()
+
+    # Bash cannot trap SIGKILL. Do not leave a detached XCTest running on
+    # loss of either the shell or its supervisor-owned run directory.
+    # The runner itself can also be killed. Stay inside the private group
+    # until reparented, then clear any survivors. Never signal a saved PID.
+    guard = subprocess.Popen(["python3", "-B", "-c", """
+import os, signal, sys, time
+if os.getpgrp() != int(sys.argv[1]):
+    sys.exit(1)
+print("ready", flush=True)
+while os.getppid() == os.getpgrp():
+    time.sleep(0.1)
+os.killpg(os.getpgrp(), signal.SIGKILL)
+""", str(os.getpid())], stdout=subprocess.PIPE)
+    if guard.stdout.readline() != b"ready\n":
+        raise SystemExit("Swift cleanup guard did not start")
+    threading.Thread(target=watch, daemon=True).start()
+    return guard
+
+
+def by_bundle(directory, cases):
+    """Swift 6.4 builds one bundle per test target; older tools build one for the package."""
+    targets = {}
+    for case in cases:
+        targets.setdefault(case.split(".")[0], []).append(case)
+    chosen = [(directory / f"{target}.xctest", part) for target, part in targets.items()]
+    package = directory / "VoiceBarPackageTests.xctest"
+    if package.is_dir():
+        # Another Swift version's build is still in this folder, and which one is current is unknown.
+        if old := [bundle.name for bundle, _ in chosen if bundle.is_dir()]:
+            raise SystemExit(f"Two kinds of XCTest bundle in {directory}: {package.name} and "
+                             f"{', '.join(old)}. Clear this build folder, then run again")
+        chosen = [(package, cases)]
+    for bundle, _ in chosen:
+        if not bundle.is_dir():
+            raise SystemExit(f"Missing XCTest bundle {bundle}")
+    return chosen
+
+
+def main(hook=False):
+    paths = ["--package-path", "flow-bar"]
+    if hook:
+        root = Path(__file__).resolve().parents[1]
+        paths = [f"--scratch-path={root}/.build.noindex/swift",
+                 "--package-path", str(root / "flow-bar")]
+        status = subprocess.call(["swift", "build", *paths, "--build-tests"])
+        if status:
+            print(f"[fail] swift build exited {status}")
+            return 1
+        print("[pass] swift build\n\n== XCTest ==", flush=True)
     cases = subprocess.check_output(
-        ["swift", "test", "--package-path", "flow-bar", "list"], text=True
+        ["swift", "test", *paths, "list", *(["--skip-build"] if hook else [])], text=True
     ).splitlines()
     directory = subprocess.check_output(
-        ["swift", "build", "--package-path", "flow-bar", "--show-bin-path"], text=True
+        ["swift", "build", *paths, "--show-bin-path"], text=True
     ).strip()
-    bundle = Path(directory) / "VoiceBarPackageTests.xctest"
-    if not bundle.is_dir():
-        raise SystemExit(f"Missing XCTest bundle {bundle}")
+    by_bundle(Path(directory), cases)  # A missing bundle ends the run before any test starts.
 
     def execute(name, group):
-        return stream(name, ["xcrun", "xctest", "-XCTest", ",".join(group), str(bundle)])
+        code, output = 0, []
+        for bundle, chosen in by_bundle(Path(directory), group):
+            part, text = stream(name, ["xcrun", "xctest", "-XCTest", ",".join(chosen), str(bundle)], hook)
+            code = code or part
+            output.append(text)
+        return code, "\n".join(output)
 
     return run(cases, execute)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--hook"]:
+        guardian = hook_session(int(sys.argv[2]), Path(sys.argv[3]))
+        raise SystemExit(main(hook=True))
     raise SystemExit(main())

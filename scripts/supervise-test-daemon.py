@@ -282,6 +282,38 @@ def cleanup_group(run_dir):
             raise RuntimeError(f"test daemon group {pgid} cleanup {result.state}: {result.reason}")
 
 
+def check_run_path(run_dir):
+    # Diagnostic only. Never signal on argv evidence or echo the snapshot.
+    path = os.fsencode(run_dir)
+
+    def matching_pids():
+        rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="])
+        for row in rows.splitlines():
+            fields = row.split(None, 1)
+            if len(fields) == 2 and path in fields[1]:
+                pid = int(fields[0])
+                if pid != os.getpid():  # our own --cleanup argument
+                    yield pid
+
+    # A log writer can still be exiting. Only wait while a match exists.
+    deadline = time.monotonic() + 5
+    while True:
+        final = time.monotonic() >= deadline
+        matches = list(matching_pids())
+        if not matches:
+            return
+        if final:
+            break
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+    for pid in matches:
+        name = subprocess.run(["ps", "-p", str(pid), "-o", "ucomm="],
+                              capture_output=True).stdout.strip()
+        if pid not in matching_pids():
+            continue
+        short = re.sub(rb"[^A-Za-z0-9_.-]", b"_", name[:32]).decode() or "unknown"
+        raise RuntimeError(f"process with run path remains: pid={pid} name={short}")
+
+
 def sweep_orphans():
     seen = set()
     for pid, ppid, pgid, argv, env in processes():
@@ -301,6 +333,8 @@ def sweep_orphans():
 def main():
     if sys.argv[1] == "--cleanup":
         cleanup_group(Path(sys.argv[2]))
+        if sys.argv[3:] == ["--check-run"]:
+            check_run_path(sys.argv[2])
         return
     if sys.argv[1] == "--sweep":
         sweep_orphans()
