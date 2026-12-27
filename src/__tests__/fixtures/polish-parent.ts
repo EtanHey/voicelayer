@@ -24,7 +24,7 @@ await withSTTPolishServer(async () => {
 }, {
   env, findBinary: () => path("mlx_lm.server"), probeCacheCaps: async () => false,
   isEndpointReady: async () => !!pid && existsSync(path("bound")) && stage !== "loading",
-  findPortOwnerPids: () => pid ? [pid] : [], polishDeadline: performance.now() + 30_000,
+  polishDeadline: performance.now() + 30_000,
   sleep: () => Bun.sleep(10), log: () => {}, appendEvent: () => {},
   spawn(args, options) {
     args[args.indexOf("--port") + 1] = port;

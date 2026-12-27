@@ -57,29 +57,33 @@ transcripts.
 
 ## Local STT Polish Shadow Pass
 
-The LLM polish path is local-only and default-off. Use it in `shadow` mode first:
+The LLM polish path is local-only and on by default. VoiceLayer starts and stops
+its own server for it, so nothing has to be started by hand. In `shadow` mode
 VoiceBar keeps the deterministic transcript, while the local model candidate is
 logged for eval.
 
-Start the low-memory MLX server:
+To evaluate against a separate server, start one yourself. It listens on 18080:
 
 ```bash
 scripts/start-stt-polish-server.sh
 ```
 
-Enable shadow mode for the VoiceBar process:
+Then point the VoiceBar process at it in shadow mode. The address must not be
+`http://127.0.0.1:8080/v1/chat/completions`: that is the built-in default, and it
+always means VoiceLayer's own server, whatever is listening there.
 
 ```bash
 export QA_VOICE_STT_POLISH=shadow
-export QA_VOICE_STT_POLISH_ENDPOINT=http://127.0.0.1:8080/v1/chat/completions
+export QA_VOICE_STT_POLISH_ENDPOINT=http://127.0.0.1:18080/v1/chat/completions
 export QA_VOICE_STT_POLISH_MODEL=mlx-community/Qwen3-4B-Instruct-2507-4bit
 ```
 
 Shadow logs are written to `~/.voicelayer/eval/polish-shadow.jsonl` unless
 `QA_VOICE_STT_POLISH_LOG_PATH` is set. Each line records raw Whisper text, the
 deterministic cleanup result, the model candidate, final text, latency, and
-failure status. Do not switch `QA_VOICE_STT_POLISH=on` until the held-out eval
-has zero no-op regressions and acceptable p95 latency on the target Mac.
+failure status. Do not use another server or model with `QA_VOICE_STT_POLISH=on`
+until the held-out eval has zero no-op regressions and acceptable p95 latency on
+the target Mac.
 
 ## Weekly STT Quality Mining
 

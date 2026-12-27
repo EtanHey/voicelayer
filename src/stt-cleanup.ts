@@ -630,8 +630,19 @@ export function getSTTVocabularyPrompt(
   return state.kept.join(", ");
 }
 
-export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = process.env): boolean {
+/** One finalization owns these values, including when the vocabulary file was absent. */
+export function captureSTTDictionary(env: STTCleanupEnv = process.env) {
   const snapshot = loadVocabularySnapshot(env);
+  const aliases = buildRuntimeAliases(env, snapshot);
+  const commands: ReadonlySet<string> = new Set(Object.values(aliases)
+    .filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
+  return { snapshot, aliases, commands };
+}
+
+export type STTDictionary = ReturnType<typeof captureSTTDictionary>;
+
+export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = process.env, dictionary?: STTDictionary): boolean {
+  const snapshot = dictionary ? dictionary.snapshot : loadVocabularySnapshot(env);
   const surfaces = [...Object.keys(snapshot?.aliases ?? {}), ...(snapshot?.promptTerms ?? [])];
   const patterns = buildCanonicalTermPatterns(Object.fromEntries(surfaces.map((surface) => [surface, surface])));
   return patterns.some(([, pattern]) => pattern.test(text));
@@ -640,12 +651,12 @@ export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = 
 export function cleanupTranscriptionText(
   text: string,
   env: STTCleanupEnv = process.env,
+  dictionary?: STTDictionary,
 ): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
 
-  const snapshot = loadVocabularySnapshot(env);
-  const aliases = buildRuntimeAliases(env, snapshot);
+  const { snapshot, aliases, commands } = dictionary ?? captureSTTDictionary(env);
   const rulesConfig: RulesConfig = {
     aliases,
     possessiveAliasSources: new Set(Object.keys(snapshot?.aliases ?? {}).map((source) => source.toLowerCase())),
@@ -655,17 +666,14 @@ export function cleanupTranscriptionText(
     // Pure acoustic fillers retain the documented default removal policy.
     // Speech repetitions, stutters and retractions remain preserved.
   };
-  const cleaned = applyRules(trimmed, rulesConfig);
-  const oneNormalized = normalizeConversationalOne(cleaned);
   // A text-only duplicate can be a real restart ("I I", "the the").
-  const normalized = normalizeCanonicalTerms(
-    oneNormalized,
+  const normalized = applyRules(trimmed, rulesConfig, cleaned => normalizeCanonicalTerms(
+    normalizeConversationalOne(cleaned),
     buildCanonicalTermPatterns({
       ...aliases,
       ...Object.fromEntries((snapshot?.entries ?? []).filter((entry) => entry.cleanup_spelling).map((entry) => [entry.canonical, entry.cleanup_spelling!])),
     }),
-  );
-  const commands = new Set(Object.values(aliases).filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
+  ));
   const pathNormalized = normalizePathTokens(normalized, commands);
   const sentenceCased = normalizeSentenceStarts(pathNormalized);
   // Must run LAST: after the canonical-term pass folds "voice layer Codex"
@@ -717,8 +725,7 @@ function normalizeConversationalOne(text: string): string {
 }
 
 export function getSTTDictionaryCommands(env: STTCleanupEnv = process.env): ReadonlySet<string> {
-  return new Set(Object.values(buildRuntimeAliases(env, loadVocabularySnapshot(env)))
-    .filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
+  return captureSTTDictionary(env).commands;
 }
 
 // Sticky scanning consumes each command once per join, without suffix slicing.

@@ -2,6 +2,7 @@ import {
   cleanupTranscriptionText,
   matchesPersonalSTTVocabulary,
   type STTCleanupEnv,
+  type STTDictionary,
 } from "./stt-cleanup";
 
 export type STTCorrectorMode = "off" | "identity" | "rules";
@@ -26,6 +27,7 @@ export interface STTCorrectorResult {
 export interface STTCorrectorOptions {
   mode?: STTCorrectorMode;
   env?: STTCorrectorEnv;
+  dictionary?: STTDictionary;
 }
 
 export function getSTTCorrectorMode(
@@ -63,13 +65,13 @@ function isLikelyNonSpeechCue(text: string): boolean {
   return NON_SPEECH_PATTERNS.some((pattern) => pattern.test(trimmed));
 }
 
-export function classifyCorrectionContext(text: string, env: STTCleanupEnv = process.env): CorrectionContext {
+export function classifyCorrectionContext(text: string, env: STTCleanupEnv = process.env, dictionary?: STTDictionary): CorrectionContext {
   const trimmed = text.trim();
   if (!trimmed) return "no-op";
   if (MIXED_SCRIPT_PATTERN.test(trimmed)) return "mixed";
   if (METALINGUISTIC_RULE_PHRASES.test(trimmed)) return "content-edit";
   if (
-    HIGH_CONFIDENCE_DICTIONARY_PATTERNS.some((pattern) => pattern.test(trimmed)) || matchesPersonalSTTVocabulary(trimmed, env)
+    HIGH_CONFIDENCE_DICTIONARY_PATTERNS.some((pattern) => pattern.test(trimmed)) || matchesPersonalSTTVocabulary(trimmed, env, dictionary)
   ) {
     return "dictionary-heavy";
   }
@@ -82,12 +84,12 @@ export function correctTranscriptionText(
 ): STTCorrectorResult {
   const mode = options.mode ?? getSTTCorrectorMode(options.env);
   const start = performance.now();
-  const context = classifyCorrectionContext(text, options.env);
+  const context = classifyCorrectionContext(text, options.env, options.dictionary);
   const shouldApplyRules =
     mode === "rules" &&
     (context === "dictionary-heavy" || isLikelyNonSpeechCue(text));
   const corrected = shouldApplyRules
-    ? cleanupTranscriptionText(text, options.env)
+    ? cleanupTranscriptionText(text, options.env, options.dictionary)
     : text;
   const latencyMs = performance.now() - start;
 

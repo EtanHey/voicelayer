@@ -358,10 +358,51 @@ def serve_commands(model, mx, np, source, output, hold):
     return 0  # EOF means parent closed the private channel.
 
 
+# Exact plain v3 config from recognizer-download-manifest.ts.
+PARAKEET_CONFIG_SHA256 = "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"
+
+
+def prepare_local_imports(model_path):
+    import hashlib
+    import importlib.util
+
+    if hashlib.sha256((model_path / "config.json").read_bytes()).hexdigest() != PARAKEET_CONFIG_SHA256:
+        return False
+    from mlx_audio.version import __version__
+    if __version__ != "0.6.3":
+        return False
+
+    # Both modules import Hub downloads even for local paths. Let them bind
+    # forwarding functions, then restore the Hub's own lazy attribute lookup.
+    import huggingface_hub as hub
+    deferred = {
+        "snapshot_download": lambda *a, **kw: hub.snapshot_download(*a, **kw),
+        "hf_hub_download": lambda *a, **kw: hub.hf_hub_download(*a, **kw),
+    }
+    for name, forward in deferred.items():
+        vars(hub).setdefault(name, forward)
+    try:
+        import mlx_audio.stt
+        # Use the installed package path and loader without executing its
+        # eager family imports. The bridge itself needs Nemo and Parakeet.
+        name = "mlx_audio.stt.models"
+        if name in sys.modules:
+            raise RuntimeError("Models already imported")
+        package = importlib.util.module_from_spec(importlib.util.find_spec(name))
+        sys.modules[name] = mlx_audio.stt.models = package
+        import mlx_audio.stt.models.parakeet
+    finally:
+        for name, forward in deferred.items():
+            if vars(hub).get(name) is forward:
+                delattr(hub, name)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--parent-pid", required=True, type=int)
+    parser.add_argument("--standard-imports", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.getppid() != args.parent_pid:
         return 1
@@ -375,15 +416,24 @@ def main():
         import mlx.core as mx
         import numpy as np
         from parakeet_merge_bridge import apply_parakeet_bridge
-        apply_parakeet_bridge()
-        from mlx_audio.stt.utils import load_model
-        # Buffers freed by a decode go back to macOS. MLX otherwise keeps up to
-        # 2.6 GiB of them after short takes.
-        mx.set_cache_limit(0)
-        model = load_model(str(model_path))
-        if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
-            raise ValueError("Expected the 16kHz Parakeet model")
-        mx.synchronize()
+        retry = not args.standard_imports
+        try:
+            if retry:
+                retry = prepare_local_imports(model_path)
+            apply_parakeet_bridge()
+            from mlx_audio.stt.utils import load_model
+            # Buffers freed by a decode go back to macOS. MLX otherwise keeps up to
+            # 2.6 GiB of them after short takes.
+            mx.set_cache_limit(0)
+            model = load_model(str(model_path))
+            if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
+                raise ValueError("Expected the 16kHz Parakeet model")
+            mx.synchronize()
+        except Exception:
+            if not retry:
+                raise
+            # Drop even native module state, keeping the PID, pipes and parent.
+            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:], "--standard-imports"])
     return serve(model, mx, np, sys.stdin, sys.stdout, start_hold(mx))
 
 

@@ -352,14 +352,15 @@ describe("rules-engine", () => {
       );
     });
 
-    it("collapses period-comma artifacts left by filler removal", () => {
+    it("collapses a decoder's period-comma, but keeps the full stop before a removed filler", () => {
+      // Until w130 the filler's comma replaced the full stop here: "a little bit, yeah".
       expect(applyRules("the language should be fixed a little bit. um, yeah")).toBe(
-        "The language should be fixed a little bit, yeah",
+        "The language should be fixed a little bit. Yeah",
       );
       expect(applyRules("the language should be fixed a little bit., yeah")).toBe(
         "The language should be fixed a little bit, yeah",
       );
-      expect(applyRules("pi is 3.14. um, yes")).toBe("Pi is 3.14, yes");
+      expect(applyRules("pi is 3.14. um, yes")).toBe("Pi is 3.14. Yes");
       expect(applyRules("version 3.14., yes")).toBe("Version 3.14, yes");
     });
 

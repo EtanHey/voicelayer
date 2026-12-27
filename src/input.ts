@@ -96,7 +96,7 @@ import {
   noteRecorderStderrForNativeInputFormat,
   resamplePCM16,
 } from "./audio-utils";
-import { cleanupTranscriptionText } from "./stt-cleanup";
+import { captureSTTDictionary, cleanupTranscriptionText, type STTDictionary } from "./stt-cleanup";
 import type { STTAttemptEvidence, TextToSpeechEngine } from "./soundlayer";
 import { restoreSentencePunctuation } from "./stt-punctuation";
 import {
@@ -463,15 +463,16 @@ export function isChunkedSTTEnabled(): boolean {
 export function finalizeTranscriptionText(
   text: string,
   env: STTCorrectorEnv = process.env,
+  dictionary?: STTDictionary,
 ): string {
   const mode = getSTTCorrectorMode(env);
   // identity mode is the baseline-eval escape hatch: return raw text untouched,
   // with no cleanup AND no punctuation restoration, so eval baselines stay pure.
-  if (mode === "identity") return correctTranscriptionText(text, { mode }).text;
+  if (mode === "identity") return text;
   const cleaned =
     mode === "off"
-      ? cleanupTranscriptionText(text, env)
-      : correctTranscriptionText(text, { mode, env }).text;
+      ? cleanupTranscriptionText(text, env, dictionary)
+      : correctTranscriptionText(text, { mode, env, dictionary }).text;
   // Deterministic terminal-punctuation floor — guarantees punctuation-rich
   // output even when the optional LLM polish server is unavailable. See
   // src/stt-punctuation.ts for the regression this closes.
@@ -567,7 +568,9 @@ export async function finalizeTranscriptionResultForSurface(
   env: STTFinalizeEnv = processingEnv(),
   boundaryContext?: BoundaryContext,
 ): Promise<FinalizedTranscriptionResult> {
-  const cleanedText = measureTakeStage("dictionary_rules", () => canonicalDeliveryInput(finalizeTranscriptionText(rawText, env)));
+  const dictionary = rawText.trim() ? measureTakeStage("dictionary_rules", () => captureSTTDictionary(env)) : undefined;
+  const clean = (raw: string) => canonicalDeliveryInput(finalizeTranscriptionText(raw, env, dictionary));
+  const cleanedText = measureTakeStage("dictionary_rules", () => clean(rawText));
   // A long unformatted final needs paragraphs regardless of polish state.
   // Existing layout and safe acoustic boundaries win; the floor changes only whitespace.
   const paragraphText = (text: string): string => measureTakeStage("dictionary_rules", () => {
@@ -587,6 +590,8 @@ export async function finalizeTranscriptionResultForSurface(
     cleanedText,
     surface,
     env,
+    clean,
+    dictionaryCommands: dictionary?.commands,
   }));
   appendControlLayerEvent(
     "transcription.polish",

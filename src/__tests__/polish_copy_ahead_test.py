@@ -58,6 +58,14 @@ class Residency(unittest.TestCase):
             if failures == 3:
                 self.assertEqual(waits[1:], [.5, .5])
 
+    def test_unreadable_server_reports_omitted_cache_limits(self):
+        args = ["--model", "fixture", "--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
+        with patch("importlib.util.find_spec", return_value=SimpleNamespace(submodule_search_locations=["."])), \
+                patch("builtins.open", side_effect=OSError()), contextlib.redirect_stderr(io.StringIO()) as log:
+            ahead.drop_unknown_limits(args)
+        self.assertEqual(args, ["--model", "fixture"])
+        self.assertEqual(log.getvalue(), "copy-ahead cannot read cache options from server.py, omitting prompt cache limits\n")
+
     def test_removed_flag_in_comment_is_not_an_argument(self):
         source = 'parser.add_argument("--prompt-cache-size")\n# parser.add_argument("--prompt-cache-bytes")'
         args = ["--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
@@ -117,7 +125,7 @@ class Layer:
 
 
 class CopyAhead(unittest.TestCase):
-    def launch(self, lm, mlx, error=None):
+    def launch(self, lm, mlx, error=None, begin=None):
         argv = ["launcher", "/fixture/mlx_lm.server", "--port", "0"]
         versions = {"mlx-lm": lm, "mlx": mlx}
         errors = io.StringIO()
@@ -125,6 +133,7 @@ class CopyAhead(unittest.TestCase):
                 patch.object(ahead.importlib.metadata, "version", side_effect=versions.get), \
                 patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead, "start_server") as run, \
                 patch.dict(os.environ, VOICELAYER_POLISH_CREDENTIAL=secrets.token_hex()), \
+                patch.object(ahead, "begin", begin or (lambda versions: lambda: None)), \
                 contextlib.redirect_stderr(errors):
             ahead.main()
             self.installed = install.call_args
@@ -151,6 +160,13 @@ class CopyAhead(unittest.TestCase):
             with self.subTest(lm=lm, mlx=mlx):
                 self.assertEqual(self.launch(lm, mlx)[0], count)
 
+    def test_limits_go_when_the_package_cannot_be_read(self):
+        for missing in (None, SimpleNamespace(submodule_search_locations=["/nowhere"])):
+            args = ["server", "--prompt-cache-size", "1", "--port", "0", "--prompt-cache-bytes", "5"]
+            with patch.object(ahead.importlib.util, "find_spec", return_value=missing):
+                ahead.drop_unknown_limits(args)
+            self.assertEqual(args, ["server", "--port", "0"])
+
     def test_console_import_path(self):
         for mlx in ("0.31.2", "0.32.0", "unknown"):
             self.assertEqual(self.launch("0.31.3", mlx)[1], ["/fixture", "/other"])
@@ -162,6 +178,19 @@ class CopyAhead(unittest.TestCase):
                          ["copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"])
         self.assertEqual(self.launch("0.31.3", "0.32.0", RuntimeError())[2],
                          ["copy-ahead unavailable, using stock generation"])
+
+    def test_fast_start_belongs_to_checked_pairs_and_its_faults_change_nothing(self):
+        begun = []
+        for mlx in ("0.31.2", "0.32.0", "0.33.0"):
+            self.launch("0.31.3", mlx, begin=lambda versions: begun.append(versions) or (lambda: begun.append("attached")))
+        self.assertEqual(begun, [("0.31.3", "0.31.2"), "attached", ("0.31.3", "0.32.0"), "attached"])
+        fast = sys.modules["polish_fast_start"]
+        for broken in (patch.object(fast, "place", side_effect=OSError()), patch.object(fast.FastStart, "attach", side_effect=KeyError()),
+                       patch.object(fast, "FastStart", side_effect=RuntimeError())):
+            with broken:
+                count, path, lines = self.launch("0.31.3", "0.32.0", begin=ahead.begin)
+            self.assertEqual((count, path), (1, ["/fixture", "/other"]))
+            self.assertEqual([line for line in lines if line != "fast start unavailable"], ["copy-ahead installed"])
 
     def test_table_is_built_once_per_tokenizer(self):
         built = []

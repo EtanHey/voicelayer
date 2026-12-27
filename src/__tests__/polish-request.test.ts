@@ -43,12 +43,11 @@ test.each(["on", "off"])("launch requests share one credential with copy-ahead %
   try {
     const launch = await ensureSTTPolishServer({
       env, findBinary: () => "/fixture/mlx_lm.server", probeCacheCaps: async () => true,
-      findPortOwnerPids: () => credential ? [456] : [],
       spawn(args, opts) {
         credential = opts.env.VOICELAYER_POLISH_CREDENTIAL;
         expect(credential?.length).toBe(64);
         expect(args.join(" ").includes(credential)).toBe(false);
-        return { pid: 456, exited: new Promise(() => {}) };
+        return { pid: 456, stdout: new Response(String(listener.port) + "\n").body, exited: new Promise(() => {}) };
       },
       log: line => logs.push(line), appendEvent: (_, data) => logs.push(JSON.stringify(data)), startupTimeoutMs: 1500,
     });

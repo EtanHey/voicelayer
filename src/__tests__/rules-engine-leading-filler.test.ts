@@ -7,8 +7,10 @@ describe("a removed filler takes only its own punctuation with it", () => {
     ["Um, The lantern is glowing.", "The lantern is glowing."],
     ["Uh, um, The lantern is glowing.", "The lantern is glowing."],
     ["Uh. The lantern is glowing.", "The lantern is glowing."],
-    // Mid-take joins are unchanged (the period-comma collapse owns them).
-    ["the language should be fixed a little bit. um, yeah", "The language should be fixed a little bit, yeah"],
+    // Mid-take too since w130 (more in stt-filler-punctuation.test.ts): the full stop belongs to the sentence before.
+    ["the language should be fixed a little bit. um, yeah", "The language should be fixed a little bit. Yeah"],
+    ["The lantern is glowing. Um.Uh, hello", "The lantern is glowing. Hello"],
+    ["The lantern is glowing. Um,uh, hello", "The lantern is glowing. Hello"],
     ["So, um, The lantern is glowing.", "So, The lantern is glowing."],
     ["Um.", ""],
     // Cut-offs keep the fragment (raw accurate): an ellipsis or dash after the sound is not a filler's comma.
