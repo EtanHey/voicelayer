@@ -1,11 +1,13 @@
 """Standard library only. No server, model, HTTP or user state."""
 import contextlib
 import io
+import json
 import os
 import secrets
 from pathlib import Path
 from queue import SimpleQueue
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -185,12 +187,23 @@ class CopyAhead(unittest.TestCase):
             self.launch("0.31.3", mlx, begin=lambda versions: begun.append(versions) or (lambda: begun.append("attached")))
         self.assertEqual(begun, [("0.31.3", "0.31.2"), "attached", ("0.31.3", "0.32.0"), "attached"])
         fast = sys.modules["polish_fast_start"]
-        for broken in (patch.object(fast, "place", side_effect=OSError()), patch.object(fast.FastStart, "attach", side_effect=KeyError()),
-                       patch.object(fast, "FastStart", side_effect=RuntimeError())):
-            with broken:
-                count, path, lines = self.launch("0.31.3", "0.32.0", begin=ahead.begin)
-            self.assertEqual((count, path), (1, ["/fixture", "/other"]))
-            self.assertEqual([line for line in lines if line != "fast start unavailable"], ["copy-ahead installed"])
+        messages = [{"role": "system", "content": "Check spelling."}, {"role": "user", "content": "Warm up."}]
+        with tempfile.TemporaryDirectory(dir=os.environ.get("VOICELAYER_STATE_DIR")) as folder, patch.dict(
+                os.environ, VOICELAYER_STATE_DIR=folder, VOICELAYER_STT_POLISH_FAST_START="1",
+                VOICELAYER_STT_POLISH_WARMUP_MESSAGES=json.dumps(messages)):
+            for stage in ("place", "constructor", "attach"):
+                with self.subTest(stage=stage), patch.object(fast, "place", wraps=fast.place) as place, \
+                        patch.object(fast, "FastStart") as constructor:
+                    fault, error = {"place": (place, OSError), "constructor": (constructor, RuntimeError),
+                                    "attach": (constructor.return_value.attach, KeyError)}[stage]
+                    fault.side_effect = error
+                    count, path, lines = self.launch("0.31.3", "0.32.0", begin=ahead.begin)
+                    fault.assert_called_once()
+                    self.assertEqual((count, path), (1, ["/fixture", "/other"]))
+                    expected = ["copy-ahead installed"]
+                    if stage == "attach":
+                        expected.append("fast start unavailable")
+                    self.assertEqual(lines, expected)
 
     def test_table_is_built_once_per_tokenizer(self):
         built = []
