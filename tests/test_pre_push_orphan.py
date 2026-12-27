@@ -109,11 +109,11 @@ if __name__ == '__main__': unittest.main()
         check = runpy.run_path(str(ROOT / "scripts/supervise-test-daemon.py"))["check_run_path"]
         folder = b"/fixture/voicelayer-run-tests.1234"
         with patch.object(subprocess, "check_output") as snapshot, patch.object(subprocess, "run") as name, \
-                patch("time.monotonic", side_effect=[0, 6] * 5):
+                patch("time.monotonic", side_effect=[0, 6] * 6):
             name.return_value.stdout = b"helper"
             snapshot.return_value = b"123 helper " + folder + b"5/bun.log"
             check(folder)
-            for suffix in (b"", b"/bun.log", b'"', b" --flag"):
+            for suffix in (b"", b"/bun.log", b'"', b" --flag", b":/other"):
                 snapshot.return_value = b"123 helper " + folder + suffix
                 with self.assertRaisesRegex(RuntimeError, "pid=123 "):
                     check(folder)

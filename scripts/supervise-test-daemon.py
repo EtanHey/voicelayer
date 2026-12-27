@@ -284,7 +284,7 @@ def cleanup_group(run_dir):
 
 def check_run_path(run_dir):
     # Diagnostic only. Never signal on argv evidence or echo the snapshot.
-    path = re.compile(re.escape(os.fsencode(run_dir)) + rb"""(?=$|[/\s'"])""")
+    path = re.compile(re.escape(os.fsencode(run_dir)) + rb"(?![\w.-])")
 
     def matching_pids():
         rows = subprocess.check_output(["ps", "-axww", "-o", "pid=,command="])
