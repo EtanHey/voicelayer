@@ -12,6 +12,8 @@ import time
 owner = int(sys.argv[1])
 ready = Path(sys.argv[2])
 sys.argv = sys.argv[3:]
+if not getattr(sys.flags, "safe_path", False):
+    sys.path[0] = str(Path(sys.argv[0]).resolve().parent)
 
 
 def watch_parent():

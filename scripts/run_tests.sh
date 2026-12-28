@@ -6,6 +6,11 @@
 set -u
 set -o pipefail
 
+# --without-swift: the pre-push hook found that the push cannot reach the Swift suite
+# (scripts/pre_push_swift_scope.py). Everything else runs. Any other argument changes nothing.
+run_swift=1
+[ "${1:-}" = "--without-swift" ] && run_swift=0
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FLOW_BAR_DIR="$ROOT_DIR/flow-bar"
 FIXTURE_DIR="$FLOW_BAR_DIR/Tests/VoiceBarTests/Fixtures"
@@ -19,6 +24,7 @@ DAEMON_ERR="$RUN_DIR/mcp-daemon.err.log"
 
 exit_status=0
 supervisor_pid=""
+swift_pid=""
 
 record_status() {
   local label="$1"
@@ -36,17 +42,24 @@ record_status() {
 cleanup() {
   local status=$?
   trap '' HUP INT TERM
+  if [ -n "$swift_pid" ]; then
+    : > "$RUN_DIR/swift-stop"
+    wait "$swift_pid" 2>/dev/null
+  fi
   if [ -n "$supervisor_pid" ]; then
     kill "$supervisor_pid" 2>/dev/null
     wait "$supervisor_pid" 2>/dev/null
   fi
   # The detached supervisor may itself have been SIGKILLed. Read its child's
   # persisted identity and reap the verified run group BEFORE deleting state.
-  if ! python3 "$ROOT_DIR/scripts/supervise-test-daemon.py" --cleanup "$RUN_DIR"; then
+  if ! python3 "$ROOT_DIR/scripts/supervise-test-daemon.py" --cleanup "$RUN_DIR" --check-run; then
     printf '[fail] daemon cleanup failed; retaining %s\n' "$RUN_DIR" >&2
     exit 1
   fi
   # Opt in to retaining logs/state for debugging; never retain processes.
+  if [ -s "$RUN_DIR/alone-summary" ]; then
+    cat "$RUN_DIR/alone-summary" || exit 1
+  fi
   if [ "${VOICELAYER_RUN_TESTS_KEEP_RUN_DIR:-0}" != "1" ]; then
     rm -rf "$RUN_DIR"
   fi
@@ -125,20 +138,33 @@ for fixture in zero_rms.wav clean_speech.wav high_noise.wav; do
 done
 record_status "fixture inventory" "$missing_fixture"
 
-printf '\n== Swift build ==\n'
-swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_build_status=$?
-record_status "swift build" "$swift_build_status"
+if [ "$run_swift" -eq 1 ]; then
+  printf '\n== Swift build ==\n'
+  if [ "${VOICELAYER_SWIFT_GROUPS:-1}" != 0 ]; then
+    VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 \
+      python3 -B "$ROOT_DIR/scripts/swift_groups.py" --hook "$$" "$RUN_DIR" &
+    swift_pid=$!
+    wait "$swift_pid"
+    swift_test_status=$?
+    swift_pid=""
+  else
+    swift build --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+    swift_build_status=$?
+    record_status "swift build" "$swift_build_status"
 
-printf '\n== XCTest ==\n'
-VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
-swift_test_status=$?
+    printf '\n== XCTest ==\n'
+    VOICEBAR_SNAPSHOTS=1 VOICEBAR_SNAPSHOTS_RECORD=0 swift test --scratch-path "$ROOT_DIR/.build.noindex/swift" --package-path "$FLOW_BAR_DIR"
+    swift_test_status=$?
+  fi
 
-if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
-  printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
-  swift_test_status=$((swift_test_status | 1))
+  if [ "${VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL:-0}" = "1" ]; then
+    printf '[forced] VOICELAYER_RUN_TESTS_FORCE_SWIFT_FAIL=1\n'
+    swift_test_status=$((swift_test_status | 1))
+  fi
+  record_status "swift test" "$swift_test_status"
+else
+  printf '\n== Swift ==\n[skip] swift build and swift test: the push cannot reach them (see the [pre-push] line above)\n'
 fi
-record_status "swift test" "$swift_test_status"
 
 printf '\n== Bun MCP daemon boot ==\n'
 # Start exactly once, after Swift; the early supervisor has only been cleaning.
@@ -196,14 +222,67 @@ fi
 record_status "hidutil F5 relay plist" "$hidutil_plist_status"
 
 printf '\n== Bun tests ==\n'
+if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ] && [ "${VOICELAYER_BUN_PARTS:-}" != 1 ] &&
+   python3 -B -c 'import os, sys
+if not hasattr(os, "waitid"):
+    sys.exit("[pre-push] Python lacks os.waitid, running the full Bun suite in one process")'; then
+  # Bash defers traps during a foreground command. wait lets the hook forward
+  # cancellation even when only the shell received the signal.
+  cancel_parts() {
+    if [ -z "$parts_pid" ]; then
+      pending_signal=$1
+      return
+    fi
+    trap '' HUP INT TERM
+    kill -TERM "$parts_pid" 2>/dev/null
+    wait "$parts_pid" 2>/dev/null
+    exit "$1"
+  }
+  parts_pid=""
+  pending_signal=""
+  trap 'cancel_parts 129' HUP
+  trap 'cancel_parts 130' INT
+  trap 'cancel_parts 143' TERM
+  (
+    cd "$ROOT_DIR" || exit 2
+    export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
+    exec python3 -B scripts/pre_push_parts.py "$RUN_DIR"
+  ) &
+  parts_pid=$!
+  [ -z "$pending_signal" ] || cancel_parts "$pending_signal"
+  wait "$parts_pid"
+  bun_status=$?
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if [ "$bun_status" = 10 ]; then
+    (cd "$ROOT_DIR" && VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" python3 -B scripts/pre_push_bun.py retry "$RUN_DIR/bun.xml")
+    bun_status=$?
+  fi
+else
 (
   cd "$ROOT_DIR" || exit 1
   # Bun 1.3.9 has no discovery-ignore option. Explicit directories retain all
   # tracked Bun tests without scanning docs.local (even its nested src/tests).
   # https://github.com/oven-sh/bun/blob/bun-v1.3.9/docs/test/discovery.mdx
-  VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  if [ -n "${VOICELAYER_PUSH_RANGE:-}" ] && [ "${VOICELAYER_TEST_REQUIRE_SPEECH:-}" != 1 ]; then
+    export VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR"
+    report="$RUN_DIR/bun.xml"
+    bun test ./src ./tests ./site ./formal --reporter=junit --reporter-outfile="$report" 2>&1 | tee "$RUN_DIR/bun.log"
+    codes=("${PIPESTATUS[@]}")
+    [ "${codes[1]}" = 0 ] || exit 1
+    result=${codes[0]}
+    [ "$result" -le 1 ] || exit "$result"
+    python3 -B scripts/pre_push_parts.py whole "$report" "$result" || exit 2
+    # Signals and runner errors must never become an ordinary test failure.
+    [ "$result" = 1 ] || exit "$result"
+    python3 -B scripts/pre_push_bun.py retry "$report"
+  else
+    VOICELAYER_FIXTURE_DIR="$FIXTURE_DIR" bun test ./src ./tests ./site ./formal
+  fi
 )
 bun_status=$?
+fi
 
 if [ "${VOICELAYER_RUN_TESTS_FORCE_BUN_FAIL:-0}" = "1" ]; then
   printf '[forced] VOICELAYER_RUN_TESTS_FORCE_BUN_FAIL=1\n'

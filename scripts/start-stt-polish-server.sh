@@ -17,6 +17,7 @@ EOF
   exit 127
 fi
 
+# Standalone user endpoint only. The daemon launches its own authenticated server.
 printf 'Starting VoiceLayer STT polish server\n' >&2
 printf '  model: %s\n' "$MODEL" >&2
 printf '  url:   http://%s:%s/v1/chat/completions\n' "$HOST" "$PORT" >&2

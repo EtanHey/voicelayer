@@ -10,7 +10,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { cpus, loadavg } from "node:os";
 import { basename, join } from "node:path";
 import { frozenPCM, type Clip } from "./dictation-corpus";
-import { startPrivateMLX } from "./dictation-arm";
+import { polishLaunch, startPrivateMLX } from "./dictation-arm";
 import { cutTornLine, DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
 import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Ran, type Take } from "./release-to-text";
@@ -48,33 +48,6 @@ async function withEnv<T>(values: Record<string, string>, run: () => Promise<T>)
   try { return await run(); } finally {
     for (const [key, value] of Object.entries(before)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   }
-}
-
-/** The command a checkout's daemon would launch its polish server with under these settings, never run
- * and never asked of 8080: the launch is refused at the moment it would start. */
-export async function polishLaunch(settings: Record<string, string>, root = join(import.meta.dir, ".."), binary?: string) {
-  const { ensureSTTPolishServer } = await import(join(root, "src/stt-polish-server")) as typeof import("../src/stt-polish-server");
-  const env: Record<string, string> = { QA_VOICE_STT_POLISH: "on" };
-  for (const [key, value] of Object.entries({ ...process.env, ...settings })) {
-    // Either of these two names another owner's server, and then there is nothing to launch.
-    if (value !== undefined && !["QA_VOICE_STT_POLISH_ENDPOINT", "QA_VOICE_STT_POLISH_SOCKET"].includes(key)) env[key] = value;
-  }
-  let command: string[] | undefined;
-  const outcome = await ensureSTTPolishServer({ env, isEndpointReady: async () => false, startupTimeoutMs: 1, appendEvent: () => {}, log: () => {},
-    ...(binary ? { findBinary: () => binary } : {}),
-    spawn: args => { command ??= args; throw new Error("captured"); } }).then(status => status.status, error => String(error));
-  if (!command) throw new Error("This checkout did not name a polish server to launch: " + outcome);
-  const port = command.indexOf("--port");
-  if (port < 0) throw new Error("The polish server's launch has no --port to replace");
-  const args = [...command];
-  args[port + 1] = "0";
-  if (/^python/i.test(basename(args[0]!))) {
-    const python = args.shift()!;
-    while (/^-[uBI]+$/.test(args[0] ?? "")) args.shift();
-    if (!args[0]?.endsWith(".py") && !existsSync(args[0] ?? "")) throw new Error("The polish server's launch is not a script");
-    return { python, args };
-  }
-  return { python: readFileSync(args[0]!, "utf8").split("\n")[0]!.slice(2).trim(), args };
 }
 
 // One checkout's own modules, from its src/. Two checkouts in one process share only the private state folder.
@@ -158,15 +131,15 @@ export async function releaseToTextArm() {
       }
       if (!polishers.has(p)) {
         const launch = await polishLaunch(settings.polish, root, task.polishServer);
-        const launched = basename(launch.args[0]!), tag = String(polishers.size);
-        if (task.dry) launch.args.splice(0, launch.args.length, standIn, "polish");
-        const { server, endpoint, version, mlx } = await startPrivateMLX(home, own.polish.DEFAULT_POLISH_MODEL, [], { launch, tag, env: { ...process.env, ...settings.polish } });
+        const launched = basename(launch.binary), tag = String(polishers.size);
+        const { server, endpoint, version, mlx } = await startPrivateMLX(home, { launch, tag, standIn: task.dry ? standIn : undefined });
         polishers.set(p, { server, endpoint, ran: `${launched}, MLX-LM ${version} with MLX ${mlx}` });
         await own.polish.requestPolishWarmupOverHttp(endpoint, own.processing.processingEnv(), 120_000);
         // The launcher falls back to stock generation by itself, and then both arms would be the same.
         const copyAhead = /^copy-ahead .*$/m.exec(readFileSync(join(home, `mlx${tag}.log`), "utf8"))?.[0];
-        appendFileSync(file("servers.jsonl"), JSON.stringify({ arm: name, launched, mlx_lm: version, mlx, ...(copyAhead ? { log: copyAhead } : {}) }) + "\n");
-        if (!task.dry && /copy_ahead/.test(launched) && copyAhead !== "copy-ahead installed") throw new Error("The polish server started without copy-ahead: " + copyAhead);
+        appendFileSync(file("servers.jsonl"), JSON.stringify({ arm: name, launched, generation: launch.copyAhead ? "copy" : "stock",
+          mlx_lm: version, mlx, ...(copyAhead ? { log: copyAhead } : {}) }) + "\n");
+        if (!task.dry && launch.copyAhead && copyAhead !== "copy-ahead installed") throw new Error("The polish server started without copy-ahead: " + copyAhead);
       }
       arms[name] = { product: own, recognizer: recognizers.get(r)!, polish: polishers.get(p)!, client: settings.client };
     }

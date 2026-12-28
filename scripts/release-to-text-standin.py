@@ -46,6 +46,10 @@ class Polish(http.server.BaseHTTPRequestHandler):
         self.answer({"status": "ok", "data": []})
 
     def do_POST(self):
+        credential = os.environ.get("VOICELAYER_POLISH_CREDENTIAL")
+        if not credential or self.headers.get("Authorization") != "Bearer " + credential:
+            self.send_error(403)
+            return
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         time.sleep(DELAY)
         cleaned = request["messages"][-1]["content"].split("VoiceLayer cleaned text to fix:")[-1].strip() or "."

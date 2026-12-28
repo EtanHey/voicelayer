@@ -308,14 +308,70 @@ describe("record writes the committed proof from the proven app", () => {
 
 describe("publish.yml wiring", () => {
   const yml = readFileSync(join(repoRoot, ".github", "workflows", "publish.yml"), "utf8");
+  type Step = { uses?: string; run?: string; id?: string; with?: Record<string, string> };
+  const { permissions, jobs } = Bun.YAML.parse(yml) as {
+    permissions: Record<string, string>;
+    jobs: Record<string, { permissions?: Record<string, string>; steps: Step[]; outputs?: Record<string, string> }>;
+  };
+
+  test("the publish job only downloads, checks and publishes the prepared archive", () => {
+    expect(jobs.publish).toEqual({
+      needs: "build",
+      "runs-on": "ubuntu-24.04",
+      permissions: { "id-token": "write" },
+      steps: [
+        {
+          uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+          with: { "artifact-ids": "${{ needs.build.outputs.artifact_id }}", path: "package" },
+        },
+        {
+          name: "Verify package checksum",
+          env: { EXPECTED_SHA256: "${{ needs.build.outputs.sha256 }}" },
+          run: 'test "$(shasum -a 256 package/package.tgz)" = "$EXPECTED_SHA256  package/package.tgz"',
+        },
+        {
+          name: "Publish (OIDC trusted publishing)",
+          env: { NPM_CONFIG_LOGLEVEL: "verbose" },
+          run: [
+            'node_bin=("$RUNNER_TOOL_CACHE"/node/24.*/x64/bin)',
+            'test -x "${node_bin[0]}/npm"',
+            'export PATH="${node_bin[0]}:$PATH"',
+            'npm publish ./package/package.tgz --ignore-scripts --provenance --access public',
+          ].join("\n"),
+        },
+      ],
+    });
+  });
+
+  test("the build has read access and hands off one archive and its checksum", () => {
+    expect(permissions).toEqual({ contents: "read" });
+    expect(Object.keys(jobs).sort()).toEqual(["build", "publish"]);
+    expect(jobs.build.permissions).toBeUndefined();
+    expect(jobs.build.outputs).toEqual({
+      artifact_id: "${{ steps.upload.outputs.artifact-id }}",
+      sha256: "${{ steps.pack.outputs.sha256 }}",
+    });
+    const upload = jobs.build.steps.at(-1)!;
+    expect(upload.id).toBe("upload");
+    expect(upload.uses).toStartWith("actions/upload-artifact@");
+    expect(upload.with?.path).toBe("${{ runner.temp }}/package.tgz");
+    expect(upload.with?.["if-no-files-found"]).toBe("error");
+    expect(jobs.build.steps.at(-2)?.id).toBe("pack");
+  });
+
+  test("each action names a commit and records its version", () => {
+    const actions = Object.values(jobs).flatMap(job => job.steps).filter(step => step.uses);
+    const pins = [...yml.matchAll(/^\s*- uses: (\S+@[a-f0-9]{40}) +# v\d+\.\d+\.\d+$/gm)];
+    expect(pins.map(match => match[1])).toEqual(actions.map(step => step.uses!));
+  });
 
   test("the gate is the first run step, after the checkouts and Bun, before any build or publish", () => {
     const steps = yml.split(/\n      - /).slice(1);
     const firstRun = steps.findIndex((s) => /\n\s+run: /.test(`\n${s}`));
     expect(steps[firstRun]).toContain("release-gate --tag \"$RELEASE_TAG\"");
     expect(steps[firstRun]).toContain("../workflow-tools/scripts/t3-optf5-proof.ts");
-    expect(steps.slice(0, firstRun).map((s) => s.split("\n")[0])).toEqual([
-      "uses: actions/checkout@v4", "uses: actions/checkout@v4", "uses: oven-sh/setup-bun@v2",
+    expect(steps.slice(0, firstRun).map((s) => s.split("@")[0])).toEqual([
+      "uses: actions/checkout", "uses: actions/checkout", "uses: oven-sh/setup-bun",
     ]);
     expect(yml).toContain("fetch-depth: 0");
   });

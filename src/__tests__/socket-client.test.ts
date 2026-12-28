@@ -9,7 +9,7 @@ import { testSocket } from "./setup/test-tmp";
  * Each test spins up a mock VoiceBar server (Bun.listen on a temp Unix socket)
  * and tests the client's behavior.
  */
-import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import { describe, it, expect, beforeAll, beforeEach, afterEach, spyOn } from "bun:test";
 import { existsSync, unlinkSync } from "fs";
 import type { SocketEvent, SocketCommand } from "../socket-protocol";
 
@@ -123,6 +123,22 @@ describe("socket-client", () => {
     try {
       unlinkSync(TEST_SOCKET);
     } catch {}
+  });
+
+  it("schedules the transcription keepalive ping every 30 seconds", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const intervals = spyOn(globalThis, "setInterval");
+    try {
+      client.connectToBar(TEST_SOCKET);
+      expect(await waitFor(client.isConnected)).toBe(true);
+      const ping = intervals.mock.calls.find(([, delay]) => delay === 30_000);
+      expect(ping).toBeDefined();
+      ping![0]();
+      expect(await waitFor(() => parseReceived(mockServer!).some(event => event.type === "ping"))).toBe(true);
+    } finally {
+      intervals.mockRestore();
+    }
   });
 
   it("PRIV11 PRIV1 logs speak_text metadata without selected text or extra user fields", async () => {
@@ -671,13 +687,16 @@ describe("socket-client", () => {
 
 describe("socket-client clone engine control (2.4.18 presence)", () => {
   let mockServer: MockServer | null = null;
-  afterEach(async () => {
+  const teardown = async () => {
     const client = await import("../socket-client");
     client.disconnectFromBar();
-    client.onCloneEngineMessage(null);
+    client.resetCloneEngineSnapshotForTests();
     mockServer?.stop();
     mockServer = null;
-  });
+  };
+  afterEach(teardown);
+  // An earlier suite's presence controller may still listen; it must not receive this fixture's engine.
+  beforeAll(async () => { (await import("../socket-client")).resetCloneEngineSnapshotForTests(); });
 
   it("delivers VoiceBar's clone_engine snapshots (replayed to a late listener) and never sends a clone command", async () => {
     mockServer = createMockVoiceBarServer(TEST_SOCKET);
@@ -697,5 +716,21 @@ describe("socket-client clone engine control (2.4.18 presence)", () => {
     expect(commands).toEqual([]);
     // Presence never starts or stops VoiceBar's clone process: other clients use its 8880 listener.
     expect(mockServer.received.map(line => JSON.parse(line)).filter(line => line.cmd === "clone_engine")).toEqual([]);
+  });
+
+  // Main's CI failed when polish-presence ran after this suite and got its snapshot replayed.
+  it("its teardown leaves no engine snapshot for the suites that follow", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const seen: Record<string, unknown>[] = [], replayed: Record<string, unknown>[] = [];
+    client.onCloneEngineMessage(message => seen.push(message));
+    client.connectToBar(TEST_SOCKET);
+    await Bun.sleep(200);
+    mockServer.sendToAll(JSON.stringify({ type: "clone_engine", state: "running", since: "s", reason: null, pid: 9, start_with_voicebar: true }) + "\n");
+    await Bun.sleep(100);
+    expect(seen.map(message => message.state)).toEqual(["running"]);
+    await teardown();
+    client.onCloneEngineMessage(message => replayed.push(message));
+    expect(replayed).toEqual([]);
   });
 });

@@ -91,10 +91,11 @@ export function entry<T>(read: () => T): T {
 function holder(f: Fixture) {
   const storage = join(source, "update-gate-storage.ts");
   const script = `import { withUpdateGateLock } from ${JSON.stringify(storage)};
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 const f=${JSON.stringify(f)};
 withUpdateGateLock(() => {
-  writeFileSync(f.held, String(process.pid));
+  writeFileSync(f.held + ".pending", String(process.pid));
+  renameSync(f.held + ".pending", f.held);
   const end=performance.now()+5000;
   while(!existsSync(f.release) && performance.now()<end) Bun.sleepSync(0.1);
   if(!existsSync(f.release)) throw Error("ENTRY_HOLDER_TIMEOUT");
