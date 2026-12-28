@@ -283,7 +283,11 @@ final class TeleprompterDocumentTests: XCTestCase {
         XCTAssertEqual(state.mode, .recording)
         state.cancel()
         state.handleEvent(["type": "state", "state": "idle", "source": "recording"])
-        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        // Recording idle schedules the parked read's return on the main queue.
+        let deadline = Date().addingTimeInterval(5)
+        while !state.isPlaybackPaused, Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        }
 
         XCTAssertTrue(state.isPlaybackPaused, "Play is back after the capture")
         XCTAssertEqual(state.teleprompterText, document, "the whole document, not chunk 1's text")
