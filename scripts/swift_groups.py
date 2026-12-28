@@ -11,56 +11,111 @@ import sys
 import threading
 import time
 
-# Only move audited, offscreen UI fixtures out of the default process. Keep
-# socket/port, global defaults, general pasteboard and window ownership tests
-# together there. Snapshot recording is off in CI. New classes default to rest.
-NOTCH = {
-    "NotchSurfaceHostedFlowTests", "NotchHistoryCategoriesTests",
-    "PasteFeedbackLayoutTests", "WingLayoutX4Tests", "TeleprompterPauseNeverSeeksTests",
-    "VoiceBarHoverHysteresisTests", "TeleprompterLazyScrollTests",
-}
-SETTINGS = {
-    "SettingsDrawerLaneS3Tests", "SettingsPolishS5Tests", "SettingsRowActionFocusTests",
-    "SpeechDrawerTrackSSnapshotTests", "SettingsGeneralPaneShotsTests", "EtanQA0510Tests",
-    "SettingsDrawerLaneSLayoutTests", "DictionaryNotchTrackDShotsTests",
-    "SettingsDrawerLaneSSnapshotTests", "SettingsTranscriptionPaneTests",
-    "DictionaryRowRhythmTests", "NotchSettingsW1ShotsTests", "SettingsRS5Round2Tests",
-    "NotchPullHitGateTests", "NotchCompactNoteRTLTests",
-    "NotchThresholdMotionTests", "NotchTabMotionTests", "DictionaryDisclosureStateTests",
-    "LegacySubtitleParityTests",
-}
+# Class ownership by total group count (3, 4, 5, 6). Keep related renderers
+# together. Only audited VoiceBarUITests may leave rest. The assignments use
+# class times from CI runs 52149340725, 52072987949 and 52067975893.
+#    local     GitHub      8–11 cores   12+ cores   classes
+SCHEDULE = (
+    ("notch", "notch", "notch", "notch", {
+        "NotchSurfaceHostedFlowTests",
+    }),
+    ("notch", "notch", "layout", "layout", {
+        "NotchHistoryCategoriesTests",
+    }),
+    ("notch", "layout", "layout", "layout", {
+        "PasteFeedbackLayoutTests", "WingLayoutX4Tests",
+    }),
+    ("notch", "layout", "layout", "controls", {
+        "TeleprompterPauseNeverSeeksTests", "VoiceBarHoverHysteresisTests", "TeleprompterLazyScrollTests",
+    }),
+    ("settings", "settings", "settings", "settings", {
+        "SettingsDrawerLaneS3Tests", "SettingsDrawerLaneSLayoutTests", "SettingsDrawerLaneSSnapshotTests",
+    }),
+    ("settings", "settings", "settings", "settings", {
+        "SettingsPolishS5Tests", "SettingsRS5Round2Tests", "DictionaryDisclosureStateTests",
+    }),
+    ("rest", "settings", "settings", "settings", {
+        "DictationShortcutAlignmentTests",
+    }),
+    ("settings", "settings", "controls", "controls", {
+        "SettingsRowActionFocusTests", "DictionaryRowRhythmTests",
+    }),
+    ("rest", "settings", "controls", "controls", {
+        "SettingsSidebarAccessibilityTests",
+    }),
+    ("settings", "layout", "controls", "layout", {
+        "SpeechDrawerTrackSSnapshotTests", "DictionaryNotchTrackDShotsTests",
+    }),
+    ("rest", "layout", "controls", "layout", {
+        "TranscriptionNotchTrackTShotsTests", "SpeechThresholdLayoutTests",
+    }),
+    ("settings", "settings", "settings", "paint", {
+        "SettingsGeneralPaneShotsTests", "SettingsTranscriptionPaneTests", "NotchSettingsW1ShotsTests",
+    }),
+    ("settings", "layout", "controls", "controls", {
+        "EtanQA0510Tests", "NotchCompactNoteRTLTests", "LegacySubtitleParityTests",
+    }),
+    ("settings", "notch", "notch", "paint", {
+        "NotchPullHitGateTests", "NotchThresholdMotionTests", "NotchTabMotionTests",
+    }),
+    ("rest", "notch", "notch", "paint", {
+        "VoiceBarPanelHitGateTests",
+    }),
+    ("rest", "layout", "controls", "paint", {
+        "Tip2PausedTooltipTests", "TeleprompterControlGeometryTests", "TeleprompterFollowL3Tests",
+        "NotchIconButtonTooltipTests", "QueueBadgeL3Tests",
+        "NotchGlyphRepaintN12Tests", "NotchLeftInkRuleTests", "NotchPaneInkTests", "NotchGlyphNoEdgeTests",
+        "NotchWingTravelTests", "TranscribingRippleTests", "NotchGripPaintTests", "NotchRealGeometryTests",
+    }),
+    ("rest", "settings", "controls", "settings", {
+        "SettingsSpeechHistoryTests", "DictionaryActionCapAlignmentTests", "SettingsRowAnatomyTests",
+    }),
+)
+KEEPALIVE = "VoiceBarUITests.VoiceStateRecoveryTests/testLiveMCPTranscriptionSurvivesThirtySeconds"
+
+
+def group_count(environ, cores):
+    if environ.get("GITHUB_ACTIONS") == "true":
+        return 4
+    # The hook's existing 0 disables grouping, 1 keeps the original three.
+    if environ.get("VOICELAYER_SWIFT_GROUPS") != "auto" or not cores or cores < 8:
+        return 3
+    return 6 if cores >= 12 else 5
+
+
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.
 RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
-def partition(cases):
+def partition(cases, count=3):
+    owners = {cls: row[count - 3] for row in SCHEDULE for cls in row[-1]}
     groups = {"notch": [], "settings": [], "rest": []}
     for case in cases:
         target, name = case.split("/")[0].split(".")
-        group = "rest"
-        if target == "VoiceBarUITests":
-            if name in NOTCH:
-                group = "notch"
-            elif name in SETTINGS:
-                group = "settings"
-        groups[group].append(case)
+        group = owners.get(name, "rest") if target == "VoiceBarUITests" else "rest"
+        groups.setdefault(group, []).append(case)
     return groups
 
 
-def run(cases, execute):
+def run(cases, execute, count=3):
     if len(set(cases)) != len(cases) or any(not re.fullmatch(r"\w+\.\w+/\w+", c) for c in cases):
         print("Duplicate or unsupported test in SwiftPM discovery")
         return 1
-    groups = partition(cases)
+    groups = partition(cases, count)
     if not all(groups.values()):
         print("empty group:", [name for name, group in groups.items() if not group])
         return 1
 
     def timed(name, group):
         start = time.monotonic()
-        code, output = execute(name, group)
-        return code, output, time.monotonic() - start
+        # XCTest can reorder selectors, and SwiftPM can emit multiple bundles.
+        # A separate invocation in the same worker guarantees first position.
+        selections = [group]
+        if KEEPALIVE in group:
+            selections = [[KEEPALIVE], [case for case in group if case != KEEPALIVE]]
+        results = [(part, *execute(name, part)) for part in selections if part]
+        return results, time.monotonic() - start
 
     problems = []
     failures = []
@@ -68,25 +123,29 @@ def run(cases, execute):
         jobs = {name: pool.submit(timed, name, group) for name, group in groups.items()}
         for name, job in jobs.items():
             try:
-                code, output, elapsed = job.result()
+                results, elapsed = job.result()
             except Exception as error:
                 problems.append(f"{name} could not run: {error}")
                 continue
-            expected = Counter(groups[name])
-            actual = Counter()
-            for cls, method, outcome in RESULT.findall(output):
-                case = f"{cls}/{method}"
-                actual[case] += 1
-                if outcome == "failed":
-                    failures.append("failed " + case)
-            print(f"{name}: listed {len(expected)}, finished {sum(actual.values())}, "
+            code = finished = 0
+            for part, status, output in results:
+                code = code or status
+                expected = Counter(part)
+                actual = Counter()
+                for cls, method, outcome in RESULT.findall(output):
+                    case = f"{cls}/{method}"
+                    actual[case] += 1
+                    if outcome == "failed":
+                        failures.append("failed " + case)
+                finished += sum(actual.values())
+                for case in (expected - actual).elements():
+                    problems.append("missing " + case)
+                for case in (actual - expected).elements():
+                    problems.append("extra " + case)
+            print(f"{name}: listed {len(groups[name])}, finished {finished}, "
                   f"exit {code}, {elapsed:.1f}s", flush=True)
             if code:
                 problems.append(f"{name} exited {code}")
-            for case in (expected - actual).elements():
-                problems.append("missing " + case)
-            for case in (actual - expected).elements():
-                problems.append("extra " + case)
     print(f"Swift XCTest summary ({len(cases)} listed)")
     for problem in problems + failures:
         print(problem)
@@ -215,7 +274,7 @@ def main(hook=False):
             output.append(text)
         return code, "\n".join(output)
 
-    return run(cases, execute)
+    return run(cases, execute, group_count(os.environ, os.cpu_count()))
 
 
 if __name__ == "__main__":

@@ -158,6 +158,81 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
         self.assertNotEqual(self.run_groups(cases=self.cases * 2)[0], 0)
 
 
+class Scheduling(unittest.TestCase):
+    first = "VoiceBarUITests.VoiceStateRecoveryTests/testLiveMCPTranscriptionSurvivesThirtySeconds"
+    cases = SwiftGroups.cases + [
+        "VoiceBarUITests.VoiceStateRecoveryTests/testEarlier",
+        "VoiceBarUITests.NotchHistoryCategoriesTests/testRow",
+        "VoiceBarUITests.TeleprompterLazyScrollTests/testScroll",
+        "VoiceBarUITests.NotchGripPaintTests/testPaint",
+        "VoiceBarUITests.SettingsRowActionFocusTests/testFocus",
+        "VoiceBarUITests.SettingsSidebarAccessibilityTests/testKeys",
+        "VoiceBarUITests.VoiceStatePasteTests/testPaste",
+        "VoiceBarTests.SocketServerTests/testSocket",
+        "Other.NotchHistoryCategoriesTests/testRow",
+        "VoiceBarUITests.FutureTests/testNew",
+        first,
+    ]
+
+    def test_policy(self):
+        for cores, expected in [(None, 3), (4, 3), (8, 5), (10, 5), (12, 6), (16, 6)]:
+            self.assertEqual(runner.group_count({}, cores), 3)
+            self.assertEqual(runner.group_count({"VOICELAYER_SWIFT_GROUPS": "1"}, cores), 3)
+            opt = {"VOICELAYER_SWIFT_GROUPS": "auto"}
+            self.assertEqual(runner.group_count(opt, cores), expected)
+            self.assertEqual(runner.group_count(dict(opt, GITHUB_ACTIONS="true"), cores), 4)
+
+    def test_ownership(self):
+        classes = [cls for *_, members in runner.SCHEDULE for cls in members]
+        self.assertEqual(len(classes), len(set(classes)))
+        for count in (3, 4, 5, 6):
+            groups = runner.partition(self.cases, count)
+            self.assertEqual(len(groups), count)
+            self.assertCountEqual(sum(groups.values(), []), self.cases)
+            self.assertTrue(set(self.cases[-5:]).issubset(groups["rest"]))
+            if count > 3:
+                self.assertTrue(any(set(self.cases[7:9]).issubset(g) for g in groups.values()))
+
+    def test_first_invocation_and_failure_accounting(self):
+        for count in (3, 4, 5, 6):
+            for fault in ("none", "exit", "missing", "extra", "failed", "swapped"):
+                calls = []
+
+                def execute(name, group):
+                    calls.append((name, group))
+                    results = []
+                    for case in group:
+                        outcome = "failed" if case == self.first and fault == "failed" else "passed"
+                        line = f"Test Case '-[{case.replace('/', ' ')}]' {outcome} (0.1 seconds)"
+                        if fault == "swapped" and case in (self.first, self.cases[2]):
+                            other = self.cases[2] if case == self.first else self.first
+                            line = line.replace(case.replace("/", " "), other.replace("/", " "))
+                        if case == self.first and fault == "missing":
+                            continue
+                        results.append(line)
+                        if case == self.first and fault == "extra":
+                            results.append(line)
+                    return int(self.first in group and fault == "exit"), "\n".join(results)
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    code = runner.run(self.cases, execute, count)
+                self.assertEqual(code, int(fault != "none"))
+                self.assertEqual(next(g for n, g in calls if n == "rest"), [self.first])
+                self.assertCountEqual([c for _, g in calls for c in g], self.cases)
+                self.assertTrue(all(g for _, g in calls))
+
+    def test_only_keepalive_in_rest(self):
+        calls = []
+
+        def execute(name, group):
+            calls.append(group)
+            return 0, f"Test Case '-[{group[0].replace('/', ' ')}]' passed (0.1 seconds)"
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.run(self.cases[:2] + [self.first], execute, 4), 0)
+        self.assertCountEqual(calls, [[self.first], *[[case] for case in self.cases[:2]]])
+
+
 class HookGroups(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
