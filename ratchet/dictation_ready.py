@@ -50,9 +50,10 @@ TESTS = "ratchet/test_dictation_ready.py"
 SCHEMA = 5
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
-# Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
+# Run by path, not imported: the recorder fixture, the private MLX and polish launchers, the corpus,
 # Parakeet's worker, the VAD weights and the dependency pins.
 EXTRAS = ("scripts/dictation-paced-rec.py", "scripts/dictation-mlx.py", "scripts/dictation-manifest.json",
+          "src/polish_copy_ahead.py",
           "src/parakeet-worker.py", "src/parakeet_merge_bridge.py", "src/parakeet-runtime.lock",
           "models/silero_vad.onnx", "package.json", "bun.lock")
 # Speech output only. The bench plays no speech: a take runs no synthesis, no read and no
