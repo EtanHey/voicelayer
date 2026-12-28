@@ -67,6 +67,8 @@ for (const [signal, code, delay, target] of [
   ["SIGTERM", 143, 120, "side"], ["SIGINT", 130, 120, "side"],
   ["SIGTERM", 143, 1600, "side"], ["SIGINT", 130, 120, "polish"],
   ["SIGINT", 130, 1600, "both"],
+  ["SIGTERM", 143, 120, "nested"], ["SIGINT", 130, 120, "nested"],
+  ["SIGTERM", 143, 1600, "nested"],
 ] as const) {
   test(`stop signal ${signal} during a ${delay} ms final write by ${target}`, async () => {
     const { here, start } = bench(`stop-${signal}-${delay}-${target}`);
@@ -77,7 +79,9 @@ for (const [signal, code, delay, target] of [
       const home = dirname(${polish ? "process.argv[4]" : "process.env.QA_VOICE_MCP_PID_PATH"});
       const note = event => appendFileSync(${JSON.stringify(path)}, event + "\\n");
       process.on("exit", () => note(existsSync(home) ? "exit" : "removed before exit"));
-      process.once("SIGTERM", () => {
+      const parent = process.ppid;
+      process.once("SIGTERM", async () => {
+        ${target === "nested" ? 'while (process.ppid === parent) await Bun.sleep(10); note("side exited");' : ""}
         note("stop");
         Bun.sleepSync(${ms});
         try { writeFileSync(join(home, "last"), "done"); note("write"); }
@@ -93,7 +97,18 @@ for (const [signal, code, delay, target] of [
     // Hold the side inside its first import, or finish the lock rows and stop the
     // polish writer between spawn and readiness. Neither path loads a backend.
     if (target === "side") writeFileSync(join(here, "src/process-lock.ts"), writer(false, trace, delay));
-    else {
+    else if (target === "nested") {
+      writeFileSync(join(here, "src/writer.ts"), writer(false, trace, delay));
+      writeFileSync(join(here, "src/process-lock.ts"), `
+        const nested = Bun.spawn([process.execPath, "--no-env-file", import.meta.dir + "/writer.ts"],
+          { env: process.env, stdout: "ignore", stderr: "ignore" });
+        process.on("exit", () => nested.kill("SIGTERM"));
+        process.once("SIGTERM", () => process.exit(143));
+        setTimeout(() => process.exit(2), 4500);
+        await nested.exited;
+        process.exit(1);
+      `);
+    } else {
       const stub = (name: string, text: string) => writeFileSync(join(here, "src", name + ".ts"), text);
       stub("process-lock", `
         const { state, side, from } = JSON.parse(process.env.SLOW_MAP_JOB);
@@ -121,28 +136,27 @@ for (const [signal, code, delay, target] of [
       const scratch = join(here, ".build.noindex/map");
       const home = readFileSync(trace + "-home", "utf8");
       expect(home.startsWith(join(scratch, target === "polish" ? "polish-" : "side-"))).toBe(true);
-      const at = performance.now();
       proc.kill(signal);
       expect(await Promise.race([proc.exited, Bun.sleep(2500).then(() => -1)])).toBe(code);
-      const elapsed = performance.now() - at;
       const retained = existsSync(home);
+      const atReturn = events();
       if (target === "both") {
         expect(readFileSync(trace + "-polish", "utf8")).toBe("ready\nstop\nwrite\nexit\n");
         expect(readdirSync(scratch).filter(name => /^(side|polish)-/.test(name))).toEqual([home.slice(scratch.length + 1)]);
       }
       if (retained) benchHomes(scratch, ["side-", "polish-"]); // Another run starts during the late write.
       for (let i = 0; i < 100 && !events().includes("exit"); i++) await Bun.sleep(20);
-      expect(events()).toEqual(["ready", "stop", "write", "exit"]);
+      expect(events()).toEqual(["ready", ...(target === "nested" ? ["side exited"] : []), "stop", "write", "exit"]);
       expect(retained).toBe(delay > 1000);
       const warnings = (await output).trim().split("\n").filter(Boolean);
       if (retained) {
-        expect(elapsed).toBeLessThan(delay);
+        expect(atReturn).not.toContain("write");
         expect(warnings).toHaveLength(1);
         expect(warnings[0]).toContain(home);
         expect(readFileSync(join(home, "last"), "utf8")).toBe("done");
       } else {
         expect(readdirSync(scratch).filter(name => /^(side|polish)-/.test(name))).toEqual([]);
-        expect(elapsed).toBeGreaterThanOrEqual(delay - 5);
+        expect(atReturn).toContain("exit");
         expect(warnings).toEqual([]);
       }
     } finally {

@@ -137,14 +137,24 @@ async function main() {
     helper = undefined;
     if (group) try { process.kill(-group, "SIGTERM"); Bun.sleepSync(500); process.kill(-group, "SIGKILL"); } catch { /* All of it is gone. */ }
   };
-  const writers = new Map<string, ReturnType<typeof Bun.spawn>>();
-  function track(home: string, proc: ReturnType<typeof Bun.spawn>) {
+  // After a side exits its private group can still contain a recognizer.
+  // A group number is only for existence checks, never for termination.
+  const writers = new Map<string, ReturnType<typeof Bun.spawn> | number>();
+  function groupGone(group: number) {
+    try { process.kill(-group, 0); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  }
+  function track(home: string, proc: ReturnType<typeof Bun.spawn>, ownGroup = false) {
     writers.set(home, proc);
-    void proc.exited.then(() => writers.delete(home), () => {}); // Only a confirmed exit releases the home.
+    void proc.exited.then(() => {
+      if (ownGroup && !groupGone(proc.pid)) writers.set(home, proc.pid);
+      else writers.delete(home);
+    }, () => {}); // Only a confirmed exit releases the home.
   }
   let stopping = false;
   function terminateWriters() {
     for (const proc of writers.values()) {
+      if (typeof proc === "number") continue;
       try { proc.kill("SIGTERM"); } catch { /* Still require exit confirmation. */ }
     }
   }
@@ -152,7 +162,8 @@ async function main() {
     // A synchronous exit (for example, giving way to dictation) cannot await a writer.
     if (!stopping) terminateWriters();
     endHelper();
-    for (const home of writers.keys()) {
+    for (const [home, writer] of writers) {
+      if (typeof writer === "number" && groupGone(writer)) continue;
       homes.retain(home);
       console.error(`Child exit unconfirmed. Kept benchmark home ${home}`);
     }
@@ -162,8 +173,15 @@ async function main() {
     if (stopping) return;
     stopping = true;
     terminateWriters();
-    const exits = [...writers.values()].map(proc => proc.exited);
+    const deadline = performance.now() + 1000;
+    const exits = [...writers.values()].flatMap(proc => typeof proc === "number" ? [] : [proc.exited]);
     await Promise.race([Promise.allSettled(exits), sleep(1000)]);
+    while (writers.size && performance.now() < deadline) {
+      for (const [home, writer] of writers) {
+        if (typeof writer === "number" && groupGone(writer)) writers.delete(home);
+      }
+      if (writers.size) await sleep(20);
+    }
     process.exit(code);
   }
   process.on("SIGTERM", () => void stop(143));
@@ -207,11 +225,11 @@ async function main() {
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
     inTime();  // The polish server's start and the hashing take time too.
-    const proc = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
+    const proc = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, detached: true, stdout: "pipe", stderr: "ignore", env: { ...process.env,
       SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model, VOICELAYER_POLISH_CREDENTIAL: credential } : {}),
       ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),
       VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
-    track(home, proc);
+    track(home, proc, true);
     const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));
     if (stopping) return;
     if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); return stop(code || 1); }
