@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { processStartMs } from "./t3-optf5-proof";
 
@@ -24,7 +24,7 @@ export function benchHomes(root: string, prefixes: string[]) {
   const mine = new Map<string, Owner>();
   const started = processStartMs(process.pid);
 
-  function remove(home: string, expected?: Owner) {
+  function remove(home: string, expected?: Owner, retain = false) {
     let owner: Owner;
     try {
       if (realpathSync(root) !== root) return;
@@ -37,6 +37,8 @@ export function benchHomes(root: string, prefixes: string[]) {
       // A concurrent sweep may have finished while we checked the process.
       const current = lstatSync(home);
       if (!current.isDirectory() || current.dev !== dir.dev || current.ino !== dir.ino) return;
+      // A writer may outlive this owner. Revoke permission for the next run's sweep too.
+      if (retain) return unlinkSync(file);
     } catch { return; } // Missing, incomplete or unreadable evidence is never permission.
     try {
       rmSync(home, { recursive: true, force: true });
@@ -72,6 +74,10 @@ export function benchHomes(root: string, prefixes: string[]) {
       }
       mine.set(home, owner);
       return home;
+    },
+    retain(home: string) {
+      const owner = mine.get(home);
+      if (owner && mine.delete(home)) remove(home, owner, true);
     },
     cleanup() {
       for (const [home, owner] of mine) remove(home, owner);
