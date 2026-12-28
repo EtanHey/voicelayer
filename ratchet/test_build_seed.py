@@ -1,4 +1,6 @@
 """Synthetic SwiftPM trees only. No subprocess, git checkout or app."""
+from contextlib import redirect_stderr
+from io import StringIO
 from pathlib import Path
 import shutil
 import tempfile
@@ -83,11 +85,21 @@ class OverlayBuildTests(unittest.TestCase):
                 patch.object(run, "measure", two_rows), patch.object(run, "command", command), \
                 patch.object(run.subprocess, "run", execute), patch.object(run, "os", wraps=run.os) as os:
             os.environ = {}
-            return run.main(["--output", str(root)])
+            with redirect_stderr(StringIO()) as log:
+                attempts = run.main(["--output", str(root)])
+            self.overlay_log = log.getvalue()
+            return attempts
 
     def test_plain_object_reaches_overlay_compiler_without_stale_outputs(self):
         self.assertEqual(self.builds(), [(False, None, False, False),
                                          (True, "plain object", False, False)])
+
+    def test_only_final_overlay_outcome_reaches_stderr(self):
+        for fault, outcome in ((None, "restored"), ("mismatch", "cold overlay build"),
+                               ("noop", "cold overlay build")):
+            with self.subTest(fault=fault):
+                self.builds(fault)
+                self.assertEqual(self.overlay_log, f"[ratchet] socket-isolation {outcome}\n")
 
     def test_noop_retries_in_empty_tree(self):
         self.assertEqual(self.builds("noop"), [(False, None, False, False),
@@ -201,6 +213,7 @@ class BuildSeedTests(unittest.TestCase):
         row.swift = "synthetic"
         row.ref = "one"
         row.overlay_hash = "patched"
+        row.overlay_row = "recents-newest-after-retranscribe"
         row.seed_outputs = self.seed.restore(self.identity, self.inputs[1:])
         attempts = []
 
@@ -212,8 +225,9 @@ class BuildSeedTests(unittest.TestCase):
             return self.product
 
         row.compile = compile_fake
-        with patch.object(run, "build_identity", return_value=self.identity):
+        with patch.object(run, "build_identity", return_value=self.identity), redirect_stderr(StringIO()) as log:
             row.build()
+        self.assertEqual(log.getvalue(), "[ratchet] recents-newest-after-retranscribe cold overlay build\n")
         self.assertEqual(attempts, [True, False])
         self.assertEqual(self.product.read_text(), "cold")
 

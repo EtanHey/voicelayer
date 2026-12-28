@@ -336,6 +336,7 @@ class Run:
         self.source = self.seed.source if self.seed else self.root / "source"
         self.seed_outputs = None
         self.overlay_hash = None
+        self.overlay_row = None
         try:
             self.setup(output)
         except BaseException:
@@ -409,6 +410,7 @@ class Run:
             self.note("restored the plain build before applying the overlay")
 
     def instrument(self):
+        self.overlay_row = "socket-isolation"
         policy = self.source / "flow-bar/Sources/VoiceBar/SocketBindingPolicy.swift"
         patch = ""
         if policy.exists():
@@ -425,6 +427,11 @@ class Run:
         self.output.with_suffix(".overlay.patch").write_text(patch)
         self.overlay_hash = hashlib.sha256(patch.encode()).hexdigest()
 
+    def report_overlay(self, *, restored):
+        if self.overlay_row in ("socket-isolation", "recents-newest-after-retranscribe"):
+            outcome = "restored" if restored else "cold overlay build"
+            print(f"[ratchet] {self.overlay_row} {outcome}", file=sys.stderr, flush=True)
+
     def build(self):
         # Outside a repo/bundle: app cannot autolaunch a second, sanitized daemon.
         self.binary = self.root / "VoiceBar"
@@ -434,18 +441,24 @@ class Run:
             # A patched row neither takes nor keeps the plain app.
             self.note("building the app: this row patches it")
             if not self.seed_outputs:
+                self.report_overlay(restored=False)
                 return self.compile()
+            restored = False
             try:
                 product = self.compile()
                 self.seed.verify(product, self.seed_outputs)
+                restored = True
             except (OSError, ValueError, subprocess.CalledProcessError) as error:
                 self.note("retrying overlay cold (" + type(error).__name__ + ")")
                 if self.seed.build.exists() or self.seed.build.is_symlink():
                     self.seed.build.rename(self.root / "discarded-build")
                 self.binary.unlink(missing_ok=True)
+                self.report_overlay(restored=False)
                 self.compile()
             if build_identity(self.source, self.ref, self.swift) != self.seed.identity:
                 raise RuntimeError("the tools changed during the overlay build")
+            if restored:
+                self.report_overlay(restored=True)
             return
         identity = app_identity(self.source, self.ref, self.swift)
         self.binary_hash, reason = (self.plain.take(identity, self.binary) if self.plain else
@@ -938,6 +951,7 @@ def lock_case(run, ending, client_script):
 
 def instrument_recents(run):
     """Scratch-only input/observation/path seams; leave reducers byte-identical."""
+    run.overlay_row = "recents-newest-after-retranscribe"
     run.prepare_overlay(["VoiceBarUI/VoiceState", "VoiceBar/SocketServer"])
     import difflib
     patches = []
