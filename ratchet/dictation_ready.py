@@ -135,7 +135,7 @@ AUDITED_WORD_VARIANTS = (
 # moments; the wall clock also orders the recorder's emission against the key release.
 CLOCK_AGREEMENT_MS = 25
 RELEASE_SKEW_MS = 5
-REALTIME_FLOOR = 0.97
+REALTIME_TOLERANCE = 0.03
 IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\(\s*|new\s+URL\(\s*)["'](\.{1,2}/[^"'\s]+)["']""")
 LABEL = re.compile(r"[a-z0-9][a-z0-9+_.()|>-]{0,159}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -351,7 +351,7 @@ def take_failures(take, clip):
         reasons.append("timing: take " + name + " clock does not start at key release")
     if release + RELEASE_SKEW_MS < end:
         reasons.append("timing: take " + name + " released before its clip finished playing")
-    if end - first < REALTIME_FLOOR * clip_ms:
+    if abs(end - first - clip_ms) > REALTIME_TOLERANCE * clip_ms:
         reasons.append("timing: take " + name + " clip was not played at real-time pace")
     if take["clip_bytes_emitted"] != round(clip["seconds"] * 32000):
         reasons.append("timing: take " + name + " recorder did not emit the whole clip")
