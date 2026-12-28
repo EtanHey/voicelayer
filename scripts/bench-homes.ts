@@ -1,0 +1,58 @@
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
+import { processStartMs } from "./t3-optf5-proof";
+
+const marker = ".bench-owner.json";
+type Owner = { pid: number; started: number; name: string; dev: number; ino: number };
+
+function gone({ pid, started }: Owner) {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || !Number.isFinite(started) || started <= 0) return false;
+  try { process.kill(pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  // Only a later start proves PID reuse. An unreadable process may still be working.
+  try { return processStartMs(pid) > started; } catch { return false; }
+}
+
+/** Only direct children we marked. A copied marker does not identify a different folder. */
+export function benchHomes(root: string, prefixes: string[]) {
+  mkdirSync(root, { recursive: true });
+  if (realpathSync(root) !== root) throw new Error("Benchmark scratch must not be linked");
+  const mine = new Map<string, Owner>();
+  const started = processStartMs(process.pid);
+
+  function remove(home: string, expected?: Owner) {
+    let owner: Owner;
+    try {
+      if (realpathSync(root) !== root) return;
+      const dir = lstatSync(home);
+      const file = join(home, marker);
+      if (!dir.isDirectory() || !lstatSync(file).isFile()) return;
+      owner = JSON.parse(readFileSync(file, "utf8"));
+      if (owner.name !== basename(home) || owner.dev !== dir.dev || owner.ino !== dir.ino) return;
+      if (expected ? owner.pid !== expected.pid || owner.started !== expected.started : !gone(owner)) return;
+      // A concurrent sweep may have finished while we checked the process.
+      const current = lstatSync(home);
+      if (!current.isDirectory() || current.dev !== dir.dev || current.ino !== dir.ino) return;
+    } catch { return; } // Missing, incomplete or unreadable evidence is never permission.
+    rmSync(home, { recursive: true, force: true });
+    mine.delete(home);
+  }
+
+  for (const name of readdirSync(root)) {
+    if (prefixes.some(prefix => name.startsWith(prefix))) remove(join(root, name));
+  }
+  return {
+    create(prefix: string) {
+      if (!prefixes.includes(prefix) || realpathSync(root) !== root) throw new Error("Unexpected benchmark home");
+      const home = mkdtempSync(join(root, prefix));
+      const { dev, ino } = lstatSync(home);
+      const owner = { pid: process.pid, started, name: basename(home), dev, ino };
+      writeFileSync(join(home, marker), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+      mine.set(home, owner);
+      return home;
+    },
+    cleanup() {
+      for (const [home, owner] of mine) remove(home, owner);
+    },
+  };
+}

@@ -2,7 +2,8 @@
 //   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--name NAME] [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
 // State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
 // State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { benchHomes } from "./bench-homes";
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
 import { sleep } from "bun";
@@ -109,7 +110,8 @@ async function main() {
   const name = option("--name") ?? "rows";
   if (!/^[a-z0-9-]{1,48}$/.test(name)) throw new Error("--name takes small letters, digits and dashes");
   const out = join(here, "docs.local/slow-map", dry ? "dry" : ""), scratch = join(here, ".build.noindex/map");
-  mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
+  mkdirSync(out, { recursive: true });
+  const homes = benchHomes(scratch, ["side-", "polish-"]);
   const file = join(out, name + ".jsonl"), about = join(out, name + ".run.json");
   if (dry && existsSync(file)) {  // A dry run starts afresh, but only over a dry run's own rows.
     if (!existsSync(about) || JSON.parse(readFileSync(about, "utf8")).dry !== true) throw new Error("These rows are not a dry run's. Use a new name.");
@@ -136,6 +138,7 @@ async function main() {
     if (group) try { process.kill(-group, "SIGTERM"); Bun.sleepSync(500); process.kill(-group, "SIGKILL"); } catch { /* All of it is gone. */ }
   };
   process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); endHelper(); });
+  process.on("exit", homes.cleanup);
   process.on("SIGTERM", () => process.exit(143)); process.on("SIGINT", () => process.exit(130));
   const standIn = join(import.meta.dir, "release-to-text-standin.py"), shim = join(scratch, "standin-python");
   if (dry) { writeFileSync(shim, `#!/bin/sh\nexec /usr/bin/python3 "${standIn}" recognizer "${join(import.meta.dir, "dictation-manifest.json")}"\n`); chmodSync(shim, 0o755); }
@@ -155,7 +158,7 @@ async function main() {
       inTime();
     }
     if (job.state === "graphics" && !polish) {
-      const home = mkdtempSync(join(scratch, "polish-"));
+      const home = homes.create("polish-");
       Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });
       const { startPrivateMLX, polishLaunch } = await import("./dictation-arm");
       model = (await import("../src/stt-polish")).DEFAULT_POLISH_MODEL;
@@ -164,7 +167,7 @@ async function main() {
       credential = launch.childEnv.VOICELAYER_POLISH_CREDENTIAL;
     }
     unchanged();
-    const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
+    const home = homes.create("side-"), root = job.side === "today" ? here : resolve(fixes);
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
     inTime();  // The polish server's start and the hashing take time too.

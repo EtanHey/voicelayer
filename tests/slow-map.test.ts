@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import manifest from "../scripts/dictation-manifest.json";
@@ -52,6 +52,15 @@ function bench(name: string) {
 }
 const finished = jobs.map(job => JSON.stringify({ state: job.state, side: job.side, n: job.from, load_ms: 1, fresh: { ms: 1 }, quiet: [{ ms: 100 }, { ms: 100 }],
   tries: Array.from({ length: Math.max(2, job.to - job.from) }, () => ({ ms: job.side === "today" ? 2_000 : 90 })), graphics_pct: null, polishes: 0 }) + "\n").join("");
+
+test("a failed side leaves no worker home", async () => {
+  const { here, run } = bench("missing-source");
+  // This checkout deliberately lacks the recognizer implementation.
+  const result = await run(here, "--dry");
+  expect(result.code).toBe(1);
+  expect(result.text).toContain("ended with");
+  expect(readdirSync(join(here, ".build.noindex/map")).filter(name => name.startsWith("side-"))).toEqual([]);
+}, 60_000);
 
 test("a dictation keeps the first try from starting", async () => {
   const { dry, run } = bench("dictation"), fixes = checkout("dictation-fix", "// one");
