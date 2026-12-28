@@ -11,105 +11,48 @@ import sys
 import threading
 import time
 
-# Class ownership by total group count (3, 4, 5, 6). Keep related renderers
-# together. Only audited VoiceBarUITests may leave rest. The assignments use
-# class times from CI runs 52149340725, 52072987949 and 52067975893.
-#    local     GitHub      8–11 cores   12+ cores   classes
-SCHEDULE = (
-    ("notch", "notch", "notch", "notch", {
-        "NotchSurfaceHostedFlowTests",
-    }),
-    ("notch", "notch", "layout", "layout", {
-        "NotchHistoryCategoriesTests",
-    }),
-    ("notch", "layout", "layout", "layout", {
-        "PasteFeedbackLayoutTests", "WingLayoutX4Tests",
-    }),
-    ("notch", "layout", "layout", "controls", {
-        "TeleprompterPauseNeverSeeksTests", "VoiceBarHoverHysteresisTests", "TeleprompterLazyScrollTests",
-    }),
-    ("settings", "settings", "settings", "settings", {
-        "SettingsDrawerLaneS3Tests", "SettingsDrawerLaneSLayoutTests", "SettingsDrawerLaneSSnapshotTests",
-    }),
-    ("settings", "settings", "settings", "settings", {
-        "SettingsPolishS5Tests", "SettingsRS5Round2Tests", "DictionaryDisclosureStateTests",
-    }),
-    ("rest", "settings", "settings", "settings", {
-        "DictationShortcutAlignmentTests",
-    }),
-    ("settings", "settings", "controls", "controls", {
-        "SettingsRowActionFocusTests", "DictionaryRowRhythmTests",
-    }),
-    ("rest", "settings", "controls", "controls", {
-        "SettingsSidebarAccessibilityTests",
-    }),
-    ("settings", "layout", "controls", "layout", {
-        "SpeechDrawerTrackSSnapshotTests", "DictionaryNotchTrackDShotsTests",
-    }),
-    ("rest", "layout", "controls", "layout", {
-        "TranscriptionNotchTrackTShotsTests", "SpeechThresholdLayoutTests",
-    }),
-    ("settings", "settings", "settings", "paint", {
-        "SettingsGeneralPaneShotsTests", "SettingsTranscriptionPaneTests", "NotchSettingsW1ShotsTests",
-    }),
-    ("settings", "layout", "controls", "controls", {
-        "EtanQA0510Tests", "NotchCompactNoteRTLTests", "LegacySubtitleParityTests",
-    }),
-    ("settings", "notch", "notch", "paint", {
-        "NotchPullHitGateTests", "NotchThresholdMotionTests", "NotchTabMotionTests",
-    }),
-    ("rest", "notch", "notch", "paint", {
-        "VoiceBarPanelHitGateTests",
-    }),
-    ("rest", "layout", "controls", "paint", {
-        "Tip2PausedTooltipTests", "TeleprompterControlGeometryTests", "TeleprompterFollowL3Tests",
-        "NotchIconButtonTooltipTests", "QueueBadgeL3Tests",
-        "NotchGlyphRepaintN12Tests", "NotchLeftInkRuleTests", "NotchPaneInkTests", "NotchGlyphNoEdgeTests",
-        "NotchWingTravelTests", "TranscribingRippleTests", "NotchGripPaintTests", "NotchRealGeometryTests",
-    }),
-    ("rest", "settings", "controls", "settings", {
-        "SettingsSpeechHistoryTests", "DictionaryActionCapAlignmentTests", "SettingsRowAnatomyTests",
-    }),
-)
-KEEPALIVE = "VoiceBarUITests.VoiceStateRecoveryTests/testLiveMCPTranscriptionSurvivesThirtySeconds"
-
-
-def group_count(environ, cores):
-    if environ.get("GITHUB_ACTIONS") == "true":
-        return 4
-    # The hook's existing 0 disables grouping, 1 keeps the original three.
-    if environ.get("VOICELAYER_SWIFT_GROUPS") != "auto" or not cores or cores < 8:
-        return 3
-    return 6 if cores >= 12 else 5
-
-
+# Only move audited, offscreen UI fixtures out of the default process. Keep
+# socket/port, global defaults, general pasteboard and window ownership tests
+# together there. Snapshot recording is off in CI. New classes default to rest.
+NOTCH = {
+    "NotchSurfaceHostedFlowTests", "NotchHistoryCategoriesTests",
+    "PasteFeedbackLayoutTests", "WingLayoutX4Tests", "TeleprompterPauseNeverSeeksTests",
+    "VoiceBarHoverHysteresisTests", "TeleprompterLazyScrollTests",
+}
+SETTINGS = {
+    "SettingsDrawerLaneS3Tests", "SettingsPolishS5Tests", "SettingsRowActionFocusTests",
+    "SpeechDrawerTrackSSnapshotTests", "SettingsGeneralPaneShotsTests", "EtanQA0510Tests",
+    "SettingsDrawerLaneSLayoutTests", "DictionaryNotchTrackDShotsTests",
+    "SettingsDrawerLaneSSnapshotTests", "SettingsTranscriptionPaneTests",
+    "DictionaryRowRhythmTests", "NotchSettingsW1ShotsTests", "SettingsRS5Round2Tests",
+    "NotchPullHitGateTests", "NotchCompactNoteRTLTests",
+    "NotchThresholdMotionTests", "NotchTabMotionTests", "DictionaryDisclosureStateTests",
+    "LegacySubtitleParityTests",
+}
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.
 RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
-def partition(cases, count=3):
-    owners = {cls: row[count - 3] for row in SCHEDULE for cls in row[-1]}
+def partition(cases):
     groups = {"notch": [], "settings": [], "rest": []}
     for case in cases:
-        # Overlap the 31-second synthetic connection check with every group.
-        if case == KEEPALIVE:
-            groups.setdefault("keepalive", []).append(case)
-            continue
         target, name = case.split("/")[0].split(".")
-        group = owners.get(name, "rest") if target == "VoiceBarUITests" else "rest"
-        groups.setdefault(group, []).append(case)
-    # Only the extracted case can satisfy an otherwise empty rest selection.
-    if "keepalive" in groups and not groups["rest"]:
-        del groups["rest"]
+        group = "rest"
+        if target == "VoiceBarUITests":
+            if name in NOTCH:
+                group = "notch"
+            elif name in SETTINGS:
+                group = "settings"
+        groups[group].append(case)
     return groups
 
 
-def run(cases, execute, count=3):
+def run(cases, execute):
     if len(set(cases)) != len(cases) or any(not re.fullmatch(r"\w+\.\w+/\w+", c) for c in cases):
         print("Duplicate or unsupported test in SwiftPM discovery")
         return 1
-    groups = partition(cases, count)
+    groups = partition(cases)
     if not all(groups.values()):
         print("empty group:", [name for name, group in groups.items() if not group])
         return 1
@@ -272,7 +215,7 @@ def main(hook=False):
             output.append(text)
         return code, "\n".join(output)
 
-    return run(cases, execute, group_count(os.environ, os.cpu_count()))
+    return run(cases, execute)
 
 
 if __name__ == "__main__":
