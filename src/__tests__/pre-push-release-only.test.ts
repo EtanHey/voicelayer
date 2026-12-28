@@ -1,6 +1,6 @@
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { createHash } from "crypto";
 
@@ -40,14 +40,19 @@ let root: string;
 let work: string;
 let origin: string;
 let marker: string;
-beforeEach(() => {
-  root = mkdtempSync(join(bundleFixtureRoot(), "ppro-"));
+function useRoot(directory: string) {
+  root = directory;
   work = join(root, "w");
   origin = join(root, "o.git");
   marker = join(root, "suite-ran");
+}
+let caseRoot: string;
+beforeEach(() => {
+  caseRoot = mkdtempSync(join(bundleFixtureRoot(), "ppro-"));
+  useRoot(caseRoot);
 });
 afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+  rmSync(caseRoot, { recursive: true, force: true });
 });
 
 // Spread into every spawn as `{ ...process.env, ...fixtureEnv() }` (spawn-env isolation guard).
@@ -80,8 +85,35 @@ function push(...refspecs: string[]) {
   return { code: r.exitCode, err: r.stderr.toString(), suiteRan: existsSync(marker) };
 }
 
-/** A repo shaped like the release checkout: the real hook and its helpers, a stub suite, a proven build on main pushed to origin. */
+let baselineBuilds = 0;
+let seed: { directory: string; build: string } | undefined;
+afterAll(() => {
+  if (seed) rmSync(seed.directory, { recursive: true, force: true });
+});
+
 function releaseRepo() {
+  if (!seed) {
+    const build = buildReleaseRepo();
+    // Snapshot before the first caller can mutate either repository. Never run Git in the seed.
+    const directory = mkdtempSync(join(bundleFixtureRoot(), "ppro-seed-"));
+    try {
+      cpSync(root, directory, { recursive: true });
+      seed = { directory, build };
+    } catch (error) {
+      rmSync(directory, { recursive: true, force: true });
+      throw error;
+    }
+  } else {
+    cpSync(seed.directory, root, { recursive: true });
+    git("remote", "set-url", "origin", origin);
+  }
+  expect(git("ls-remote", "origin", "refs/heads/main")).toBe(`${seed.build}\trefs/heads/main`);
+  return seed.build;
+}
+
+/** A repo shaped like the release checkout: the real hook and its helpers, a stub suite, a proven build on main pushed to origin. */
+function buildReleaseRepo() {
+  baselineBuilds++;
   mkdirSync(work, { recursive: true });
   Bun.spawnSync(["git", "init", "-q", "--bare", origin], { env: { ...process.env, ...fixtureEnv() } });
   Bun.spawnSync(["git", "init", "-q", "-b", "main", work], { env: { ...process.env, ...fixtureEnv() } });
@@ -436,6 +468,21 @@ describe("a gated release-only push skips the suites and says so", () => {
     expect(r.err).toContain("RELEASE-ONLY PUSH");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 });
+
+test("release fixtures build once and isolate the index, files, marker and remote refs", () => {
+  const build = releaseRepo();
+  put("src/tts.ts", "export const changed = 1;\n");
+  git("add", "src/tts.ts");
+  git("--git-dir", origin, "update-ref", "-d", "refs/heads/main");
+  writeFileSync(marker, "ran");
+
+  useRoot(mkdtempSync(join(caseRoot, "second-")));
+  expect(releaseRepo()).toBe(build);
+  expect(git("remote", "get-url", "origin")).toBe(origin);
+  expect(git("status", "--porcelain")).toBe("");
+  expect(existsSync(marker)).toBe(false);
+  expect(baselineBuilds).toBe(1);
+}, SUBPROCESS_TEST_TIMEOUT_MS);
 
 describe("wiring", () => {
   test("the hook runs the release-only check after the docs.local guard and before the suite queue, and never mentions bypass flags as a mechanism", () => {
