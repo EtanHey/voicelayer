@@ -92,9 +92,16 @@ def partition(cases, count=3):
     owners = {cls: row[count - 3] for row in SCHEDULE for cls in row[-1]}
     groups = {"notch": [], "settings": [], "rest": []}
     for case in cases:
+        # Overlap the 31-second synthetic connection check with every group.
+        if case == KEEPALIVE:
+            groups.setdefault("keepalive", []).append(case)
+            continue
         target, name = case.split("/")[0].split(".")
         group = owners.get(name, "rest") if target == "VoiceBarUITests" else "rest"
         groups.setdefault(group, []).append(case)
+    # Only the extracted case can satisfy an otherwise empty rest selection.
+    if "keepalive" in groups and not groups["rest"]:
+        del groups["rest"]
     return groups
 
 
@@ -109,13 +116,8 @@ def run(cases, execute, count=3):
 
     def timed(name, group):
         start = time.monotonic()
-        # XCTest can reorder selectors, and SwiftPM can emit multiple bundles.
-        # A separate invocation in the same worker guarantees first position.
-        selections = [group]
-        if KEEPALIVE in group:
-            selections = [[KEEPALIVE], [case for case in group if case != KEEPALIVE]]
-        results = [(part, *execute(name, part)) for part in selections if part]
-        return results, time.monotonic() - start
+        code, output = execute(name, group)
+        return code, output, time.monotonic() - start
 
     problems = []
     failures = []
@@ -123,29 +125,25 @@ def run(cases, execute, count=3):
         jobs = {name: pool.submit(timed, name, group) for name, group in groups.items()}
         for name, job in jobs.items():
             try:
-                results, elapsed = job.result()
+                code, output, elapsed = job.result()
             except Exception as error:
                 problems.append(f"{name} could not run: {error}")
                 continue
-            code = finished = 0
-            for part, status, output in results:
-                code = code or status
-                expected = Counter(part)
-                actual = Counter()
-                for cls, method, outcome in RESULT.findall(output):
-                    case = f"{cls}/{method}"
-                    actual[case] += 1
-                    if outcome == "failed":
-                        failures.append("failed " + case)
-                finished += sum(actual.values())
-                for case in (expected - actual).elements():
-                    problems.append("missing " + case)
-                for case in (actual - expected).elements():
-                    problems.append("extra " + case)
-            print(f"{name}: listed {len(groups[name])}, finished {finished}, "
+            expected = Counter(groups[name])
+            actual = Counter()
+            for cls, method, outcome in RESULT.findall(output):
+                case = f"{cls}/{method}"
+                actual[case] += 1
+                if outcome == "failed":
+                    failures.append("failed " + case)
+            print(f"{name}: listed {len(expected)}, finished {sum(actual.values())}, "
                   f"exit {code}, {elapsed:.1f}s", flush=True)
             if code:
                 problems.append(f"{name} exited {code}")
+            for case in (expected - actual).elements():
+                problems.append("missing " + case)
+            for case in (actual - expected).elements():
+                problems.append("extra " + case)
     print(f"Swift XCTest summary ({len(cases)} listed)")
     for problem in problems + failures:
         print(problem)

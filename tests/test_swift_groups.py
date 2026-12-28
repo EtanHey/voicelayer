@@ -187,13 +187,34 @@ class Scheduling(unittest.TestCase):
         self.assertEqual(len(classes), len(set(classes)))
         for count in (3, 4, 5, 6):
             groups = runner.partition(self.cases, count)
-            self.assertEqual(len(groups), count)
+            self.assertEqual(len(groups), count + 1)
+            self.assertEqual(groups["keepalive"], [self.first])
             self.assertCountEqual(sum(groups.values(), []), self.cases)
-            self.assertTrue(set(self.cases[-5:]).issubset(groups["rest"]))
+            self.assertTrue(set(self.cases[-5:-1]).issubset(groups["rest"]))
+            self.assertIn(self.cases[3], groups["rest"])
+            self.assertNotIn("keepalive", runner.partition(self.cases[:-1], count))
             if count > 3:
                 self.assertTrue(any(set(self.cases[7:9]).issubset(g) for g in groups.values()))
 
-    def test_first_invocation_and_failure_accounting(self):
+    def test_keepalive_overlaps_every_group(self):
+        for count in (3, 4, 5, 6):
+            barrier = threading.Barrier(count + 1, timeout=2)
+            calls = []
+
+            def execute(name, group):
+                calls.append((name, group))
+                barrier.wait()
+                return 0, "\n".join(f"Test Case '-[{case.replace('/', ' ')}]' passed (0.1 seconds)"
+                                    for case in group)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                code = runner.run(self.cases, execute, count)
+            self.assertEqual(code, 0)
+            self.assertEqual(len(calls), count + 1)
+            self.assertEqual(len(dict(calls)), count + 1)
+            self.assertEqual(dict(calls)["keepalive"], [self.first])
+
+    def test_keepalive_failure_accounting(self):
         for count in (3, 4, 5, 6):
             for fault in ("none", "exit", "missing", "extra", "failed", "swapped"):
                 calls = []
@@ -217,7 +238,7 @@ class Scheduling(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()):
                     code = runner.run(self.cases, execute, count)
                 self.assertEqual(code, int(fault != "none"))
-                self.assertEqual(next(g for n, g in calls if n == "rest"), [self.first])
+                self.assertIn(("keepalive", [self.first]), calls)
                 self.assertCountEqual([c for _, g in calls for c in g], self.cases)
                 self.assertTrue(all(g for _, g in calls))
 
@@ -225,12 +246,16 @@ class Scheduling(unittest.TestCase):
         calls = []
 
         def execute(name, group):
-            calls.append(group)
+            calls.append((name, group))
             return 0, f"Test Case '-[{group[0].replace('/', ' ')}]' passed (0.1 seconds)"
 
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runner.run(self.cases[:2] + [self.first], execute, 4), 0)
-        self.assertCountEqual(calls, [[self.first], *[[case] for case in self.cases[:2]]])
+        self.assertCountEqual([g for _, g in calls], [[self.first], *[[case] for case in self.cases[:2]]])
+        self.assertIn(("keepalive", [self.first]), calls)
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(runner.run([self.cases[0], self.first], execute), 1)
+        self.assertEqual(len(calls), 3)
 
 
 class HookGroups(unittest.TestCase):
