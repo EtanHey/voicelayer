@@ -36,7 +36,8 @@ class Hook(unittest.TestCase):
         return subprocess.check_output(["git", *args], cwd=self.root, env=self.env, text=True).strip()
 
     def setup_repo(self, body=TEST, count=1, change="notes", start=True, broken=False, prerequisites=False):
-        folder = tempfile.TemporaryDirectory()
+        # Darwin's default temp root can exceed the socket budget even with no prefix.
+        folder = tempfile.TemporaryDirectory(dir="/tmp" if prerequisites else None)
         self.addCleanup(folder.cleanup)
         self.root = root = Path(folder.name)
         self.env = dict(os.environ, HOME=str(root / ".git/home"), VOICELAYER_TEST_REQUIRE_SPEECH="0")
@@ -80,6 +81,8 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         if prerequisites:
             helper = "scripts/pre_push_prerequisites.py"
             (root / helper).write_text(source(helper))
+            if not self.old:
+                (root / "scripts/test-socket.json").write_text(source("scripts/test-socket.json"))
             if self.old:
                 (root / "package.json").write_text("{}")
         # Keep the real Bun stage. No daemon, fixtures, Swift, sockets or live hook installation.

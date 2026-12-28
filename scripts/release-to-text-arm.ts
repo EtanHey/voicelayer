@@ -13,7 +13,7 @@ import { frozenPCM, type Clip } from "./dictation-corpus";
 import { polishLaunch, startPrivateMLX } from "./dictation-arm";
 import { cutTornLine, DICTATION, sourceTree, yieldToDictation, type SourceTree } from "./bench-run";
 import { shipsRecognizer } from "./dictation-realtime";
-import { ARMS, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Ran, type Take } from "./release-to-text";
+import { ARMS, clipsByPass, passPlan, plainWords, readLines, runPair, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad, type Ran, type Take } from "./release-to-text";
 
 export const BUSY_WORKERS = 6;
 export const BUSY_LIMIT_MS = 10 * 60_000;
@@ -150,7 +150,8 @@ export async function releaseToTextArm() {
       [...polishers.values()].map(p => p.ran).join("; "));
     const shown = (path: string) => path.replace(task.homeFolder, "~");
     const ran = Object.fromEntries(ARMS.map(name => [name, { recognizer: arms[name].recognizer.command.filter(part => part.startsWith("/")).map(shown).join(" "), polish: arms[name].polish.ran }])) as Record<ArmName, Ran>;
-    if (lines<Pair>("pairs.jsonl").some(pair => JSON.stringify(pair.ran) !== JSON.stringify(ran))) {
+    const pairs = lines<Pair>("pairs.jsonl");
+    if (pairs.some(pair => JSON.stringify(pair.ran) !== JSON.stringify(ran))) {
       console.log("Refused: the saved pairs were taken with another recognizer or polish server. Use a new name.");
       process.exitCode = 1;
       return;
@@ -231,9 +232,9 @@ export async function releaseToTextArm() {
       limit = started + left;
       process.on("exit", () => appendFileSync(file("busy-time.jsonl"), JSON.stringify({ ms: Math.round(performance.now() - started) }) + "\n"));
     }
+    const saved = clipsByPass(pairs, task.level);
     for (let pass = 0; pass < task.passes; pass++) {
-      const saved = new Set(lines<Pair>("pairs.jsonl").filter(p => p.level === task.level && p.pass === pass).map(p => p.id));
-      const plan = passPlan(task.clips.map(clip => clip.id), pass).filter(entry => !saved.has(entry.id));
+      const plan = passPlan(task.clips.map(clip => clip.id), pass).filter(entry => !saved.get(pass)?.has(entry.id));
       if (!plan.length) continue;
       const settled = performance.now() + task.calmWaitMs;
       let idle: number;

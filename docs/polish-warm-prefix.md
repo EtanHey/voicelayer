@@ -27,7 +27,7 @@ To restore the old launch behavior of checking for two similar readings 250 ms a
 
 ## Copy-ahead generation
 
-On by default, and independent of prefix warming. To turn it off, set `VOICELAYER_STT_POLISH_COPY_AHEAD=0` in the daemon environment before the next managed server launch. Unset, empty, `1`, `true`, `yes` and `on` leave it on, ignoring case and surrounding whitespace. Any other value turns it off, so a mistyped off switch still works. With it off the same launcher uses stock generation.
+On by default, and independent of prefix warming. To turn it off, set `VOICELAYER_STT_POLISH_COPY_AHEAD=0` in the daemon environment before the next managed server launch. Unset, empty, whitespace-only, `1`, `true`, `yes` and `on` leave it on, ignoring case and surrounding whitespace. Any other value turns it off, so a mistyped off switch still works. With it off the same launcher uses stock generation.
 
 The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes two pairs, MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
 

@@ -19,14 +19,14 @@ function health() {
 
 /** A fresh isolated HOME and its allowlisted environment for one benchmark worker. `processing: false`
  * leaves the product's default processing switches instead of copying the live ones. */
-export function isolatedWorker(prefix: string, extra: Record<string, string> = {}, options: { processing?: boolean } = {}) {
+export function isolatedWorker(prefix: string, extra: Record<string, string> = {}, options: { processing?: boolean; createHome?: (prefix: string) => string } = {}) {
   const state = join(homedir(), ".local/state/voicelayer");
   const cache = join(homedir(), ".cache");
   const settings = JSON.parse(readFileSync(join(state, "stt-settings.json"), "utf8"));
   if (settings.version !== 1 || settings.recognizer !== "parakeet") throw new Error("This M1 benchmark requires the saved Parakeet selection");
   const runtime = JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8"));
   mkdirSync(root, { recursive: true });
-  const home = mkdtempSync(join(root, prefix));
+  const home = options.createHome ? options.createHome(prefix) : mkdtempSync(join(root, prefix));
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
   mkdirSync(join(home, "state"));

@@ -80,8 +80,8 @@ def prove(base: str, head: str, merge: str, digest: str) -> str:
             and run["event"] == "push"]
     if len(runs) != 1 or (runs[0]["status"], runs[0]["conclusion"]) != ("completed", "success"):
         raise Refuse("no unique successful main push for this base")
-    run_id = runs[0]["id"]
-    jobs = evidence.whole_list(evidence.api(f"actions/runs/{run_id}/jobs", filter="latest", per_page="100"), "jobs")
+    run = runs[0]
+    jobs = evidence.attempt_jobs(run)
     swift = [job for job in jobs if job["name"] == SWIFT]
     if len(swift) != 1:
         raise Refuse("missing or ambiguous Swift job")
@@ -90,13 +90,16 @@ def prove(base: str, head: str, merge: str, digest: str) -> str:
         # Only the exact-tree rule can skip this job on a successful main push.
         # Recheck its original PR, requiring actual builds in addition to Swift tests.
         before = git("rev-parse", base + "^1")
-        return evidence.prove(CI, base, before, swift_steps=required)
-    if swift[0]["conclusion"] != "success":
-        raise Refuse("Swift job was not green")
-    for name in required:
-        if [step["conclusion"] for step in swift[0]["steps"] if step["name"] == name] != ["success"]:
-            raise Refuse(f"missing, unsuccessful or ambiguous step: {name}")
-    return f"main push {run_id}"
+        source = evidence.prove(CI, base, before, swift_steps=required)
+    else:
+        if swift[0]["conclusion"] != "success":
+            raise Refuse("Swift job was not green")
+        for name in required:
+            if [step["conclusion"] for step in swift[0]["steps"] if step["name"] == name] != ["success"]:
+                raise Refuse(f"missing, unsuccessful or ambiguous step: {name}")
+        source = f"main push {run['id']}"
+    evidence.confirm_attempt(run)
+    return source
 
 
 def main() -> None:

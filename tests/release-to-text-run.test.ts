@@ -1,7 +1,9 @@
 // The "release to text" bench started for real in a throwaway checkout and home folder, with its --dry stand-ins:
 // no model, no microphone, no live path. Every clip is the same two seconds of tracked speech.
-import { beforeAll, describe, expect, it } from "bun:test";
-import { appendFileSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
+import { appendFileSync, readdirSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { benchHomes } from "../scripts/bench-homes";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { testTmp } from "../src/__tests__/setup/test-tmp";
@@ -57,6 +59,138 @@ function start(name: string, ...more: string[]) {
 describe.skipIf(process.platform !== "darwin")("a run", () => {
   beforeAll(setUp, 60_000);
 
+  it("refuses saved pairs without a config before writing a config or pair", async () => {
+    const first = start("orphan");
+    try {
+      await until(() => first.lines("pairs.jsonl").length > 0);
+    } finally {
+      first.child.kill("SIGTERM");
+      await first.end();
+    }
+    const pair = first.lines("pairs.jsonl")[0]! + "\n";
+    writeFileSync(first.file("pairs.jsonl"), pair);
+    const config = readFileSync(first.file("config.json"));
+    unlinkSync(first.file("config.json"));
+    const run = start("orphan", "--new", "client:QA_VOICE_STT_POLISH=off");
+    const { code, text } = await run.end();
+    expect([code, existsSync(run.file("config.json")), readFileSync(run.file("pairs.jsonl"), "utf8") === pair]).toEqual([1, false, true]);
+    expect(text).toContain("pairs.jsonl exists without config.json");
+
+    // Even with the original config, a doubled row in an unfinished pass must stop the resume.
+    writeFileSync(first.file("config.json"), config);
+    appendFileSync(first.file("pairs.jsonl"), pair);
+    const before = everything().length;
+    const duplicate = await start("orphan").end();
+    expect([duplicate.code, duplicate.text.includes("appears twice"), everything().length - before]).toEqual([1, true, 0]);
+  }, 60_000);
+
+  it("refuses a second worker on the same run name", async () => {
+    const first = start("shared");
+    try {
+      await until(() => first.lines("servers.jsonl").length > 0);
+      const second = await start("shared").end();
+      expect(second.text.includes("already running")).toBe(true);
+      expect(second.code).toBe(1);
+    } finally {
+      first.child.kill("SIGTERM");
+      await first.end();
+    }
+  }, 90_000);
+
+  it("keeps a blocked home marked and continues both sweep and cleanup", () => {
+    const prefixes = ["a-", "b-", "c-"];
+    for (const sweep of [true, false]) {
+      const root = join(base, sweep ? "blocked-sweep" : "blocked-cleanup");
+      const homes = benchHomes(root, prefixes);
+      if (sweep) {
+        execFileSync(process.execPath, ["-e", `import { benchHomes } from "./scripts/bench-homes";
+          const prefixes = ${JSON.stringify(prefixes)};
+          const homes = benchHomes(${JSON.stringify(root)}, prefixes);
+          for (const prefix of prefixes) homes.create(prefix);`], { cwd: project, env: process.env });
+      } else {
+        for (const prefix of prefixes) homes.create(prefix);
+      }
+      const blocked = readdirSync(root).sort()[1]!;
+      const folder = join(root, blocked, "locked"), marker = join(root, blocked, ".bench-owner.json");
+      const owner = readFileSync(marker, "utf8");
+      mkdirSync(folder);
+      writeFileSync(join(folder, "file"), "keep");
+      const warn = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        chmodSync(folder, 0o500);
+        if (sweep) benchHomes(root, prefixes);
+        else homes.cleanup();
+        expect(readdirSync(root)).toEqual([blocked]);
+        expect(readFileSync(marker, "utf8")).toBe(owner);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = warn.mock.calls[0]!.join(" ");
+        expect(line).toContain(blocked);
+        expect(line).toMatch(/EACCES|EPERM|ENOTEMPTY/);
+        expect(line).not.toContain("\n");
+      } finally {
+        warn.mockRestore();
+        chmodSync(folder, 0o700);
+      }
+      if (sweep) benchHomes(root, prefixes);
+      else homes.cleanup();
+      expect(readdirSync(root)).toEqual([]);
+    }
+  });
+
+  it("removes a new home when the marker write fails", () => {
+    const root = join(base, "marker-failure"), homes = benchHomes(root, ["new-"]);
+    const failure = new Error("marker write failed");
+    const write = spyOn(fs, "writeFileSync").mockImplementationOnce(() => { throw failure; });
+    let error: unknown;
+    try { homes.create("new-"); }
+    catch (caught) { error = caught; }
+    finally { write.mockRestore(); }
+    expect(error).toBe(failure);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("sweeps only a dead owner's marked home, without following links", async () => {
+    const root = join(base, "sweep"), prefix = "release-to-text-";
+    const script = `import { benchHomes } from "./scripts/bench-homes";
+      const homes = benchHomes(${JSON.stringify(root)}, ["release-to-text-"]);
+      console.log(homes.create("release-to-text-"));
+      setInterval(() => {}, 1000);`;
+    const child = Bun.spawn([process.execPath, "-e", script], { cwd: project, env: process.env, stdout: "pipe" });
+    const legacy = join(root, prefix + "legacy"), link = join(root, prefix + "link");
+    let path: string;
+    try {
+      await until(() => existsSync(root) && readdirSync(root).some(name => existsSync(join(root, name, ".bench-owner.json"))));
+      path = join(root, readdirSync(root)[0]!);
+      mkdirSync(legacy);
+      symlinkSync(legacy, link);
+      symlinkSync(legacy, join(path, "inside"));
+      benchHomes(root, [prefix]);
+      expect(existsSync(path)).toBe(true);
+    } finally {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+    expect(existsSync(path)).toBe(true);
+    const linkedMarker = join(root, prefix + "linked-marker");
+    mkdirSync(linkedMarker);
+    symlinkSync(join(path, ".bench-owner.json"), join(linkedMarker, ".bench-owner.json"));
+    benchHomes(root, [prefix]);
+    expect(existsSync(path)).toBe(false);
+    expect([legacy, link, linkedMarker].every(name => existsSync(name))).toBe(true);
+  }, 30_000);
+
+  it("keeps results and removes the home on completion and at the load limit", async () => {
+    const root = join(here, ".build.noindex");
+    const run = start("complete");
+    expect((await run.end()).code).toBe(0);
+    expect(run.lines("pairs.jsonl").length).toBe(40);
+    expect(readdirSync(root).filter(name => name.startsWith("release-to-text-"))).toEqual([]);
+    writeFileSync(run.file("busy-time.jsonl"), '{"ms":600000}\n');
+    expect((await start("complete", "--level", "loaded").end()).code).toBe(77);
+    expect(run.lines("pairs.jsonl").length).toBe(40);
+    expect(readdirSync(root).filter(name => name.startsWith("release-to-text-"))).toEqual([]);
+  }, 90_000);
+
   it("finishes a pass when each polish server requires its own launch credential", async () => {
     const run = start("credentials", "--today", "polish:VOICELAYER_STT_POLISH_COPY_AHEAD=0",
       "--new", "polish:VOICELAYER_STT_POLISH_COPY_AHEAD=1");
@@ -79,6 +213,22 @@ describe.skipIf(process.platform !== "darwin")("a run", () => {
       writeFileSync(input, source + "\n// two edits");
       expect((await start("edits").end()).text).toContain("Use a new name");
     } finally { writeFileSync(input, source); writeFileSync(saved, runtime); }
+  }, 60_000);
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) it("removes its worker home after " + signal, async () => {
+    const root = join(here, ".build.noindex");
+    const homes = () => existsSync(root) ? readdirSync(root).filter(name => name.startsWith("release-to-text-")) : [];
+    const before = homes();
+    const run = start(signal.toLowerCase());
+    try {
+      await until(() => run.lines("pairs.jsonl").length > 0);
+      expect(homes().length).toBe(before.length + 1);
+    } finally {
+      run.child.kill(signal);
+      await run.end();
+    }
+    expect(existsSync(run.file("report.md"))).toBe(true);
+    expect(homes()).toEqual(before);
   }, 60_000);
 
   // In a dry run a file named "recording" stands for the recorder's process.
