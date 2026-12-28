@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import manifest from "./dictation-manifest.json";
-import { conditions, type Observation, type Condition } from "./dictation-stats";
+import { conditions, prefixConditions, type Observation, type Condition } from "./dictation-stats";
 
 type Row = Pick<Observation, "condition" | "id" | "round" | "transcript"> & { stage_timings_ms: { total: number } };
 type Report = { status: string; clips: typeof manifest; arms: { condition: Condition; takes: Row[] }[] };
@@ -28,7 +28,13 @@ function index(report: Report) {
 
 export function compare(before: Report, after: Report) {
   const baseline = index(before), candidate = index(after);
-  return conditions.map(condition => {
+  const modes = before.arms.some(arm => arm.condition === "on-fixed") ? prefixConditions : conditions;
+  for (const report of [before, after]) {
+    if (report.arms.length !== modes.length || !modes.every(mode => report.arms.some(arm => arm.condition === mode))) {
+      throw new Error("Expected matching comparison arms");
+    }
+  }
+  return modes.map(condition => {
     const pairs = manifest.flatMap(({ id, seconds }) => [1, 2].map(round => {
       const key = [condition, id, round].join("/");
       const a = baseline(key), b = candidate(key);
