@@ -1,6 +1,7 @@
 // The "release to text" bench started for real in a throwaway checkout and home folder, with its --dry stand-ins:
 // no model, no microphone, no live path. Every clip is the same two seconds of tracked speech.
-import { beforeAll, describe, expect, it } from "bun:test";
+import { beforeAll, describe, expect, it, spyOn } from "bun:test";
+import * as fs from "node:fs";
 import { appendFileSync, readdirSync, chmodSync, cpSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { benchHomes } from "../scripts/bench-homes";
 import { execFileSync } from "node:child_process";
@@ -95,6 +96,58 @@ describe.skipIf(process.platform !== "darwin")("a run", () => {
       await first.end();
     }
   }, 90_000);
+
+  it("keeps a blocked home marked and continues both sweep and cleanup", () => {
+    const prefixes = ["a-", "b-", "c-"];
+    for (const sweep of [true, false]) {
+      const root = join(base, sweep ? "blocked-sweep" : "blocked-cleanup");
+      const homes = benchHomes(root, prefixes);
+      if (sweep) {
+        execFileSync(process.execPath, ["-e", `import { benchHomes } from "./scripts/bench-homes";
+          const prefixes = ${JSON.stringify(prefixes)};
+          const homes = benchHomes(${JSON.stringify(root)}, prefixes);
+          for (const prefix of prefixes) homes.create(prefix);`], { cwd: project, env: process.env });
+      } else {
+        for (const prefix of prefixes) homes.create(prefix);
+      }
+      const blocked = readdirSync(root).sort()[1]!;
+      const folder = join(root, blocked, "locked"), marker = join(root, blocked, ".bench-owner.json");
+      const owner = readFileSync(marker, "utf8");
+      mkdirSync(folder);
+      writeFileSync(join(folder, "file"), "keep");
+      const warn = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        chmodSync(folder, 0o500);
+        if (sweep) benchHomes(root, prefixes);
+        else homes.cleanup();
+        expect(readdirSync(root)).toEqual([blocked]);
+        expect(readFileSync(marker, "utf8")).toBe(owner);
+        expect(warn).toHaveBeenCalledTimes(1);
+        const line = warn.mock.calls[0]!.join(" ");
+        expect(line).toContain(blocked);
+        expect(line).toMatch(/EACCES|EPERM|ENOTEMPTY/);
+        expect(line).not.toContain("\n");
+      } finally {
+        warn.mockRestore();
+        chmodSync(folder, 0o700);
+      }
+      if (sweep) benchHomes(root, prefixes);
+      else homes.cleanup();
+      expect(readdirSync(root)).toEqual([]);
+    }
+  });
+
+  it("removes a new home when the marker write fails", () => {
+    const root = join(base, "marker-failure"), homes = benchHomes(root, ["new-"]);
+    const failure = new Error("marker write failed");
+    const write = spyOn(fs, "writeFileSync").mockImplementationOnce(() => { throw failure; });
+    let error: unknown;
+    try { homes.create("new-"); }
+    catch (caught) { error = caught; }
+    finally { write.mockRestore(); }
+    expect(error).toBe(failure);
+    expect(readdirSync(root)).toEqual([]);
+  });
 
   it("sweeps only a dead owner's marked home, without following links", async () => {
     const root = join(base, "sweep"), prefix = "release-to-text-";
