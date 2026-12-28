@@ -170,13 +170,19 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     }
 
     private func waitForPullRow(in h: Harness, history: Bool) {
-        // RowsMorph enables hits only above 98% open. Mounting alone is too early.
+        // AppKit can hit the native row before BarView admits a body drag. The drawer
+        // has reported mounting, so a spring started here bounds its progress from below.
+        let opening = NotchHistorySpringFlight(
+            from: 0, to: 1, velocity: 0, start: NotchHistoryClock.now(),
+            response: NotchHistoryMorph.openResponse, dampingFraction: NotchHistoryMorph.openDampingFraction
+        )
         func findRow(_ view: NSView) -> NotchTabBarHost.Host? {
             if let row = view as? NotchTabBarHost.Host,
                (row.identifier?.rawValue == "history-selector-keyboard-host") == history { return row }
             return view.subviews.lazy.compactMap(findRow).first
         }
         func ready() -> Bool {
+            guard opening.value(at: NotchHistoryClock.now()) > 0.98 else { return false }
             h.host.layoutSubtreeIfNeeded()
             guard let row = findRow(h.host), !row.bounds.isEmpty else { return false }
             let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
