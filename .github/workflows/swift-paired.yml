@@ -1,0 +1,74 @@
+name: Paired Swift schedule experiment
+
+on:
+  pull_request:
+    types: [labeled]
+    branches: [main]
+    paths: ['.github/workflows/swift-paired.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  forward:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref == 'feat/swift-benchmark-script-workflow' &&
+      github.event.label.name == 'benchmark-swift-pair' &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 90
+    outputs:
+      pair: ${{ steps.measure.outputs.pair }}
+    env:
+      ORDER: '34'
+    steps: &experiment
+      - uses: actions/checkout@v4
+        with:
+          ref: 0c63444c90239d344616c234c0f8153e90551e80
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: harness
+          sparse-checkout: scripts/swift_paired.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Synthetic corpus cleanup and debug build
+        run: |
+          python3 -B scripts/test-corpus-cleanup.py
+          xcodebuild -version
+          swift --version
+          swift build --package-path flow-bar --product VoiceBar
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: bun install --frozen-lockfile
+      # Unlike normal CI, omit native handoff and seek. Even muted playback
+      # starts the audio output engine. Both schedules keep all Swift tests.
+      - name: Compile native read helper only
+        run: swift build --package-path flow-bar --product VoiceLayerReadPlayer
+      - name: Measure both schedules
+        id: measure
+        run: python3 -I -B harness/scripts/swift_paired.py measure
+      - name: Compare both Macs
+        if: ${{ !cancelled() && github.job == 'reverse' }}
+        env:
+          FIRST: ${{ needs.forward.outputs.pair }}
+          FIRST_STATUS: ${{ needs.forward.result }}
+          SECOND: ${{ steps.measure.outputs.pair }}
+          SECOND_STATUS: ${{ steps.measure.outcome }}
+        run: python3 -I -B harness/scripts/swift_paired.py compare
+
+  reverse:
+    needs: forward
+    if: >-
+      !cancelled() && needs.forward.result != 'skipped' &&
+      github.run_attempt == 1
+    runs-on: macos-26
+    timeout-minutes: 90
+    env:
+      ORDER: '43'
+    steps: *experiment
