@@ -188,6 +188,22 @@ class DictationReadyTests(unittest.TestCase):
         return self.judge()
 
     # -- control ------------------------------------------------------------------------------
+    def test_polish_launcher_change_invalidates_current_receipt(self):
+        launcher = "src/polish_copy_ahead.py"
+        self.repo.write(launcher, "generation = 1\n")
+        measured = self.repo.commit("initial polish launcher")
+        self.repo.receipt(receipt_for(self.repo.path, measured))
+        base = self.pinned()
+        self.assertEqual(self.strict()["status"], "PASS")
+
+        self.repo.write(launcher, "generation = 2\n")
+        changed = self.repo.commit("change only the polish launcher")
+        self.assertNotEqual(dr.closure(self.git, measured)["sha256"], dr.closure(self.git, changed)["sha256"])
+        result = self.judge(base=base)
+        self.assertEqual(result["status"], "STALE")
+        self.assertEqual(result["closure_changed"], [launcher])
+        self.assertFailure(self.strict(base=base), "strict")
+
     def test_closure_follows_imports_and_ignores_unrelated_and_speech_files(self):
         files = dr.closure(self.git, "HEAD")["files"]
         self.assertIn("src/stt-polish.ts", files)
