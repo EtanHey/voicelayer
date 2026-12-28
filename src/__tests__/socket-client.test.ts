@@ -399,6 +399,8 @@ describe("socket-client", () => {
     connectToBar(TEST_SOCKET);
     await Bun.sleep(200);
 
+    // A previous state can already be in the stream when speaking arrives.
+    broadcast({ type: "state", state: "idle" });
     const event: SocketEvent = {
       type: "state",
       state: "speaking",
@@ -406,20 +408,14 @@ describe("socket-client", () => {
     };
     broadcast(event);
 
-    expect(
-      await waitFor(() =>
-        parseReceived(mockServer!).some(
-          (message) =>
-            message.type === "state" && message.state === "speaking",
-        ),
-      ),
-    ).toBe(true);
-    const parsed = parseReceived(mockServer).find(
-      (message) => message.type === "state",
-    )!;
-    expect(parsed.type).toBe("state");
-    expect(parsed.state).toBe("speaking");
-    expect(parsed.text).toBe("hello");
+    let speaking: Record<string, unknown> | undefined;
+    await waitFor(() => {
+      speaking = parseReceived(mockServer!).find(
+        (message) => message.type === "state" && message.state === "speaking",
+      );
+      return speaking !== undefined;
+    });
+    expect(speaking).toMatchObject(event);
   });
 
   it("delivers a formerly over-8KB speaking event as one bounded NDJSON frame", async () => {
