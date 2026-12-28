@@ -71,6 +71,13 @@ describe("the texts", () => {
 });
 
 describe("the passes", () => {
+  it("refuses a doubled clip before it can shift the median", async () => {
+    const pairs = await run(1, (arm, id) => take(arm === "new" && id === "b" ? 200 : 100));
+    const a = pairs.find(pair => pair.id === "a")!, b = pairs.find(pair => pair.id === "b")!;
+    expect(() => report({ pairs: [a, a, b], loads: [], clips: clips.slice(0, 2), header: [] }))
+      .toThrow("Clip a appears twice in calm pass 1");
+  });
+
   it("spread is the lowest and highest pass median of the paired differences", async () => {
     const all = rows(await run(3, (arm, _id, pass) => take(arm === "new" ? 100 + [-10, 5, 20][pass]! : 100)), seconds, "total").at(-1)!;
     expect([all.difference, all.spread]).toEqual([5, [-10, 20]]);
@@ -91,6 +98,14 @@ describe("the passes", () => {
 });
 
 describe("the settings", () => {
+  it("directs the copy-ahead switch to the polish server", () => {
+    const setting = "VOICELAYER_STT_POLISH_COPY_AHEAD=0";
+    const source = ["env.VOICELAYER_STT_POLISH_COPY_AHEAD"];
+    expect(() => unknownSettings(parseArgs(["run", "--new", "client:" + setting]).arms, { today: source, new: source }))
+      .toThrow("polish:VOICELAYER_STT_POLISH_COPY_AHEAD");
+    expect(parseArgs(["run", "--new", "polish:" + setting]).arms.new.polish).toEqual({ VOICELAYER_STT_POLISH_COPY_AHEAD: "0" });
+  });
+
   it("belong to one process each", () => {
     expect(parseSettings(["recognizer:A_B=1", "polish:C=x=y", "client:D="])).toEqual({ recognizer: { A_B: "1" }, polish: { C: "x=y" }, client: { D: "" } });
     expect(() => parseSettings(["A_B=1"])).toThrow();

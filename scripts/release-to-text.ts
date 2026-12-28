@@ -69,6 +69,9 @@ export function parseSettings(specs: string[]): ArmSettings {
   for (const spec of specs) {
     const match = /^(recognizer|polish|client):([A-Z][A-Z0-9_]*)=(.*)$/.exec(spec);
     if (!match) throw new Error("A setting is recognizer:, polish: or client: followed by NAME=value");
+    if (match[2] === "VOICELAYER_STT_POLISH_COPY_AHEAD" && match[1] !== "polish") {
+      throw new Error("Copy-ahead is set when the polish server starts. Use polish:VOICELAYER_STT_POLISH_COPY_AHEAD=value.");
+    }
     settings[match[1] as Target][match[2]!] = match[3]!;
   }
   return settings;
@@ -114,11 +117,21 @@ export interface Row {
   slowest: Record<ArmName, number>;
 }
 
+export function clipsByPass(pairs: Pair[], level: Level) {
+  const passes = new Map<number, Set<string>>();
+  for (const { level: savedLevel, pass, id } of pairs) {
+    if (savedLevel !== level) continue;
+    const ids = passes.get(pass) ?? new Set<string>();
+    if (ids.has(id)) throw new Error(`Clip ${id} appears twice in ${level} pass ${pass + 1}. Use a new run name.`);
+    passes.set(pass, ids.add(id));
+  }
+  return passes;
+}
+
 /** Only passes that hold every clip count, so no group is weighted by where a run stopped. */
 export function completePasses(pairs: Pair[], level: Level, clips: number): Pair[] {
-  const sizes = new Map<number, Set<string>>();
-  for (const pair of pairs) if (pair.level === level) sizes.set(pair.pass, (sizes.get(pair.pass) ?? new Set()).add(pair.id));
-  return pairs.filter(pair => pair.level === level && sizes.get(pair.pass)!.size === clips);
+  const passes = clipsByPass(pairs, level);
+  return pairs.filter(pair => pair.level === level && passes.get(pair.pass)!.size === clips);
 }
 
 export function rows(pairs: Pair[], seconds: Map<string, number>, metric: Metric): Row[] {

@@ -5,6 +5,10 @@ import { processStartMs } from "./t3-optf5-proof";
 const marker = ".bench-owner.json";
 type Owner = { pid: number; started: number; name: string; dev: number; ino: number };
 
+function mark(home: string, owner: Owner) {
+  writeFileSync(join(home, marker), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+}
+
 function gone({ pid, started }: Owner) {
   if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff || !Number.isFinite(started) || started <= 0) return false;
   try { process.kill(pid, 0); }
@@ -34,7 +38,19 @@ export function benchHomes(root: string, prefixes: string[]) {
       const current = lstatSync(home);
       if (!current.isDirectory() || current.dev !== dir.dev || current.ino !== dir.ino) return;
     } catch { return; } // Missing, incomplete or unreadable evidence is never permission.
-    rmSync(home, { recursive: true, force: true });
+    try {
+      rmSync(home, { recursive: true, force: true });
+    } catch (error) {
+      // A partial recursive removal can already have deleted the marker. Never replace another owner's.
+      try {
+        const current = lstatSync(home);
+        if (current.isDirectory() && current.dev === owner.dev && current.ino === owner.ino && realpathSync(root) === root) {
+          mark(home, owner);
+        }
+      } catch { /* The marker may still exist, or a concurrent sweep may have finished. */ }
+      console.error(`Could not remove benchmark home ${JSON.stringify(owner.name)}: ${(error as NodeJS.ErrnoException).code}`);
+      return;
+    }
     mine.delete(home);
   }
 
@@ -47,7 +63,13 @@ export function benchHomes(root: string, prefixes: string[]) {
       const home = mkdtempSync(join(root, prefix));
       const { dev, ino } = lstatSync(home);
       const owner = { pid: process.pid, started, name: basename(home), dev, ino };
-      writeFileSync(join(home, marker), JSON.stringify(owner), { flag: "wx", mode: 0o600 });
+      try {
+        mark(home, owner);
+      } catch (error) {
+        try { rmSync(home, { recursive: true, force: true }); }
+        catch { /* Preserve the original marker error. */ }
+        throw error;
+      }
       mine.set(home, owner);
       return home;
     },
