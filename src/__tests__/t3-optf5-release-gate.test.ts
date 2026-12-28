@@ -2,7 +2,6 @@ import { bundleFixtureRoot } from "./setup/bundle-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
-import { tmpdir } from "os";
 import { createHash } from "crypto";
 import { bundleDigest, checkProof, PROOF_HOSTS_FILE } from "../../scripts/t3-optf5-proof";
 
@@ -398,7 +397,7 @@ describe("promote-voicebar-release.sh is the only delivery path and requires the
   // A tap clone with a bare "origin", at the previous release, and a gh stub whose uploads
   // land in a local "release" store that `release download` serves back.
   function promoteFixture(postflight = "postflight") {
-    const temporary = mkdtempSync(join(tmpdir(), "tap-"));
+    const temporary = mkdtempSync(join(bundleFixtureRoot(), "tap-"));
     rmSync(dir, { recursive: true });
     dir = temporary + ".noindex";
     renameSync(temporary, dir);
