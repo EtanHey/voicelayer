@@ -323,6 +323,12 @@ describe("the workflows skip on main only, and only when proven", () => {
   });
 });
 
+// GitHub's model job runs these too. Without them here, a change to the rule fails only after the push.
+test("the Python tests of the rule and the model groups pass", () => {
+  const r = Bun.spawnSync(["python3", "-B", "scripts/test_formal_routing.py"], { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env: process.env });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+});
+
 test("every budget has one named step that still runs after a sibling failure", () => {
   const rows: [string, string, number][] = JSON.parse(readFileSync(join(repoRoot, "scripts/formal-groups.json"), "utf8"));
   const steps = jobs(FORMAL).formal!.steps!;
