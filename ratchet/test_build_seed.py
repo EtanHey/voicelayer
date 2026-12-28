@@ -8,6 +8,103 @@ from unittest.mock import patch
 import run
 
 
+class OverlayBuildTests(unittest.TestCase):
+    """Exercise the serial caller and real Run methods with two synthetic row folders."""
+
+    def builds(self, fault=None):
+        folder = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
+        self.addCleanup(folder.cleanup)
+        root = Path(folder.name)
+        swift = root / "compiler"
+        swift.write_text("compiler")
+        attempts = []
+        debug = Path("flow-bar/.build/arm64-apple-macosx/debug")
+
+        def scratch(prefix="row"):
+            return Path(tempfile.mkdtemp(prefix=prefix, dir=root))
+
+        def setup(row, output):
+            sources = row.source / "flow-bar/Sources/VoiceBar"
+            sources.mkdir(parents=True)
+            (sources / "SocketBindingPolicy.swift").write_text(
+                '["/tmp/voicelayer.sock", "/tmp/voicelayer-mcp.sock"]')
+            (sources / "Other.swift").write_text("unchanged")
+
+        def command(args, **kwargs):
+            if args[0] == "git":
+                if "status" in args:
+                    return "dirty" if fault == "dirty" and attempts else ""
+                return "tree" if args[-1] == "HEAD:flow-bar" else "one"
+            if args[-1] == "--show-bin-path":
+                return str(kwargs["cwd"] / debug)
+            return "tool"
+
+        def execute(args, **kwargs):
+            if args[0] == "/bin/cp":
+                shutil.copytree(args[2], args[3], symlinks=True)
+                return
+            self.assertEqual(args, [str(swift), "build", *run.APP_BUILD])
+            source = kwargs["cwd"]
+            patched = "RATCHET_RESIDENT" in (
+                source / "flow-bar/Sources/VoiceBar/SocketBindingPolicy.swift").read_text()
+            output = source / debug
+            objects = output / "VoiceBar.build"
+            other = objects / "Other.swift.o"
+            policy = objects / "SocketBindingPolicy.swift.o"
+            product = output / "VoiceBar"
+            attempts.append((patched, other.read_text() if other.exists() else None,
+                             policy.exists(), product.exists()))
+            if fault == "noop" and len(attempts) == 2:
+                return
+            if fault == "drift" and patched:
+                swift.write_text("replaced")
+            objects.mkdir(parents=True, exist_ok=True)
+            alias = source / "flow-bar/.build/debug"
+            if not alias.exists():
+                alias.symlink_to("arm64-apple-macosx/debug")
+            other.write_text("plain object")
+            policy.write_text("patched" if patched else "plain")
+            product.write_text(policy.read_text())
+
+        def two_rows(args, plain):
+            for name in ("first", "second"):
+                row = run.Run("one", root / name, plain, swift)
+                if name == "second":
+                    if fault == "mismatch":
+                        swift.write_text("different")
+                    row.instrument()
+                row.build()
+                row.check_app()
+                self.assertEqual(row.binary.read_text(), "plain" if name == "first" else "patched")
+                shutil.rmtree(row.source)
+            return attempts
+
+        with patch.object(run, "scratch_root", scratch), patch.object(run.Run, "setup", setup), \
+                patch.object(run, "measure", two_rows), patch.object(run, "command", command), \
+                patch.object(run.subprocess, "run", execute), patch.object(run, "os", wraps=run.os) as os:
+            os.environ = {}
+            return run.main(["--output", str(root)])
+
+    def test_plain_object_reaches_overlay_compiler_without_stale_outputs(self):
+        self.assertEqual(self.builds(), [(False, None, False, False),
+                                         (True, "plain object", False, False)])
+
+    def test_noop_retries_in_empty_tree(self):
+        self.assertEqual(self.builds("noop"), [(False, None, False, False),
+                                               (True, "plain object", False, False),
+                                               (True, None, False, False)])
+
+    def test_replaced_compiler_starts_cold(self):
+        self.assertEqual(self.builds("mismatch"), [(False, None, False, False),
+                                                   (True, None, False, False)])
+
+    def test_dirty_source_and_mid_build_drift_fail(self):
+        with self.assertRaisesRegex(RuntimeError, "not as committed"):
+            self.builds("dirty")
+        with self.assertRaisesRegex(RuntimeError, "tools changed"):
+            self.builds("drift")
+
+
 class BuildSeedTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parent)
