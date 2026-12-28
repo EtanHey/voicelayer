@@ -1,7 +1,7 @@
 """Exercise scheduling without starting TLC, Swift or a GitHub runner."""
-from contextlib import chdir
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -117,7 +117,9 @@ class Routing(unittest.TestCase):
                             "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
 
         ref = "refs/pull/4/merge"
-        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as temp:
+            os.chdir(temp)
             git("init", "-b", "main")
             for model in MAC | {"record-while-processing-runtime", "ptt-silence-timeout"}:
                 path = Path("formal") / model / "checks.json"
