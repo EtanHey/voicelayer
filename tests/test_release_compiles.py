@@ -64,12 +64,12 @@ class ReleaseProof(unittest.TestCase):
         cls.merge = commit("candidate", cls.base, cls.head)
 
     def setUp(self):
-        self.run = dict(id=1, event="push", path=rule.CI, status="completed", conclusion="success",
+        self.run = dict(id=1, run_attempt=1, event="push", path=rule.CI, status="completed", conclusion="success",
                         head_sha=self.base, head_branch="main")
         self.steps = [green(name) for name in (*rule.BUILDS, "Release toolchain " + DIGEST, "Swift tests")]
         self.swift = dict(green(rule.SWIFT), steps=self.steps)
         self.jobs = listing("jobs", self.swift)
-        self.answers = [listing("workflow_runs", self.run), self.jobs]
+        self.answers = [listing("workflow_runs", self.run), self.jobs, self.run]
 
     def prove(self, **changes):
         args = dict(base=self.base, head=self.head, merge=self.merge, digest=DIGEST)
@@ -78,6 +78,28 @@ class ReleaseProof(unittest.TestCase):
 
     def test_docs(self):
         self.assertEqual(self.prove(), "main push 1")
+
+    def test_completed_rerun_cannot_replace_the_checked_attempt(self):
+        self.answers[-1] = dict(self.run, run_attempt=2)
+        with self.assertRaisesRegex(evidence.Refuse, "run 1 changed"):
+            self.prove()
+
+    def test_pending_rerun_as_jobs_return(self):
+        requests = []
+
+        def api(path, **query):
+            requests.append(path)
+            if path == "actions/runs":
+                return listing("workflow_runs", self.run.copy())
+            if path.endswith("/jobs"):
+                self.run.update(run_attempt=2, status="queued", conclusion=None)
+                return self.jobs
+            self.assertEqual(path, "actions/runs/1")
+            return self.run
+
+        with patch.object(evidence, "api", side_effect=api), self.assertRaisesRegex(evidence.Refuse, "run 1 changed"):
+            rule.prove(self.base, self.head, self.merge, DIGEST)
+        self.assertEqual(requests, ["actions/runs", "actions/runs/1/attempts/1/jobs", "actions/runs/1"])
 
     def test_inputs_and_modes(self):
         for path in (GATE, "flow-bar/build-app.sh", "flow-bar/Package.swift", ".gitattributes",
@@ -151,12 +173,18 @@ class ReleaseProof(unittest.TestCase):
 
     def test_main_reused_a_pr(self):
         self.answers[1] = listing("jobs", dict(name=rule.SWIFT, conclusion="skipped"))
-        self.answers.extend([
-            listing("workflow_runs", dict(self.run, id=2, event="pull_request", head_sha=self.pr, run_number=2)),
+        pr = dict(self.run, id=2, event="pull_request", head_sha=self.pr, run_number=2)
+        self.answers[2:2] = [
+            listing("workflow_runs", pr),
             listing("jobs", green("Tested commit " + self.base), self.swift),
             {"parents": [{"sha": self.before}, {"sha": self.pr}], "tree": {"sha": git("rev-parse", self.base + "^{tree}")}},
-        ])
+            pr,
+        ]
         self.assertIn("run 2", self.prove())
+        self.answers[-1] = dict(self.run, run_attempt=2, status="queued", conclusion=None)
+        with self.assertRaisesRegex(evidence.Refuse, "run 1 changed"):
+            self.prove()
+        self.answers[-1] = self.run
         self.steps[1]["conclusion"] = "skipped"
         with self.assertRaisesRegex(evidence.Refuse, "without running"):
             self.prove()

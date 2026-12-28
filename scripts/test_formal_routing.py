@@ -1,7 +1,7 @@
 """Exercise scheduling without starting TLC, Swift or a GitHub runner."""
-from contextlib import chdir
 from copy import deepcopy
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -117,7 +117,9 @@ class Routing(unittest.TestCase):
                             "-c", "commit.gpgsign=false", *args], check=True, capture_output=True)
 
         ref = "refs/pull/4/merge"
-        with tempfile.TemporaryDirectory() as temp, chdir(temp):
+        self.addCleanup(os.chdir, os.getcwd())
+        with tempfile.TemporaryDirectory() as temp:
+            os.chdir(temp)
             git("init", "-b", "main")
             for model in MAC | {"record-while-processing-runtime", "ptt-silence-timeout"}:
                 path = Path("formal") / model / "checks.json"
@@ -149,14 +151,14 @@ class Routing(unittest.TestCase):
     def test_main_reuse_requires_every_part_once_on_same_tree(self):
         workflow = ".github/workflows/formal.yml"
         run = dict(path=workflow, event="pull_request", head_sha="head", id=7, run_number=1,
-                   status="completed", conclusion="success")
+                   run_attempt=1, status="completed", conclusion="success")
         jobs = [{"name": "Tested commit " + "a"*40}]
         for group in dict.fromkeys(row[0] for row in ROWS):
             steps = ["Check " + model for key, model, _ in ROWS if key == group]
             jobs.append(dict(name=f"TLC and conformance ({group})", conclusion="success",
                              steps=[dict(name=s, conclusion="success") for s in steps + ["Verify every model ran"]]))
         answers = [dict(workflow_runs=[run], total_count=1), dict(jobs=jobs, total_count=len(jobs)),
-                   dict(parents=[{"sha": "base"}, {"sha": "head"}], tree={"sha": "tree"})]
+                   dict(parents=[{"sha": "base"}, {"sha": "head"}], tree={"sha": "tree"}), run]
         files = "\n".join(f"formal/{model}/check.sh" for _, model, _ in ROWS)
         def prove(tree="tree"):
             with patch.object(proof, "api", side_effect=answers), patch.object(proof, "git", side_effect=[
@@ -173,6 +175,10 @@ class Routing(unittest.TestCase):
         self.assertIn("all 13 job", prove())
         with self.assertRaisesRegex(proof.Refuse, "other files"):
             prove("other-tree")
+        answers[3] = dict(run, run_attempt=2)
+        with self.assertRaisesRegex(proof.Refuse, "changed during verification"):
+            prove()
+        answers[3] = run
         for job in list(jobs):
             if not any(model in job["name"] for model in ("speech-queue", "notch-presentation")):
                 continue
