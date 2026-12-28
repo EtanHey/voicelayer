@@ -1131,7 +1131,7 @@ export async function polishLaunchSpec(binary: string, port: number, env: STTPol
   const command = polishCommand(binary) ?? (options.spawn
     ? ["python3", "-B", join(import.meta.dir, "polish_copy_ahead.py"), binary] : null);
   if (!command) return null;
-  // The launcher checks version support separately. Only a recognized yes or an unset switch opts in.
+  // An unset or blank switch keeps copy-ahead on. The launcher checks version support separately.
   const copyAhead = !copyAheadCrashed && /^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "");
   const args = [
     ...command, "--model", DEFAULT_POLISH_MODEL, "--host", DEFAULT_POLISH_HOST, "--port", String(port),

@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, readdirSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import manifest from "../scripts/dictation-manifest.json";
 import { jobs, median, verdict } from "../scripts/slow-map";
+import { benchHomes } from "../scripts/bench-homes";
 import { testTmp } from "../src/__tests__/setup/test-tmp";
 
 test("half of the tries over a second explains a state; a fix needs all of them under it and a fast median", () => {
@@ -52,6 +53,117 @@ function bench(name: string) {
 }
 const finished = jobs.map(job => JSON.stringify({ state: job.state, side: job.side, n: job.from, load_ms: 1, fresh: { ms: 1 }, quiet: [{ ms: 100 }, { ms: 100 }],
   tries: Array.from({ length: Math.max(2, job.to - job.from) }, () => ({ ms: job.side === "today" ? 2_000 : 90 })), graphics_pct: null, polishes: 0 }) + "\n").join("");
+
+test("a failed side leaves no worker home", async () => {
+  const { here, run } = bench("missing-source");
+  // This checkout deliberately lacks the recognizer implementation.
+  const result = await run(here, "--dry");
+  expect(result.code).toBe(1);
+  expect(result.text).toContain("ended with");
+  expect(readdirSync(join(here, ".build.noindex/map")).filter(name => name.startsWith("side-"))).toEqual([]);
+}, 60_000);
+
+for (const [signal, code, delay, target] of [
+  ["SIGTERM", 143, 120, "side"], ["SIGINT", 130, 120, "side"],
+  ["SIGTERM", 143, 1600, "side"], ["SIGINT", 130, 120, "polish"],
+  ["SIGINT", 130, 1600, "both"],
+  ["SIGTERM", 143, 120, "nested"], ["SIGINT", 130, 120, "nested"],
+  ["SIGTERM", 143, 1600, "nested"],
+] as const) {
+  test(`stop signal ${signal} during a ${delay} ms final write by ${target}`, async () => {
+    const { here, start } = bench(`stop-${signal}-${delay}-${target}`);
+    const trace = join(here, "trace");
+    const writer = (polish: boolean, path: string, ms: number) => `
+      import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+      import { dirname, join } from "node:path";
+      const home = dirname(${polish ? "process.argv[4]" : "process.env.QA_VOICE_MCP_PID_PATH"});
+      const note = event => appendFileSync(${JSON.stringify(path)}, event + "\\n");
+      process.on("exit", () => note(existsSync(home) ? "exit" : "removed before exit"));
+      const parent = process.ppid;
+      process.once("SIGTERM", async () => {
+        ${target === "nested" ? 'while (process.ppid === parent) await Bun.sleep(10); note("side exited");' : ""}
+        note("stop");
+        Bun.sleepSync(${ms});
+        try { writeFileSync(join(home, "last"), "done"); note("write"); }
+        catch { note("home gone"); }
+        process.exit(0);
+      });
+      setTimeout(() => process.exit(2), 3500);
+      writeFileSync(${JSON.stringify(path + "-home")}, home);
+      note("ready");
+      ${polish && target === "both" ? 'writeFileSync(process.argv[4], JSON.stringify({ pid: process.pid, port: 54321 }));' : ""}
+      await new Promise(() => {});
+    `;
+    // Hold the side inside its first import, or finish the lock rows and stop the
+    // polish writer between spawn and readiness. Neither path loads a backend.
+    if (target === "side") writeFileSync(join(here, "src/process-lock.ts"), writer(false, trace, delay));
+    else if (target === "nested") {
+      writeFileSync(join(here, "src/writer.ts"), writer(false, trace, delay));
+      writeFileSync(join(here, "src/process-lock.ts"), `
+        const nested = Bun.spawn([process.execPath, "--no-env-file", import.meta.dir + "/writer.ts"],
+          { env: process.env, stdout: "ignore", stderr: "ignore" });
+        process.on("exit", () => nested.kill("SIGTERM"));
+        process.once("SIGTERM", () => process.exit(143));
+        setTimeout(() => process.exit(2), 4500);
+        await nested.exited;
+        process.exit(1);
+      `);
+    } else {
+      const stub = (name: string, text: string) => writeFileSync(join(here, "src", name + ".ts"), text);
+      stub("process-lock", `
+        const { state, side, from } = JSON.parse(process.env.SLOW_MAP_JOB);
+        if (state === "graphics") await import("./side");
+        console.log("ROW " + JSON.stringify({ state, side, n: from, fresh: {}, quiet: [], tries: [] }));
+        process.exit(0);
+      `);
+      stub("side", writer(false, trace, delay));
+      stub("writer", writer(true, target === "both" ? trace + "-polish" : trace, 120));
+      stub("stt-decode-benchmark", "export const normalizeWords = () => [];");
+      stub("take-stage-timings", "export const TakeStageTimings = {}, withTakeStageTimings = {}, measureTakeStage = {}, measureTakeStageAsync = {};");
+      stub("stt-polish", "export const DEFAULT_POLISH_MODEL = 'stub', bindPolishLaunch = () => {};");
+      stub("processing-settings", "export const processingEnv = () => ({});");
+      stub("stt-polish-server", `
+        export const findPolishServerBinary = () => process.execPath;
+        export const polishLaunchSpec = () => ({ args: [process.execPath, import.meta.dir + "/writer.ts"], childEnv: process.env });
+      `);
+    }
+    const events = () => existsSync(trace) ? readFileSync(trace, "utf8").trim().split("\n") : [];
+    const proc = start(here, "--dry");
+    const output = new Response(proc.stderr).text();
+    try {
+      for (let i = 0; i < 180 && !events().includes("ready"); i++) await Bun.sleep(20);
+      expect(events()).toEqual(["ready"]);
+      const scratch = join(here, ".build.noindex/map");
+      const home = readFileSync(trace + "-home", "utf8");
+      expect(home.startsWith(join(scratch, target === "polish" ? "polish-" : "side-"))).toBe(true);
+      proc.kill(signal);
+      expect(await Promise.race([proc.exited, Bun.sleep(2500).then(() => -1)])).toBe(code);
+      const retained = existsSync(home);
+      const atReturn = events();
+      if (target === "both") {
+        expect(readFileSync(trace + "-polish", "utf8")).toBe("ready\nstop\nwrite\nexit\n");
+        expect(readdirSync(scratch).filter(name => /^(side|polish)-/.test(name))).toEqual([home.slice(scratch.length + 1)]);
+      }
+      if (retained) benchHomes(scratch, ["side-", "polish-"]); // Another run starts during the late write.
+      for (let i = 0; i < 100 && !events().includes("exit"); i++) await Bun.sleep(20);
+      expect(events()).toEqual(["ready", ...(target === "nested" ? ["side exited"] : []), "stop", "write", "exit"]);
+      expect(retained).toBe(delay > 1000);
+      const warnings = (await output).trim().split("\n").filter(Boolean);
+      if (retained) {
+        expect(atReturn).not.toContain("write");
+        expect(warnings).toHaveLength(1);
+        expect(warnings[0]).toContain(home);
+        expect(readFileSync(join(home, "last"), "utf8")).toBe("done");
+      } else {
+        expect(readdirSync(scratch).filter(name => /^(side|polish)-/.test(name))).toEqual([]);
+        expect(atReturn).toContain("exit");
+        expect(warnings).toEqual([]);
+      }
+    } finally {
+      if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+    }
+  }, 9000);
+}
 
 test("a dictation keeps the first try from starting", async () => {
   const { dry, run } = bench("dictation"), fixes = checkout("dictation-fix", "// one");

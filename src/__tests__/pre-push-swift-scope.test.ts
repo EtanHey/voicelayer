@@ -241,6 +241,13 @@ function repo() {
 }
 
 describe("the real hook skips Swift only when nothing can reach it", () => {
+  test("untracked note beside a README change still skips Swift", () => {
+    repo();
+    put("README.md");
+    commit();
+    put("note.md");
+    expect(push("feat").ran).toBe("bun");
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
   test("added and modified files elsewhere: Bun runs, Swift is skipped, one line says why", () => {
     repo();
     put("src/stt.ts", "export const a = 1;\n");
@@ -271,6 +278,9 @@ describe("the real hook skips Swift only when nothing can reach it", () => {
 
   // Each row is one way back to "run everything"; `why` pins the rule that sent it there.
   const everything: [string, string, () => string[]][] = [
+    ["an untracked Swift source beside a README change", "untracked", () => {
+      put("README.md"); commit(); put("flow-bar/Sources/New.swift", "// new\n"); return ["feat"];
+    }],
     ["a Swift source", "flow-bar/Sources/A.swift is in an area that can reach Swift", () => { put("flow-bar/Sources/A.swift", "// b\n"); commit(); return ["feat"]; }],
     ["a file a Swift test runs", "src/paths.ts is read by the Swift tests", () => { put("src/paths.ts", "export const p = 1;\n"); commit(); return ["feat"]; }],
     ["an unknown area", "new-area/x.txt is in an area that can reach Swift", () => { put("new-area/x.txt"); commit(); return ["feat"]; }],
@@ -304,9 +314,9 @@ describe("the real hook skips Swift only when nothing can reach it", () => {
     test(`runs everything: ${name}`, () => {
       repo();
       const r = push(...change());
+      expect({ code: r.code, ran: r.ran }).toEqual({ code: 0, ran: "all" });
       // The Swift rule's own line: the release-only check before it uses some of the same words.
       expect(r.err.split("\n").find((line) => line.includes("Swift suite RUNS: ")) ?? "").toContain(why);
-      expect({ code: r.code, ran: r.ran }).toEqual({ code: 0, ran: "all" });
       if (name === "a tag beside the branch") expect(readFileSync(record + ".groups", "utf8")).toBe("0");
     }, SUBPROCESS_TEST_TIMEOUT_MS);
   }

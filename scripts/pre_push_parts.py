@@ -26,6 +26,7 @@ REACHES_ORPHAN = frozenset({
     "scripts/run_tests.sh", "scripts/supervise-test-daemon.py", "scripts/queue-heavy-suite.py",
     "scripts/guard-no-docslocal.sh", "scripts/guard-no-personal-device-names.sh",
     "scripts/apply-voicebar-f5-hidutil.sh", "scripts/pre_push_prerequisites.py",
+    "scripts/test-socket.json",
     "scripts/pre_push_release_only.py", "scripts/release_only_diff.py", "scripts/t3-optf5-proof.ts",
     "scripts/pre_push_swift_scope.py", "scripts/pre_push_bun.py", "scripts/pre_push_parts.py",
     "scripts/bun-seconds.json", "scripts/push-imports.ts", "scripts/swift_groups.py",

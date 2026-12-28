@@ -13,7 +13,8 @@ that have been fully reverted or are already on main need not trigger Swift agai
 Swift is skipped only if every changed path is an added or modified regular file in an area listed
 below AND is not one of the files the Swift tests read. Everything else runs everything: a tag, a
 deleted ref, a deleted, renamed or retyped file, a changed file mode, an area nobody listed, an
-empty diff, a main that is not in this checkout, a dirty tree, a commit that is not HEAD.
+empty diff, a main that is not in this checkout, tracked edits, untracked Swift inputs,
+a commit that is not HEAD.
 
 src/__tests__/pre-push-swift-scope.test.ts reads the Swift tests and the hook again on every Bun
 run and fails if one of them names a file that REACHES_SWIFT misses.
@@ -151,6 +152,8 @@ def main(argv: list[str]) -> int:
             raise Refuse("cannot read HEAD")
         if git("status", "--porcelain", "--untracked-files=no") != "":
             raise Refuse("tracked files are modified (or git status failed)")
+        if git("ls-files", "--others", "--exclude-standard", "--", "flow-bar/", *REACHES_SWIFT) != "":
+            raise Refuse("untracked Swift inputs (or git ls-files failed)")
         reasons = [check_ref(destination, *fields[:3], head) for fields in lines]
     except subprocess.TimeoutExpired:
         print("[pre-push] Swift suite RUNS: git ls-remote timed out", file=sys.stderr)

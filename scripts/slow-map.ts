@@ -2,7 +2,8 @@
 //   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--name NAME] [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
 // State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
 // State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { benchHomes } from "./bench-homes";
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
 import { sleep } from "bun";
@@ -109,7 +110,8 @@ async function main() {
   const name = option("--name") ?? "rows";
   if (!/^[a-z0-9-]{1,48}$/.test(name)) throw new Error("--name takes small letters, digits and dashes");
   const out = join(here, "docs.local/slow-map", dry ? "dry" : ""), scratch = join(here, ".build.noindex/map");
-  mkdirSync(out, { recursive: true }); mkdirSync(scratch, { recursive: true });
+  mkdirSync(out, { recursive: true });
+  const homes = benchHomes(scratch, ["side-", "polish-"]);
   const file = join(out, name + ".jsonl"), about = join(out, name + ".run.json");
   if (dry && existsSync(file)) {  // A dry run starts afresh, but only over a dry run's own rows.
     if (!existsSync(about) || JSON.parse(readFileSync(about, "utf8")).dry !== true) throw new Error("These rows are not a dry run's. Use a new name.");
@@ -127,7 +129,7 @@ async function main() {
   if (began > LAST) { console.log("No start after --until"); process.exit(LATE); }
   const end = Math.min(LAST, began + 21 * 60_000);
   const read = () => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Row) : [];
-  let running: ReturnType<typeof Bun.spawn> | undefined, polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
+  let polish: { server: ReturnType<typeof Bun.spawn>; endpoint: string } | undefined, model = "";
   let credential: string | undefined;
   let helper: ReturnType<typeof Bun.spawn> | undefined;
   const endHelper = () => {  // It leads its own process group, so what it started ends with it.
@@ -135,13 +137,61 @@ async function main() {
     helper = undefined;
     if (group) try { process.kill(-group, "SIGTERM"); Bun.sleepSync(500); process.kill(-group, "SIGKILL"); } catch { /* All of it is gone. */ }
   };
-  process.on("exit", () => { running?.kill(); if (polish?.server.exitCode === null) polish.server.kill(); endHelper(); });
-  process.on("SIGTERM", () => process.exit(143)); process.on("SIGINT", () => process.exit(130));
+  // After a side exits its private group can still contain a recognizer.
+  // A group number is only for existence checks, never for termination.
+  const writers = new Map<string, ReturnType<typeof Bun.spawn> | number>();
+  function groupGone(group: number) {
+    try { process.kill(-group, 0); return false; }
+    catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+  }
+  function track(home: string, proc: ReturnType<typeof Bun.spawn>, ownGroup = false) {
+    writers.set(home, proc);
+    void proc.exited.then(() => {
+      if (ownGroup && !groupGone(proc.pid)) writers.set(home, proc.pid);
+      else writers.delete(home);
+    }, () => {}); // Only a confirmed exit releases the home.
+  }
+  let stopping = false;
+  function terminateWriters() {
+    for (const proc of writers.values()) {
+      if (typeof proc === "number") continue;
+      try { proc.kill("SIGTERM"); } catch { /* Still require exit confirmation. */ }
+    }
+  }
+  process.on("exit", () => {
+    // A synchronous exit (for example, giving way to dictation) cannot await a writer.
+    if (!stopping) terminateWriters();
+    endHelper();
+    for (const [home, writer] of writers) {
+      if (typeof writer === "number" && groupGone(writer)) continue;
+      homes.retain(home);
+      console.error(`Child exit unconfirmed. Kept benchmark home ${home}`);
+    }
+    homes.cleanup();
+  });
+  async function stop(code: number) {
+    if (stopping) return;
+    stopping = true;
+    terminateWriters();
+    const deadline = performance.now() + 1000;
+    const exits = [...writers.values()].flatMap(proc => typeof proc === "number" ? [] : [proc.exited]);
+    await Promise.race([Promise.allSettled(exits), sleep(1000)]);
+    while (writers.size && performance.now() < deadline) {
+      for (const [home, writer] of writers) {
+        if (typeof writer === "number" && groupGone(writer)) writers.delete(home);
+      }
+      if (writers.size) await sleep(20);
+    }
+    process.exit(code);
+  }
+  process.on("SIGTERM", () => void stop(143));
+  process.on("SIGINT", () => void stop(130));
   const standIn = join(import.meta.dir, "release-to-text-standin.py"), shim = join(scratch, "standin-python");
   if (dry) { writeFileSync(shim, `#!/bin/sh\nexec /usr/bin/python3 "${standIn}" recognizer "${join(import.meta.dir, "dictation-manifest.json")}"\n`); chmodSync(shim, 0o755); }
   const missing = (job: Job) => !read().some(row => row.state === job.state && row.side === job.side && row.n === job.from);
   const recording = dry ? join(out, "recording") : undefined, look = jobs.some(missing) ? await yieldToDictation(recording) : async () => {};
   for (const job of jobs) {
+    if (stopping) return;
     if (!missing(job)) continue;
     const inTime = () => { if (Date.now() >= end) { console.log("Time is up before", job); process.exit(LATE); } };
     inTime();
@@ -151,31 +201,41 @@ async function main() {
       const limit = setTimeout(endHelper, end - Date.now());
       await helper.exited;
       clearTimeout(limit);
+      if (stopping) return;
       endHelper();  // Also what it left in the background: that would be in the next try's way.
       inTime();
     }
     if (job.state === "graphics" && !polish) {
-      const home = mkdtempSync(join(scratch, "polish-"));
+      const home = homes.create("polish-");
       Object.assign(process.env, { VOICELAYER_STATE_DIR: join(home, "state"), VOICELAYER_TMP_ROOT: join(home, "tmp"), QA_VOICE_RECORDINGS_DIR: join(home, "archive") });
       const { startPrivateMLX, polishLaunch } = await import("./dictation-arm");
       model = (await import("../src/stt-polish")).DEFAULT_POLISH_MODEL;
       const launch = await polishLaunch({});  // The daemon's own command, on a free private port.
-      polish = await startPrivateMLX(home, { log: false, launch, standIn: dry ? standIn : undefined });
+      if (stopping) return;
+      polish = await startPrivateMLX(home, { log: false, launch, standIn: dry ? standIn : undefined,
+        onSpawn: server => track(home, server) }).catch(error => {
+          if (!stopping) throw error;
+          return undefined;
+        });
+      if (stopping) return;
       credential = launch.childEnv.VOICELAYER_POLISH_CREDENTIAL;
     }
     unchanged();
-    const home = mkdtempSync(join(scratch, "side-")), root = job.side === "today" ? here : resolve(fixes);
+    const home = homes.create("side-"), root = job.side === "today" ? here : resolve(fixes);
     const at = (name: string) => join(home, name);
     for (const name of ["state", "archive", "tmp"]) mkdirSync(at(name));
     inTime();  // The polish server's start and the hashing take time too.
-    const proc = running = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, stdout: "pipe", stderr: "ignore", env: { ...process.env,
+    const proc = Bun.spawn([process.execPath, "--no-env-file", import.meta.path, "--child"], { cwd: root, detached: true, stdout: "pipe", stderr: "ignore", env: { ...process.env,
       SLOW_MAP_JOB: JSON.stringify({ ...job, root, corpus: resolve(corpus), dry, recording }), ...(polish ? { SLOW_MAP_POLISH: polish.endpoint, SLOW_MAP_MODEL: model, VOICELAYER_POLISH_CREDENTIAL: credential } : {}),
       ...(dry ? { VOICELAYER_PARAKEET_PYTHON: shim } : {}), QA_VOICE_STT_BACKEND: "parakeet", VOICEBAR_PARENT_PID: String(process.pid), QA_VOICE_MCP_PID_PATH: at("daemon.pid"),
       VOICELAYER_STATE_DIR: at("state"), QA_VOICE_RECORDINGS_DIR: at("archive"), VOICELAYER_TMP_ROOT: at("tmp"), VOICELAYER_SOCKET_PATH: at("bar.sock"), VOICELAYER_MCP_SOCKET_PATH: at("mcp.sock") } });
+    track(home, proc, true);
     const text = await new Response(proc.stdout).text(), code = await proc.exited, line = text.split("\n").find(part => part.startsWith("ROW "));
-    if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); process.exit(code || 1); }
+    if (stopping) return;
+    if (!line) { console.log(`${job.state} ${job.side} ${job.from} ended with ${code}:`, text.slice(0, 300)); return stop(code || 1); }
     unchanged();
     await look();  // A try with a dictation in it is not saved.
+    if (stopping) return;
     appendFileSync(file, line.slice(4) + "\n");
     const row = JSON.parse(line.slice(4)) as Row;
     console.log(new Date().toTimeString().slice(0, 8), row.state, row.side, row.n, "load", row.load_ms, "fresh", row.fresh.ms, "out", row.fresh.out_mb, "quiet", row.quiet.map(d => d.ms), "tries", row.tries.map(d => [d.ms, d.by]), "graphics", row.graphics_pct, "polishes", row.polishes);
@@ -185,6 +245,6 @@ async function main() {
   for (const [name, state, pick] of [["lock file gone, first", "lock", row => [row.tries[0]!.ms]], ["lock file gone, second", "lock", row => [row.tries[1]!.ms]],
     ["graphics chip busy", "graphics", row => row.tries.map(d => d.ms)], ["same process, quiet", "graphics", row => row.quiet.map(d => d.ms)]] as [string, Row["state"], (row: Row) => number[]][])
     for (const side of ["today", "fixes"] as const) { const ms = of(state, side, pick); console.log(`| ${name} | ${side} | ${ms.length} | ${Math.round(median(ms))} | ${Math.max(...ms)} | ${ms.filter(v => v > SLOW).length} | ${verdict(ms, side)} |`); }
-  process.exit(0);
+  await stop(0);
 }
 if (import.meta.main) await (Bun.argv.includes("--child") ? child() : main());

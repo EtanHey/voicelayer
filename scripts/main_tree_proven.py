@@ -59,6 +59,20 @@ def whole_list(answer: dict, key: str) -> list[dict]:
     return answer[key]
 
 
+def attempt_jobs(run: dict) -> list[dict]:
+    attempt = run.get("run_attempt")
+    if type(attempt) is not int or attempt < 1:
+        raise Refuse("missing or invalid run attempt")
+    return whole_list(api(f"actions/runs/{run['id']}/attempts/{attempt}/jobs", per_page="100"), "jobs")
+
+
+def confirm_attempt(run: dict) -> None:
+    # Reruns keep the run ID. Recheck after all other evidence has been read.
+    current = api(f"actions/runs/{run['id']}")
+    if any(current.get(key) != run[key] for key in ("id", "run_attempt", "status", "conclusion")):
+        raise Refuse(f"run {run['id']} changed during verification")
+
+
 def jobs_to_prove(workflow: str, sha: str) -> dict[str, list[str]]:
     """Each job main may skip, with the steps that do the testing.
 
@@ -113,7 +127,7 @@ def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] 
     if (run["status"], run["conclusion"]) != ("completed", "success"):
         raise Refuse(f"the newest pull request run {run['id']} is {run['conclusion'] or run['status']}")
 
-    jobs = whole_list(api(f"actions/runs/{run['id']}/jobs", filter="latest", per_page="100"), "jobs")
+    jobs = attempt_jobs(run)
     named = [match.group(1) for match in (TESTED_JOB.fullmatch(job["name"]) for job in jobs) if match]
     if len(named) != 1:
         raise Refuse(f"run {run['id']} does not name the commit it tested")
@@ -134,6 +148,7 @@ def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] 
         for step in steps:
             if [each["conclusion"] for each in found[0]["steps"] if each["name"] == step] != ["success"]:
                 raise Refuse(f"{name} was green in run {run['id']} without running '{step}'")
+    confirm_attempt(run)
     return f"run {run['id']} tested the same files as {named[0][:9]} and was green in all {len(needed)} job(s) skipped here"
 
 
