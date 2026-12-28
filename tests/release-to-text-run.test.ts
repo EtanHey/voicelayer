@@ -58,6 +58,44 @@ function start(name: string, ...more: string[]) {
 describe.skipIf(process.platform !== "darwin")("a run", () => {
   beforeAll(setUp, 60_000);
 
+  it("refuses saved pairs without a config before writing a config or pair", async () => {
+    const first = start("orphan");
+    try {
+      await until(() => first.lines("pairs.jsonl").length > 0);
+    } finally {
+      first.child.kill("SIGTERM");
+      await first.end();
+    }
+    const pair = first.lines("pairs.jsonl")[0]! + "\n";
+    writeFileSync(first.file("pairs.jsonl"), pair);
+    const config = readFileSync(first.file("config.json"));
+    unlinkSync(first.file("config.json"));
+    const run = start("orphan", "--new", "client:QA_VOICE_STT_POLISH=off");
+    const { code, text } = await run.end();
+    expect([code, existsSync(run.file("config.json")), readFileSync(run.file("pairs.jsonl"), "utf8") === pair]).toEqual([1, false, true]);
+    expect(text).toContain("pairs.jsonl exists without config.json");
+
+    // Even with the original config, a doubled row in an unfinished pass must stop the resume.
+    writeFileSync(first.file("config.json"), config);
+    appendFileSync(first.file("pairs.jsonl"), pair);
+    const before = everything().length;
+    const duplicate = await start("orphan").end();
+    expect([duplicate.code, duplicate.text.includes("appears twice"), everything().length - before]).toEqual([1, true, 0]);
+  }, 60_000);
+
+  it("refuses a second worker on the same run name", async () => {
+    const first = start("shared");
+    try {
+      await until(() => first.lines("servers.jsonl").length > 0);
+      const second = await start("shared").end();
+      expect(second.text.includes("already running")).toBe(true);
+      expect(second.code).toBe(1);
+    } finally {
+      first.child.kill("SIGTERM");
+      await first.end();
+    }
+  }, 90_000);
+
   it("sweeps only a dead owner's marked home, without following links", async () => {
     const root = join(base, "sweep"), prefix = "release-to-text-";
     const script = `import { benchHomes } from "./scripts/bench-homes";

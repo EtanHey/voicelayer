@@ -13,7 +13,8 @@
  * Models, sockets, state and archive are private. Nothing is sent to 8080 or 8880.
  * Exit 75: not calm enough. 76: a dictation is running. 77: the ten minutes of load are used up.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -21,7 +22,7 @@ import { benchHomes } from "./bench-homes";
 import { isolatedWorker } from "./bench-dictation-m1";
 import { dictating, sourceTree, treeName } from "./bench-run";
 import { corpus } from "./dictation-corpus";
-import { ARMS, LEVELS, parseSettings, readLines, report, TARGETS, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
+import { ARMS, clipsByPass, LEVELS, parseSettings, readLines, report, TARGETS, type ArmName, type ArmSettings, type Level, type Pair, type PassLoad } from "./release-to-text";
 import { STOPPED, type Task } from "./release-to-text-arm";
 
 const project = resolve(import.meta.dir, "..");
@@ -73,6 +74,19 @@ async function main() {
     console.log(text);
   };
   if (options.report) return show();
+  mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // Keep the same inode across restarts. The kernel releases the lock when both processes exit.
+  const lock = openSync(file("run.lock"), "a+", 0o600);
+  const { symbols } = dlopen("/usr/lib/libSystem.B.dylib", {
+    flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+  });
+  const LOCK_EX = 2, LOCK_NB = 4;
+  if (symbols.flock(lock, LOCK_EX | LOCK_NB) !== 0) throw new Error("A worker is already running under this name. Wait for it to finish.");
+  if (existsSync(file("pairs.jsonl")) && !existsSync(file("config.json"))) {
+    throw new Error("pairs.jsonl exists without config.json. Use a new run name.");
+  }
+  const pairs = saved<Pair>("pairs.jsonl");
+  for (const level of LEVELS) clipsByPass(pairs, level);
   const homes = benchHomes(root, ["release-to-text-"]);
 
   if (await dictating(options.dry ? file("recording") : undefined)) { console.log("Not started: a dictation is running"); process.exitCode = STOPPED.dictation; return; }
@@ -86,8 +100,7 @@ async function main() {
   const config = JSON.stringify({ ...trees.today, ...(trees.new ? { newCode: trees.new } : {}), ...(options.polishServer ? { polishServer: options.polishServer } : {}),
     cpu: execFileSync("/usr/sbin/sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim(), bun: Bun.version,
     arms: options.arms, beside: options.beside, dry: options.dry, clips }, null, 2);
-  mkdirSync(directory, { recursive: true, mode: 0o700 });
-  if (!existsSync(file("config.json"))) writeFileSync(file("config.json"), config);
+  if (!existsSync(file("config.json"))) writeFileSync(file("config.json"), config, { flag: "wx" });
   if (readFileSync(file("config.json"), "utf8") !== config) throw new Error("The code, arms or clips changed since this run began. Use a new name.");
 
   const taskClips = await corpus(root);
@@ -104,8 +117,9 @@ async function main() {
   writeFileSync(join(home, "task.json"), JSON.stringify(task));
   // Allowlist only: no user token, live path, dotenv, saved setting or personal word reaches the worker.
   // Its log can carry text, so only its own numbered lines are shown and errors are cut short.
+  // The worker reads no stdin. Inherit the lock there so it survives a parent crash until the worker stops.
   child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {releaseToTextArm} from "./scripts/release-to-text-arm"; await releaseToTextArm()'],
-    { cwd: project, env, stdout: "inherit", stderr: Bun.file(join(home, "worker.log")) });
+    { cwd: project, env, stdin: lock, stdout: "inherit", stderr: Bun.file(join(home, "worker.log")) });
   const status = await child.exited;
   if (existsSync(file("pairs.jsonl"))) show();
   const stopped = Object.values(STOPPED).includes(status as 75);
