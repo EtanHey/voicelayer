@@ -412,7 +412,8 @@ for (const mode of ["disconnect", "timeout", "busy-timeout", "SIGINT", "SIGTERM"
   speechTest(`daemon file request ${mode} settles with no partial JSON or replay`, async () => {
     const root = join(dir, mode);
     mkdirSync(root, { recursive: true });
-    const socket = testSocket(`ft-${mode.toLowerCase()}.sock`);
+    const label = mode === "disconnect" ? "disc" : mode === "busy-timeout" ? "busy" : mode.toLowerCase();
+    const socket = testSocket(`ft-${label}.sock`);
     const path = join(root, "secret");
     const seen = join(root, "requests");
     writeFileSync(path, "test-token", { mode: 0o600 });

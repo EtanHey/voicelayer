@@ -80,6 +80,8 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
         if prerequisites:
             helper = "scripts/pre_push_prerequisites.py"
             (root / helper).write_text(source(helper))
+            if not self.old:
+                (root / "scripts/test-socket.json").write_text(source("scripts/test-socket.json"))
             if self.old:
                 (root / "package.json").write_text("{}")
         # Keep the real Bun stage. No daemon, fixtures, Swift, sockets or live hook installation.

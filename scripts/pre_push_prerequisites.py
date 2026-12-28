@@ -10,12 +10,23 @@ from pathlib import Path
 
 
 def problems(root: Path):
-    # setup/preload.ts uses a macOS PID (up to 99999), four hex digits
-    # and v.sock or m.sock. Count filesystem bytes, not characters.
-    socket = root / ".test-tmp" / "99999-ffff" / "v.sock"
-    size = len(os.fsencode(socket))
-    if size > 104:
-        yield f"test socket path is {size} bytes (limit 104). Use a shorter worktree path."
+    # Reserve the terminating NUL in macOS's 104-byte sun_path, as testSocket does.
+    limit = 103
+    try:
+        definition = Path(__file__).with_name("test-socket.json")
+        name_bytes = json.loads(definition.read_text(encoding="utf-8"))["maxNameBytes"]
+        if type(name_bytes) is not int or not 6 <= name_bytes <= limit:
+            raise ValueError
+    except (OSError, ValueError, KeyError, TypeError):
+        yield "Restore scripts/test-socket.json with a valid maxNameBytes (integer 6–103)."
+    else:
+        # Longest macOS PID and the preload's four hex digits, plus the final slash.
+        size = len(os.fsencode(root / ".test-tmp" / "99999-ffff")) + 1 + name_bytes
+        excess = size - limit
+        if excess > 0:
+            unit = "byte" if excess == 1 else "bytes"
+            yield (f"test socket path is {size} bytes (limit {limit}). "
+                   f"Worktree path is {excess} {unit} too long. Use a shorter worktree path.")
 
     modules = root / "node_modules"
     if not modules.is_dir():

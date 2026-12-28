@@ -12,6 +12,7 @@
  */
 
 import { join, basename } from "path";
+import budget from "../../../scripts/test-socket.json";
 
 export const TEST_TMP: string =
   process.env.VOICELAYER_TMP_ROOT?.trim() || "/tmp";
@@ -26,8 +27,12 @@ export function testSocket(name: string, directory?: string): string {
   if (!root || process.env.VOICELAYER_TEST_ISOLATED !== "1") {
     throw new Error("testSocket requires the isolated test preload");
   }
-  if (basename(name) !== name || !/^[a-z0-9-]+\.sock$/.test(name)) {
-    throw new Error("testSocket requires a short socket basename");
+  const { maxNameBytes } = budget;
+  if (!Number.isInteger(maxNameBytes) || maxNameBytes < 6 || maxNameBytes > 103) {
+    throw new Error("Invalid maxNameBytes in scripts/test-socket.json");
+  }
+  if (basename(name) !== name || !/^[a-z0-9-]+\.sock$/.test(name) || Buffer.byteLength(name) > maxNameBytes) {
+    throw new Error(`testSocket requires a socket basename of at most ${maxNameBytes} bytes: ${name}`);
   }
   const socket = join(directory ?? root, name);
   // Reserve one byte for the terminating NUL in macOS's 104-byte sun_path.

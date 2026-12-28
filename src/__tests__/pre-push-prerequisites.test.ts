@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { testSocket } from "./setup/test-tmp";
 
 const repo = resolve(import.meta.dir, "../..");
 let parent: string;
@@ -11,11 +12,11 @@ function put(path: string, content: string) {
 }
 beforeEach(() => {
   // The preload's own run directory can already exceed the checkout budget.
-  parent = realpathSync(mkdtempSync("/tmp/vl-preflight-"));
+  parent = realpathSync(mkdtempSync("/tmp/vl-pre-"));
   root = join(parent, "checkout");
   put("scripts/run_tests.sh", 'echo "all $*" > ran\n');
   put("scripts/queue-heavy-suite.py", 'import os, sys\nos.execvp(sys.argv[2], sys.argv[2:])\n');
-  for (const file of ["pre_push_prerequisites.py", "pre_push_swift_scope.py", "pre_push_release_only.py", "release_only_diff.py"]) {
+  for (const file of ["pre_push_prerequisites.py", "test-socket.json", "pre_push_swift_scope.py", "pre_push_release_only.py", "release_only_diff.py"]) {
     const source = join(repo, "scripts", file);
     if (existsSync(source)) copyFileSync(source, join(root, "scripts", file));
   }
@@ -62,20 +63,52 @@ for (const [path, missing] of [["node_modules", "node_modules"], ["node_modules/
   });
 }
 
-for (const bytes of [104, 105]) {
+const longest = "ft-timeout.sock";
+for (const bytes of [103, 104, 105, 108]) {
   test(`counts UTF-8 bytes at the socket limit (${bytes})`, () => {
-    const suffix = "/.test-tmp/99999-ffff/v.sock";
-    const deep = join(parent, "é" + "a".repeat(bytes - Buffer.byteLength(parent + "/é" + suffix)));
+    const suffix = "/.test-tmp/99999-ffff/" + longest;
+    const deep = join(parent, "א" + "a".repeat(bytes - Buffer.byteLength(parent + "/א" + suffix)));
     renameSync(root, deep);
     root = deep;
     const result = hook();
-    expect(result.ran).toBe(bytes === 104 ? "all" : "none");
-    expect(result.code).toBe(bytes === 104 ? 0 : 1);
-    if (bytes === 105) {
-      expect(result.err).toContain("105 bytes");
+    const socket = () => testSocket(longest, join(root, ".test-tmp/99999-ffff"));
+    expect(result.ran).toBe(bytes === 103 ? "all" : "none");
+    expect(result.code).toBe(bytes === 103 ? 0 : 1);
+    if (bytes === 103) {
+      expect(Buffer.byteLength(socket())).toBe(103);
+    } else {
+      expect(socket).toThrow("sun_path");
+      expect(result.err).toContain(`${bytes} bytes`);
+      expect(result.err).toContain(`${bytes - 103} byte${bytes === 104 ? "" : "s"} too long`);
       expect(result.err).toContain("shorter");
       expect(result.ms).toBeLessThan(2000);
     }
+  });
+}
+
+test("a 20-character worktree name fits under a 33-byte repo path", () => {
+  const base = join(parent, "a".repeat(33 - Buffer.byteLength(parent) - 1));
+  const deep = join(base, ".worktrees", "w".repeat(20));
+  mkdirSync(dirname(deep), { recursive: true });
+  renameSync(root, deep);
+  root = deep;
+  expect(Buffer.byteLength(root)).toBe(65);
+  expect(hook().ran).toBe("all");
+});
+
+test("private directories cannot bypass the basename limit", () => {
+  expect(testSocket(longest, parent)).toBe(join(parent, longest));
+  expect(() => testSocket("x" + longest, parent)).toThrow("basename");
+});
+
+for (const definition of [null, "{", "{}", '{"maxNameBytes":0}', '{"maxNameBytes":true}', '{"maxNameBytes":1.5}']) {
+  test(`invalid test socket definition refuses before queuing (${definition})`, () => {
+    if (definition === null) rmSync(join(root, "scripts/test-socket.json"), { force: true });
+    else put("scripts/test-socket.json", definition);
+    const result = hook();
+    expect(result.ran).toBe("none");
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("test-socket.json");
   });
 }
 
