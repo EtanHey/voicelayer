@@ -8,7 +8,7 @@ When you use [Claude Code](https://docs.anthropic.com/en/docs/claude-code), ever
 
 - **Claude speaks to you** through your speakers — status updates, explanations, questions
 - **You speak back** through your microphone — Claude transcribes what you said and continues working
-- **Everything stays local** — your voice is transcribed on your machine, nothing leaves your computer
+- **Your voice stays local by default** — it is transcribed on your machine. The text Claude speaks goes to Microsoft Edge's online voice by default
 
 ## Real Examples
 
@@ -51,12 +51,12 @@ The entire flow happens in your terminal. No browser, no app, no account needed.
 - **Bun** (a JavaScript runtime — one command to install)
 - **sox** (for microphone recording — one command to install)
 - **edge-tts** (for text-to-speech — one command to install)
-- **whisper.cpp** (for speech-to-text — optional but recommended for fully local operation)
+- **whisper.cpp** (for speech-to-text on your own machine)
 
 Total setup time: about 5 minutes. See the [Quick Start](getting-started/quickstart.md) guide.
 
 ## Is It Free?
 
-Yes. VoiceLayer is open source (Apache-2.0 license). All voice processing runs locally on your machine. The only optional cloud component is Wispr Flow for speech-to-text, which requires an API key — but the default whisper.cpp backend is fully local and free.
+Yes. VoiceLayer is open source (Apache-2.0 license). Speech recognition runs on your machine by default; Wispr Flow is an optional cloud service that needs an API key. The standard speaking voice is Microsoft Edge's free online voice, so the text to be spoken goes to Microsoft. Cloned voices are made on your machine.
 
 VoiceLayer is part of the [Golems](https://etanheyman.com) ecosystem — three open-source MCP servers for memory ([BrainLayer](https://brainlayer.etanheyman.com)), voice (VoiceLayer), and orchestration ([cmuxLayer](https://cmuxlayer.etanheyman.com)).

@@ -6,10 +6,10 @@
 
 ```
   You ──🎤──> whisper.cpp ──> Claude Code ──> edge-tts ──🔊──> You
-         STT (local)           MCP tools         TTS (free)
+         STT (local)           MCP tools       TTS (free, online)
 ```
 
-**Local-first. Free. Open-source.** No cloud APIs, no API keys, no data leaves your machine. Part of the [Golems](https://etanheyman.com) ecosystem.
+**Local-first. Free. Open-source.** No API keys needed. Your voice is recognized on your machine by default; the text to be spoken goes to Microsoft Edge's online voice by default ([what leaves your machine](https://github.com/EtanHey/voicelayer#what-leaves-your-machine)). Part of the [Golems](https://etanheyman.com) ecosystem.
 
 ## Why VoiceLayer?
 
@@ -56,7 +56,7 @@ Mode-specific guidance: [Announce](modes/announce.md), [Brief](modes/brief.md), 
 
 ## Key Features
 
-- **100% local STT** — whisper.cpp on Apple Silicon, no cloud dependency
+- **Local STT by default** — whisper.cpp on Apple Silicon; cloud recognition only if you set a Wispr Flow key
 - **Session booking** — lockfile mutex prevents mic conflicts between sessions
 - **User-controlled stop** — `touch ~/.local/state/voicelayer/stop-{token}`, or Silero VAD silence detection (quick 0.5s, standard 1.5s, thoughtful 2.5s)
 - **Per-mode speech rates** — announce is snappy (+10%), brief is slow (-10%)
