@@ -56,7 +56,7 @@ Mode-specific guidance: [Announce](modes/announce.md), [Brief](modes/brief.md), 
 
 ## Key Features
 
-- **Local STT by default** — whisper.cpp on Apple Silicon; with a Wispr Flow key set, audio goes to its cloud when you select it or when no local recognizer is available
+- **Local STT by default** — whisper.cpp on Apple Silicon; with a Wispr Flow key set, audio goes to its cloud when you select it, or when auto-detection finds no local Whisper
 - **Session booking** — lockfile mutex prevents mic conflicts between sessions
 - **User-controlled stop** — `touch ~/.local/state/voicelayer/stop-{token}`, or Silero VAD silence detection (quick 0.5s, standard 1.5s, thoughtful 2.5s)
 - **Per-mode speech rates** — announce is snappy (+10%), brief is slow (-10%)

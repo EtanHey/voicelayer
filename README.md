@@ -26,8 +26,8 @@ Secure fields are never read. If a safe clipboard backup is unavailable, the sho
 ### What leaves your machine
 
 - **Your voice: nothing by default.** Dictation and answers are recognized on your machine. If you set
-  `QA_VOICE_WISPR_KEY`, your audio goes to Wispr Flow's cloud when you select that backend, and also automatically when no
-  local recognizer is available. Without the key it never does.
+  `QA_VOICE_WISPR_KEY`, your audio goes to Wispr Flow's cloud when you select that backend, and also when the recognizer is
+  detected automatically and no local Whisper is found. Without the key it never does.
 - **Spoken text: yes, by default.** The standard voice is Microsoft Edge's online voice (`edge-tts`), so the text to be
   spoken goes to Microsoft. That covers `voice_speak`, `voice_ask` questions, and text you read aloud with Option+F5.
 - **To keep most of it on your machine,** choose a [cloned voice](docs/tts-settings.md), which is made locally. Depending
