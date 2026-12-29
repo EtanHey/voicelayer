@@ -118,6 +118,7 @@ function buildReleaseRepo() {
   Bun.spawnSync(["git", "init", "-q", "--bare", origin], { env: { ...process.env, ...fixtureEnv() } });
   Bun.spawnSync(["git", "init", "-q", "-b", "main", work], { env: { ...process.env, ...fixtureEnv() } });
   for (const file of [
+    ".github/workflows/ci.yml",
     ".githooks/pre-push", "scripts/guard-no-docslocal.sh", "scripts/queue-heavy-suite.py", "scripts/t3-optf5-proof.ts",
     "scripts/release_only_diff.py", "scripts/pre_push_release_only.py", "release-proofs/proof-hosts.json",
   ]) {

@@ -222,7 +222,7 @@ function push(...refspecs: string[]) {
 function repo() {
   mkdirSync(work, { recursive: true });
   for (const args of [["init", "-q", "--bare", origin], ["init", "-q", "-b", "main", work]]) Bun.spawnSync(["git", ...args], { env: { ...process.env, ...fixtureEnv() } });
-  for (const file of [".githooks/pre-push", "scripts/guard-no-docslocal.sh", "scripts/queue-heavy-suite.py", "scripts/release_only_diff.py", "scripts/pre_push_release_only.py", "scripts/pre_push_swift_scope.py"]) {
+  for (const file of [".github/workflows/ci.yml", ".githooks/pre-push", "scripts/guard-no-docslocal.sh", "scripts/queue-heavy-suite.py", "scripts/release_only_diff.py", "scripts/pre_push_release_only.py", "scripts/pre_push_swift_scope.py"]) {
     mkdirSync(dirname(join(work, file)), { recursive: true });
     copyFileSync(join(repoRoot, file), join(work, file));
   }

@@ -14,6 +14,7 @@ beforeEach(() => {
   // The preload's own run directory can already exceed the checkout budget.
   parent = realpathSync(mkdtempSync("/tmp/vl-pre-"));
   root = join(parent, "checkout");
+  put(".github/workflows/ci.yml", "jobs:\n  test:\n    steps:\n      - uses: oven-sh/setup-bun@v2\n        with:\n          bun-version: '1.4.5'\n  swift:\n    bun-version: '1.5.0'\n");
   put("scripts/run_tests.sh", 'echo "all $*" > ran\n');
   put("scripts/queue-heavy-suite.py", 'import os, sys\nos.execvp(sys.argv[2], sys.argv[2:])\n');
   for (const file of ["pre_push_prerequisites.py", "test-socket.json", "pre_push_swift_scope.py", "pre_push_release_only.py", "release_only_diff.py"]) {
@@ -49,6 +50,31 @@ function hook(ref = "refs/tags/v1", old = "0".repeat(40)) {
   const ran = existsSync(join(root, "ran")) ? readFileSync(join(root, "ran"), "utf8").trim() : "none";
   console.log(`exit=${result.exitCode} runner=${ran} elapsed=${ms}ms`);
   return { code: result.exitCode, err: result.stderr.toString(), ms, ran };
+}
+
+test("Bun version gate follows a changed CI pin and refuses a missing test pin", () => {
+  put("bin/bun", "#!/bin/sh\necho 1.6.2\n");
+  put(".github/workflows/ci.yml", "jobs:\n  test:\n    bun-version: 1.6.7\n");
+  expect(hook().code).toBe(0);
+  put(".github/workflows/ci.yml", "jobs:\n  test:\n    steps: []\n  swift:\n    bun-version: 1.6.7\n");
+  expect(hook().code).toBe(1);
+});
+
+for (const version of ["1.5.0", "1.4.5", "1.4.2", "unreadable", ""]) {
+  test(`Bun version gate checks the test job before Git or the suite (${version || "empty"})`, () => {
+    put("bin/bun", `#!/bin/sh\n[ "$1" = --version ] || exit 2\necho "${version}"\n`);
+    put("scripts/guard-no-docslocal.sh", "touch guard-started\n");
+    const result = hook();
+    const ok = version.startsWith("1.4.");
+    expect(result.code).toBe(ok ? 0 : 1);
+    expect(result.ran).toBe(ok ? "all" : "none");
+    expect(existsSync(join(root, "guard-started"))).toBe(ok);
+    if (!ok) {
+      expect(result.err).toContain(join(root, "bin/bun"));
+      expect(result.err).toContain(version || "unreadable");
+      expect(result.err).toContain("1.4.5");
+    }
+  });
 }
 
 for (const [path, missing] of [["node_modules", "node_modules"], ["node_modules/@scope/pkg", "@scope/pkg"], ["node_modules/compiler/package.json", "compiler"]] as const) {

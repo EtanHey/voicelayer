@@ -24,7 +24,12 @@ class APIHandler(BaseHTTPRequestHandler):
         self.wfile.write(b'{"choices":[{"message":{"content":"Hello."}}]}')
 
 httpd = HTTPServer(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), APIHandler)
-(root / "bound").write_text(str(httpd.server_port))
+if stage == "publishing":
+    (root / "bound").touch()
+    while not (root / "empty-observed").exists():
+        time.sleep(0.01)
+(root / "bound.tmp").write_text(str(httpd.server_port))
+(root / "bound.tmp").replace(root / "bound")
 if stage == "loading":
     (root / "ready").write_text("loading")
     time.sleep(30)
@@ -57,7 +62,7 @@ async function launch(mode: string, stage: string, port = 0) {
     const until = performance.now() + 10_000;
     while (parent.exitCode === null && performance.now() < until &&
       (!existsSync(path("children")) || !existsSync(path("ready")) || !readFileSync(path("ready"), "utf8"))) await Bun.sleep(10);
-    expect(readFileSync(path("ready"), "utf8")).toBe(stage === "replacement" ? "Hello." : stage);
+    expect(readFileSync(path("ready"), "utf8")).toBe(stage === "replacement" || stage === "publishing" ? "Hello." : stage);
     const [child, sibling] = pids();
     expect(alive(child) && alive(sibling)).toBe(true);
     return { parent, child, sibling, cleanup, port: Number(readFileSync(path("bound"), "utf8")) };
@@ -66,6 +71,11 @@ async function launch(mode: string, stage: string, port = 0) {
     throw error;
   }
 }
+
+test("polish waits for a complete port when bound is empty", async () => {
+  const server = await launch("off", "publishing");
+  try { expect(server.port).toBeGreaterThan(1023); } finally { await server.cleanup(); }
+}, 15_000);
 
 for (const mode of ["on", "off"]) {
   for (const stage of ["loading", "idle", "answering"]) {

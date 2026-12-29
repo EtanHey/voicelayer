@@ -70,6 +70,8 @@ os.execv(BUN, [BUN, *sys.argv[1:]])
             return (ROOT / path).read_text()
 
         (root / "hook").write_text(source(".githooks/pre-push"))
+        (root / ".github/workflows").mkdir(parents=True)
+        (root / ".github/workflows/ci.yml").write_text(source(".github/workflows/ci.yml"))
         scripts = ["queue-heavy-suite.py", "pre_push_release_only.py", "release_only_diff.py",
                    "pre_push_swift_scope.py"]
         if not self.old:

@@ -45,6 +45,13 @@ const ms = (n: number) => n.toFixed(2);
 export function report(directory: string, clips: Clip[], round: number, prefix = false) {
   const rows = Array.from({ length: round + 1 }, (_, i) => readRound(directory, clips, i, prefix)).flat();
   if (rows.length !== (round + 1) * clips.length * 3) throw new Error("Incomplete round");
+  // Replaying an earlier pass must retain later finished passes, never a partial one.
+  while (round < 2) {
+    const next = readRound(directory, clips, round + 1, prefix);
+    if (next.length !== clips.length * 3) break;
+    rows.push(...next);
+    round++;
+  }
   const arms = (prefix ? prefixConditions : conditions).map(condition => ({ condition, ...describe(clips, rows.filter(t => t.condition === condition)) }));
   const [product, comparison, off] = arms;
   const timed = (takes: Observation[]) => takes.filter(t => round ? t.round > 0 : t.round === 0);
