@@ -135,7 +135,9 @@ test("expired admission owes only the recognizer after a clone timeout", async (
   r.controller.notePressure("warning");
   const poll = Promise.withResolvers<void>();
   const clock = spyOn(performance, "now").mockReturnValue(0);
-  const sleep = spyOn(timers, "setTimeout").mockImplementation(() => poll.promise);
+  // One wait only. If the expired admission polled again, an already resolved wait would spin forever.
+  const sleep = spyOn(timers, "setTimeout").mockImplementationOnce(() => poll.promise)
+    .mockRejectedValue(new Error("polled again after the admission expired"));
   const refuse = spyOn(admission, "withFreshAsyncVoiceAdmission").mockRejectedValue(new admission.UpdateBusyError());
   spies.push(clock, sleep, refuse);
   const returning = r.controller.tick();

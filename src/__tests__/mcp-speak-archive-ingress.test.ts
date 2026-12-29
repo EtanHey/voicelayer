@@ -274,13 +274,16 @@ describe("MCP raw speak ingress (canonical preload, synthetic adapters only)", (
   });
 
   it("refuses synthesis if initial persistence fails and exposes only an allowlisted error", async () => {
+    // Every write fails here, the voice registration's too. That fault is sticky, so it gets a gate of its own.
+    const sharedGate = process.env.VOICELAYER_UPDATE_GATE_PATH;
+    process.env.VOICELAYER_UPDATE_GATE_PATH = join(fixture, "update-gate.json");
     const write = spyOn(fs, "writeFileSync").mockImplementation(() => { throw new Error(`private ${root} ${raw}`); });
     try {
       const result = await handleVoiceSpeak({ message: raw, token: "synthetic-secret" });
       expect(result.isError).toBe(true); expect(result.content[0].text).toContain("input archive unavailable (IO_ERROR)");
       expect(JSON.stringify(result)).not.toContain(root); expect(JSON.stringify(result)).not.toContain(raw);
       expect(JSON.stringify(notifications)).not.toContain("synthetic-secret"); expect(synthesized).toEqual([]);
-    } finally { write.mockRestore(); }
+    } finally { write.mockRestore(); process.env.VOICELAYER_UPDATE_GATE_PATH = sharedGate; }
   });
 
   it("keeps stopped preparation and sanitized-empty requests without inventing generation", async () => {

@@ -1,4 +1,5 @@
 import { afterEach } from "bun:test";
+import "./shared-gate-guard";
 
 // A real Ask deadline can fire three minutes later in an unrelated socket test.
 // Only inspect stacks for the playback/prompt budget. Other timers are unrelated.
