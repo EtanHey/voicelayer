@@ -57,6 +57,6 @@ Total setup time: about 5 minutes. See the [Quick Start](getting-started/quickst
 
 ## Is It Free?
 
-Yes. VoiceLayer is open source (Apache-2.0 license). Speech recognition runs on your machine by default; Wispr Flow is an optional cloud service that needs an API key. The standard speaking voice is Microsoft Edge's free online voice, so the text to be spoken goes to Microsoft. Cloned voices are made on your machine.
+Yes. VoiceLayer is open source (Apache-2.0 license). Speech recognition runs on your machine by default; Wispr Flow is an optional cloud service that needs an API key; with the key set it is also used when no local recognizer is available. The standard speaking voice is Microsoft Edge's free online voice, so the text to be spoken goes to Microsoft. Cloned voices are made on your machine.
 
 VoiceLayer is part of the [Golems](https://etanheyman.com) ecosystem — three open-source MCP servers for memory ([BrainLayer](https://brainlayer.etanheyman.com)), voice (VoiceLayer), and orchestration ([cmuxLayer](https://cmuxlayer.etanheyman.com)).
