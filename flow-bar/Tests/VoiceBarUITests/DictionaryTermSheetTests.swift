@@ -6,7 +6,7 @@ import XCTest
 final class DictionaryTermSheetTests: XCTestCase {
     private final class Calls {
         var addedTerms: [String] = []
-        var removedTerms: [String] = []
+        var renames: [DictionaryTermEdit] = []
         var addedAliases: [String] = []
         var removedAliases: [String] = []
     }
@@ -17,7 +17,7 @@ final class DictionaryTermSheetTests: XCTestCase {
             edit,
             localEntries: &entries,
             onAddPromptTerm: { calls.addedTerms.append($0) },
-            onRemovePromptTerm: { calls.removedTerms.append($0) },
+            onRenamePromptTerm: { calls.renames.append($0) },
             onAddVocabularyAlias: { calls.addedAliases.append("\($1)→\($0)") },
             onRemoveVocabularyAlias: { calls.removedAliases.append("\($0.from)→\($0.to)") }
         )
@@ -151,11 +151,9 @@ final class DictionaryTermSheetTests: XCTestCase {
         let (result, calls) = apply(edit, to: &entries)
 
         XCTAssertEqual(result, "VoiceLayer")
-        XCTAssertEqual(entries, [STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice layer", "voice lair"])])
-        XCTAssertEqual(calls.removedAliases, ["voice later→VoiceLayr"])
-        XCTAssertEqual(calls.addedTerms, ["VoiceLayer"])
-        XCTAssertEqual(calls.removedTerms, ["VoiceLayr"])
-        XCTAssertEqual(calls.addedAliases, ["voice layer→VoiceLayer", "voice lair→VoiceLayer"])
+        XCTAssertEqual(entries, [original])
+        XCTAssertEqual(calls.renames, [edit])
+        XCTAssertTrue(calls.addedTerms.isEmpty && calls.removedAliases.isEmpty && calls.addedAliases.isEmpty)
     }
 
     func testAnUnchangedEditWritesNothing() {
@@ -165,7 +163,7 @@ final class DictionaryTermSheetTests: XCTestCase {
 
         XCTAssertEqual(result, "VoiceLayer")
         XCTAssertEqual(entries, [original])
-        XCTAssertTrue(calls.addedTerms.isEmpty && calls.removedTerms.isEmpty)
+        XCTAssertTrue(calls.addedTerms.isEmpty && calls.renames.isEmpty)
         XCTAssertTrue(calls.addedAliases.isEmpty && calls.removedAliases.isEmpty)
     }
 

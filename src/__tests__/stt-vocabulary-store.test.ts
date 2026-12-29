@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
-import { tmpdir } from "os";
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "fs";
+import { tmpdir, uptime } from "os";
 import { join } from "path";
 import { applyRules } from "../rules-engine";
 import {
@@ -11,6 +11,7 @@ import {
   listVocabulary,
   removeAlias,
   removePromptTerm,
+  renamePromptTerm,
   vocabularyAliasesFromEntries,
 } from "../stt-vocabulary-store";
 
@@ -25,6 +26,155 @@ describe("stt-vocabulary-store", () => {
 
   afterEach(() => {
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it("returns a warning when the alias target is another term's variant", () => {
+    const options = { path: vocabPath };
+    addAlias({ from: "alfa", to: "Alpha" }, options);
+    const before = readFileSync(vocabPath, "utf8");
+    expect(addAlias({ from: "alfuh", to: "alfa" }, options)).toMatchObject({
+      changed: false,
+      warnings: [{ code: "dictionary_target_variant_collision", canonical: "alfa", existing: "Alpha" }],
+    });
+    expect(readFileSync(vocabPath, "utf8")).toBe(before);
+  });
+
+  it("preserves both acknowledged terms when a live writer pauses past lock expiry", () => {
+    let attempted = false;
+    let acknowledged = false;
+    const first = addPromptTerm("Quartz", {
+      path: vocabPath,
+      now: () => {
+        // stampSnapshot runs after the read, before the atomic rename. Give a
+        // second writer its own lock acquisition and snapshot in that interval.
+        if (!attempted) {
+          attempted = true;
+          const aged = new Date(Date.now() - 31_000);
+          utimesSync(vocabPath + ".lock", aged, aged);
+          try {
+            acknowledged = addPromptTerm("Cobalt", { path: vocabPath, lockTimeoutMs: 0 }).changed;
+            expect(acknowledged).toBe(true);
+            expect(listVocabulary({ path: vocabPath }).entries.map(e => e.canonical)).toContain("Cobalt");
+          } catch (error) {
+            // Refusing a busy lock is safe. Retry after the first writer exits.
+            if (!(error instanceof Error && error.message === "timed out waiting for vocabulary lock")) throw error;
+          }
+        }
+        return new Date();
+      },
+    });
+    expect(attempted).toBe(true);
+    expect(first.changed).toBe(true);
+    if (!acknowledged) expect(addPromptTerm("Cobalt", { path: vocabPath }).changed).toBe(true);
+    expect(listVocabulary({ path: vocabPath }).entries.map(e => e.canonical).sort()).toEqual(["Cobalt", "Quartz"]);
+  });
+
+  it("reclaims an aged vocabulary lock left empty by a legacy writer", () => {
+    const lock = vocabPath + ".lock";
+    writeFileSync(lock, "");
+    const aged = new Date(Date.now() - 31_000);
+    utimesSync(lock, aged, aged);
+    expect(addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 }).changed).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("reclaims an aged vocabulary lock from before boot despite a reused live PID", () => {
+    const lock = vocabPath + ".lock";
+    const previousBoot = new Date(Date.now() - uptime() * 1000 - 31_000);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, created_at: previousBoot.toISOString() }));
+    utimesSync(lock, previousBoot, previousBoot);
+    expect(addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 }).changed).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("protects a fresh incomplete vocabulary lock", () => {
+    const lock = vocabPath + ".lock";
+    writeFileSync(lock, "");
+    expect(() => addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 })).toThrow("timed out");
+    expect(readFileSync(lock, "utf8")).toBe("");
+  });
+
+  it("leaves an aged vocabulary lock alone during reaper contention", () => {
+    const { dlopen } = require("bun:ffi") as typeof import("bun:ffi");
+    const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+      flock: { args: ["i32", "i32"], returns: "i32" },
+    });
+    const lock = vocabPath + ".lock";
+    const owner = JSON.stringify({ pid: 2147483647 });
+    writeFileSync(lock, owner);
+    const aged = new Date(Date.now() - 31_000);
+    utimesSync(lock, aged, aged);
+    const fd = openSync(lock, "r");
+    try {
+      expect(libc.symbols.flock(fd, 2 | 4)).toBe(0);
+      expect(() => addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 })).toThrow("timed out");
+      expect(readFileSync(lock, "utf8")).toBe(owner);
+    } finally {
+      closeSync(fd);
+      libc.close();
+    }
+    expect(addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 }).changed).toBe(true);
+  });
+
+  it("never steals an aged vocabulary lock from a live owner", () => {
+    const lock = vocabPath + ".lock";
+    const owner = JSON.stringify({ pid: process.pid, created_at: new Date().toISOString() });
+    writeFileSync(lock, owner);
+    const aged = new Date(Date.now() - 31_000);
+    utimesSync(lock, aged, aged);
+    expect(() => addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 })).toThrow("timed out");
+    expect(readFileSync(lock, "utf8")).toBe(owner);
+  });
+
+  it("reclaims an aged vocabulary lock when the owner is absent", () => {
+    const lock = vocabPath + ".lock";
+    writeFileSync(lock, JSON.stringify({ pid: 2147483647 }));
+    const aged = new Date(Date.now() - 31_000);
+    utimesSync(lock, aged, aged);
+    expect(addPromptTerm("Quartz", { path: vocabPath, lockTimeoutMs: 0 }).changed).toBe(true);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("retries a rename without losing an edit made after lock displacement", () => {
+    addPromptTerm("Quartz", { path: vocabPath });
+    let attempts = 0;
+    renamePromptTerm({ from: "Quartz", to: "Garnet", remove: [], add: "" }, {
+      path: vocabPath, now: () => {
+        if (++attempts === 1) {
+          renameSync(vocabPath + ".lock", vocabPath + ".displaced");
+          expect(addPromptTerm("Cobalt", { path: vocabPath }).changed).toBe(true);
+        }
+        return new Date();
+      },
+    });
+    expect(attempts).toBe(2);
+    expect(listVocabulary({ path: vocabPath }).entries.map(e => e.canonical).sort()).toEqual(["Cobalt", "Garnet"]);
+  });
+
+  it("retries a displaced vocabulary mutation from the successor snapshot", () => {
+    let attempts = 0;
+    const result = addPromptTerm("Quartz", { path: vocabPath, now: () => {
+      if (++attempts === 1) {
+        renameSync(vocabPath + ".lock", vocabPath + ".displaced");
+        expect(addPromptTerm("Cobalt", { path: vocabPath }).changed).toBe(true);
+      }
+      return new Date();
+    } });
+    expect(result.entries.map(e => e.canonical).sort()).toEqual(["Cobalt", "Quartz"]);
+    expect(listVocabulary({ path: vocabPath })).toEqual({ entries: result.entries, updated_at: result.updated_at });
+    expect(attempts).toBe(2);
+  });
+
+  it("leaves a successor vocabulary lock intact on failed owner cleanup", () => {
+    const lock = vocabPath + ".lock";
+    const successor = JSON.stringify({ pid: process.pid, token: "successor" });
+    expect(() => addPromptTerm("Quartz", { path: vocabPath, now: () => {
+      renameSync(lock, lock + ".displaced");
+      writeFileSync(lock, successor);
+      throw Error("interrupted writer");
+    } })).toThrow("interrupted writer");
+    expect(existsSync(lock)).toBe(true);
+    expect(readFileSync(lock, "utf8")).toBe(successor);
   });
 
   it("lists an empty snapshot when the vocabulary file does not exist", () => {

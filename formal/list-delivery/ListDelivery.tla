@@ -1,6 +1,6 @@
 --------------------------- MODULE ListDelivery ---------------------------
 EXTENDS Naturals, Sequences, FiniteSets, TLC
-CONSTANTS Mutation, ListText, Segments, Deadline, Deliveries, Silent, GenReliable, QueueCapacity, PartialCapable
+CONSTANTS Mutation, ListText, Segments, Deadline, Deliveries, Silent, GenReliable, QueueCapacity, PartialCapable, LeadIn
 VARIABLES d, app, element, secure, worker, reply, outcomes, receipts,
           closed, recording, watchdog, quitting, draining, bad, queue, arrived, history, historyDelivered, late
 vars == <<d, app, element, secure, worker, reply, outcomes, receipts,
@@ -19,7 +19,9 @@ Init == /\ d = Delivery(1, 0) /\ app = 0 /\ element = 0 /\ secure = FALSE
         /\ receipts = [i \in 1..Deliveries |-> 0] /\ closed = {}
         /\ recording = FALSE /\ watchdog = FALSE /\ quitting = FALSE /\ draining = FALSE
         /\ bad = [wrongApp |-> FALSE, fresh |-> FALSE, lost |-> FALSE, slow |-> FALSE,
-                   ax |-> FALSE, plain |-> FALSE, outcome |-> FALSE]
+                   ax |-> FALSE, plain |-> FALSE, outcome |-> FALSE, blind |-> FALSE]
+\* The segment before segment `step` is a list item, not plain text leading into the list.
+ItemBefore(step) == step > 1 /\ ~(LeadIn /\ step = 2)
 Waiting == d.active /\ (worker.kind # "none" \/ reply.kind # "none")
 Blocked == Mutation = "MainWait" /\ d.active /\ worker.kind # "none"
 Fresh(r) == r.id = d.id /\ r.step = d.step /\ r.kind = "check" /\ r.same /\ ~r.aged
@@ -72,6 +74,9 @@ Post(r, batch) ==
        /\ bad' = [bad EXCEPT !.wrongApp = @ \/ ~AppGuard,
           !.fresh = @ \/ (segmented /\ ~Fresh(r)),
           !.lost = @ \/ omitted, !.slow = @ \/ omitted,
+          \* Judged by what the editor did, not by what the worker reported.
+          !.blind = @ \/ (segmented /\ d.time < Deadline /\ end > 2 * d.step
+                          /\ ~(d.editor = "plain" /\ ItemBefore(d.step))),
           !.plain = @ \/ (~ListText /\ (segmented \/ d.ax # 0))]
        /\ UNCHANGED <<outcomes, receipts, closed, queue, history, historyDelivered>>
      ELSE Finish("refused")
@@ -86,7 +91,7 @@ Handle(r) ==
          /\ d' = [d EXCEPT !.phase = IF r.same THEN "check" ELSE "batch", !.target = r.target]
          /\ UNCHANGED <<outcomes, receipts, closed, bad, queue, history, historyDelivered>>
     [] d.phase = "read" ->
-         /\ d' = [d EXCEPT !.phase = IF (r.reading = "unknown" \/ ~r.same) /\ Mutation \notin {"ForeignRead", "DropUnknown"} THEN "read" ELSE "check", !.fallback = ~(r.reading = "inserted" /\ r.same),
+         /\ d' = [d EXCEPT !.phase = IF (r.reading = "unknown" \/ ~r.same) /\ Mutation \notin {"ForeignRead", "DropUnknown"} THEN "read" ELSE "check", !.fallback = r.reading = "plain" /\ (ItemBefore(d.step) \/ Mutation = "LeadInFallback"),
               !.drop = (r.reading = "inserted" /\ (r.same \/ Mutation = "ForeignRead")) \/ Mutation = "DropUnknown",
               !.supplied = r.reading = "inserted" /\ r.same /\ r.landed /\ r.marker]
          /\ UNCHANGED <<outcomes, receipts, closed, bad, queue, history, historyDelivered>>
@@ -183,6 +188,7 @@ NoLostCharacter == ~bad.lost /\ d.reached \o SubSeq(Text, d.pos, Len(Text)) = Te
 SlowNeverLoses == (Silent \/ d.time = Deadline) => NoLostCharacter
 DeadlineBound == late <= 2 /\ d.posts <= Segments
 NoAXAfterExpiry == ~bad.ax
+NoBlindBatch == ~bad.blind
 PlainTextUntouched == ~bad.plain /\ (~ListText => d.ax = 0)
 ExactlyOneOutcome == ~bad.outcome
   /\ arrived = closed \cup {queue[i] : i \in 1..Len(queue)} \cup (IF d.active THEN {d.id} ELSE {})

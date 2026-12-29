@@ -77,9 +77,9 @@ xml_escape() {
 
 rendered_plist() {
   local template escaped_log_dir
-  template="$(cat "$PLIST_SRC")"
-  escaped_log_dir="$(xml_escape "$LOG_DIR")"
-  str_replace_all "$template" "$LOG_DIR_PLACEHOLDER" "$escaped_log_dir"
+  template="$(cat "$PLIST_SRC")" || return 1
+  escaped_log_dir="$(xml_escape "$LOG_DIR")" || return 1
+  str_replace_all "$template" "$LOG_DIR_PLACEHOLDER" "$escaped_log_dir" || return 1
   printf '\n'
 }
 
@@ -116,8 +116,21 @@ prepare_log_dir() {
 }
 
 write_plist() {
-  rendered_plist >"$PLIST_DST"
-  plutil -lint "$PLIST_DST" >/dev/null
+  # Stage beside the destination so a failed render or lint leaves it intact.
+  (
+    staged="$(mktemp "$PLIST_DST.XXXXXX")" || exit 1
+    trap 'rm -f "$staged"' EXIT
+    rendered_plist >"$staged" || exit 1
+    if ! plutil -lint "$staged" >/dev/null; then
+      # A cask upgrade can remove the old login item. Keep a complete
+      # replacement for next login without overwriting an existing file.
+      if [[ ! -e "$PLIST_DST" && ! -L "$PLIST_DST" ]]; then
+        mv -n "$staged" "$PLIST_DST"
+      fi
+      exit 1
+    fi
+    mv -f "$staged" "$PLIST_DST"
+  )
 }
 
 plist_is_current() {

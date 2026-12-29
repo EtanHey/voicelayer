@@ -13,15 +13,29 @@ import { throwIfAbortedSafe } from "../abort";
  * Falls through to F5-TTS (zero-shot) or edge-tts if unavailable.
  */
 
-import { unlinkSync, existsSync, readdirSync } from "fs";
+import { unlinkSync, existsSync, lstatSync, readdirSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { truncateAtWordBoundary } from "./truncate";
 
-const VOICES_DIR = join(process.env.HOME || "~", ".voicelayer", "voices");
+const ROOT = join(process.env.HOME || "~", ".voicelayer");
+const VOICES_DIR = join(ROOT, "voices");
+const VENV = join(ROOT, "xtts-finetune-env");
+const BIN = join(VENV, "bin");
+const XTTS_VENV_PYTHON = join(BIN, "python3");
 
-// XTTS venv is separate from the main VoiceLayer venv due to heavy deps
-const XTTS_VENV_PYTHON = join("/tmp", "xtts-finetune-env", "bin", "python3");
+function hasLocalPython(): boolean {
+  const uid = process.getuid?.();
+  if (!process.env.HOME || uid === undefined) return false;
+  try {
+    for (const path of [ROOT, VENV, BIN, XTTS_VENV_PYTHON]) {
+      const info = lstatSync(path);
+      if (info.uid !== uid || (info.mode & 0o022)) return false;
+      if (path === XTTS_VENV_PYTHON) return info.isFile() && !!(info.mode & 0o100);
+      if (!info.isDirectory()) return false;
+    }
+  } catch {}
+  return false;
+}
 
 /** Find the best XTTS checkpoint for a voice. Returns paths or null if unavailable. */
 export function findXTTSCheckpoint(voiceName: string): {
@@ -77,7 +91,7 @@ export function findXTTSCheckpoint(voiceName: string): {
  *   2. Fine-tuned model checkpoint exists
  */
 export function isXTTSAvailable(voiceName: string): boolean {
-  if (!existsSync(XTTS_VENV_PYTHON)) return false;
+  if (!hasLocalPython()) return false;
   return findXTTSCheckpoint(voiceName) !== null;
 }
 
@@ -101,12 +115,7 @@ export async function synthesizeXTTS(
     return null;
   }
 
-  if (!existsSync(XTTS_VENV_PYTHON)) {
-    console.error(
-      "[voicelayer] XTTS venv not found at /tmp/xtts-finetune-env/",
-    );
-    return null;
-  }
+  if (!hasLocalPython()) return null;
 
   const refPath = referenceAudio.replace(/^~/, process.env.HOME || "~");
   if (!existsSync(refPath)) {
@@ -119,8 +128,10 @@ export async function synthesizeXTTS(
     `voicelayer-xtts-${process.pid}-${Date.now()}.wav`,
   );
 
-  // Truncate at word boundary to avoid garbled speech
-  const truncatedText = truncateAtWordBoundary(text, 240);
+  if (text.length > 240) {
+    console.error("[voicelayer] XTTS input exceeds 240 characters, falling back");
+    return null;
+  }
 
   // Build inline Python script for XTTS inference
   const script = `
@@ -146,7 +157,7 @@ gpt_cond_latent, speaker_embedding = model.get_conditioning_latents(
 )
 
 out = model.inference(
-    text=${JSON.stringify(truncatedText)},
+    text=${JSON.stringify(text)},
     language="en",
     gpt_cond_latent=gpt_cond_latent,
     speaker_embedding=speaker_embedding,

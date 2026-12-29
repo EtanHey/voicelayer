@@ -62,7 +62,7 @@ final class NotchShellShotsTests: XCTestCase {
                 statusText: VoiceBarPresentation.liveStatusText(
                     mode: state.mode, transcript: state.transcript, confirmationText: state.confirmationText,
                     hotkeyPhase: .idle, hotkeyEnabled: true, errorMessage: nil,
-                    commandModeState: nil, activeClipMarker: nil
+                    activeClipMarker: nil
                 ),
                 isHovered: hovered,
                 isCollapsed: false

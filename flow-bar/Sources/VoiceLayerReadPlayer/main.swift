@@ -88,6 +88,32 @@ private func speechExtent(_ pcm: AVAudioPCMBuffer) -> (start: Double, end: Doubl
     return first.map { (Double($0) * 1000 / rate, Double(last) * 1000 / rate) }
 }
 
+// Only the silent fixture uses nonzero samples. Serialize hits across tap buffers.
+private final class HandoffMarkers {
+    private var end: Int64?
+    private var start: Int64?
+
+    func observe(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime) {
+        guard time.isSampleTimeValid, let samples = buffer.floatChannelData?[0] else {
+            report("frames invalid")
+            return
+        }
+        for index in 0..<Int(buffer.frameLength) where samples[index] != 0 {
+            let sample = samples[index]
+            let frame = time.sampleTime + Int64(index)
+            reports.async {
+                if sample == 0.125 && self.end == nil { self.end = frame }
+                else if sample == -0.125 && self.start == nil { self.start = frame }
+                else { print("frames duplicate-or-unexpected"); fflush(stdout); return }
+                if let end = self.end, let start = self.start {
+                    print("frames \(end) \(start)")
+                    fflush(stdout)
+                }
+            }
+        }
+    }
+}
+
 private func run() throws {
     let engine = AVAudioEngine()
     let player = AVAudioPlayerNode()
@@ -97,6 +123,12 @@ private func run() throws {
     let muted = CommandLine.arguments.contains("--muted")
     player.volume = muted ? 0 : 1
     let handoffFixture = muted && CommandLine.arguments.contains("--handoff-fixture")
+    if handoffFixture {
+        // AVAudioMixing.volume controls the downstream mixer input. Observe the
+        // player's output in its existing 48 kHz format, before that mute.
+        let markers = HandoffMarkers()
+        player.installTap(onBus: 0, bufferSize: 4800, format: nil) { markers.observe($0, at: $1) }
+    }
     // A route change invalidates the old sample timeline. The daemon reaps this
     // helper and resumes the affected clip through its ordinary seek and player path.
     let observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in
@@ -120,10 +152,20 @@ private func run() throws {
         let fence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
         fence.frameLength = 1
         for channel in 0..<Int(format.channelCount) { fence.floatChannelData![channel][0] = 0 }
+        var startFence = fence, endFence = fence
+        if handoffFixture && (clip.id == 1 || clip.id == 2) {
+            // Never mutate a scheduled buffer. The other fence stays silent.
+            let marker = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1)!
+            marker.frameLength = 1
+            for channel in 0..<Int(format.channelCount) {
+                marker.floatChannelData![channel][0] = clip.id == 1 ? 0.125 : -0.125
+            }
+            if clip.id == 1 { endFence = marker } else { startFence = marker }
+        }
         // The one-frame start marker reaches playback immediately before the
         // first decoded frame. Scheduling alone can be a hardware buffer ahead.
         report("scheduled \(clip.id) \(uptimeMilliseconds())")
-        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
+        player.scheduleBuffer(startFence, completionCallbackType: .dataPlayedBack) { _ in
             let uptimeMs = uptimeMilliseconds()
             let epochMs = Date().timeIntervalSince1970 * 1000
             report("audible \(clip.id) \(epochMs) \(uptimeMs) \(durationMs) \(speech?.start ?? -1) \(speech?.end ?? -1)", whileRunning: engine)
@@ -144,7 +186,7 @@ private func run() throws {
             }
             player.scheduleBuffer(tail)
         }
-        player.scheduleBuffer(fence, completionCallbackType: .dataPlayedBack) { _ in
+        player.scheduleBuffer(endFence, completionCallbackType: .dataPlayedBack) { _ in
             report("drained \(clip.id) \(uptimeMilliseconds())", whileRunning: engine)
         }
         if !player.isPlaying { player.play() }

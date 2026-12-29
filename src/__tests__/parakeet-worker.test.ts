@@ -4,6 +4,14 @@ import { mkdirSync, writeFileSync } from "fs";
 import { testTmp } from "./setup/test-tmp";
 import { join } from "path";
 
+test("health loads only Parakeet and retries failed startup in a clean interpreter", async () => {
+  const root = testTmp("parakeet-start");
+  mkdirSync(root, { recursive: true });
+  const proc = Bun.spawn(["python3", "-B", join(import.meta.dir, "parakeet-start.py"),
+    join(import.meta.dir, "..", "parakeet-worker.py"), root], { env: process.env, stdout: "inherit", stderr: "inherit" });
+  expect(await proc.exited).toBe(0);
+});
+
 test("Parakeet holds memory only between takes and releases it on expiry or exit", async () => {
   const proc = Bun.spawn(["python3", "-B", join(import.meta.dir, "parakeet-hold.py")], {
     env: process.env, stdout: "inherit", stderr: "inherit",

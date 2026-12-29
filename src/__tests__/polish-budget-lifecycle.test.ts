@@ -25,7 +25,6 @@ function fakeServers(opts: { stopDelayMs?: number } = {}) {
     findBinary: () => "/tmp/mlx_lm.server",
     // Answers only while a server process is up (a stopped server does not answer), after one cold check.
     isEndpointReady: async () => current !== 0 && ++readyChecks >= 1,
-    findPortOwnerPids: () => (current ? [current] : []),
     startupTimeoutMs: 2_000,
     sleep: (ms: number) => Bun.sleep(Math.min(ms, 5)),
     appendEvent: () => {}, log: () => {},
@@ -37,7 +36,7 @@ function fakeServers(opts: { stopDelayMs?: number } = {}) {
       const exited = new Promise<number>(resolve => { exit = resolve; });
       current = pid;
       return {
-        pid, exited,
+        stdout: new Response("54321\n").body, pid, exited,
         kill: () => { setTimeout(() => { if (current === pid) current = 0; exit(0); }, opts.stopDelayMs ?? 0); },
         stderr: new ReadableStream<Uint8Array>({ start(c) { c.close(); } }),
       };
@@ -513,31 +512,40 @@ describe("the memory look waits until the server's memory has settled", () => {
   const MiB = { start: 3000 };
   // The server stays up: a restart that is owed cannot run while a take is transcribing.
   async function ready(read: () => number) {
-    P.setPolishRssProbeForTests(async () => read());
+    const samples: number[] = [];
+    polish.setPolishRssProbeForTests(async () => {
+      const rss = read();
+      samples.push(rss);
+      return rss;
+    });
     const servers = fakeServers();
     await polish.ensureSTTPolishServer(servers.options);
     setRecordingState("transcribing");
-    return servers.options;
+    samples.length = 0; // Exclude the startup baseline.
+    async function nextLook() {
+      expect(await until(() => samples.length > 0, 1_000)).toBe(true);
+      return samples.shift();
+    }
+    return { options: servers.options, nextLook };
   }
 
   it("does not count memory macOS is still taking back when the reply arrives", async () => {
     let back = Infinity;
     // The M4 run's highest take: 1,066 MiB over the start with the reply, 591 a tenth of a second later.
-    const options = await ready(() => MiB.start + (back === Infinity ? 0 : performance.now() < back ? 1066 : 591));
+    const { options, nextLook } = await ready(() => MiB.start + (back === Infinity ? 0 : performance.now() < back ? 1066 : 591));
     await polish.withSTTPolishServer(async () => { back = performance.now() + 100; }, options);
-    await Bun.sleep(400);
+    expect(await nextLook()).toBe(MiB.start + 591);
     expect(polish.polishBudgetState()).toBe("ok");
-    expect(await polish.checkPolishMemoryAfterRequest()).toMatchObject({ reason: "within-budget", rss_mb: MiB.start + 591 });
   });
 
   it("still restarts a server that keeps 60 MiB from every take, at the first take past the budget", async () => {
     P.setPolishMemorySettleMsForTests?.(5);
     let kept = 0;
-    const options = await ready(() => MiB.start + kept);
+    const { options, nextLook } = await ready(() => MiB.start + kept);
     let takes = 0;
     while (polish.polishBudgetState() === "ok" && takes < 20) {
       await polish.withSTTPolishServer(async () => { takes++; kept += 60; }, options);
-      await Bun.sleep(25);
+      expect(await nextLook()).toBe(MiB.start + kept);
     }
     expect({ takes, state: polish.polishBudgetState() }).toEqual({ takes: 13, state: "owed" }); // 13 x 60 = 780
   });
@@ -546,12 +554,12 @@ describe("the memory look waits until the server's memory has settled", () => {
     P.setPolishMemorySettleMsForTests?.(30);
     const looks: boolean[] = [];
     let running = false;
-    const options = await ready(() => { looks.push(running); return MiB.start + (running ? 2000 : 0); });
+    const { options, nextLook } = await ready(() => { looks.push(running); return MiB.start + (running ? 2000 : 0); });
     looks.length = 0;
     await polish.withSTTPolishServer(async () => {}, options);
     await polish.withSTTPolishServer(async () => { running = true; await Bun.sleep(100); running = false; }, options);
     expect(looks).toEqual([]);
-    await Bun.sleep(100);
+    expect(await nextLook()).toBe(MiB.start);
     expect(looks).toEqual([false]);
     expect(polish.polishBudgetState()).toBe("ok");
   });

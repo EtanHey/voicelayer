@@ -5,7 +5,10 @@ model diagnostics go to stderr. Importing this file does not import MLX/load a m
 """
 import argparse
 import contextlib
+import copy
 import ctypes
+import hashlib
+import importlib.metadata
 import json
 import math
 import os
@@ -118,7 +121,36 @@ def chunk_plan(frames, rate=SAMPLE_RATE):
     return windows
 
 
-def generate_planned(model, mx, audio, frames, chunk_callback, alignment=None):
+WINDOW_LIMIT = 24
+
+
+def sample_key(pcm):
+    return len(pcm), hashlib.sha256(pcm).digest()
+
+
+def window_tokens(model, audio):
+    result = model.decode(model._log_mel_spectrogram(audio))[0]
+    return [token for sentence in result.sentences for token in sentence.tokens]
+
+
+def ahead(model, mx, np, path, windows):
+    start = time.monotonic()
+    pcm, frames = read_pcm(path)
+    if frames != int(CHUNK_SECONDS * SAMPLE_RATE):
+        raise ValueError("Expected one full window")
+    audio = mx.array(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0)
+    tokens = window_tokens(model, audio.astype(mx.bfloat16))
+    mx.synchronize()
+    mx.clear_cache()
+    key = sample_key(pcm)
+    windows.pop(key, None)
+    windows[key] = tokens
+    if len(windows) > WINDOW_LIMIT:
+        del windows[next(iter(windows))]
+    return {"inference_s": time.monotonic() - start}
+
+
+def generate_planned(model, mx, audio, frames, chunk_callback, alignment=None, pcm=None, windows=None, hits=None):
     """The non-streaming chunk loop of mlx-audio 0.6.3 Model.generate, run over
     chunk_plan windows. Same dtype, mel, decode, offset and (bridged) merges."""
     if alignment is None:
@@ -128,14 +160,18 @@ def generate_planned(model, mx, audio, frames, chunk_callback, alignment=None):
     tokens = []
     for start, end in chunk_plan(frames):
         chunk_callback(end, frames)
-        result = model.decode(model._log_mel_spectrogram(audio[start:end]))[0]
+        cached = None
+        if windows and end - start == int(CHUNK_SECONDS * SAMPLE_RATE):
+            cached = windows.get(sample_key(memoryview(pcm)[2 * start:2 * end]))
+        if cached is None:
+            window = window_tokens(model, audio[start:end])
+        else:
+            window = copy.deepcopy(cached)
+            hits.append(start)
         offset = start / SAMPLE_RATE
-        window = []
-        for sentence in result.sentences:
-            for token in sentence.tokens:
-                token.start += offset
-                token.end = token.start + token.duration
-                window.append(token)
+        for token in window:
+            token.start += offset
+            token.end = token.start + token.duration
         if not tokens:
             tokens = window
             continue
@@ -148,10 +184,11 @@ def generate_planned(model, mx, audio, frames, chunk_callback, alignment=None):
     return result
 
 
-def decode(model, mx, np, path, alignment=None, deadline=None):
+def decode(model, mx, np, path, alignment=None, deadline=None, windows=None):
     pcm, frames = read_pcm(path)
     audio = mx.array(np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0)
     progress = []
+    hits = []
 
     def check_budget():
         if deadline is not None and time.monotonic() >= deadline:
@@ -170,7 +207,7 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
         result = model.generate(audio, chunk_duration=CHUNK_SECONDS, overlap_duration=OVERLAP_SECONDS,
                                 stream=False, verbose=False, chunk_callback=chunk)
     else:
-        result = generate_planned(model, mx, audio, frames, chunk, alignment)
+        result = generate_planned(model, mx, audio, frames, chunk, alignment, pcm, windows, hits)
     mx.synchronize()
     check_budget()
     # Callback is before decode; only a returned final result makes it complete.
@@ -207,6 +244,9 @@ def decode(model, mx, np, path, alignment=None, deadline=None):
             "language": None, "raw_token_times": raw_times,
             "attemptEvidence": {"status": ("RETURNED" if text.strip() else "EMPTY_RESPONSE") if complete else "PARTIAL",
                                 "inputPath": str(path), "decodeCoverage": "FULL_INPUT" if covered == frames else "PARTIAL", "tail": "UNKNOWN", "timesValid": times_valid}}
+    if windows is not None:
+        value["windows_used"] = len(hits)
+        value["windows_missed"] = len(chunk_plan(frames)) - len(hits)
     if not complete:
         # Retain the actual returned hypothesis/times before rejecting it. A
         # coverage failure must not erase data that already crossed the model.
@@ -218,9 +258,28 @@ BEAT_SECONDS = 0.5
 HOLD_SECONDS = 600
 
 
+def configure_refresh():
+    # Metal reads this once at device construction. Own the setting in this
+    # private process so an inherited value cannot enable a second heartbeat.
+    key = "MLX_METAL_RESIDENCY_REFRESH_INTERVAL_MS"
+    os.environ[key] = "0"
+    if os.environ.get("VOICELAYER_STT_HOLD_MEMORY") == "0":
+        return False
+    try:
+        version = importlib.metadata.version("mlx-metal")
+        release = tuple(map(int, version.split(".")))
+        if len(release) == 3 and release >= (0, 32, 4):
+            os.environ[key] = "1500"
+            return True
+    except (importlib.metadata.PackageNotFoundError, OSError, ValueError, AttributeError):
+        pass
+    return False
+
+
 class MemoryHold:
-    def __init__(self, mx, limit):
+    def __init__(self, mx, limit, native_refresh):
         self.mx = mx
+        self.native_refresh = native_refresh
         self.limit = limit
         self.previous = None
         self.used()
@@ -232,7 +291,8 @@ class MemoryHold:
             if self.previous is None:
                 self.previous = self.mx.set_wired_limit(self.limit)
             self.until = time.monotonic() + HOLD_SECONDS
-            self.next_beat = time.monotonic() + BEAT_SECONDS
+            if not self.native_refresh:
+                self.next_beat = time.monotonic() + BEAT_SECONDS
         except Exception:
             self.disable()
 
@@ -248,15 +308,24 @@ class MemoryHold:
         print("Parakeet memory hold unavailable", file=sys.stderr)
 
     def timeout(self):
-        if self.previous is None or self.limit is None:
+        if self.previous is None:
             return None
-        return max(0, min(self.next_beat, self.until) - time.monotonic())
+        if self.limit is None:
+            return BEAT_SECONDS
+        wake = self.until if self.native_refresh else min(self.next_beat, self.until)
+        return max(0, wake - time.monotonic())
 
     def tick(self):
+        if self.limit is None:
+            # The hold is disabled but Metal may still owe us a restore.
+            with contextlib.suppress(Exception):
+                self.release()
+            return
         try:
             if time.monotonic() >= self.until:
+                # MLX's thread outlives the hold but skips empty residency sets.
                 self.release()
-            else:
+            elif not self.native_refresh:
                 # MLX 0.32.4 Metal attaches residency sets at command commit.
                 # Submit on the decode thread's default GPU stream.
                 self.mx.eval(self.mx.array([1]) + 1)
@@ -283,7 +352,7 @@ class MemoryHold:
                 yield line.decode("utf-8", "surrogateescape") + "\n"
 
 
-def start_hold(mx):
+def start_hold(mx, native_refresh=False):
     if os.environ.get("VOICELAYER_STT_HOLD_MEMORY") == "0":
         return None
     try:
@@ -294,7 +363,7 @@ def start_hold(mx):
         active = mx.get_active_memory()
         if min(cap, active) <= 0:
             raise ValueError("No working set")
-        hold = MemoryHold(mx, min(active + (64 << 20), cap))
+        hold = MemoryHold(mx, min(active + (64 << 20), cap), native_refresh)
         return hold if hold.limit is not None else None
     except Exception:
         print("Parakeet memory hold unavailable", file=sys.stderr)
@@ -312,6 +381,10 @@ def serve(model, mx, np, source, output, hold=None):
 
 
 def serve_commands(model, mx, np, source, output, hold):
+    if type(model).__name__ == "ParakeetTDT":
+        from parakeet_decode import apply_decode_bridge
+        apply_decode_bridge(model)
+    windows = {}
     for line in source:
         request_id = None
         op = None
@@ -326,6 +399,21 @@ def serve_commands(model, mx, np, source, output, hold):
             op = request["op"]
             if op == "health":
                 value = {"ready": True, "protocol": 1, "pid": os.getpid()}
+            elif op == "forget":
+                windows.clear()
+                value = {}
+            elif op == "ahead":
+                if request.get("first"):
+                    windows.clear()
+                with contextlib.redirect_stdout(sys.stderr):
+                    value = ahead(model, mx, np, request["audio_path"], windows)
+            elif op == "preview":
+                with contextlib.redirect_stdout(sys.stderr):
+                    path = Path(request["audio_path"])
+                    pcm, frames = read_pcm(path)
+                    known = all(sample_key(memoryview(pcm)[2*a:2*b]) in windows
+                                for a, b in chunk_plan(frames)[:-1])
+                    value = decode(model, mx, np, path, windows=windows) if known else {}
             elif op == "transcribe":
                 budget_ms = request.get("budget_ms")
                 if budget_ms is not None and (type(budget_ms) is not int or not 0 < budget_ms <= 8000):
@@ -333,7 +421,12 @@ def serve_commands(model, mx, np, source, output, hold):
                 deadline = None if budget_ms is None else time.monotonic() + budget_ms / 1000
                 before = memory_counts()
                 with contextlib.redirect_stdout(sys.stderr):
-                    value = decode(model, mx, np, Path(request["audio_path"]).resolve(strict=True), deadline=deadline)
+                    path = Path(request["audio_path"]).resolve(strict=True)
+                    if windows and not request.get("preserve_windows"):
+                        value = decode(model, mx, np, path, deadline=deadline, windows=windows)
+                        windows.clear()
+                    else:
+                        value = decode(model, mx, np, path, deadline=deadline)
                 value["memory"] = memory_cost(before, memory_counts())
             elif op == "shutdown":
                 output.write(json.dumps({"id": request_id, "ok": True}) + "\n")
@@ -343,14 +436,18 @@ def serve_commands(model, mx, np, source, output, hold):
                 raise ValueError("Unknown command")
             response = {"id": request_id, "ok": True, **value}
         except BaseException as error:
+            windows.clear()
             fatal = isinstance(error, (MemoryError, KeyboardInterrupt, SystemExit))
             # No private audio/transcript/exception message is echoed into logs.
             response = {"id": request_id, "ok": False, "code": type(error).__name__, "fatal": fatal}
             if isinstance(error, ReturnedDecodeError):
                 response.update({"status": error.status, "attempt": error.attempt})
         finally:
-            if hold is not None and op == "transcribe" and not fatal:
+            if hold is not None and op in ("transcribe", "ahead") and not fatal:
                 hold.used()
+        if getattr(model, "_decode_fallback", False):
+            response["decode_fallback"] = True
+            model._decode_fallback = False
         output.write(json.dumps(response, allow_nan=False) + "\n")
         output.flush()
         if fatal:
@@ -358,10 +455,51 @@ def serve_commands(model, mx, np, source, output, hold):
     return 0  # EOF means parent closed the private channel.
 
 
+# Exact plain v3 config from recognizer-download-manifest.ts.
+PARAKEET_CONFIG_SHA256 = "f320f1292511f34ec47f513755fe20fd01dbfc09a925d42730e66059a6e1ef4c"
+
+
+def prepare_local_imports(model_path):
+    import hashlib
+    import importlib.util
+
+    if hashlib.sha256((model_path / "config.json").read_bytes()).hexdigest() != PARAKEET_CONFIG_SHA256:
+        return False
+    from mlx_audio.version import __version__
+    if __version__ != "0.6.3":
+        return False
+
+    # Both modules import Hub downloads even for local paths. Let them bind
+    # forwarding functions, then restore the Hub's own lazy attribute lookup.
+    import huggingface_hub as hub
+    deferred = {
+        "snapshot_download": lambda *a, **kw: hub.snapshot_download(*a, **kw),
+        "hf_hub_download": lambda *a, **kw: hub.hf_hub_download(*a, **kw),
+    }
+    for name, forward in deferred.items():
+        vars(hub).setdefault(name, forward)
+    try:
+        import mlx_audio.stt
+        # Use the installed package path and loader without executing its
+        # eager family imports. The bridge itself needs Nemo and Parakeet.
+        name = "mlx_audio.stt.models"
+        if name in sys.modules:
+            raise RuntimeError("Models already imported")
+        package = importlib.util.module_from_spec(importlib.util.find_spec(name))
+        sys.modules[name] = mlx_audio.stt.models = package
+        import mlx_audio.stt.models.parakeet
+    finally:
+        for name, forward in deferred.items():
+            if vars(hub).get(name) is forward:
+                delattr(hub, name)
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--model", required=True)
     parser.add_argument("--parent-pid", required=True, type=int)
+    parser.add_argument("--standard-imports", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if os.getppid() != args.parent_pid:
         return 1
@@ -372,19 +510,29 @@ def main():
         if not (model_path / name).is_file():
             raise ValueError("Missing local model assets")
     with contextlib.redirect_stdout(sys.stderr):
+        native_refresh = configure_refresh()
         import mlx.core as mx
         import numpy as np
         from parakeet_merge_bridge import apply_parakeet_bridge
-        apply_parakeet_bridge()
-        from mlx_audio.stt.utils import load_model
-        # Buffers freed by a decode go back to macOS. MLX otherwise keeps up to
-        # 2.6 GiB of them after short takes.
-        mx.set_cache_limit(0)
-        model = load_model(str(model_path))
-        if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
-            raise ValueError("Expected the 16kHz Parakeet model")
-        mx.synchronize()
-    return serve(model, mx, np, sys.stdin, sys.stdout, start_hold(mx))
+        retry = not args.standard_imports
+        try:
+            if retry:
+                retry = prepare_local_imports(model_path)
+            apply_parakeet_bridge()
+            from mlx_audio.stt.utils import load_model
+            # Buffers freed by a decode go back to macOS. MLX otherwise keeps up to
+            # 2.6 GiB of them after short takes.
+            mx.set_cache_limit(0)
+            model = load_model(str(model_path))
+            if getattr(getattr(model, "preprocessor_config", None), "sample_rate", None) != 16000:
+                raise ValueError("Expected the 16kHz Parakeet model")
+            mx.synchronize()
+        except Exception:
+            if not retry:
+                raise
+            # Drop even native module state, keeping the PID, pipes and parent.
+            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:], "--standard-imports"])
+    return serve(model, mx, np, sys.stdin, sys.stdout, start_hold(mx, native_refresh))
 
 
 if __name__ == "__main__":

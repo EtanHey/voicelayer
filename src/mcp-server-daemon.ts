@@ -36,6 +36,7 @@ import {
   isDefaultVoiceBarSocketPath,
   isVoicelayerDisabled,
   shouldAcceptVoiceBarCommands,
+  sweepDecoderCopies,
 } from "./paths";
 import {
   broadcast,
@@ -71,6 +72,8 @@ import {
 } from "./stt-polish-daemon-status";
 import {
   appendControlLayerEvent,
+  flushDaemonJournal,
+  startDaemonJournal,
   startControlLayerHeartbeat,
   stopControlLayerHeartbeat,
 } from "./control-layer-journal";
@@ -107,9 +110,12 @@ const toolDispatch: Record<
 // --- Startup ---
 
 const ALLOW_ORPHAN_DAEMON_ENV = "VOICELAYER_ALLOW_ORPHAN_DAEMON";
+// Share the app's one-second grace period with backend and archive cleanup.
+const JOURNAL_DRAIN_MS = 700;
 let daemonHeartbeat: DaemonHeartbeatPublisher | null = null;
 
 async function main() {
+  startDaemonJournal();
   if (isVoicelayerDisabled()) {
     console.error(
       `[voicelayer-daemon] ${DISABLE_VOICELAYER}=1 or daemon disable flag present — exiting`,
@@ -181,6 +187,7 @@ async function main() {
       owner_command_kind: ownerDecision.ownerCommandKind,
     });
     if (ownerDecision.action === "stand_down") {
+      await flushDaemonJournal(JOURNAL_DRAIN_MS);
       process.exit(0);
     }
 
@@ -202,15 +209,15 @@ async function main() {
   // it independently and force-restarts an owned child that wedges in JS.
   registerParakeetDaemonOwner();
   daemonHeartbeat = startDaemonHeartbeat();
+  sweepDecoderCopies();
   await sweepFileTranscriptionSnapshots();
   void recoverSpeechArchives();
 
   // Start log rotation (10MB threshold, 60s interval)
   startLogRotation();
 
-  // Resolve python3 path early — LaunchAgent PATH may not include it
-  const python3 = resolvePython3Path();
-  console.error(`[voicelayer-daemon] python3: ${python3}`);
+  // Warm the shared Edge resolver without delaying daemon readiness.
+  void resolvePython3Path().catch(err => console.error("[voicelayer] Edge probe failed", err));
 
   try {
     await getBackend();
@@ -296,6 +303,7 @@ async function main() {
   const shutdown = async (reason = "signal") => {
     if (shuttingDown) return;
     shuttingDown = true;
+    const journalDeadline = performance.now() + JOURNAL_DRAIN_MS;
     console.error("[voicelayer-daemon] Shutting down...");
     if (disablePollTimer) {
       clearInterval(disablePollTimer);
@@ -327,6 +335,7 @@ async function main() {
     await flushSpeechArchives();
     // Awaited so the child gets its full 600 ms; an unconfirmed exit is only logged, never a veto.
     if (!(await polishStopped)) console.error("[voicelayer-daemon] Polish server exit unconfirmed.");
+    await flushDaemonJournal(journalDeadline - performance.now());
     releaseProcessLock();
     console.error("[voicelayer-daemon] Shutdown complete.");
     process.exit(0);
@@ -357,7 +366,7 @@ async function main() {
   process.on("SIGINT", () => shutdown("sigint"));
 }
 
-main().catch((err) => {
+main().catch(async (err) => {
   console.error("[voicelayer-daemon] Fatal:", err);
   appendControlLayerEvent("daemon.fatal", {
     error: err instanceof Error ? err.message : String(err),
@@ -367,6 +376,7 @@ main().catch((err) => {
   daemonHeartbeat = null;
   stopLogRotation();
   disconnectFromBar();
+  await flushDaemonJournal(JOURNAL_DRAIN_MS);
   releaseProcessLock();
   process.exit(1);
 });

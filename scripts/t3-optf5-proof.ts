@@ -514,8 +514,13 @@ function readFrom(path: string, offset: number): string {
 
 // Entries are the parsed objects themselves, so JSON.stringify(entry) is the evidence excerpt.
 function loadHistory(path: string): { text: string; timestamp: number }[] {
-  if (!existsSync(path)) return [];
-  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const paths = require("../src/paths") as typeof import("../src/paths");
+  if (!underTestPreload()) {
+    if (!paths.isDefaultStateDir() || path !== paths.TTS_HISTORY_FILE) fail("Expected resident replay history");
+    paths.requireMediaDirectory();
+  }
+  if (!lstatSync(path, { throwIfNoEntry: false })) return [];
+  const raw: unknown = JSON.parse(paths.readHistoryText(path));
   if (!Array.isArray(raw)) fail(`${path} is not a TTS history array`);
   return raw.filter(
     (e): e is { text: string; timestamp: number } =>
@@ -563,7 +568,6 @@ interface ProofState {
 
 const RESIDENT_APP = "/Applications/VoiceBar.app";
 const RESIDENT_LOG = `${homedir()}/Library/Logs/voicelayer/voicebar-err.log`;
-const RESIDENT_HISTORY = "/tmp/voicelayer-history.json";
 const PATH_OVERRIDES = ["--app", "--voicebar-log", "--history-file"];
 const HOST_OVERRIDES = ["--host-model", "--host-chip"];
 
@@ -610,7 +614,7 @@ function start(args: Map<string, string>): ProofState {
   const app = args.get("--app") ?? RESIDENT_APP;
   const t3App = need(args, "--t3-app");
   const voicebarLog = args.get("--voicebar-log") ?? RESIDENT_LOG;
-  const historyFile = args.get("--history-file") ?? RESIDENT_HISTORY;
+  const historyFile = args.get("--history-file") ?? require("../src/paths").TTS_HISTORY_FILE;
   const statePath = need(args, "--state");
   const expected = expectedTextOf(need(args, "--expected-text-file"));
   if (!existsSync(voicebarLog)) fail(`VoiceBar log not found: ${voicebarLog}`);

@@ -185,10 +185,12 @@ describe("silence seams end to end", () => {
       // repeat detectors fire on the fixture rather than on the merge.
       const decoded: string[] = [];
       const requestedSeconds: number[] = [];
+      const requests: Uint8Array[] = [];
       const backend = new WhisperServerBackend({
         isServerAvailable: () => true,
         transcribeViaServer: async (wavData) => {
           requestedSeconds.push(wavSeconds(wavData.byteLength));
+          requests.push(wavData);
           const text = DISTINCT_CHUNK_TEXTS[decoded.length % DISTINCT_CHUNK_TEXTS.length];
           decoded.push(text);
           return text;
@@ -209,6 +211,11 @@ describe("silence seams end to end", () => {
       expect(requestedSeconds.length).toBeGreaterThanOrEqual(expected.length);
       expect(requestedSeconds.length).toBeLessThanOrEqual(expected.length + 2);
       expected.forEach((chunk, index) => {
+        // Index the original mono PCM by sample, independently of the request header.
+        const start = info!.dataOffset + 2 * Math.floor(chunk.startS * 16000);
+        const end = info!.dataOffset + 2 * Math.floor(chunk.endS * 16000);
+        const pcm = requests[index].subarray(info!.dataOffset);
+        expect(Buffer.compare(pcm, wav.subarray(start, end)), `PCM for chunk ${index}`).toBe(0);
         expect({ index, seconds: +requestedSeconds[index].toFixed(2) }).toEqual({
           index,
           seconds: +(chunk.endS - chunk.startS).toFixed(2),

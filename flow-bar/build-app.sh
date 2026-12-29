@@ -15,6 +15,7 @@ if [[ "${VOICEBAR_BUILD_APP_SOURCE_ONLY:-0}" != 1 ]]; then
 fi
 BUNDLE_DIR="$SCRIPT_DIR/bundle"
 APP_DIR="/Applications/VoiceBar.app"
+bundle_destination=""
 VOICEBAR_REQUIRED_TEAM_ID="${VOICEBAR_REQUIRED_TEAM_ID:-PPN23G925Y}"
 VOICEBAR_REQUIRED_SIGNING_PREFIX="${VOICEBAR_REQUIRED_SIGNING_PREFIX:-Developer ID Application}"
 SIGN_IDENTITY="${VOICEBAR_CODESIGN_IDENTITY:-Developer ID Application: Etan Heyman (PPN23G925Y)}"
@@ -191,7 +192,7 @@ normalize_app_dir_path() {
 }
 
 is_resident_app_dir() {
-    [[ "$APP_DIR" = "$(canonical_app_dir_path "/Applications/VoiceBar.app")" ]]
+    [[ "${bundle_destination:-$APP_DIR}" = "$(canonical_app_dir_path "/Applications/VoiceBar.app")" ]]
 }
 
 # AIDEV-NOTE: Writing straight into /Applications on a brew-managed Mac is the
@@ -648,6 +649,7 @@ notarytool_auth_args() {
 # Explicit UI-test-only escape hatch for Macs without the release certificate.
 # Never applicable to a resident/release build or a bundle with lifecycle actions.
 allows_uie2e_adhoc_signing() {
+    local APP_DIR="${bundle_destination:-$APP_DIR}"
     local parent
     parent="$(dirname "$APP_DIR")"
     [[ "${VOICEBAR_UIE2E_ADHOC:-0}" == 1 && "${VOICEBAR_QA_BUILD:-0}" == 1 \
@@ -659,6 +661,7 @@ allows_uie2e_adhoc_signing() {
 }
 
 allows_qa23_adhoc_signing() {
+    local APP_DIR="${bundle_destination:-$APP_DIR}"
     [[ "${VOICEBAR_QA23_BUILD:-0}" == 1 && "$SIGN_IDENTITY" == - \
        && "$APP_DIR" == "$REPO_ROOT/.build.noindex/qa-2.3/VoiceBar-2.3-QA.app" \
        && "$STOP_RUNNING" == 0 && "$RELAUNCH_APP" == 0 && "${VOICEBAR_QA_BUILD:-0}" == 1 \
@@ -946,15 +949,34 @@ create_release_zip() {
     fi
 }
 
-clear_app_bundle_for_rebuild() {
-    if is_resident_app_dir; then
-        # Preserve the canonical bundle root so updater churn cannot replace the
-        # path with a different directory identity. Contents are recreated and
-        # the finished bundle is signed below.
-        find "$APP_DIR" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-    else
-        rm -rf -- "$APP_DIR"
+publish_verified_bundle() {
+    local source="$APP_DIR" target="$bundle_destination"
+    require_noindex_path "$target"
+    if is_resident_app_dir && [[ -d "$target" ]]; then
+        # Keep the resident root's directory identity. All signed files live in Contents.
+        source="$source/Contents"
+        target="$target/Contents"
     fi
+    python3 - "$source" "$target" <<'PUBLISH'
+import ctypes, os, sys
+
+source, target = sys.argv[1:]
+if os.path.islink(target) or (os.path.exists(target) and not os.path.isdir(target)):
+    sys.exit("Refusing to replace a non-directory bundle destination: " + target)
+if not os.path.exists(target):
+    os.rename(source, target)
+else:
+    # One filesystem operation: on failure the old bundle stays in place.
+    # On success it is in our private staging directory for cleanup.
+    libc = ctypes.CDLL(None, use_errno=True)
+    if sys.platform == "darwin":
+        result = libc.renamex_np(os.fsencode(source), os.fsencode(target), 2)  # RENAME_SWAP
+    else:
+        result = libc.renameat2(-100, os.fsencode(source), -100, os.fsencode(target), 2)
+    if result:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), target)
+PUBLISH
 }
 
 bundle_runtime_source() {
@@ -1135,25 +1157,26 @@ if [[ "${VOICEBAR_QA_BUILD:-0}" != "1" ]]; then
     bash "$REPO_ROOT/scripts/check-voicebar-qa-free.sh" "$BINARY"
 fi
 
-# Clean stale bundle before recreating. The old production bundle is moved to a
-# pruned backup dir (outside /Applications) rather than rm'd.
-if [ -d "$APP_DIR" ]; then
-    if is_resident_app_dir; then
-        mkdir -p "$VOICEBAR_BACKUP_DIR"
-        backup_path="$VOICEBAR_BACKUP_DIR/VoiceBar.backup-$(date +%Y%m%d-%H%M%S).app.zip"
-        echo "[build-app] Archiving old bundle to $backup_path..."
-        ditto -c -k --keepParent "$APP_DIR" "$backup_path"
-        clear_app_bundle_for_rebuild
-        # Keep only the most recent backup; prune older ones.
-        find "$VOICEBAR_BACKUP_DIR" -maxdepth 1 -name 'VoiceBar.backup-*.app.zip' -type f \
-            | sort -r | sed -n '2,$p' | while IFS= read -r old_backup; do
-                rm -f "$old_backup"
-            done
-    else
-        echo "[build-app] Removing old bundle..."
-        clear_app_bundle_for_rebuild
-    fi
+# Keep the update gate's EXIT trap in the parent. Stage on the destination volume.
+(
+bundle_destination="$APP_DIR"
+require_noindex_path "$bundle_destination"
+if [[ -d "$APP_DIR" ]] && is_resident_app_dir; then
+    mkdir -p "$VOICEBAR_BACKUP_DIR"
+    backup_path="$VOICEBAR_BACKUP_DIR/VoiceBar.backup-$(date +%Y%m%d-%H%M%S).app.zip"
+    echo "[build-app] Archiving old bundle to $backup_path..."
+    ditto -c -k --keepParent "$APP_DIR" "$backup_path"
+    find "$VOICEBAR_BACKUP_DIR" -maxdepth 1 -name 'VoiceBar.backup-*.app.zip' -type f \
+        | sort -r | sed -n '2,$p' | while IFS= read -r old_backup; do
+            rm -f "$old_backup"
+        done
 fi
+bundle_parent="$(dirname "$bundle_destination")"
+mkdir -p "$bundle_parent"
+bundle_stage="$(mktemp -d "$bundle_parent/.voicebar-build.XXXXXX")"
+trap 'rm -rf -- "$bundle_stage"' EXIT
+APP_DIR="$bundle_stage/${bundle_destination##*/}"
+require_noindex_path "$APP_DIR"
 
 echo "[build-app] Creating .app bundle at $APP_DIR..."
 mkdir -p "$APP_DIR/Contents/MacOS"
@@ -1275,6 +1298,8 @@ verify_developer_id_signature
 verify_spctl_assessment "Developer ID signing"
 notarize_and_staple
 create_release_zip
+publish_verified_bundle
+)
 unregister_throwaway_bundle
 
 if [ "${VOICEBAR_SKIP_LAUNCHD_INSTALL:-0}" = "1" ]; then

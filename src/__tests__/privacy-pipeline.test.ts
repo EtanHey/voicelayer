@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { describeMicTouching } from "./setup/live-host-guard";
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "fs";
@@ -10,6 +11,8 @@ import { handleVoiceAsk } from "../handlers";
 import { speakText, awaitCurrentPlayback, stopPlayback, loadHistory } from "../tts";
 import { releaseVoiceSession } from "../session-booking";
 import { flushSpeechArchives } from "../speech-archive-live";
+
+useFixtureEdgePython();
 
 // Run only under the parent process guard. All orchestration above OS/provider
 // boundaries is real, including Ask's speak -> waitForInput -> archive/error flow.

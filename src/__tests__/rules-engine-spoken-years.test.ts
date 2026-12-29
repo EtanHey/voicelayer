@@ -53,7 +53,7 @@ const controls: Record<string, string> = {
   "in twenty, twenty six": "In twenty, 26",
   "in twenty twenty six hundred": "In 20 2600",
   "in one hundred twenty twenty six": "In 120 26",
-  "in twenty twenty six point five": "In 46.5",
+  "in twenty twenty six point five": "In 20 26.5",
   "in twenty twenty six seven": "In 20 26 7",
   "in twenty oh zero": "In 20 oh 0",
   "in twenty oh five hundred": "In 20 oh 500",

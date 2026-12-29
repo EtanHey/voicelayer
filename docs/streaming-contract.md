@@ -1,6 +1,7 @@
 # VoiceLayer streaming contract v1 (clone synthesis)
 
-Status: published for 2.4.17, amended the same day (request states, timed deadlines). Producer: the VoiceLayer clone daemon
+Status: published for 2.4.17, amended the same day (request states, timed deadlines). The daemon streams; "What the
+daemon does today" (§7) lists what it does not do yet. Producer: the VoiceLayer clone daemon
 (streaming mode). Consumer: SpokenLayer's stream client. A stub server that speaks this contract (`scripts/clone-stream-stub.ts`)
 lands first, so a client can be built before the daemon streams. Both are checked by the same validators in
 `src/streaming/contract.ts`: `validateStream()` (grammar) and `validateTimedStream()` (grammar plus the §5 deadlines).
@@ -40,7 +41,8 @@ any later POST with that id is a `409`.
    `cut_at_sample` = `total_samples` = the last delivered sample (the frame that crossed the bound is never sent).
    `total_samples` is always the sum of the delivered frames' samples.
 
-No hidden retries: once `start` is sent, the daemon never restarts that request. A preempted request ends `cancelled/preempted`
+Retries are never audible: the daemon may discard a runaway take and sample again only while no `audio` frame of that request has
+been sent. After the first `audio` frame it never restarts the request: a limit ends it `runaway_cut`. A preempted request ends `cancelled/preempted`
 and the client re-asks with a new `request_id` if it still wants the audio.
 
 ## 3. Cancel and selection changes
@@ -53,7 +55,7 @@ and the client re-asks with a new `request_id` if it still wants the audio.
   stream ends `end{cancelled,client}` with `total_samples` = the samples actually delivered.
 - Cancel before admission: a DELETE for an id the daemon has not seen leaves a 30 s tombstone and replies `unknown`. A later POST with
   that id gets `start` then immediately `end{cancelled,client}` with no audio.
-- Disconnect = cancel (polled every ~25 ms, as today).
+- Disconnect cancels the stream. An HTTP disconnect event wakes the writer. The file route polls about every 25 ms.
 - Selection changed / Stop / same-client replace / stale prefetch: the client sends DELETE for every live id it owns, then
   stops reading. It must also stop its own playback at once (the daemon's fence covers delivery, not audio already buffered on the client).
 - Promote: `PATCH /synthesize/{request_id}` `{"priority":"interactive"}` raises a queued or running prefetch in place (no restart),
@@ -72,9 +74,10 @@ and the client re-asks with a new `request_id` if it still wants the audio.
   and that turn is not preempted.
 
 ## 5. Errors, timeouts, residency
-- Runaway (stream mode): a request is cut when its audio passes the expected length + 2 s (expected = words at the voice's measured
-  speaking rate), or on a repetition/silence detector, whichever comes first, plus today's token cap and wall deadline as backstops.
-  The client hears at most about 2 s of excess. The client should fade over ~30 ms at `cut_at_sample` and re-request the unconfirmed
+- Runaway (stream mode): a request is cut at the file mode's own limits: the token budget (115 tokens plus 0.75 per spoken
+  character, 80 ms of sound each) or the wall deadline, not counting time spent decoding. The first draft cut at the expected
+  length + 2 s; measured normal takes run longer than that (a short piece can carry 3 s of quiet), so it would have cut real
+  speech. The client should fade over ~30 ms at `cut_at_sample` and re-request the unconfirmed
   text (from the earliest unconfirmed word, not just the last aligned one).
 - Client timeouts: expect `start` within 2 s (admission). Then a frame at least every 5 s, always (state heartbeats in any state
   until the first audio, audio after). The first-audio clock starts at the frame that announces `loading` (10 s) or `generating` (3 s; if it
@@ -82,10 +85,16 @@ and the client re-asks with a new `request_id` if it still wants the audio.
   heartbeat. An `end` before any audio is on time only if it arrives inside the first-audio deadline; a later one is a breach
   unless its reason is a client cancel (`cancelled/client`, the client's own choice). Past any of these: DELETE,
   then treat as error. `validateTimedStream()` checks these against receive timestamps; the grammar-only `validateStream()` cannot.
-- Residency: while the user is present the model stays loaded (no request-idle unload). When they are away (HID idle past the
-  setting) the engine is parked; a request admits, loads (about 3.8 s on an M4) and then streams. `stages.load_ms` reports it.
+- Residency: the model may be unloaded at any time between requests (ten idle minutes by default since 2.4.21, or the user is
+  away). The idle time counts from the moment the last open stream has been delivered. A request then admits, announces `loading`, and streams. `stages.load_ms` reports it.
 - Engine stopped mid-stream (restart, update): `end{cancelled,engine_stopped}` if the daemon can still write; otherwise the connection
   closes without `end` and the client treats that as an error.
+- Keep reading: the client reads the response as fast as it arrives, also while its playback is paused, and buffers the sound
+  itself. A reader that stays connected but takes nothing is cut: the daemon closes the connection without a (complete) `end` when
+  one write, or the delivery of the last bytes, has waited 30 s, or about 1 s once the engine is stopping.
+  The client treats the missing `end` as an error. (The cut reaches into uvicorn's connection object, so the stuck-reader tests in
+  `tests/test_tts_stream.py` must pass before any uvicorn upgrade.)
+- Every stream answers `Connection: close`; the next request opens a new connection.
 
 ## 6. Building a client before the daemon streams: the stub
 `scripts/clone-stream-stub.ts` serves this exact grammar on a local port, paces frames in real time from a generated, non-voice
@@ -133,6 +142,23 @@ stream has no `end`), heartbeats included; first audio, or an `end` with no audi
 `loading` or else 3 s of `generating`. Receive times, `requestStartMs` and `observedUntilMs` must be finite and in order (equal
 times, one chunk, are fine); otherwise the stream fails rather than slipping past a deadline. `timeScale`
 multiplies every deadline, so a stub run with `--pace p` is checked with `timeScale: p`.
+
+## 7. What the daemon does today
+- **Streams** `POST /synthesize` with `stream: true`, on one worker, first come first served with file requests. `start` always
+  says `queued` (`queue_position` 0 = next); `loading` or `generating` follows when the worker picks the request up.
+- **Holds some takes.** A runaway take can only be recognised when it passes its token budget, so the only way to never let one be
+  heard is to hold the whole take until it ends. The daemon does that for takes prompted with a reference clip longer than 15 s,
+  which do run away (90 s clip). Takes prompted with a shorter clip, and speaker-embedding takes, are sent as they are
+  generated; none ran away when measured, and one that does ends `runaway_cut`. A held take can pass the 3 s first-audio
+  deadline; heartbeats continue meanwhile.
+- **`stages`**: `queue_ms`, `load_ms`, `reference_ms`, `prefill_ms`, `token_ms`, `decode_ms`, `attempts`, and three times counted
+  from the first attempt: `first_frame_ms` (the delivered take's first frame decoded), `released_ms` (its first frame sent) and
+  `generated_ms` (its last token). `released_ms - first_frame_ms` is what holding cost.
+- **Not yet:** `DELETE` and `PATCH` (`404`), priorities (checked, then ignored) and preemption, and the `repetition` cut. To cancel,
+  close the connection.
+- **Refusals** are `{"reason": …}`: `400` for a bad field, a model the daemon has not loaded or an unreadable clip, `403` for a clip
+  outside the voices folder, `409` for a used id, `503` while stopping. `401` and the host check answer as for file requests.
+- Checked with `bun scripts/check-clone-stream.ts CAPTURE.json`, which runs both validators on a captured response.
 
 ## Out of v1 (later, each its own change)
 Prosody `continuation` across pieces (needs a listening bakeoff); suspend/resume preemption; non-1x streaming in VoiceBar; Ask

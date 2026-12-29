@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import * as vad from "../vad";
 import { existsSync, mkdirSync, readFileSync } from "fs";
 import { join } from "path";
 import { hasWavAudio, prepareSpeechAiff, speechFixtureAvailable } from "./setup/speech-fixture";
@@ -645,11 +646,15 @@ describe("computePauseMap is abortable", () => {
   test("an already-aborted signal returns [] without loading the model", async () => {
     const controller = new AbortController();
     controller.abort();
-    const started = performance.now();
-    expect(await computePauseMap(longWav(), { signal: controller.signal })).toEqual(
-      [],
-    );
-    expect(performance.now() - started).toBeLessThan(200);
+    const create = spyOn(vad, "createVADSession");
+    try {
+      const started = performance.now();
+      expect(await computePauseMap(longWav(), { signal: controller.signal })).toEqual([]);
+      expect(create).not.toHaveBeenCalled();
+      expect(performance.now() - started).toBeLessThan(200);
+    } finally {
+      create.mockRestore();
+    }
   });
 
   test("aborting mid-pass settles in well under 200 ms", async () => {

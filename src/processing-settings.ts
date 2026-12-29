@@ -1,4 +1,4 @@
-import { readFileSync, renameSync, rmSync } from "fs";
+import { lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { STATE_DIR, getStateDir, safeWriteFileSync } from "./paths";
 
@@ -44,12 +44,42 @@ export function processingSettingsPath(env: Env = process.env): string {
     join(env.VOICELAYER_TEST_ISOLATED === "1" ? getStateDir(env) : STATE_DIR, "processing-settings.json");
 }
 
-function readFile(env: Env): Record<string, unknown> {
-  const path = processingSettingsPath(env); // Resolve outside catch: isolation failures are fatal.
+function preserveUnreadableSettings(path: string): void {
+  if (!lstatSync(path).isFile()) throw new Error("Processing settings must be a regular file");
+  // Reserve exclusively: rename alone would replace an earlier backup.
+  const base = `${path}.corrupt-${Date.now()}`;
+  let backup = base;
   try {
-    const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
-    return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+    writeFileSync(backup, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    backup = `${base}-${crypto.randomUUID()}`;
+    writeFileSync(backup, "", { flag: "wx", mode: 0o600 });
+  }
+  try {
+    renameSync(path, backup);
+  } catch (error) {
+    rmSync(backup, { force: true });
+    throw error;
+  }
+}
+
+function readFile(env: Env, forUpdate = false): Record<string, unknown> {
+  const path = processingSettingsPath(env); // Resolve outside catch: isolation failures are fatal.
+  let content: string;
+  try {
+    content = readFileSync(path, "utf8");
+  } catch (error) {
+    if (forUpdate && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid processing settings");
+    return parsed as Record<string, unknown>;
   } catch {
+    // Reads stay side-effect free. An edit must preserve the old bytes first.
+    if (forUpdate) preserveUnreadableSettings(path);
     return {};
   }
 }
@@ -74,7 +104,7 @@ export function setProcessingSetting(
   value: boolean,
   env: Env = process.env,
 ): void {
-  const raw = readFile(env);
+  const raw = readFile(env, true);
   const next: Record<string, unknown> = { version: 1 };
   for (const known of PROCESSING_KEYS) {
     if (known in raw) next[known] = raw[known];

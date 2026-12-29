@@ -45,6 +45,7 @@ public extension MicrophoneDevice {
 
 public final class PillContextMenuController: NSObject {
     public var transcriptProvider: () -> String = { "" }
+    public weak var unsavedRecoverySource: VoiceState?
     public var recentTranscriptionEntriesProvider: () -> [RecentTranscriptionEntry] = { [] }
     public var now: () -> Date = { Date() }
     /// The microphone-priority default (the name Settings shows as "Next dictation").
@@ -125,6 +126,15 @@ public final class PillContextMenuController: NSObject {
         copyItem.target = self
         copyItem.isEnabled = hasTranscript
         menu.addItem(copyItem)
+
+        for recovery in unsavedRecoverySource?.unsavedRecoveries ?? [] {
+            let time = VoiceBarRelativeTime.label(recovery.createdAt, now: now())
+            let title = "Copy unsaved transcript" + (time.map { " · \($0)" } ?? "")
+            let copy = item(title, #selector(handleCopyUnsavedRecovery(_:)))
+            copy.representedObject = recovery.takeID
+            copy.toolTip = "Available until you copy it or quit VoiceBar."
+            menu.addItem(copy)
+        }
 
         let retranscribeItem = NSMenuItem(
             title: "Re-transcribe latest",
@@ -379,6 +389,11 @@ public final class PillContextMenuController: NSObject {
 
     @objc private func handleCopyLastTranscript() {
         onCopyLastTranscript()
+    }
+
+    @objc private func handleCopyUnsavedRecovery(_ sender: NSMenuItem) {
+        guard let takeID = sender.representedObject as? String else { return }
+        unsavedRecoverySource?.copyUnsavedRecovery(takeID: takeID)
     }
 
     @objc private func handlePasteRecentTranscript(_ sender: NSMenuItem) {

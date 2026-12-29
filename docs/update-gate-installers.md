@@ -34,8 +34,8 @@ setup's marker plus a read-only live-controller fence before startup. Relay setu
 has an internal plist-only branch and a startup repair branch without bootout or
 force-kick. Ordinary standalone relay configuration retains its existing behavior.
 Setup verifies the running PID's executable is the canonical bundle, rather than
-accepting any VoiceBar process. It observes asynchronous launchd startup before
-using `open`, which is allowed only for an absent job or one that never started.
+accepting any VoiceBar process. Setup observes startup for up to 50 × 100 ms,
+then calls the launchd starter if needed and verifies ownership.
 
 Under `VOICELAYER_TEST_ISOLATED=1`, setup and both installers reject HOME and
 launchctl outside the run root before actions. Setup and startup restoration also
@@ -120,11 +120,12 @@ proof so Cancel can restore OPEN; it does not throw inside G1. Foreign receipts
 are retained, never overwritten or reaped. Voice admission never reads
 the sidecar; the strict gate format and Swift decoder remain unchanged.
 
-**NOT_GREEN for installed use:** This wires the G3 participant contract; staged
-target verification, bootstrap, durable owner/reconnect hardening and qualified
-completion/recovery are still separate work. The target SHA environment value
-alone proves nothing. Do not enable the updater button or claim installed-app
-qualification from isolated tests.
+**Installed qualification** requires separate proof. After the installer exits,
+the controller attempts completion. Reopening requires a successful install,
+the installed GitCommit matching the lease and verified native and daemon
+successors. Failed verification can leave the gate closed. Daemon startup
+can attempt recovery of an abandoned committed operation under the same
+identity and readiness checks. Isolated tests alone cannot qualify an install.
 The synthetic proof provider still requires the isolated preload flag, a
 nonsymlink run root in this checkout's `.test-tmp`, a private random-token marker
 naming the live preload PID, and a nonsymlink proof inside that run. Flags alone
@@ -153,8 +154,8 @@ Recon inventory (scoped scripts, launchd, flow-bar/build-app.sh and src/cli):
 | `scripts/install-voicebar-autostart.sh` | Before plist writes, bootout/bootstrap/kickstart, including reload/no-start/preserve-load-state |
 | `scripts/install-voicebar-f5-hidutil.sh` | Ungated standalone Settings relay configuration: only its hidutil helper/plist/LaunchAgent, never VoiceBar/daemon restart or replacement; legacy Karabiner installer delegates here |
 | `voicelayer doctor` → dedupe `--apply` | Before controlled quit, unload, bundle moves and autostart repair; no osascript/pkill stop; inventory stays read-only |
-| `scripts/voicelayer-verify.sh` | Confirmation precedes admission, including skip-build; inherited re-exec skips the already-approved prompt. Unusable for acceptance until verified completion reopens voice |
-| `scripts/auto-f5-verify.sh` restoration | Requires an inherited operation before invoking an older main checkout's build. Restore remains unusable until the owning completion/recovery flow exists |
+| `scripts/voicelayer-verify.sh` | Confirmation precedes admission, including skip-build; inherited re-exec skips the already-approved prompt. Acceptance requires verified completion |
+| `scripts/auto-f5-verify.sh` restoration | Requires an inherited operation before invoking an older main checkout's build. The owning controller handles completion or recovery |
 | UI e2e build/release staging helpers | Delegate to guarded build; isolated test process cleanup is not a resident installer |
 | `bar-stop`, recording Stop/Cancel; runtime hidutil mapping | User/runtime controls, not installation; remain usable |
 
@@ -162,10 +163,9 @@ Shell callers capture one observed VoiceBar bundle and the canonical job's loade
 state before the gate can quit it. Unknown/ambiguous process evidence refuses
 before REQUEST. The owning re-exec arms EXIT/HUP/INT/TERM/QUIT restoration at
 script entry, before argument checks and nested validation. Nested helpers do
-not restore early. On success or failure, an already-running VoiceBar is left
-alone; otherwise the loaded canonical job is kickstarted, then observed for up
-to 50 × 100 ms before falling back to `open` of the observed bundle, followed by
-the same bounded observation. A failed kickstart is also observed before fallback.
+not restore early. Shell restoration checks launchd ownership of a running
+canonical app or uses the launchd helper to start it (250 attempts by
+default). Only a separate noncanonical bundle uses `open`.
 Restoration never releases the gate, repeats quit or changes the original failure
 status; inability to restore reports RECOVERY_REQUIRED and a nonzero exit.
 This covers verify's normal build, skip-build, validation/build failure and
@@ -177,7 +177,9 @@ bundle if it would otherwise have left that instance alone; it does not launch
 the newly built target in that case. Dedupe instead selects the verified
 canonical bundle as its recovery target before moving the original stray into backup. The parent updater
 also adopts that target only after its canonical identity/signature check, so a
-nested dedupe cannot invalidate the parent's restoration path. Build refuses an
+nested dedupe cannot invalidate the parent's restoration path. Only after
+autostart repair does dedupe run [bounded backup cleanup](install-and-update.md#voicebar-copies-moved-by-the-updater).
+It excludes the active recovery target. Build refuses an
 unexpected process after controlled quit instead of force-stopping it. These are
 isolated whole-script proofs, not installed-app qualification.
 
@@ -219,7 +221,7 @@ the controller stays alive until its installer completes and reports the child's
 exit status. The installer has a separate session/process group; terminal Ctrl-C
 does not reach brew/ditto or invalidate nested owner-PID checks. The visible message
 is “Ctrl-C will not stop the installer”. No postcommit signal cancels the lease.
-Admission remains closed after success or failure pending verified completion.
+Child exit alone leaves admission closed until verified completion or recovery.
 Help/invalid arguments and simulations take no lease. A no-command helper validates
 an inherited operation in a subprocess or returns refusal without exec.
 The shell guard resolves Bun via `/opt/homebrew/bin/bun`, `~/.bun/bin/bun`, then

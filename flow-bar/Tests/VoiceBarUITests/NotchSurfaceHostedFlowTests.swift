@@ -120,10 +120,10 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
     func testPullFromUnselectedSettingsTabClosesWithoutChangingSelection() throws {
         let h = makeHarness()
-        openSettings(.general, in: h)
+        openSettings(.general, in: h, forPull: true)
         let point = try settingsTabPoint(.history, in: h)
         XCTAssertFalse(h.panel.isKeyWindow)
-        try drag(from: point, dy: 180, in: h.panel)
+        try drag(from: point, dy: 180, in: h.panel, timedFlick: true)
         XCTAssertFalse(h.panel.isKeyWindow)
         XCTAssertNil(h.surface.drawer)
         XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
@@ -132,9 +132,9 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
     func testPullFromSelectedSettingsTabClosesWithSidewaysWobble() throws {
         let h = makeHarness()
-        openSettings(.dictionary, in: h)
+        openSettings(.dictionary, in: h, forPull: true)
         let point = try settingsTabPoint(.dictionary, in: h)
-        try drag(from: point, dy: 180, in: h.panel, dx: 2)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2, timedFlick: true)
         XCTAssertFalse(h.panel.isKeyWindow)
         XCTAssertNil(h.surface.drawer)
         XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
@@ -144,12 +144,29 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         })
     }
 
+    func testSelectedTabPullUsesTravelDeliveredOnlyOnMouseUp() throws {
+        let h = makeHarness()
+        openSettings(.dictionary, in: h, forPull: true)
+        let start = try settingsTabPoint(.dictionary, in: h)
+        // Deliver a queued gesture in one turn. The last drag still points down.
+        // No intermediate move reports the reversal before the terminal sample.
+        let t = ProcessInfo.processInfo.systemUptime - 1
+        try send(.leftMouseDown, at: start, to: h.panel, timestamp: t)
+        try send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - 8), to: h.panel, timestamp: t + 0.05)
+        XCTAssertTrue(h.model.isHistoryPullActive)
+        try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y + 300), to: h.panel, timestamp: t + 0.10)
+        wait { h.surface.drawer == nil }
+        XCTAssertNil(h.surface.drawer)
+        XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
+        XCTAssertFalse(h.panel.isKeyWindow)
+    }
+
     func testPullFromUnselectedHistoryCategoryClosesWithoutChangingSelection() throws {
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let h = makeHarness(historyArchive: archive)
-        try openHistory(h)
+        try openHistory(h, forPull: true)
         XCTAssertFalse(h.panel.isKeyWindow)
-        try drag(from: try historyCategoryPoint(in: h), dy: 180, in: h.panel)
+        try drag(from: try historyCategoryPoint(in: h), dy: 180, in: h.panel, timedFlick: true)
         XCTAssertFalse(h.panel.isKeyWindow)
         XCTAssertNil(h.surface.drawer)
         XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
@@ -159,21 +176,45 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
     func testPullFromSelectedHistoryCategoryClosesWithSidewaysWobble() throws {
         let archive = NotchHistoryArchiveStore(loadAsk: { _ in [] }, loadSpeech: { _ in [] })
         let h = makeHarness(historyArchive: archive)
-        try openHistory(h)
+        try openHistory(h, forPull: true)
         XCTAssertEqual(archive.selectedScope, .recording)
         let point = try historyCategoryPoint(in: h, scope: .recording)
-        try drag(from: point, dy: 180, in: h.panel, dx: 2)
+        try drag(from: point, dy: 180, in: h.panel, dx: 2, timedFlick: true)
         XCTAssertFalse(h.panel.isKeyWindow)
         XCTAssertNil(h.surface.drawer)
         XCTAssertEqual(h.surface.journal.last?.event, .dismiss(.dragUp))
         XCTAssertEqual(archive.selectedScope, .recording)
     }
 
-    private func openSettings(_ tab: SettingsTab, in h: Harness) {
+    private func waitForPullRow(in h: Harness, history: Bool) {
+        // AppKit can hit the native row before BarView admits a body drag. The drawer
+        // has reported mounting, so a spring started here bounds its progress from below.
+        let opening = NotchHistorySpringFlight(
+            from: 0, to: 1, velocity: 0, start: NotchHistoryClock.now(),
+            response: NotchHistoryMorph.openResponse, dampingFraction: NotchHistoryMorph.openDampingFraction
+        )
+        func findRow(_ view: NSView) -> NotchTabBarHost.Host? {
+            if let row = view as? NotchTabBarHost.Host,
+               (row.identifier?.rawValue == "history-selector-keyboard-host") == history { return row }
+            return view.subviews.lazy.compactMap(findRow).first
+        }
+        func ready() -> Bool {
+            guard opening.value(at: NotchHistoryClock.now()) > 0.98 else { return false }
+            h.host.layoutSubtreeIfNeeded()
+            guard let row = findRow(h.host), !row.bounds.isEmpty else { return false }
+            let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            guard let hit = h.host.hitTest(point) else { return false }
+            return hit === row || hit.isDescendant(of: row)
+        }
+        wait(ready)
+        XCTAssertTrue(ready(), "The tab row must receive hits before the pull")
+    }
+
+    private func openSettings(_ tab: SettingsTab, in h: Harness, forPull: Bool = false) {
         h.surface.send(.openSettings(tab))
         wait { h.model.isHistoryPanelOpen }
         resize(h)
-        drain(0.8)
+        if forPull { waitForPullRow(in: h, history: false) } else { drain(0.8) }
         XCTAssertEqual(h.surface.drawer, .settings(tab))
     }
 
@@ -243,16 +284,20 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
     /// A press, then a drag in `steps` to `dy` (window space: negative is down the screen), then release.
     private func drag(from start: NSPoint, dy: CGFloat, steps: Int = 12, in panel: NSWindow, dx: CGFloat = 0,
-                      beforeRelease: () -> Void = {}) throws {
-        try send(.leftMouseDown, at: start, to: panel)
+                      timedFlick: Bool = false, beforeRelease: () -> Void = {}) throws {
+        // The 180 pt Settings pull needs flick velocity. Rendering must not set input speed.
+        let t = ProcessInfo.processInfo.systemUptime
+        try send(.leftMouseDown, at: start, to: panel, timestamp: timedFlick ? t : nil)
         drain()
         for step in 1 ... steps {
             let progress = CGFloat(step) / CGFloat(steps)
-            try send(.leftMouseDragged, at: NSPoint(x: start.x + dx * progress, y: start.y + dy * progress), to: panel)
+            try send(.leftMouseDragged, at: NSPoint(x: start.x + dx * progress, y: start.y + dy * progress),
+                     to: panel, timestamp: timedFlick ? t + 0.05 + Double(step - 1) * 0.02 : nil)
             drain(0.02)
         }
         beforeRelease()
-        try send(.leftMouseUp, at: NSPoint(x: start.x + dx, y: start.y + dy), to: panel)
+        try send(.leftMouseUp, at: NSPoint(x: start.x + dx, y: start.y + dy), to: panel,
+                 timestamp: timedFlick ? t + 0.05 + Double(steps) * 0.02 : nil)
         drain(0.8)
     }
 
@@ -346,11 +391,11 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         return center(rects[index])
     }
 
-    private func openHistory(_ harness: Harness) throws {
+    private func openHistory(_ harness: Harness, forPull: Bool = false) throws {
         try click(center(harness.rects[2]), in: harness.panel)
         wait { harness.model.isHistoryPanelOpen }
         resize(harness)
-        drain(1.0) // the spring settles; body drags start only above 98 %
+        if forPull { waitForPullRow(in: harness, history: true) } else { drain(1.0) }
     }
 
     /// The point `fromTop` points below the top of the screen on the notch's centre line, in window space.

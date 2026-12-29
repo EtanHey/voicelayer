@@ -10,7 +10,8 @@ import { testSocket } from "./setup/test-tmp";
  * and tests the client's behavior.
  */
 import { describe, it, expect, beforeAll, beforeEach, afterEach, spyOn } from "bun:test";
-import { existsSync, unlinkSync } from "fs";
+import { existsSync, mkdirSync, rmdirSync, unlinkSync } from "fs";
+import { updateGateFilePath } from "../paths";
 import type { SocketEvent, SocketCommand } from "../socket-protocol";
 
 // Use a unique test socket path to avoid conflicts with real VoiceBar
@@ -399,6 +400,8 @@ describe("socket-client", () => {
     connectToBar(TEST_SOCKET);
     await Bun.sleep(200);
 
+    // A previous state can already be in the stream when speaking arrives.
+    broadcast({ type: "state", state: "idle" });
     const event: SocketEvent = {
       type: "state",
       state: "speaking",
@@ -406,20 +409,14 @@ describe("socket-client", () => {
     };
     broadcast(event);
 
-    expect(
-      await waitFor(() =>
-        parseReceived(mockServer!).some(
-          (message) =>
-            message.type === "state" && message.state === "speaking",
-        ),
-      ),
-    ).toBe(true);
-    const parsed = parseReceived(mockServer).find(
-      (message) => message.type === "state",
-    )!;
-    expect(parsed.type).toBe("state");
-    expect(parsed.state).toBe("speaking");
-    expect(parsed.text).toBe("hello");
+    let speaking: Record<string, unknown> | undefined;
+    await waitFor(() => {
+      speaking = parseReceived(mockServer!).find(
+        (message) => message.type === "state" && message.state === "speaking",
+      );
+      return speaking !== undefined;
+    });
+    expect(speaking).toMatchObject(event);
   });
 
   it("delivers a formerly over-8KB speaking event as one bounded NDJSON frame", async () => {
@@ -545,6 +542,37 @@ describe("socket-client", () => {
 
     expect(commands.length).toBe(1);
     expect(commands[0].cmd).toBe("stop");
+  });
+
+  it("delayed admission sends the cancelled record ack before the snapshot that releases the pill", async () => {
+    mockServer = createMockVoiceBarServer(TEST_SOCKET);
+    const client = await import("../socket-client");
+    const { handleSocketCommand } = await import("../socket-handlers");
+    const input = await import("../input");
+    const capture = spyOn(input, "waitForInput").mockImplementation(() => finishSyntheticCapture(async () => null));
+    client.onCommand(command => {
+      if (command.cmd !== "record") return;
+      const lock = updateGateFilePath() + ".lock";
+      mkdirSync(lock);
+      try {
+        const start = handleSocketCommand(command);
+        handleSocketCommand({ cmd: "stop", scope: "capture", take_id: command.take_id });
+        return start;
+      } finally { rmdirSync(lock); }
+    });
+    try {
+      client.connectToBar(TEST_SOCKET, { role: "mcp-daemon", acceptsCommands: true });
+      expect(await waitFor(() => parseReceived(mockServer!).some(e => e.recording_jobs !== undefined))).toBe(true);
+      mockServer.received.length = 0;
+      mockServer.sendToAll('{"cmd":"record","id":"pending-start","take_id":"A","press_to_talk":true}\n');
+      const replies = () => parseReceived(mockServer!).filter(e => e.id === "pending-start" || e.recording_jobs !== undefined);
+      await waitFor(() => replies().length >= 2);
+      expect(replies()).toMatchObject([
+        { type: "ack", command: "record", id: "pending-start", outcome: "noop", reason: "Voice admission cancelled before start" },
+        { type: "state", state: "idle", source: "recording", mic_take_id: null, recording_jobs: [] },
+      ]);
+      expect(capture).not.toHaveBeenCalled();
+    } finally { client.onCommand(() => {}); capture.mockRestore(); }
   });
 
   it("acknowledges a load as loading before its handler completes", async () => {

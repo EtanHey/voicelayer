@@ -53,7 +53,7 @@ async function polishStopsAfterQuietSpell(): Promise<number> {
   await withSTTPolishServer(async () => {}, {
     env: { QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_SETTINGS_PATH: settings },
     findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => alive, isProcessAlive: () => alive,
-    spawn: () => { alive = true; return { pid: 457, exited: exit.promise,
+    spawn: () => { alive = true; return { stdout: new Response("54321\n").body, pid: 457, exited: exit.promise,
       kill: () => { stops++; alive = false; exit.resolve(0); } }; },
     appendEvent: () => {}, log: () => {}, sleep: async () => {},
   });

@@ -13,6 +13,22 @@ private final class ManagedAtomicFlag: @unchecked Sendable {
     func set() { lock.lock(); value = true; lock.unlock() }
 }
 
+/// The timer still ticks on its own queue. Only a scripted pause ages a pending probe.
+private final class ProbeClock {
+    private let lock = NSLock()
+    private var time: TimeInterval = 0
+
+    func now() -> TimeInterval {
+        lock.lock(); defer { lock.unlock() }
+        return time
+    }
+
+    func advance(_ seconds: TimeInterval) {
+        lock.lock(); defer { lock.unlock() }
+        time += seconds
+    }
+}
+
 final class RuntimeResponsivenessTests: XCTestCase {
     func testBlockedLoopHasOneProbeAndBoundedReceiptsThenDispatchResumes() {
         let blocked = DispatchQueue(label: "watchdog.test.loop")
@@ -26,7 +42,9 @@ final class RuntimeResponsivenessTests: XCTestCase {
         let lock = NSLock()
         var probes = 0
         var receipts: [String] = []
-        let watchdog = RuntimeResponsivenessWatchdog(loop: "fixture", threshold: 0.03, enqueue: { ack in
+        let clock = ProbeClock()
+        let watchdog = RuntimeResponsivenessWatchdog(loop: "fixture", threshold: 0.03, uptime: clock.now, enqueue: { ack in
+            if clock.now() == 0 { clock.advance(0.05) }
             lock.lock(); probes += 1; lock.unlock()
             blocked.async(execute: ack)
         }, sink: { line in
@@ -60,7 +78,9 @@ final class RuntimeResponsivenessTests: XCTestCase {
         let stalled = DispatchSemaphore(value: 0)
         let recovered = expectation(description: "main recovered")
         let loop = CFRunLoopGetMain()!
-        let watchdog = RuntimeResponsivenessWatchdog(loop: "main", threshold: 0.03, enqueue: { ack in
+        let clock = ProbeClock()
+        let watchdog = RuntimeResponsivenessWatchdog(loop: "main", threshold: 0.03, uptime: clock.now, enqueue: { ack in
+            if clock.now() == 0 { clock.advance(0.05) }
             CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { ack.perform() }
             CFRunLoopWakeUp(loop)
         }, sink: { line in
@@ -149,22 +169,39 @@ final class RuntimeResponsivenessTests: XCTestCase {
     /// One stalled/recovered pair per quiet period in an unchanged phase; the next logged stall says how many
     /// were skipped; a new phase and a long stall are always logged.
     func testRepeatedHitchesInOnePhaseAreCountedNotLogged() {
-        let blocked = DispatchQueue(label: "watchdog.test.ratelimit")
+        let clock = ProbeClock()
+        let queued = DispatchSemaphore(value: 0)
+        let counted = DispatchSemaphore(value: 0)
+        var probe: DispatchWorkItem?
         let lock = NSLock()
         var receipts: [String] = []
         var phase = "recording/closed"
         let watchdog = RuntimeResponsivenessWatchdog(
             loop: "fixture", threshold: 0.03,
-            phaseKey: { lock.lock(); defer { lock.unlock() }; return phase },
+            phaseKey: {
+                lock.lock(); defer { lock.unlock() }
+                counted.signal()
+                return phase
+            },
             quietPeriod: 30, alwaysReportAfter: 0.6,
-            enqueue: { ack in blocked.async(execute: ack) },
+            uptime: clock.now,
+            enqueue: { ack in
+                lock.lock(); probe = ack; lock.unlock()
+                queued.signal()
+            },
             sink: { line in lock.lock(); receipts.append(line); lock.unlock() })
         watchdog.start(interval: 0.01)
+        defer { watchdog.stop() }
+        guard queued.wait(timeout: .now() + 2) == .success else { return XCTFail("missing initial probe") }
         func hitch(_ seconds: TimeInterval) {
-            let done = DispatchSemaphore(value: 0)
-            blocked.async { Thread.sleep(forTimeInterval: seconds); done.signal() }
-            done.wait()
-            Thread.sleep(forTimeInterval: 0.08) // let the acknowledgement land
+            lock.lock(); let ack = probe; lock.unlock()
+            clock.advance(0.15)
+            // Observe the threshold on a real tick before promoting the last hitch.
+            XCTAssertEqual(counted.wait(timeout: .now() + 2), .success)
+            clock.advance(seconds - 0.15)
+            ack?.perform()
+            // The watchdog only issues the next probe after processing recovery.
+            XCTAssertEqual(queued.wait(timeout: .now() + 2), .success)
         }
         func lines() -> [String] { lock.lock(); defer { lock.unlock() }; return receipts }
         hitch(0.15)
@@ -178,19 +215,25 @@ final class RuntimeResponsivenessTests: XCTestCase {
         hitch(0.15)
         XCTAssertEqual(lines().count, 4)
         hitch(0.9)
-        watchdog.stop()
         let all = lines()
         XCTAssertEqual(all.count, 6, "a stall past alwaysReportAfter is never hidden: \(all)")
         XCTAssertTrue(all[4].contains("state=stalled") && all[4].hasSuffix(" suppressed=1"), all[4])
         XCTAssertTrue(all[5].contains("state=recovered"))
     }
 
-    @inline(never) private func c8xHoldMainThread(seconds: TimeInterval) { Thread.sleep(forTimeInterval: seconds) }
+    @inline(never) private func c8xHoldMainThread(clock: ProbeClock, sampled: DispatchSemaphore) {
+        clock.advance(0.8)
+        let result = sampled.wait(timeout: .now() + 3)
+        XCTAssertEqual(result, .success)
+    }
 
     /// A stall past `stackAfter` logs the stuck thread's stack once: where it was, as function names.
     func testLongMainStallLogsItsStackOnce() {
         XCTAssertTrue(Thread.isMainThread)
         let mainThread = StalledThreadStack.currentThreadPort()
+        let clock = ProbeClock()
+        let queued = DispatchSemaphore(value: 0)
+        let sampled = DispatchSemaphore(value: 0)
         XCTAssertEqual(StalledThreadStack.sample(mainThread), .init(addresses: [], resumeFailure: nil),
                        "a thread never suspends itself")
         let lock = NSLock()
@@ -200,16 +243,19 @@ final class RuntimeResponsivenessTests: XCTestCase {
         let watchdog = RuntimeResponsivenessWatchdog(
             loop: "main", threshold: 0.05, stackAfter: 0.2,
             stack: { StalledThreadStack.describe(StalledThreadStack.sample(mainThread).addresses) },
+            uptime: clock.now,
             enqueue: { ack in
                 CFRunLoopPerformBlock(loop, CFRunLoopMode.commonModes.rawValue) { ack.perform() }
                 CFRunLoopWakeUp(loop)
+                queued.signal()
             }, sink: { line in
                 lock.lock(); receipts.append(line); lock.unlock()
+                if line.contains("state=stack") { sampled.signal() }
                 if line.contains("state=recovered") { recovered.fulfill() }
             })
         watchdog.start(interval: 0.02)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
-        c8xHoldMainThread(seconds: 0.8)
+        XCTAssertEqual(queued.wait(timeout: .now() + 3), .success)
+        c8xHoldMainThread(clock: clock, sampled: sampled)
         wait(for: [recovered], timeout: 3)
         watchdog.stop()
         lock.lock(); let lines = receipts; lock.unlock()

@@ -198,7 +198,6 @@ final class BarViewSnapshotArtifactTests: XCTestCase {
                 isTeleprompterDismissed: state.isTeleprompterDismissed,
                 isTeleprompterReadback: state.isTeleprompterReadback,
                 confirmationText: state.confirmationText,
-                commandModeState: state.commandModeState,
                 activeClipMarker: state.activeClipMarker,
                 queueDepth: state.queueDepth,
                 keepsPasteFlowEnvelope: state.keepsPasteFlowEnvelope,

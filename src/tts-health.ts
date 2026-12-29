@@ -6,149 +6,19 @@
  * to crash without recovery.
  *
  * Solution:
- * - Health check: verify edge-tts is importable before use (cached 60s)
+ * - Health check: find a Python that imports edge-tts and keep the last one that worked
  * - Retry: on failure, retry once before giving up
  * - Never hang: always return an error instead of blocking
  */
 
 import { readFileSync, unlinkSync } from "fs";
+import { failureHint, isUnverified, rememberSuccessfulSynthesis, resolvePython3Path } from "./edge-python";
 import { abortErrorFor, throwIfAbortedSafe } from "./abort";
 import type { WordBoundary } from "./socket-protocol";
 
-const HEALTH_CACHE_TTL_MS = 60_000;
+export { checkEdgeTTSHealth, getPython3Path, resetHealthCache, resolvePython3Path } from "./edge-python";
+
 const SYNTH_TIMEOUT_MS = 30_000; // 30s hard timeout per synthesis attempt
-
-let healthCacheResult: boolean | null = null;
-let healthCacheTime = 0;
-const versionCheckedPaths = new Set<string>();
-
-// AIDEV-NOTE: LaunchAgent PATH doesn't include Python framework dirs.
-// Resolve full python3 path once at startup so edge-tts works in daemon mode.
-let resolvedPython3: string = "python3";
-
-/**
- * Resolve the full path to python3. Checks common locations when `which`
- * fails (e.g., inside a LaunchAgent with a minimal PATH).
- * Result is cached — called once at startup.
- */
-export function resolvePython3Path(): string {
-  // Try `which` first — works in interactive shells
-  try {
-    const which = Bun.spawnSync(["which", "python3"]);
-    if (which.exitCode === 0) {
-      const path = which.stdout.toString().trim();
-      if (path) {
-        resolvedPython3 = path;
-        return resolvedPython3;
-      }
-    }
-  } catch {
-    // `which` not found (minimal images) — fall through to candidates
-  }
-
-  // Fallback: check common macOS/Linux locations
-  const candidates = [
-    "/Library/Frameworks/Python.framework/Versions/3.13/bin/python3",
-    "/Library/Frameworks/Python.framework/Versions/3.12/bin/python3",
-    "/Library/Frameworks/Python.framework/Versions/3.11/bin/python3",
-    "/opt/homebrew/bin/python3",
-    "/usr/local/bin/python3",
-    "/usr/bin/python3",
-  ];
-
-  for (const candidate of candidates) {
-    try {
-      const check = Bun.spawnSync([candidate, "--version"]);
-      if (check.exitCode === 0) {
-        resolvedPython3 = candidate;
-        console.error(`[voicelayer] Resolved python3 at: ${resolvedPython3}`);
-        return resolvedPython3;
-      }
-    } catch {
-      // ENOENT — candidate binary doesn't exist, try next
-    }
-  }
-
-  console.error(
-    "[voicelayer] Warning: python3 not found in PATH or common locations — edge-tts will fail",
-  );
-  return resolvedPython3;
-}
-
-/** Get the resolved python3 path. */
-export function getPython3Path(): string {
-  return resolvedPython3;
-}
-
-/**
- * Check if edge-tts Python module is installed and importable.
- * Caches result for 60 seconds to avoid repeated subprocess spawns.
- *
- * Pass `forceFresh` to bypass the cache — used on the exhausted-retries
- * diagnosis path so the install-vs-runtime verdict can't be mislabeled by a
- * stale "importable" cached right before an uninstall (reviewer LOW note, #332).
- */
-export function checkEdgeTTSHealth(forceFresh = false): boolean {
-  const now = Date.now();
-  if (
-    !forceFresh &&
-    healthCacheResult !== null &&
-    now - healthCacheTime < HEALTH_CACHE_TTL_MS
-  ) {
-    return healthCacheResult;
-  }
-
-  try {
-    const result = Bun.spawnSync([
-      resolvedPython3,
-      "-c",
-      "import edge_tts; print('ok')",
-    ]);
-    healthCacheResult = result.exitCode === 0;
-    healthCacheTime = now;
-    if (healthCacheResult && !versionCheckedPaths.has(resolvedPython3)) {
-      versionCheckedPaths.add(resolvedPython3);
-      let version = "unknown";
-      try {
-        const probe = Bun.spawnSync(
-          [resolvedPython3, "-c", "from importlib.metadata import version; print(version('edge-tts'))"],
-          { timeout: 1000 },
-        );
-        if (probe.exitCode === 0) version = probe.stdout.toString().trim() || "unknown";
-      } catch {}
-      const release = /^v?(\d+(?:\.\d+)*)/i.exec(version);
-      const segments = release?.[1].split(".").map(Number);
-      const floor = [7, 3, 1];
-      let comparison = 0;
-      if (segments) {
-        for (let i = 0; i < Math.max(segments.length, floor.length); i++) {
-          const difference = (segments[i] ?? 0) - (floor[i] ?? 0);
-          if (difference !== 0) {
-            comparison = difference;
-            break;
-          }
-        }
-      }
-      const prerelease = release && /^[._-]?(?:a|b|rc|alpha|beta|pre|preview)\d*/i.test(version.slice(release[0].length));
-      if (!segments || comparison < 0 || (comparison === 0 && prerelease)) {
-        const found = segments ? version : "unknown";
-        console.error(`[voicelayer] Warning: edge-tts version ${found}; version 7.3.1 or newer is required. Upgrade: ${resolvedPython3} -m pip install --upgrade 'edge-tts>=7.3.1'`);
-      }
-    }
-    return healthCacheResult;
-  } catch {
-    healthCacheResult = false;
-    healthCacheTime = now;
-    return false;
-  }
-}
-
-/** Reset the health check cache (for testing). */
-export function resetHealthCache(): void {
-  healthCacheResult = null;
-  healthCacheTime = 0;
-  versionCheckedPaths.clear();
-}
 
 interface SynthesizeResult {
   success: boolean;
@@ -239,9 +109,20 @@ export async function synthesizeWithRetry(
 ): Promise<SynthesizeResult> {
   const metadataFile = audioFile.replace(".mp3", ".meta.ndjson");
   let lastError = "";
+  throwIfAbortedSafe(signal);
+  let attempted = "";
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (attempt > 0) {
+      try { unlinkSync(metadataFile); } catch {}
+    }
+    const python = await resolvePython3Path(attempt > 0, signal);
     throwIfAbortedSafe(signal);
+    if (!python) {
+      const error = lastError ? `${lastError} using ${attempted}. ${failureHint()}` : failureHint();
+      return { success: false, attempts: attempt, error };
+    }
+    attempted = python;
     if (attempt > 0) {
       console.error(
         `[voicelayer] edge-tts retry ${attempt}/${maxRetries} for: "${text.slice(0, 50)}..."`,
@@ -251,7 +132,7 @@ export async function synthesizeWithRetry(
     try {
       const synth = Bun.spawn(
         buildEdgeTTSArgs(
-          resolvedPython3,
+          attempted,
           scriptPath,
           text,
           voice,
@@ -297,6 +178,7 @@ export async function synthesizeWithRetry(
       }
 
       if (exitCode === 0) {
+        rememberSuccessfulSynthesis(attempted);
         const wordBoundaries = parseWordBoundaries(metadataFile);
         try {
           unlinkSync(metadataFile);
@@ -329,24 +211,16 @@ export async function synthesizeWithRetry(
     unlinkSync(metadataFile);
   } catch {}
 
-  // AIDEV-NOTE: Fail LOUD but ACCURATE. The old message hard-coded
-  // "Is edge-tts installed?" for every failure, which was actively misleading:
-  // exit code 2 was almost always an argument-encoding bug (now fixed via the
-  // =-form args in buildEdgeTTSArgs), and other failures are runtime/network
-  // errors from Microsoft's edge-tts endpoint. Only point at a missing install
-  // when the health check actually reports the module is unimportable.
-  // `lastError` (e.g. "exit code 2") is always included so the real failure is
-  // diagnosable, and the resolved interpreter path is surfaced so PATH
-  // divergence in daemon mode is visible.
-  const importable = checkEdgeTTSHealth(/* forceFresh */ true);
-  const base = `edge-tts synthesis failed after ${maxRetries + 1} attempts (${lastError}) using ${resolvedPython3}.`;
-  const hint = importable
-    ? ` edge-tts IS importable by that interpreter, so this is a runtime/network error from the edge-tts service, not a missing install.`
-    : ` edge-tts is NOT importable by that interpreter — install it: ${resolvedPython3} -m pip install 'edge-tts>=7.3.1'`;
+  const current = await resolvePython3Path(true, signal);
+  throwIfAbortedSafe(signal);
+  const base = `edge-tts synthesis failed after ${maxRetries + 1} attempts (${lastError}) using ${attempted}.`;
+  const hint = !current || isUnverified(current) ? failureHint() : current !== attempted
+    ? `Switched to ${current} for the next request.`
+    : "edge-tts is importable, check for a runtime/network error.";
 
   return {
     success: false,
     attempts: maxRetries + 1,
-    error: base + hint,
+    error: base + " " + hint,
   };
 }

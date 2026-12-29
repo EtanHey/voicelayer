@@ -66,9 +66,15 @@ After the cask sync, the updater looks at what is installed. It reinstalls the
 cask once when the signature repair is due, or when the installed GitCommit is
 unreadable or is not the target, and logs the build it replaces. If the
 GitCommit is still not the target after that, the update fails; it never
-exits 0 with another build installed. A local checkout build still needs an
-explicit target, because the commit it builds is not known until after
-`git pull`. Dry runs and checkout builds are unchanged.
+exits 0 with another build installed.
+
+For a local build without a cask, run `voicelayer update` from a clean
+checkout that tracks a remote branch. Before requesting the gate, the updater
+fetches that branch and fast-forwards the checkout to its exact commit.
+Local changes, local commits ahead of the branch, diverged history or a
+mismatched optional `VOICELAYER_UPDATE_TARGET_SHA` stop the update before
+VoiceBar stops. The installer builds that commit without pulling again,
+even if the remote advances. A dry run leaves the checkout alone.
 
 ### Failures after COMMIT (w51)
 

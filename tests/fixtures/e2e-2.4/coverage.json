@@ -176,6 +176,8 @@
     "flow": "Paste target and History fallback",
     "source": "flow-bar/Tests/VoiceBarTests/ReadyTimePasteTests.swift",
     "cases": [
+      "ReadyTimePasteTests/testStopTimingOverlappingTakesFinishInReverseOrder",
+      "ReadyTimePasteTests/testStopTimingCancellationMissingAndReversedStages",
       "ReadyTimePasteTests/testMovedDuringTranscriptionDeliversToReadyFocusExactlyOnce",
       "ReadyTimePasteTests/testSameTargetKeepsNativeStrategy",
       "ReadyTimePasteTests/testSecureReadyFieldIsKeptWithoutAnyWrite",
@@ -340,6 +342,7 @@
       "VoiceStateTests/testHistoryRetranscribeUsesExtendedTranscriptionTimeout",
       "VoiceStateTests/testHistoryRetranscribeValidationErrorSurvivesImmediateRecordingIdle",
       "VoiceStateTests/testRecoveryErrorDoesNotPasteLaterFinalTranscription",
+      "VoiceStateTests/testRejectedVoiceToggleShowsMatchingReply",
       "VoiceStateTests/testPendingIntentClearsOnMatchingAck",
       "VoiceStateTests/testCancelIntentExitsRecordingLocallyEvenWithoutDaemonAck",
       "VoiceStateTests/testStopShowsTranscribingImmediatelyWhileWaitingForDaemon",
@@ -502,10 +505,8 @@
     "flow": "Teleprompter and typed feedback",
     "source": "flow-bar/Tests/VoiceBarUITests/VoiceStateCommandModeTests.swift",
     "cases": [
-      "VoiceStateCommandModeTests/testCommandModeApplyUsesNativeSelectionHelper",
-      "VoiceStateCommandModeTests/testCommandModeApplyFallsBackToClipboardStatus",
+      "VoiceStateCommandModeTests/testUnknownCommandModeEventLeavesTextAndClipboardUnchanged",
       "VoiceStateCommandModeTests/testClipMarkerEventsAreStoredForThePillAndPanel",
-      "VoiceStateCommandModeTests/testCommandModeEventRequestsPanelLayoutRefresh",
       "VoiceStateCommandModeTests/testClipMarkerEventRequestsPanelLayoutRefresh"
     ],
     "deferred": {},
@@ -604,6 +605,18 @@
       "DictionaryRenameSameTermTests/testRenameCollisionUsesTheSharedRuleDirectly",
       "DictionaryRenameSameTermTests/testASpacingOnlyEditOfTheSameTermIsNotARename",
       "DictionaryRenameSameTermTests/testARealRenameStillRenames"
+    ],
+    "deferred": {},
+    "kind": "unit/offscreen"
+  },
+  {
+    "flow": "Dictionary add edit delete",
+    "source": "flow-bar/Tests/VoiceBarUITests/DictionaryRenameAcceptanceTests.swift",
+    "cases": [
+      "DictionaryRenameAcceptanceTests/testRefusedRenameToAnotherTermsVariantKeepsTheOriginal",
+      "DictionaryRenameAcceptanceTests/testRefusalAfterSheetOpenedAlsoPreservesVariantsMarkedForRemoval",
+      "DictionaryRenameAcceptanceTests/testRenameTransfersAllOwnedVariantsToTheNewTerm",
+      "DictionaryRenameAcceptanceTests/testMergeKeepsBothTermsVariantsAndTheNewSpelling"
     ],
     "deferred": {},
     "kind": "unit/offscreen"

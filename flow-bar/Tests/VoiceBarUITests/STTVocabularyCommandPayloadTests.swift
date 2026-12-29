@@ -66,6 +66,19 @@ final class STTVocabularyCommandPayloadTests: XCTestCase {
         try XCTAssertPayload(payload, matchesFixture: termRemoveFixture)
     }
 
+    func testVoiceStateSendsOneRenameThenRefreshList() throws {
+        let state = VoiceState()
+        var commands: [[String: Any]] = []
+        state.sendCommand = { commands.append($0) }
+        let source = STTDictionaryEntry(canonical: "Acme", variants: ["ack me", "akmee"])
+        state.renameVocabularyTerm(DictionaryTermEdit(original: source, correct: " Acme Labs ",
+            wrong: " ack labs ", removedVariants: ["akmee", "unknown"]))
+        XCTAssertEqual(commands.count, 2)
+        try XCTAssertPayload(XCTUnwrap(commands.first), matchesFixture:
+            #"{"cmd":"vocab_rename_term","from":"Acme","to":"Acme Labs","remove":["akmee"],"add":"ack labs"}"#)
+        XCTAssertEqual(commands.last?["cmd"] as? String, "vocab_list")
+    }
+
     func testVoiceStateSendsTermAddThenRefreshList() {
         let state = VoiceState()
         var commands: [[String: Any]] = []

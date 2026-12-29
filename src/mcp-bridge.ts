@@ -3,6 +3,7 @@ import { createConnection, type Socket } from "node:net";
 import { randomBytes } from "node:crypto";
 import { CALLER_META, DELIVERY_TOOLS } from "./ask-delivery";
 import { z } from "zod";
+import { sameUserSocket } from "./socket-peer";
 import { getMcpSocketPath } from "./paths";
 import { MAX_NDJSON_LINE_BYTES } from "./ndjson-byte-framer";
 
@@ -116,13 +117,13 @@ export function runBridge() {
     for (const frame of queue) error(frame, -32000, "VoiceLayer session replay failed repeatedly; request was not sent.");
     queue = []; queuedBytes = 0;
   };
-  const disconnect = () => {
+  const disconnect = (quiet = false) => {
     if (closed || state.kind === "offline" && retry) return;
     if ((state.kind === "initialize" || state.kind === "logging") && ++replayFailures >= MAX_REPLAY_FAILURES) rejectQueue();
     state = { kind: "offline" }; clearTimeout(handshake); clearTimeout(stable); socket?.destroy(); socket = undefined;
     for (const message of pending.values()) error({ wire: "", messages: [message] }, -32000, "VoiceLayer disconnected; execution may have occurred. Request will not be retried.");
     pending.clear();
-    if (performance.now() - lastRetryLog >= 60_000) {
+    if (!quiet && performance.now() - lastRetryLog >= 60_000) {
       process.stderr.write(JSON.stringify({ event: "mcp_bridge_reconnect", delayMs: delay }) + "\n");
       lastRetryLog = performance.now();
     }
@@ -197,12 +198,14 @@ export function runBridge() {
     const current = createConnection(getMcpSocketPath()); socket = current;
     const read = frameReader(frame => { if (socket === current) receive(frame); }, () => {});
     current.on("connect", () => {
+      if (socket !== current) return;
+      if (!sameUserSocket(current)) { disconnect(true); return; }
       if (initialize) {
         state = { kind: "initialize", frame: initialize }; write(initialize.wire);
         handshake = setTimeout(disconnect, 5000);
       } else { state = { kind: "ready" }; stable = setTimeout(recovered, 1000); flush(); }
     });
-    current.on("data", data => { if (socket === current) read(typeof data === "string" ? Buffer.from(data) : data); });
+    current.on("data", data => { if (socket === current && state.kind !== "offline") read(typeof data === "string" ? Buffer.from(data) : data); });
     current.on("error", () => { if (socket === current) disconnect(); });
     current.on("close", () => { if (socket === current) disconnect(); });
     current.on("drain", () => { if (socket === current) flush(); });

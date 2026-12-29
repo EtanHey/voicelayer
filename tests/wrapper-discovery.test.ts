@@ -32,6 +32,7 @@ function fixture() {
   put(root, "bunfig.toml", `[test]\npreload = ${JSON.stringify([
     join(repo, "src/__tests__/setup/preload.ts"),
     join(repo, "src/__tests__/setup/resolver-cache.ts"),
+    join(repo, "src/__tests__/setup/ask-deadline-guard.ts"),
   ])}\n`);
   return root;
 }

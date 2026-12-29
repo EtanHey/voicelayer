@@ -403,7 +403,6 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
             isPlaybackPaused: state.isPlaybackPaused,
             readQueueLeadingSlotCount: VoiceBarPresentation.playbackLeadingSlotCount(for: state),
             confirmationText: state.confirmationText,
-            commandModeState: state.commandModeState,
             activeClipMarker: state.activeClipMarker,
             queueDepth: state.queueDepth,
             keepsPasteFlowEnvelope: state.keepsPasteFlowEnvelope,
@@ -411,7 +410,7 @@ final class UIE2EHost: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusText: VoiceBarPresentation.liveStatusText(mode: state.mode, transcript: state.transcript,
                 confirmationText: state.confirmationText, hotkeyPhase: state.presentedHotkeyPhase,
                 hotkeyEnabled: state.hotkeyEnabled, errorMessage: state.errorMessage,
-                transcribingStatusText: state.transcribingStatusText, commandModeState: state.commandModeState,
+                transcribingStatusText: state.transcribingStatusText,
                 activeClipMarker: state.activeClipMarker),
             isHovered: state.isHovering,
             isKeyboardFocused: false,
@@ -808,6 +807,22 @@ final class UIE2EModel {
         } else { entries.append(.init(canonical: term, variants: variant.map { [$0] } ?? [])) }
         persistDictionary()
     }
+    func rename(_ edit: DictionaryTermEdit) {
+        guard let source = entries.firstIndex(where: { $0.canonical == edit.original?.canonical }) else { return }
+        let variants = entries[source].variants.filter { !edit.removedVariants.contains($0) }
+        entries.remove(at: source)
+        var target = entries.first(where: { $0.canonical == edit.trimmedCorrect })
+            ?? STTDictionaryEntry(canonical: edit.trimmedCorrect, variants: [])
+        for variant in variants + [edit.trimmedWrong] where !variant.isEmpty && !target.variants.contains(variant) {
+            target.variants.append(variant)
+        }
+        if let index = entries.firstIndex(where: { $0.canonical == target.canonical }) {
+            entries[index] = target
+        } else {
+            entries.insert(target, at: source)
+        }
+        persistDictionary()
+    }
     func remove(_ term: String, variant: String? = nil) {
         if let variant, let i = entries.firstIndex(where: { $0.canonical == term }) { entries[i].variants.removeAll { $0 == variant } }
         else { entries.removeAll { $0.canonical == term } }
@@ -1126,6 +1141,7 @@ private struct UIE2ESettings: View {
             vocabularyPreview: { model.preview }, vocabularyRevision: { model.revision },
             onAddVocabularyAlias: { model.add($0, variant: $1) }, onRemoveVocabularyAlias: { model.remove($0.to, variant: $0.from) },
             onAddPromptTerm: { model.add($0) }, onRemovePromptTerm: { model.remove($0) },
+            onRenamePromptTerm: { model.rename($0) },
             onCheckShortcut: { $0("QA shortcut failure\nSecond line"); model.receipt("check-shortcut") },
             onRestartHotkeyListener: { model.receipt("restart-listener"); return .failed(missing: []) },
             microphoneAuthorization: { hasBindingFixture ? .granted : .denied },

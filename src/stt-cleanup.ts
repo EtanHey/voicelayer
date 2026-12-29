@@ -630,8 +630,19 @@ export function getSTTVocabularyPrompt(
   return state.kept.join(", ");
 }
 
-export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = process.env): boolean {
+/** One finalization owns these values, including when the vocabulary file was absent. */
+export function captureSTTDictionary(env: STTCleanupEnv = process.env) {
   const snapshot = loadVocabularySnapshot(env);
+  const aliases = buildRuntimeAliases(env, snapshot);
+  const commands: ReadonlySet<string> = new Set(Object.values(aliases)
+    .filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
+  return { snapshot, aliases, commands };
+}
+
+export type STTDictionary = ReturnType<typeof captureSTTDictionary>;
+
+export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = process.env, dictionary?: STTDictionary): boolean {
+  const snapshot = dictionary ? dictionary.snapshot : loadVocabularySnapshot(env);
   const surfaces = [...Object.keys(snapshot?.aliases ?? {}), ...(snapshot?.promptTerms ?? [])];
   const patterns = buildCanonicalTermPatterns(Object.fromEntries(surfaces.map((surface) => [surface, surface])));
   return patterns.some(([, pattern]) => pattern.test(text));
@@ -640,12 +651,12 @@ export function matchesPersonalSTTVocabulary(text: string, env: STTCleanupEnv = 
 export function cleanupTranscriptionText(
   text: string,
   env: STTCleanupEnv = process.env,
+  dictionary?: STTDictionary,
 ): string {
   const trimmed = text.trim();
   if (!trimmed) return "";
 
-  const snapshot = loadVocabularySnapshot(env);
-  const aliases = buildRuntimeAliases(env, snapshot);
+  const { snapshot, aliases, commands } = dictionary ?? captureSTTDictionary(env);
   const rulesConfig: RulesConfig = {
     aliases,
     possessiveAliasSources: new Set(Object.keys(snapshot?.aliases ?? {}).map((source) => source.toLowerCase())),
@@ -655,24 +666,19 @@ export function cleanupTranscriptionText(
     // Pure acoustic fillers retain the documented default removal policy.
     // Speech repetitions, stutters and retractions remain preserved.
   };
-  const cleaned = applyRules(trimmed, rulesConfig);
-  const oneNormalized = normalizeConversationalOne(cleaned);
   // A text-only duplicate can be a real restart ("I I", "the the").
-  const normalized = normalizeCanonicalTerms(
-    oneNormalized,
-    buildCanonicalTermPatterns({
-      ...aliases,
-      ...Object.fromEntries((snapshot?.entries ?? []).filter((entry) => entry.cleanup_spelling).map((entry) => [entry.canonical, entry.cleanup_spelling!])),
-    }),
-  );
-  const commands = new Set(Object.values(aliases).filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
-  const pathNormalized = normalizePathTokens(normalized, commands);
-  const sentenceCased = normalizeSentenceStarts(pathNormalized);
-  // Must run LAST: after the canonical-term pass folds "voice layer Codex"
-  // into the camelCase agent token, and after auto-cap/sentence-start so the
-  // re-emitted lowercase flags are never re-uppercased downstream.
-  const flagNormalized = normalizeAgentSpawnFlags(sentenceCased);
-  return isMeaningfulTranscription(flagNormalized) ? flagNormalized : "";
+  const terms = buildCanonicalTermPatterns({
+    ...aliases,
+    ...Object.fromEntries((snapshot?.entries ?? []).filter((entry) => entry.cleanup_spelling).map((entry) => [entry.canonical, entry.cleanup_spelling!])),
+  });
+  return applyRules(trimmed, rulesConfig,
+    cleaned => normalizeCanonicalTerms(normalizeConversationalOne(cleaned), terms),
+    normalized => {
+      // Resolve paths and agent flags before even a verified filler comma can go.
+      const sentenceCased = normalizeSentenceStarts(normalizePathTokens(normalized, commands));
+      const flags = normalizeAgentSpawnFlags(sentenceCased);
+      return isMeaningfulTranscription(flags) ? flags : "";
+    });
 }
 
 function isAggressiveFillerRemovalEnabled(env: STTCleanupEnv): boolean {
@@ -712,13 +718,12 @@ function normalizeAgentSpawnFlags(text: string): string {
 
 function normalizeConversationalOne(text: string): string {
   return text
-    .replace(/\b1(?=\s+more\b)/giu, "one")
+    .replace(/(?<!\d\.)\b1(?=\s+more\b)/giu, "one")
     .replace(/\b(other)\s+1\b/giu, "$1 one");
 }
 
 export function getSTTDictionaryCommands(env: STTCleanupEnv = process.env): ReadonlySet<string> {
-  return new Set(Object.values(buildRuntimeAliases(env, loadVocabularySnapshot(env)))
-    .filter((value) => /^\/[A-Za-z0-9][A-Za-z0-9-]*$/.test(value)));
+  return captureSTTDictionary(env).commands;
 }
 
 // Sticky scanning consumes each command once per join, without suffix slicing.
@@ -760,9 +765,16 @@ export function normalizePathTokens(text: string, commands: ReadonlySet<string> 
     (_match, preposition: string) => `${preposition} `,
   );
 
-  result = result.replace(/~\s*\/[^,;!?]*/gu, (match) =>
-    joinPathSeparators(match, commands).toLowerCase(),
-  );
+  result = result.replace(/~\s*\/[^,;!?]*/gu, (match) => {
+    // A dash alone may still be a path join. Require a command cue and
+    // a following option before protecting the prose and command verbatim.
+    const cue = match.search(/\s(?:run|execute|git|rg|grep)\s/iu);
+    if (cue >= 0 && /\s--?[A-Za-z]/u.test(match.slice(cue))) {
+      const end = match.search(/(?<![\/\s-])\s+(?=[^\s\/-])/u);
+      if (end >= 0) return joinPathSeparators(match.slice(0, end), commands).toLowerCase() + match.slice(end);
+    }
+    return joinPathSeparators(match, commands).toLowerCase();
+  });
 
   result = replacePathTokenSpans(result, (match) => {
       if (/^\/[A-Za-z0-9-]+$/u.test(match.trim())) return match;

@@ -664,6 +664,9 @@ final class SocketServer {
         }
         if deliveredCount == 0 {
             notifyCommandDeliveryFailed(command: command, reason: "VoiceLayer is reconnecting")
+        } else if commandName == "stop", let id = command["take_id"] as? String {
+            let sent = DispatchTime.now().uptimeNanoseconds
+            DispatchQueue.main.async { [weak self] in self?.state.dictationStopSent(id, at: sent) }
         }
     }
 

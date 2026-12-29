@@ -1,7 +1,14 @@
 import { existsSync, mkdirSync, writeFileSync } from "fs";
 import { basename, join } from "path";
-import { homedir } from "os";
-import { findDefaultAudio } from "./benchmark-stt-decode";
+import {
+  buildWhisperEnv,
+  findDefaultAudio,
+  readStream,
+  requiredValue,
+  resolveBinary,
+  resolveModel,
+  waitForHealthy,
+} from "./benchmark-stt-decode";
 import { WhisperServerBackend } from "../src/stt";
 import { transcribeViaServer } from "../src/whisper-server";
 import {
@@ -70,6 +77,9 @@ function parseArgs(argv: string[]): CliOptions {
     }
   }
 
+  if (options.port === 8080 || options.port === 8880) {
+    throw new Error(`Reserved port: ${options.port}. Choose a different --port.`);
+  }
   if (!options.audio) {
     options.audio = findDefaultAudio()[0] ?? "";
     if (!options.audio) {
@@ -79,12 +89,6 @@ function parseArgs(argv: string[]): CliOptions {
   }
 
   return options;
-}
-
-function requiredValue(argv: string[], index: number, flag: string): string {
-  const value = argv[index];
-  if (!value) throw new Error(`${flag} requires a value`);
-  return value;
 }
 
 function printUsage(): void {
@@ -99,93 +103,6 @@ Options:
 
 Compares bare transcribeViaServer(fullWav) with WhisperServerBackend.transcribe(),
 which adds VoiceLayer's long-recording verification and cleanup pipeline.`);
-}
-
-function resolveBinary(name: string, candidates: string[]): string {
-  const which = Bun.spawnSync(["which", name]);
-  if (which.exitCode === 0) {
-    const path = which.stdout.toString().trim();
-    if (path) return path;
-  }
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error(`${name} not found`);
-}
-
-function resolveModel(): string {
-  const envModel = process.env.QA_VOICE_WHISPER_MODEL;
-  if (envModel && existsSync(envModel)) return envModel;
-
-  const home = homedir();
-  const candidates = [
-    join(home, ".cache/whisper/ggml-large-v3-turbo.bin"),
-    join(home, ".cache/whisper/ggml-large-v3-turbo-q5_0.bin"),
-    join(home, ".cache/whisper/ggml-base.en.bin"),
-    join(home, ".cache/whisper/ggml-base.bin"),
-  ];
-
-  for (const candidate of candidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-
-  throw new Error("No whisper model found");
-}
-
-function resolveOptionalBinary(name: string, candidates: string[]): string | null {
-  try {
-    return resolveBinary(name, candidates);
-  } catch {
-    return null;
-  }
-}
-
-function buildWhisperEnv(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
-
-  const brew = resolveOptionalBinary("brew", [
-    "/opt/homebrew/bin/brew",
-    "/usr/local/bin/brew",
-  ]);
-  if (!brew) return env;
-
-  const result = Bun.spawnSync([brew, "--prefix", "whisper-cpp"]);
-  if (result.exitCode === 0) {
-    env.GGML_METAL_PATH_RESOURCES = join(
-      result.stdout.toString().trim(),
-      "share/whisper-cpp",
-    );
-  }
-  return env;
-}
-
-async function readStream(stream: ReadableStream<Uint8Array> | null): Promise<string> {
-  if (!stream) return "";
-  const chunks: Uint8Array[] = [];
-  const reader = stream.getReader();
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-async function waitForHealthy(port: number, timeoutMs = 60_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/health`);
-      if (response.ok) return;
-    } catch {}
-    await Bun.sleep(500);
-  }
-  throw new Error(`whisper-server on port ${port} did not become healthy`);
 }
 
 async function time<T>(
@@ -236,7 +153,7 @@ async function runBackendPipeline(
 
 async function withTempWhisperServer<T>(
   port: number,
-  fn: () => Promise<T>,
+  fn: (checkOwner: () => void) => Promise<T>,
 ): Promise<T> {
   const binary = resolveBinary("whisper-server", [
     "/opt/homebrew/bin/whisper-server",
@@ -257,9 +174,19 @@ async function withTempWhisperServer<T>(
     },
   );
 
+  // A different run may answer /health before our child reports a bind failure.
+  const checkOwner = () => {
+    const listeners = Bun.spawnSync(["lsof", "-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-t"],
+      { env: process.env, stdout: "pipe", stderr: "pipe", timeout: 5000 });
+    const pids = listeners.stdout.toString().trim().split(/\s+/);
+    if (proc.exitCode !== null || listeners.exitCode !== 0 || !pids.every(pid => Number(pid) === proc.pid)) {
+      throw new Error(`Cannot confirm whisper-server owns port ${port}`);
+    }
+  };
   try {
     await waitForHealthy(port);
-    return await fn();
+    checkOwner();
+    return await fn(checkOwner);
   } finally {
     proc.kill();
     const exited = await Promise.race([
@@ -301,11 +228,12 @@ async function main(): Promise<void> {
     throw new Error(`Audio not found: ${options.audio}`);
   }
 
-  await withTempWhisperServer(options.port, async () => {
-    const results = [
-      await runBareServer(options.audio, options.expected, options.port),
-      await runBackendPipeline(options.audio, options.expected, options.port),
-    ];
+  await withTempWhisperServer(options.port, async (checkOwner) => {
+    const bare = await runBareServer(options.audio, options.expected, options.port);
+    checkOwner();
+    const pipeline = await runBackendPipeline(options.audio, options.expected, options.port);
+    checkOwner();
+    const results = [bare, pipeline];
     const report: AbReport = {
       createdAt: new Date().toISOString(),
       audio: options.audio,

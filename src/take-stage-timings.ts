@@ -6,11 +6,18 @@ export type TakeStage = "decode" | "dictionary_rules" | "polish" | "gates" | "de
 export class TakeStageTimings {
   private readonly values = { capture_end_to_decode: 0, decode: 0, dictionary_rules: 0, polish: 0, gates: 0, delivery: 0 };
   private captureEnd: number | undefined;
+  private stop: number | undefined;
   private decodeStarted = false;
 
   constructor(private readonly now: () => number = () => performance.now()) {}
 
+  stopSeen(): void { this.stop ??= this.now(); }
   captureEnded(): void { this.captureEnd ??= this.now(); }
+
+  logLine(archives: string[], id: string | null, stages = this.snapshot()): string {
+    const take = id && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id) ? ` take_id=${id}` : "";
+    return `[voicelayer] archive_ids=${JSON.stringify(archives)}${take} stage_timings_ms=${JSON.stringify(stages)}`;
+  }
 
   begin(stage: TakeStage): number {
     const start = this.now();
@@ -30,6 +37,8 @@ export class TakeStageTimings {
   snapshot() {
     const total = Math.max(0, this.now() - (this.captureEnd ?? this.now()));
     return { ...this.values,
+      ...(this.stop !== undefined && this.captureEnd !== undefined && this.stop <= this.captureEnd
+        ? { stop_seen_to_capture_end: this.captureEnd - this.stop } : {}),
       capture_end_to_decode: this.decodeStarted ? this.values.capture_end_to_decode : Math.max(0, total - this.values.gates),
       total };
   }

@@ -1,14 +1,14 @@
 /**
  * Session-level voice booking — lockfile-based mutex for mic/speaker access.
  *
- * When a Claude session books voice, it holds the mic for the entire work session.
- * Other sessions see "line busy" and fall back to text.
+ * A booking belongs to this process's token. An idle legacy client must not
+ * prevent a separate daemon from starting dictation.
  *
  * Lockfile: /tmp/voicelayer-session-{TOKEN}.lock
  * Stop signal: ~/.local/state/voicelayer/stop-{TOKEN} (touch to end current recording)
  */
 
-import { existsSync, readFileSync, writeFileSync, unlinkSync } from "fs";
+import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, writeFileSync, unlinkSync } from "fs";
 import { LOCK_FILE, STOP_FILE, CANCEL_FILE, safeWriteFileSync } from "./paths";
 
 /** Maximum age for a lock before it's considered orphaned (5 minutes). */
@@ -145,8 +145,19 @@ export function bookVoiceSession(sessionId?: string): {
   };
 
   try {
-    // Use 'wx' flag for atomic exclusive create — prevents TOCTOU race
-    writeFileSync(LOCK_FILE, JSON.stringify(lock, null, 2), { flag: "wx" });
+    const receipt = openSync(LOCK_FILE, "wx", 0o600);
+    try {
+      writeFileSync(receipt, JSON.stringify(lock, null, 2));
+    } catch (error) {
+      // A short write can leave an unreadable receipt. Only remove the inode
+      // we exclusively created, never a replacement or another owner's file.
+      const created = fstatSync(receipt);
+      const current = lstatSync(LOCK_FILE, { throwIfNoEntry: false });
+      if (current?.dev === created.dev && current.ino === created.ino) unlinkSync(LOCK_FILE);
+      throw error;
+    } finally {
+      closeSync(receipt);
+    }
     return { success: true, lock };
   } catch (err: unknown) {
     // Another process grabbed the lock between our check and write

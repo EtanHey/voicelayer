@@ -2,6 +2,7 @@
 // guards accept; only the failing span falls back to its own text. Synthetic
 // text only.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { cleanupTranscriptionText } from "../stt-cleanup";
 import { polishTranscriptionText, salvageRejectedPolish, type STTPolishResult } from "../stt-polish";
 import { polishLongTake } from "../stt-polish-chunks";
 import { salvageCuts, salvageSpans } from "../stt-polish-salvage";
@@ -34,14 +35,277 @@ const polish = (cleanedText: string, ...reply: string[]) => {
 // Exact words: case (but a sentence-start capital), marks and list-marker places.
 const words = exactWords;
 
+describe("short refused polish", () => {
+  for (const [cleaned, reply, expected] of [
+    ["not (5)", "Not. 5.", "Not (5)."],
+    ["use C++", "Use C.", "Use C++."],
+    ["keep  5%", "Keep 5!", "Keep  5%!"],
+    ["use C++", "Use C", "Use C++"],
+    ["Use C++", "Use C.", "Use C++."],
+    ["not (5)", "not. 5", "not (5)"],
+    ["use C++", "use C", "use C++"],
+    ["לא (5)", "לא. 5", "לא (5)"],
+    ["Keep 5% fu…", "Keep 5 fu….", "Keep 5% fu…"],
+    ["`use` C++", "`Use` C.", "`use` C++"],
+    ["iPhone 5%", "Iphone 5", "iPhone 5%"],
+    ["Keep 5%,", "Keep 5.", "Keep 5%,"],
+    ["Keep 5%!", "Keep 5.", "Keep 5%!"],
+    ["Keep 5% /quill", "Keep 5 /quill.", "Keep 5% /quill"],
+    ["keep 5%", "Keep 5 more.", "keep 5%"],
+    ["keep 5% more", "Keep 5.", "keep 5% more"],
+    ["keep 5% more", "Keep more 5.", "keep 5% more"],
+    ["keep 5% שׁ", "Keep 5 ש.", "keep 5% שׁ"],
+  ]) {
+    test(`${cleaned} with ${reply}`, async () => {
+      const result = await polish(cleaned, reply);
+      expect(posts).toBe(1);
+      expect(result.text).toBe(expected);
+      expect(result.status).toBe(expected === cleaned ? "rejected" : "applied");
+    });
+  }
+});
+
 const head = "So we start the review today and then we ship it.";
 const headPolished = "So we start the review today, and then we ship it.";
 const tail = "After that we write the notes and send them out.";
 const tailPolished = "After that, we write the notes and send them out.";
 
+describe("literal case in polish", () => {
+  test("keeps the unquoted workflow path from cleanup through acceptance", async () => {
+    const raw = "Read .github/workflows/publish.yml today.";
+    const cleaned = cleanupTranscriptionText(raw, env);
+    expect(cleaned).toBe(raw);
+    const reply = "Read .GitHub/workflows/publish.yml today.";
+    const result = await polish(cleaned, reply);
+    expect(posts).toBe(1);
+    expect(result.polishedText).toBe(reply);
+    expect([result.status, result.text]).toEqual(["rejected", raw]);
+  });
+
+  for (const [literal, edit] of [
+    ["github/docs", "GitHub/docs"],
+    ["src/github", "src/GitHub"],
+    ["src\\github", "src\\GitHub"],
+    [".github", ".GitHub"],
+    ["@github", "@GitHub"],
+    ["github@example.org", "GitHub@example.org"],
+    ["dev@github.example", "dev@GitHub.example"],
+    ["github+work@example.org", "GitHub+work@example.org"],
+    ["github.md", "GitHub.md"],
+    ["notes.txt", "Notes.TXT"],
+    ["docs/api", "Docs/API"],
+  ]) {
+    test(`keeps ${literal} and the good comma in one request`, async () => {
+      const result = await polish(`First read ${literal} today.`, `First, read ${edit} today.`);
+      expect(posts).toBe(1);
+      expect([result.status, result.text]).toEqual(["applied", `First, read ${literal} today.`]);
+    });
+  }
+
+  test("only capitalizes the prose occurrence, even beside an existing GitHub", async () => {
+    const result = await polish("Open GitHub and compare .github/config with github.",
+      "Open GitHub and compare .GitHub/config with GitHub.");
+    expect(posts).toBe(1);
+    expect([result.status, result.text]).toEqual(["applied", "Open GitHub and compare .github/config with GitHub."]);
+  });
+
+  test("salvage preserves a path's initial letter and keeps the good sentence", async () => {
+    const result = await polish(`Read src/docs today. Keep both words. ${tail}`,
+      `Read src/Docs today. Keep words. ${tailPolished}`);
+    expect([result.status, result.text]).toEqual(["partial", `Read src/docs today. Keep both words. ${tailPolished}`]);
+  });
+});
+
+describe("whole reply case", () => {
+  for (const [source, edit, expected] of [
+    ["git", "Git", "Git"],
+    ["github", "GitHub", "GitHub"],
+    ["api", "API", "API"],
+    ["mW", "MW", "mW"],
+    ["foo_bar", "Foo_bar", "foo_bar"],
+    ["x1", "X1", "x1"],
+    ["iPhone", "iphone", "iPhone"],
+    ["API", "Api", "API"],
+    ["API", "aPi", "API"],
+    ["api and API", "API and API", "API and API"],
+    ["API and api", "api and api", "API and api"],
+    ["api and API", "api and api", "api and API"],
+    ["github and x1 and API_v2", "GitHub and X1 and api_V2", "GitHub and x1 and API_v2"],
+  ] as const) {
+    test(`${source} to ${edit} in one request`, async () => {
+      const cleaned = `Check ${source} before sending.`;
+      const reply = `Check ${edit}, before sending.`;
+      const result = await polish(cleaned, reply);
+      expect(posts).toBe(1);
+      expect(result.polishedText).toBe(reply);
+      expect([result.status, result.text]).toEqual(["applied", `Check ${expected}, before sending.`]);
+    });
+  }
+  test("restores case with only a final period to keep", async () => {
+    const result = await polish("mW is the unit we use here", "MW is the unit we use here.");
+    expect([result.status, result.text]).toEqual(["applied", "mW is the unit we use here."]);
+  });
+  for (const [cleaned, reply] of [
+    ["Use mW here.", "Use MW here."],
+    ["Use v2 here.", "Use V2 here."],
+    ["Use foo_bar here.", "Use Foo_bar here."],
+  ]) {
+    test(`${reply} stays rejected alone but keeps other punctuation`, async () => {
+      const result = await polish(cleaned, reply);
+      expect([result.status, result.text]).toEqual(["rejected", cleaned]);
+      const withComma = await polish(`${cleaned} ${tail}`, `${reply} ${tailPolished}`);
+      expect([withComma.status, withComma.text]).toEqual(["applied", `${cleaned} ${tailPolished}`]);
+    });
+  }
+  test("changed code or signs cannot be rescued as a case edit", async () => {
+    for (const [cleaned, reply] of [
+      ["Check `API` today.", "Check `api`, today."],
+      ["Check x1 < y today.", "Check X1 > y, today."],
+    ]) {
+      const result = await polish(cleaned, reply);
+      expect([result.status, result.text]).toEqual(["rejected", cleaned]);
+    }
+  });
+  test("a case repair cannot make a missing word acceptable", async () => {
+    const cleaned = "Check the API version today.";
+    const result = await polish(cleaned, "Check the aPi, today.");
+    expect([result.status, result.text]).toEqual(["rejected", cleaned]);
+  });
+  test("restores case on the second reply without a third request", async () => {
+    const cleaned = "Please check the API before we send the full report to the team tomorrow";
+    const reply = "Please check the api, before we send the full report to the team tomorrow.";
+    const result = await polish(cleaned, cleaned, reply);
+    expect(posts).toBe(2);
+    expect([result.retried, result.status, result.text]).toEqual([true, "applied", reply.replace("api", "API")]);
+  });
+  test("a run-on can capitalize a plain word without retrying", async () => {
+    const cleaned = "Please check the api before we send the full report to the team tomorrow";
+    const reply = "Please check the API, before we send the full report to the team tomorrow.";
+    const result = await polish(cleaned, reply);
+    expect(posts).toBe(1);
+    expect(result.text).toBe(reply);
+  });
+  test("a run-on with damaged case keeps the period without another request", async () => {
+    const cleaned = "Please check the API before we send the full report to the team tomorrow";
+    const result = await polish(cleaned, cleaned.replace("API", "api") + ".");
+    expect(posts).toBe(1);
+    expect([result.status, result.text]).toEqual(["applied", cleaned + "."]);
+  });
+  test("a long take permits new capitals but keeps existing ones", async () => {
+    const long = "Keep " + "every word ".repeat(165) + "here.";
+    const first = "Check the api. " + long;
+    const last = "Check the mW today. " + long;
+    const edited = first.replace("api", "API");
+    const result = await polish(first + " " + last, edited, last.replace("mW", "MW,"));
+    expect(posts).toBe(2);
+    expect(result.text).toBe(edited + " " + last.replace("mW", "mW,"));
+    expect(result.chunkCounts?.applied).toBe(2);
+  });
+  test("repairing a filler still cannot add inner capitals", async () => {
+    const cleaned = "Check the api today.";
+    const result = await polish(cleaned, "Um, check the API today.");
+    expect([result.status, result.text]).toEqual(["rejected", cleaned]);
+  });
+  test("a salvaged span still cannot add inner capitals", async () => {
+    const result = await polish("Check the api today. Keep both words. " + tail,
+      "Check the API today. Keep words. " + tailPolished);
+    expect(result.text).toBe("Check the api today. Keep both words. " + tailPolished);
+  });
+});
+
+describe("polish preserves signs, case and literal code", () => {
+  test("an invented sign beyond a repaired negation loses only its own sentence", async () => {
+    const result = await polish(`not 5 or 6 7. ${tail}`, `Not. −5 or 6−7. ${tailPolished}`);
+    expect(result.status).toBe("partial");
+    expect(result.text).toBe(`not 5 or 6 7. ${tailPolished}`);
+  });
+
+  test("a repaired negation and unit keep the comma without another request", async () => {
+    const result = await polish("not 5 mW today so wait", "Not. −5 MW today, so wait.");
+    expect(result.status).toBe("applied");
+    expect(result.text).toBe("Not 5 mW today, so wait.");
+    expect(posts).toBe(1);
+  });
+
+  for (const [cleaned, reply] of [
+    ["Use C++ today.", "Use C today."],
+    ["Use C# today.", "Use C today."],
+    ["Use .NET today.", "Use NET today."],
+    ["Stay at -5 today.", "Stay at 5 today."],
+    ["Keep 50% today.", "Keep 50 today."],
+    ["Use C++ and C today.", "Use C and C++ today."],
+    ["Use C and C today.", "Use C++ and C today."],
+    ["Check `a != b` first.", "Check `a == b` first."],
+    ["Check `a  b` first.", "Check `a b` first."],
+    ["Check ``a ` b`` first.", "Check ``A ` b`` first."],
+    ["Wait for x < y before sending.", "Wait for x > y before sending."],
+    ["Compare x < y and z.", "Compare x y < and z."],
+    ["Check a!=b today.", "Check a==b today."],
+  ]) {
+    test(`rejects ${reply} alone`, async () => {
+      expect((await polish(cleaned, reply)).text).toBe(cleaned);
+    });
+    test(`keeps the good comma beside ${cleaned}`, async () => {
+      const result = await polish(`${cleaned} ${tail}`, `${reply} ${tailPolished}`);
+      expect(result.text).toBe(`${cleaned} ${tailPolished}`);
+      expect(result.status).toBe("partial");
+    });
+    test(`accepts unchanged signs beside the comma in ${cleaned}`, async () => {
+      const result = await polish(`${cleaned} ${tail}`, `${cleaned} ${tailPolished}`);
+      expect(result.text).toBe(`${cleaned} ${tailPolished}`);
+      expect(result.status).toBe("applied");
+    });
+  }
+  for (const [cleaned, reply] of [
+    ["Use C++ today. Keep both words.", "Use C today. Keep words."],
+    ["Check `a != b` first. Keep both words.", "Check `a == b` first. Keep words."],
+    ["Wait for x < y before sending. Keep both words.", "Wait for x > y before sending. Keep words."],
+    ["Use C++ today.", "Um, use C today."],
+  ]) {
+    test(`a second chance cannot deliver ${reply}`, async () => {
+      expect((await polish(cleaned, reply)).text).toBe(cleaned);
+    });
+  }
+  test("checks the cleaned comparison and permits filler cleanup, capitals and number restoration", async () => {
+    replies = ["Um, check x != y, then wait 6 seconds."];
+    const result = await polishTranscriptionText({
+      rawText: "um check x not equals y then wait six seconds",
+      cleanedText: "Check x != y then wait six seconds", env,
+    });
+    expect(result.text).toBe("Check x != y, then wait six seconds.");
+  });
+  test("the fallback cannot project a comma into code", async () => {
+    const cleaned = "Keep `a b` in the file and leave the original version on the desk until the team has time to check it.";
+    const result = await polish(cleaned, cleaned.replace("a b", "a, b").replace("original", "other"));
+    expect(result.text).toBe(cleaned);
+  });
+  test("a projected comma outside code survives a bad one inside", async () => {
+    const cleaned = "Keep `a b` in the file and leave the original version on the desk until the team has time to check it.";
+    const good = cleaned.replace("file and", "file, and");
+    const result = await polish(cleaned, good.replace("a b", "a, b").replace("original", "other"));
+    expect(result.text).toBe(good);
+  });
+  test("a long take keeps an unclosed literal intact through the terminal floor", async () => {
+    const first = "Keep " + "every word ".repeat(330) + "here.";
+    const last = "Read `x < y";
+    const cleaned = first + " " + last;
+    const result = await polish(cleaned, last);
+    expect(result.text).toBe(cleaned);
+  });
+  test("a long take keeps the good comma and the original sign", async () => {
+    const long = "Keep " + "every word ".repeat(165) + "here.";
+    const first = "Use C++ today. " + tail + " " + long;
+    const cleaned = first + " " + long;
+    const result = await polish(cleaned, first.replace("C++", "C").replace(tail, tailPolished), long);
+    expect(result.text).toBe(cleaned.replace(tail, tailPolished));
+    expect(result.chunkCounts?.attempted).toBe(2);
+  });
+});
+
 // One sentence per reason the M4 log records (plus the word-loss guards).
 // The middle sentence carries the defect; the others carry a real polish.
 const reasons = [
+  ["changed paired marks after negation", "We need not 5 people today.", "We need not. <5> people today."],
   ["changed lexical content or order", "The blue lantern stays by the gate.", "The gold lantern stays by the gate."],
   ["changed negation", "We do not ship on Friday.", "We do ship on Friday."],
   ["changed protected tokens", "Open src/input.ts before the build.", "Open src/inputs.ts before the build."],
@@ -59,6 +323,7 @@ describe("rejected polish keeps its accepted sentences", () => {
       const cleaned = `${head} ${bad} ${tail}`;
       const result = await polish(cleaned, `${headPolished} ${reply} ${tailPolished}`);
       expect(result.status).toBe("partial");
+      if (label === "changed paired marks after negation") expect(result.error).toBe("polish response changed paired marks after negation");
       expect(result.polished).toBe(true);
       expect(result.text).toBe(`${headPolished} ${bad} ${tailPolished}`);
       expect(result.reason).toStartWith("Polish salvage: polished=2, unchanged=0, raw=1;");
@@ -101,6 +366,14 @@ describe("rejected polish keeps its accepted sentences", () => {
     expect(words(result.text)).toBe(words(`${runOnHead} ${runOnTail}`));
     expect(result.text).toStartWith(runOnHeadPolished);
     expect(result.text).toContain("src/input.ts");
+  });
+
+  test("an empty second reply rescues the first comma without a third request", async () => {
+    const result = await polish(`${runOnHead} ${runOnTail}`, `${runOnHeadPolished} ${runOnTailBad}`, "");
+    expect(posts).toBe(2);
+    expect(result.text).toBe(`${runOnHeadPolished} ${runOnTail}.`);
+    expect(result.status).toBe("partial");
+    expect(result.retried).toBe(true);
   });
 
   test("shadow mode never salvages", async () => {
@@ -187,6 +460,15 @@ describe("cleaned forms win", () => {
     const result = await polish("mA flows through the wire", "Er, mA flows through the wire.");
     expect(result.text).toBe("mA flows through the wire.");
   });
+  test("a fullwidth MW cannot replace mW during salvage, but independent punctuation survives", async () => {
+    const result = await polish(
+      `Use mW for this reading. Send the blue case. ${tail}`,
+      `Use ＭＷ for this reading. Send the gold case. ${tailPolished}`,
+    );
+    expect(result.status).toBe("partial");
+    expect(result.text).toBe(`Use mW for this reading. Send the blue case. ${tailPolished}`);
+  });
+
   test("a salvaged span keeps mW too", async () => {
     const result = await polish("mW is the unit we use here so keep it. Send the blue case.", "Um, mW is the unit we use here, so keep it. Send the gold case.");
     expect(result.status).toBe("partial");
@@ -301,9 +583,6 @@ describe("review round 2 inputs", () => {
       status: "rejected", text: "Use mW now for the test", base: ["rejected", "Use mW now for the test"] as [string, string] })),
     { name: "a unit split from its word", cleaned: "Use mW-now for the test", reply: "Um, use MW now for the test.",
       status: "rejected", text: "Use mW-now for the test", base: ["rejected", "Use mW-now for the test"] },
-    // Follow-up, not this PR: a reply base accepts may still write MW for mW.
-    { name: "a reply base accepts is not touched (MW alone)", cleaned: "mW is the unit we use here", reply: "MW is the unit we use here.",
-      status: "applied", text: "MW is the unit we use here.", base: ["applied", "MW is the unit we use here."] },
   ];
   for (const row of rows) {
     test(row.name, async () => {

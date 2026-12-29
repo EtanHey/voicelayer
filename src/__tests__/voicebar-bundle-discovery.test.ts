@@ -1,9 +1,11 @@
 import { stubInstallerTransport } from "./setup/installer-transport";
-import { expect, test } from "bun:test";
+import { expect } from "bun:test";
+import { isolatedCases, runIsolated } from "./setup/isolated-cases";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+const discoveryTest = isolatedCases(16_000);
 const bundleId = "com.voicelayer.voicebar";
 const scriptsRoot = new URL("../../scripts/", import.meta.url);
 const scriptNames: [string, string] = ["verify-voicebar-hotkey-health.sh", "voicelayer-dedupe-voicebar.sh"];
@@ -75,12 +77,12 @@ print(value)
       .replaceAll('source "$ROOT_DIR/scripts/lib/update-gate.sh"', `source "${root}/lib/update-gate.sh"`)
       .replaceAll("/Applications/VoiceBar.app", app));
   }
-  const run = (name: string, overrides: Record<string, string> = {}, mode = "--dry-run") => Bun.spawnSync(
+  const run = (name: string, overrides: Record<string, string> = {}, mode = "--dry-run") => runIsolated(
     ["/bin/bash", join(root, name), name === scriptNames[0] ? "--allow-stopped" : mode],
-    { env: { ...process.env, HOME: root, ...stubInstallerTransport(root, `${bin}:/usr/bin:/bin`), TMPDIR: candidates,
+    { HOME: root, ...stubInstallerTransport(root, `${bin}:/usr/bin:/bin`), TMPDIR: candidates,
       PLIST_BUDDY: join(bin, "PlistBuddy"), VOICEBAR_PLIST_BUDDY: join(bin, "PlistBuddy"),
       VOICEBAR_CANONICAL_APP: app, VB_TEST_CANDIDATES: candidates, VB_TEST_SPOTLIGHT: app,
-      VB_TEST_EFFECTS: effects, ...overrides } },
+      VB_TEST_EFFECTS: effects, ...overrides }, 16_000,
   );
   return { root, app, candidates, plist, run, stub, effects };
 }
@@ -93,14 +95,14 @@ for (const source of ["find", "mdfind"]) {
     "Gits/repo/.build.noindex/VoiceBar.app",
     "Gits/foo.test-tmp-bar/VoiceBar.app",
   ]) {
-    test(`health discovery via ${source}: ${relativePath}`, () => {
+    discoveryTest(`health discovery via ${source}: ${relativePath}`, async () => {
       const f = fixture();
       const ignored = relativePath === "Gits/repo/.test-tmp/run/VoiceBar.app";
       try {
         const candidate = join(f.candidates, relativePath);
         f.plist(candidate, bundleId);
         if (source === "mdfind") f.stub("find", "exit 0");
-        const result = f.run(scriptNames[0], {
+        const result = await f.run(scriptNames[0], {
           VB_TEST_SPOTLIGHT: source === "mdfind" ? `${f.app}\n${candidate}` : f.app,
         });
         expect(result.exitCode).toBe(ignored ? 0 : 1);
@@ -117,18 +119,18 @@ for (const source of ["find", "mdfind"]) {
         // Retain .test-tmp fixtures as evidence; never delete them to fix discovery.
         if (!ignored) rmSync(f.root, { recursive: true, force: true });
       }
-    }, 16_000);
+    });
   }
 }
 
 for (const source of ["find", "mdfind"]) {
   for (const mode of ["--dry-run", "--apply"]) {
-    test(`dedupe excludes .test-tmp bundles via ${source} in ${mode}`, () => {
+    discoveryTest(`dedupe excludes .test-tmp bundles via ${source} in ${mode}`, async () => {
       const f = fixture();
       const candidate = join(f.candidates, "Gits/repo/.test-tmp/run/VoiceBar.app");
       f.plist(candidate, bundleId);
       if (source === "mdfind") f.stub("find", "exit 0");
-      const result = f.run(scriptNames[1], {
+      const result = await f.run(scriptNames[1], {
         VB_TEST_SPOTLIGHT: source === "mdfind" ? `${f.app}\n${candidate}` : f.app,
       }, mode);
       expect(result.exitCode).toBe(0);
@@ -137,16 +139,16 @@ for (const source of ["find", "mdfind"]) {
       expect(existsSync(candidate)).toBe(true);
       expect(readFileSync(f.effects, "utf8")).toBe("");
       // Retain protected fixtures as evidence, just like health discovery.
-    }, 16_000);
+    });
   }
-  test(`dedupe never selects a .test-tmp canonical source via ${source}`, () => {
+  discoveryTest(`dedupe never selects a .test-tmp canonical source via ${source}`, async () => {
     const f = fixture();
     rmSync(f.app, { recursive: true });
     const candidate = join(f.candidates, "Gits/repo/.test-tmp/run/VoiceBar.app");
     f.plist(candidate, bundleId);
     if (source === "mdfind") f.stub("find", "exit 0");
     for (const mode of ["--dry-run", "--apply"]) {
-      const result = f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: candidate }, mode);
+      const result = await f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: candidate }, mode);
       expect(result.exitCode).toBe(1);
       expect(result.stdout.toString()).toContain("Cannot safely pick a canonical app");
       expect(result.stdout.toString()).not.toContain("would run: cp");
@@ -155,8 +157,8 @@ for (const source of ["find", "mdfind"]) {
       expect(readFileSync(f.effects, "utf8")).toBe("");
     }
     // Retain the protected fixture instead of moving it for test cleanup.
-  }, 16_000);
-  test(`dedupe still plans genuine strays and .test-tmp lookalikes via ${source}`, () => {
+  });
+  discoveryTest(`dedupe still plans genuine strays and .test-tmp lookalikes via ${source}`, async () => {
     const f = fixture();
     try {
       const candidates = ["Gits/repo/VoiceBar.app", "Gits/repo.test-tmp/VoiceBar.app",
@@ -164,7 +166,7 @@ for (const source of ["find", "mdfind"]) {
         .map(path => join(f.candidates, path));
       for (const candidate of candidates) f.plist(candidate, bundleId);
       if (source === "mdfind") f.stub("find", "exit 0");
-      const result = f.run(scriptNames[1], {
+      const result = await f.run(scriptNames[1], {
         VB_TEST_SPOTLIGHT: source === "mdfind" ? [f.app, ...candidates].join("\n") : f.app,
       });
       expect(result.exitCode).toBe(0);
@@ -174,10 +176,10 @@ for (const source of ["find", "mdfind"]) {
       }
       expect(readFileSync(f.effects, "utf8")).toBe("");
     } finally { rmSync(f.root, { recursive: true, force: true }); }
-  }, 16_000);
+  });
 }
 
-test("both discovery paths preserve inert directories and valid missing/other IDs", () => {
+discoveryTest("both discovery paths preserve inert directories and valid missing/other IDs", async () => {
   const f = fixture();
   try {
     const inert = join(f.candidates, "tmp/inert/VoiceBar.app");
@@ -187,7 +189,7 @@ test("both discovery paths preserve inert directories and valid missing/other ID
     f.plist(missing, null); f.plist(other, "com.example.other");
     for (const name of scriptNames) {
       // Stale Spotlight hits must be reclassified too.
-      const result = f.run(name, { VB_TEST_SPOTLIGHT: [f.app, missing, other].join("\n") });
+      const result = await f.run(name, { VB_TEST_SPOTLIGHT: [f.app, missing, other].join("\n") });
       expect(result.exitCode).toBe(0);
       expect(result.stderr.toString()).toBe("");
       for (const path of [inert, missing, other]) {
@@ -197,15 +199,15 @@ test("both discovery paths preserve inert directories and valid missing/other ID
     }
     expect(existsSync(join(f.root, ".voicelayer"))).toBe(false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
-}, 16_000);
+});
 
-test("dedupe normalizes TMPDIR trailing slashes without duplicate plans", () => {
+discoveryTest("dedupe normalizes TMPDIR trailing slashes without duplicate plans", async () => {
   const f = fixture();
   try {
     const duplicate = join(f.candidates, "tmp/VoiceBar.app");
     f.plist(duplicate, bundleId);
     for (const suffix of ["", "/", "//", "///"]) {
-      const result = f.run(scriptNames[1], { TMPDIR: f.candidates + suffix, VB_TEST_SPOTLIGHT: duplicate });
+      const result = await f.run(scriptNames[1], { TMPDIR: f.candidates + suffix, VB_TEST_SPOTLIGHT: duplicate });
       expect(result.exitCode).toBe(0);
       expect(result.stdout.toString().match(/would run: mv /g) ?? []).toHaveLength(1);
       expect(result.stdout.toString()).toContain(`would run: mv ${duplicate} `);
@@ -213,14 +215,14 @@ test("dedupe normalizes TMPDIR trailing slashes without duplicate plans", () => 
     }
     f.stub("find", 'printf "%s\\n" "$@" > "$HOME/find-args"');
     for (const tmpdir of ["", "/", "///"]) {
-      expect(f.run(scriptNames[1], { TMPDIR: tmpdir }).exitCode).toBe(0);
+      expect((await f.run(scriptNames[1], { TMPDIR: tmpdir })).exitCode).toBe(0);
       expect(readFileSync(join(f.root, "find-args"), "utf8").split("\n").includes("/")).toBe(Boolean(tmpdir));
     }
   } finally { rmSync(f.root, { recursive: true, force: true }); }
-}, 16_000);
+});
 
 for (const prefix of [false, true]) {
-  test(`dedupe refuses failed inventory before effects (canonical prefix=${prefix})`, () => {
+  discoveryTest(`dedupe refuses failed inventory before effects (canonical prefix=${prefix})`, async () => {
     const f = fixture();
     try {
       const omitted = join(f.candidates, "unknown/VoiceBar.app");
@@ -228,7 +230,7 @@ for (const prefix of [false, true]) {
       writeFileSync(join(omitted, "Contents/Info.plist"), "malformed metadata");
       f.stub("sort", `/bin/cat >/dev/null\n${prefix ? 'printf "%s\\n" "$VOICEBAR_CANONICAL_APP"' : ""}\nexit 76`);
       for (const mode of ["--dry-run", "--apply"]) {
-        const result = f.run(scriptNames[1], {}, mode);
+        const result = await f.run(scriptNames[1], {}, mode);
         expect(result.exitCode).toBe(1);
         expect(result.stderr.toString()).toContain("bundle inventory failed");
         expect(result.stdout.toString()).not.toContain("6. Plan / Apply");
@@ -236,11 +238,11 @@ for (const prefix of [false, true]) {
         expect(readFileSync(join(omitted, "Contents/Info.plist"), "utf8")).toBe("malformed metadata");
       }
     } finally { rmSync(f.root, { recursive: true, force: true }); }
-  }, 16_000);
+  });
 }
 
 for (const occupant of ["regular-file", "dangling-link", "file-link"]) {
-  test(`dedupe refuses occupied canonical ${occupant} before plans/effects`, () => {
+  discoveryTest(`dedupe refuses occupied canonical ${occupant} before plans/effects`, async () => {
     const f = fixture();
     try {
       rmSync(f.app, { recursive: true });
@@ -255,7 +257,7 @@ for (const occupant of ["regular-file", "dangling-link", "file-link"]) {
       const entryInode = lstatSync(f.app).ino;
       const targetInode = existsSync(target) ? lstatSync(target).ino : null;
       for (const mode of ["--dry-run", "--apply"]) {
-        const result = f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: renamed }, mode);
+        const result = await f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: renamed }, mode);
         expect(result.exitCode).toBe(1);
         expect(result.stderr.toString()).toContain("occupied canonical path");
         expect(result.stdout.toString()).not.toContain("6. Plan / Apply");
@@ -272,49 +274,49 @@ for (const occupant of ["regular-file", "dangling-link", "file-link"]) {
         }
       }
     } finally { rmSync(f.root, { recursive: true, force: true }); }
-  }, 16_000);
+  });
 }
 
-test("canonical directory symlink follows target identity and retains signature gates", () => {
+discoveryTest("canonical directory symlink follows target identity and retains signature gates", async () => {
   const f = fixture();
   try {
     rmSync(f.app, { recursive: true });
     const target = join(f.root, "target/Renamed.app");
     f.plist(target, bundleId); symlinkSync(target, f.app);
-    const result = f.run(scriptNames[1]);
+    const result = await f.run(scriptNames[1]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toContain(`Canonical already in place and Developer-ID: ${f.app}`);
-    expect(f.run(scriptNames[1], { VB_TEST_TEAM: "OTHER" }).exitCode).toBe(1);
+    expect((await f.run(scriptNames[1], { VB_TEST_TEAM: "OTHER" })).exitCode).toBe(1);
     f.plist(target, "com.example.other");
-    expect(f.run(scriptNames[1]).exitCode).toBe(1);
+    expect((await f.run(scriptNames[1])).exitCode).toBe(1);
     expect(readlinkSync(f.app)).toBe(target);
     expect(readFileSync(f.effects, "utf8")).toBe("");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
-}, 16_000);
+});
 
 for (const renamed of [false, true]) {
-  test(`matching ID remains a duplicate and dedupe-plan entry (Spotlight renamed=${renamed})`, () => {
+  discoveryTest(`matching ID remains a duplicate and dedupe-plan entry (Spotlight renamed=${renamed})`, async () => {
     const f = fixture();
     try {
       const duplicate = join(f.candidates, "tmp/build.noindex", renamed ? "Renamed.app" : "VoiceBar.app");
       f.plist(duplicate, bundleId);
       if (!renamed) writeFileSync(join(duplicate, "unsigned"), "");
       const env = { VB_TEST_SPOTLIGHT: renamed ? `${f.app}\n${duplicate}` : f.app };
-      const health = f.run(scriptNames[0], env);
+      const health = await f.run(scriptNames[0], env);
       expect(health.exitCode).toBe(1);
       expect(health.stderr.toString()).toContain("expected exactly one canonical VoiceBar bundle");
       expect(health.stderr.toString()).toContain(duplicate);
-      const dedupe = f.run(scriptNames[1], env);
+      const dedupe = await f.run(scriptNames[1], env);
       expect(dedupe.exitCode).toBe(0);
       expect(dedupe.stdout.toString()).toContain(`would run: mv ${duplicate} `);
       expect(existsSync(duplicate)).toBe(true);
       expect(existsSync(join(f.root, ".voicelayer"))).toBe(false);
     } finally { rmSync(f.root, { recursive: true, force: true }); }
-  }, 16_000);
+  });
 }
 
 for (const failure of ["malformed", "unreadable", "read-error"]) {
-  test(`both scripts refuse unknown ${failure} metadata before planning`, () => {
+  discoveryTest(`both scripts refuse unknown ${failure} metadata before planning`, async () => {
     const f = fixture();
     const candidate = join(f.candidates, "tmp/unknown/VoiceBar.app");
     const info = join(candidate, "Contents/Info.plist");
@@ -324,7 +326,7 @@ for (const failure of ["malformed", "unreadable", "read-error"]) {
       if (failure === "unreadable") chmodSync(info, 0o000);
       for (const name of scriptNames) {
         // Read-error forces a failed extraction of a real, otherwise valid plist.
-        const result = f.run(name, failure === "read-error" ? { VB_TEST_READ_FAILURE: info } : {});
+        const result = await f.run(name, failure === "read-error" ? { VB_TEST_READ_FAILURE: info } : {});
         expect(result.exitCode).toBe(1);
         expect(result.stderr.toString()).toContain("VoiceBar bundle identity unknown");
         expect(result.stderr.toString()).toContain(candidate);
@@ -335,16 +337,16 @@ for (const failure of ["malformed", "unreadable", "read-error"]) {
       chmodSync(info, 0o600);
       rmSync(f.root, { recursive: true, force: true });
     }
-  }, 16_000);
+  });
 }
 
-test("canonical identity and existing health signature gates remain strict", () => {
+discoveryTest("canonical identity and existing health signature gates remain strict", async () => {
   const f = fixture();
   try {
     for (const id of [null, "com.example.other"]) {
       f.plist(f.app, id);
       for (const name of scriptNames) {
-        const result = f.run(name);
+        const result = await f.run(name);
         expect(result.exitCode).toBe(1);
         expect(result.stdout.toString()).not.toContain("6. Plan / Apply");
       }
@@ -354,26 +356,26 @@ test("canonical identity and existing health signature gates remain strict", () 
       { VB_TEST_TEAM: "OTHER" }, { VB_TEST_AUTHORITY: "Apple Development: Fixture" },
     ];
     for (const env of signatureFailures) {
-      for (const name of scriptNames) expect(f.run(name, env).exitCode).toBe(1);
+      for (const name of scriptNames) expect((await f.run(name, env)).exitCode).toBe(1);
     }
-    const invalidSignature = f.run(scriptNames[0], { VB_TEST_VERIFY_STATUS: "1" });
+    const invalidSignature = await f.run(scriptNames[0], { VB_TEST_VERIFY_STATUS: "1" });
     expect(invalidSignature.exitCode).toBe(1);
     expect(invalidSignature.stderr.toString()).toContain("canonical app signature verification failed");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
-}, 16_000);
+});
 
-test("dedupe can select a renamed matching source but never a signed other-ID folder", () => {
+discoveryTest("dedupe can select a renamed matching source but never a signed other-ID folder", async () => {
   const f = fixture();
   try {
     rmSync(f.app, { recursive: true });
     const renamed = join(f.candidates, "build.noindex/Archived.app");
     const other = join(f.candidates, "other/VoiceBar.app");
     f.plist(other, "com.example.other");
-    const absent = f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: other });
+    const absent = await f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: other });
     expect(absent.exitCode).toBe(1);
     expect(absent.stdout.toString()).toContain("Cannot safely pick a canonical app");
     f.plist(renamed, bundleId);
-    const result = f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: `${other}\n${renamed}` });
+    const result = await f.run(scriptNames[1], { VB_TEST_SPOTLIGHT: `${other}\n${renamed}` });
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toContain(`Developer-ID build found at: ${renamed}`);
     expect(result.stdout.toString()).toContain(`would run: cp -R ${renamed} ${f.app}`);
@@ -381,4 +383,4 @@ test("dedupe can select a renamed matching source but never a signed other-ID fo
     expect(existsSync(other)).toBe(true);
     expect(existsSync(f.app)).toBe(false);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
-}, 16_000);
+});

@@ -32,6 +32,10 @@ for await (const line of rl) {
   if(p==='partial-timeout'){process.stdout.write('{"text":');continue;}
   if(p==='timeout')continue;
   if(p==='idle-exit')setTimeout(()=>process.exit(7),30);
+  if(p==='late-file'){
+   while(!(await Bun.file(process.argv[2]).exists()))await Bun.sleep(5);
+   await Bun.sleep(500);
+  }
   if(p==='delay')await new Promise(r=>setTimeout(r,80));
   out={...out,text:'A complete response.',complete:true,input_frames:16000,covered_frames:16000,sample_rate:16000,last_token_end_s:1,inference_s:0.01,language:null};
   if(p==='empty')out.text='';
@@ -90,6 +94,22 @@ for await (const line of rl) {
   test("persistent child serves empty then success without restarting serve", async () => {
     const s = make(); await s.start(); expect(await s.health()).toBe(true);
     expect((await s.transcribe("empty")).text).toBe(""); expect((await s.transcribe("normal")).text).toBe("A complete response."); expect(await s.health()).toBe(true);
+  });
+  test("foreground wait includes the late file reply after timeout", async () => {
+    const gate = testTmp("parakeet-pipes", "file-expired");
+    const timings: { waited_ms: number; inference_ms: number }[] = [];
+    const s = make({ command: [process.execPath, fixture, gate], requestMs: 2000,
+      onDecode: timing => timings.push(timing) });
+    await s.start();
+    const pid = s.pid;
+    await expect(s.transcribe("late-file", { deadline: performance.now() + 100 })).rejects.toThrow("timeout");
+    const live = s.transcribe("normal");
+    writeFileSync(gate, "go");
+    expect((await live).text).toBe("A complete response.");
+    expect(s.pid).toBe(pid);
+    expect(timings).toHaveLength(1);
+    expect(timings[0]!.inference_ms).toBe(10);
+    expect(timings[0]!.waited_ms).toBeGreaterThanOrEqual(500);
   });
   test("a file provider error keeps the warm child for the queued dictation", async () => {
     const s = make();

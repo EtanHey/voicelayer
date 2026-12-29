@@ -23,6 +23,14 @@ describe("voicelayer vocab CLI", () => {
     if (tempDir) rmSync(tempDir, { recursive: true, force: true });
   });
 
+  it("explains which alias target is already a variant", async () => {
+    const errors: string[] = [];
+    const io = { env, stdout() {}, stderr: (line: string) => errors.push(line) };
+    expect(await runVocabularyCli(["add", "--wrong", "alfa", "--right", "Alpha"], io)).toBe(0);
+    expect(await runVocabularyCli(["add", "--wrong", "alfuh", "--right", "alfa"], io)).toBe(1);
+    expect(errors.join("")).toContain("Variant not added: alfa is already a variant of Alpha");
+  });
+
   it("adds, lists, and removes canonical entries with variants", async () => {
     const addOut: string[] = [];
     const addCode = await runVocabularyCli(

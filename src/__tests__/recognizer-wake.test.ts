@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, setSystemTime, spyOn, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import { anyModelInUse, lastModelUseMs } from "../model-residency";
 import { ParakeetBackend } from "../parakeet-backend";
@@ -19,22 +19,28 @@ beforeAll(() => {
   // Protocol-only child. Each real reply says how many silent decodes this process had served before it.
   // The cut-wake modes never answer his take, so its saved evidence shows what was left on the pipe.
   writeFileSync(fixture, `import { createInterface } from 'node:readline';
+import { existsSync, writeFileSync } from 'node:fs';
 let silent=0; const mode=process.argv[2]; const never=()=>new Promise(()=>{});
 for await (const line of createInterface({input:process.stdin})) {
  const r=JSON.parse(line); let out={id:r.id,ok:true};
  if(r.op==='health'){
   if(mode==='slow-load'||mode==='failed-load')await Bun.sleep(150);
   if(mode==='hung-load')await never();
+  if(mode==='gated-load')while(!existsSync(process.argv[3]))await Bun.sleep(2);
   out=mode==='failed-load'?{id:r.id,ok:false,code:'RuntimeError'}:{...out,ready:true,protocol:1,pid:process.pid};
  } else {
   const wake=r.audio_path.endsWith('recognizer-wake.wav'), cut=mode==='cut-wake'||mode==='late-cut-wake';
-  if(wake){ silent++;
+  if(r.op==='preview'){
+   if(mode==='stuck-preview'){writeFileSync(process.argv[3],"preview");await never();}
+   await Bun.sleep(3200);
+  } else if(wake){ silent++;
    if(mode==='slow-wake')await Bun.sleep(150);
    if(mode==='stuck-wake')await never();
    if(mode==='late-cut-wake')await Bun.sleep(120);
    if(cut){process.stdout.write('{"id":'+r.id+',"ok":true,"text":"SILENT');continue;}
    if(mode==='wake-error'){process.stdout.write(JSON.stringify({id:r.id,ok:false,code:'RuntimeError'})+'\\n');continue;} }
   else if(cut)continue;
+  else if(mode==='stuck-take'){ writeFileSync(process.argv[3],"decoding"); await never(); }
   else if(mode==='slow-take')await Bun.sleep(200);
   out={...out,text:wake?'':'His words after '+silent+' wakes.',complete:true,input_frames:16000,covered_frames:16000,sample_rate:16000,last_token_end_s:wake?null:1,inference_s:0.01,language:null};
  }
@@ -67,16 +73,54 @@ async function behindBackend(server: ParakeetServer) {
   const wav = Buffer.from(readFileSync(join(getStateDir(), "recognizer-wake.wav")));
   for (let at = 44; at < wav.length; at += 2) wav.writeInt16LE(1000, at);
   writeFileSync(take, wav);
-  const backend = new ParakeetBackend({ transcribe: path => server.transcribe(path), unload: () => server.unload(),
+  const queued = Promise.withResolvers<void>();
+  const requests = spyOn(parakeetServer, "transcribe").mockImplementation((...args) => {
+    const result = server.transcribe(...args);
+    queued.resolve();
+    return result;
+  });
+  const backend = new ParakeetBackend({ unload: () => server.unload(),
     env: () => ({ QA_VOICE_WHISPER_LANG: "en" }), speechProbe: async () => ({ status: "UNKNOWN" }) as never,
     fallbackBackend: { name: "whisper-test", isAvailable: async () => true,
       transcribe: async () => ({ text: "Whisper kept the whole recording.", backend: "whisper-test", durationMs: 1 }) } });
-  return { backend, take, prepareFile: spies[1]!, restore: () => { for (const spy of spies) spy.mockRestore(); } };
+  return { backend, take, queued: queued.promise, prepareFile: spies[1]!, restore: () => {
+    requests.mockRestore(); for (const spy of spies) spy.mockRestore();
+  } };
 }
 const later = (ms: number) => setSystemTime(new Date(Date.now() + ms));
 const until = async (done: () => boolean) => { for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5); expect(done()).toBe(true); };
 
 describe("wake the recognizer at recording start", () => {
+  test("a slow preview keeps the same worker when nobody is waiting", async () => {
+    const server = make("", { earlyYieldMs: 50, wakeMs: 6000 });
+    await server.start();
+    const pid = server.pid, seen: string[] = [];
+    await server.wake("sample", () => true, undefined, text => seen.push(text));
+    expect(seen).toEqual(["His words after 0 wakes."]);
+    expect(server.pid).toBe(pid);
+    expect((await decode(server)).text).toBe("His words after 0 wakes.");
+    expect(server.pid).toBe(pid);
+  }, 10000);
+
+  test("a stuck preview yields a fresh worker once foreground waits", async () => {
+    const marker = testTmp("recognizer-wake", "preview-started");
+    const server = make("", { command: [process.execPath, fixture, "stuck-preview", marker],
+      earlyYieldMs: 100, wakeMs: 6000 });
+    await server.start();
+    const pid = server.pid, seen: string[] = [];
+    const preview = server.wake("sample", () => true, undefined, text => seen.push(text));
+    await until(() => existsSync(marker));
+    await Bun.sleep(150);
+    const asked = performance.now();
+    const words = decode(server);
+    await expect(preview).rejects.toThrow("Parakeet request timeout");
+    expect(performance.now() - asked).toBeGreaterThan(90);
+    expect(performance.now() - asked).toBeLessThan(2000);
+    expect((await words).text).toBe("His words after 0 wakes.");
+    expect(server.pid).not.toBe(pid);
+    expect(seen).toEqual([]);
+  });
+
   test("a recording after a break wakes it once; the next one leaves the warm recognizer alone", async () => {
     // Model use keeps the greatest timestamp even after setSystemTime() resets.
     // End both simulated idle intervals at the present so later requests can advance it.
@@ -294,6 +338,82 @@ describe("wake the recognizer at recording start", () => {
     await server.start();
     expect((await decode(server)).text).toBe("His words after 0 wakes.");
     finish(); await stretch;
+  });
+
+  for (const sharing of [false, true]) {
+    test(`live take cancellation releases only its own load hold (second waiting: ${sharing})`, async () => {
+      const gate = testTmp("recognizer-wake", crypto.randomUUID());
+      const loading = Promise.withResolvers<void>();
+      const phases: string[] = [], decodes: boolean[] = [];
+      let starts = 0;
+      const server = make("", {
+        command: () => [process.execPath, fixture, ++starts === 1 ? "gated-load" : "", gate],
+        onState: phase => { phases.push(phase); if (phase === "loading") loading.resolve(); },
+        onDecode: row => decodes.push(row.silent), wakeAbandonMs: 100, startupMs: 1500,
+      });
+      const { backend, take, queued, restore } = await behindBackend(server);
+      const wake = press(server), cancel = new AbortController();
+      try {
+        await loading.promise;
+        const original = server.pid;
+        const first = backend.transcribe(take, { signal: cancel.signal }).catch(error => error);
+        await queued;
+        wake.captureEnded();
+        const waiting = sharing ? backend.transcribe(take) : null;
+        cancel.abort();
+        const outcome = await first;
+        if (sharing) writeFileSync(gate, "ready");
+        await wake.settled;
+        const second = await (waiting ?? backend.transcribe(take));
+        expect({ phases, decodes, starts, text: second.text }).toEqual({
+          phases: sharing ? ["loading", "ready"] : ["loading", "sleeping", "loading", "ready"],
+          decodes: [false], starts: sharing ? 1 : 2, text: "His words after 0 wakes.",
+        });
+        expect(outcome).toBe(cancel.signal.reason);
+        expect(server.pid === original).toBe(sharing);
+      } finally { wake.captureEnded(); writeFileSync(gate, "ready"); await wake.settled; await backend.drain(); restore(); }
+    });
+  }
+
+  test("live take cancellation retires only the child decoding that take", async () => {
+    const marker = testTmp("recognizer-wake", crypto.randomUUID());
+    let starts = 0;
+    const server = make("", { command: () => [process.execPath, fixture, ++starts === 1 ? "stuck-take" : "", marker] });
+    const { backend, take, restore } = await behindBackend(server);
+    const cancel = new AbortController();
+    try {
+      const first = backend.transcribe(take, { signal: cancel.signal }).catch(error => error);
+      await until(() => existsSync(marker));
+      const original = server.pid;
+      const second = backend.transcribe(take);
+      cancel.abort();
+      expect(await first).toBe(cancel.signal.reason);
+      expect((await second).text).toBe("His words after 0 wakes.");
+      expect(server.pid).not.toBe(original);
+      expect(starts).toBe(2);
+    } finally { cancel.abort(); await backend.drain(); restore(); }
+  });
+
+  test("live take cancellation during fallback unload never starts Whisper", async () => {
+    const { take, restore } = await behindBackend(make());
+    const unloading = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const cancel = new AbortController();
+    let starts = 0;
+    const backend = new ParakeetBackend({
+      transcribe: async () => { throw Error("failed load"); },
+      unload: () => { unloading.resolve(); return release.promise; },
+      fallbackBackend: { name: "fixture", isAvailable: async () => true, transcribe: async () => {
+        starts++; return { backend: "fixture", text: "unwanted", durationMs: 1 };
+      } },
+    });
+    try {
+      const result = backend.transcribe(take, { signal: cancel.signal }).catch(error => error);
+      await unloading.promise;
+      cancel.abort(); release.resolve();
+      const outcome = await result;
+      expect(starts).toBe(0);
+      expect(outcome).toBe(cancel.signal.reason);
+    } finally { release.resolve(); await backend.drain(); restore(); }
   });
 
   test("a cancelled background file no longer keeps an unwanted load going", async () => {

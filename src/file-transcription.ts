@@ -160,6 +160,13 @@ async function decodeFile(path: string, language: FileLanguage | undefined, back
 
 let fileRequestActive = false;
 
+export async function createSnapshotPaths() {
+  const root = getStateDir();
+  await mkdir(root, { recursive: true, mode: 0o700 });
+  const directory = await mkdtemp(join(root, SNAPSHOT_PREFIX));
+  return { directory, path: join(directory, SNAPSHOT_NAME) };
+}
+
 /** Called after acquiring daemon ownership, before accepting file requests. */
 export async function sweepFileTranscriptionSnapshots(): Promise<void> {
   const root = getStateDir();
@@ -207,10 +214,8 @@ export async function transcribeFileInDaemon(params: Record<string, unknown>, si
       if (!(await isDaemonFilePath(canonical))) throw new FileTranscriptionError("protected-path");
       const bytes = await readWav(canonical, true);
       await validateWav(canonical, bytes, true);
-      const root = getStateDir();
-      await mkdir(root, { recursive: true, mode: 0o700 });
-      snapshotDir = await mkdtemp(join(root, SNAPSHOT_PREFIX));
-      const snapshot = join(snapshotDir, SNAPSHOT_NAME);
+      const { directory, path: snapshot } = await createSnapshotPaths();
+      snapshotDir = directory;
       await writeFile(snapshot, bytes, { mode: 0o600, flag: "wx" });
       const backend = await getBackend();
       if (getEffectiveRecordingState() !== "idle") throw new FileTranscriptionError("busy");

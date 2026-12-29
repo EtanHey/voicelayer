@@ -1,7 +1,8 @@
 """Copy-ahead greedy decoding for VoiceLayer's installed mlx_lm.server."""
 from contextvars import ContextVar
 import ast
-from copy import copy
+from copy import copy, deepcopy
+import select
 import importlib
 import importlib.metadata
 import importlib.util
@@ -14,6 +15,12 @@ import sys
 import threading
 import platform
 import time
+
+try:
+    from polish_fast_start import begin
+except ImportError:  # Python was told not to look beside the script.
+    def begin(versions):
+        return lambda: None
 
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
 # Any other pair may score words differently, so it turns the whole feature off.
@@ -127,12 +134,49 @@ def prefill(mx, model, cache, inputs, step, progress):
     done = 0
     while len(inputs) - done > 1:
         n = min(step, len(inputs) - done - 1)
+        check_connection()
         model(mx.array([inputs[done:done+n]], dtype=mx.uint32), cache=cache)
         mx.eval([layer.state for layer in cache])
         done += n
         progress(done, len(inputs))
         mx.clear_cache()
     return inputs[done:]
+
+
+class Disconnected(Exception):
+    pass
+
+
+pause_socket = ContextVar("pause_socket", default=None)
+
+
+def check_connection():
+    sock = pause_socket.get()
+    # Dedicated HTTP connection. EOF, reset or a closed descriptor ends this job.
+    if sock is not None:
+        try:
+            if not select.select([sock], [], [], 0)[0]:
+                return
+        except (ValueError, OSError):
+            pass
+        raise Disconnected()
+
+
+def pause_request(run, owner, item):
+    sock = getattr(item[1], "_pause_socket", None)
+    if sock is None:
+        return run(owner, item)
+    # A shorter/exact prefix normally consumes the LRU entry. Borrow a private
+    # copy instead, and never evict the last real request, even on completion.
+    worker = copy(owner)
+    cache = worker.prompt_cache = copy(owner.prompt_cache)
+    cache._extract = lambda model, tokens: deepcopy(cache._get(model, tokens))
+    cache.insert_cache = lambda *args: None
+    token = pause_socket.set(sock)
+    try:
+        return run(worker, item)
+    finally:
+        pause_socket.reset(token)
 
 
 def generate(mx, gen, source, eos, prompt, model, options):
@@ -148,6 +192,7 @@ def generate(mx, gen, source, eos, prompt, model, options):
             if first:
                 progress(0, len(inputs))
                 inputs = prefill(mx, model, work, inputs, step, progress)
+            check_connection()
             logits = model(mx.array([inputs + draft], dtype=mx.uint32), cache=work)
             if terminal:
                 mx.async_eval([layer.state for layer in work])
@@ -168,7 +213,7 @@ def generate(mx, gen, source, eos, prompt, model, options):
 
     try:
         yield from decode(source, prompt.tolist(), cache, limit, eos, forward)
-    except RetryStock:
+    except (RetryStock, Disconnected):
         raise
     except Exception as error:
         fallback()
@@ -214,6 +259,8 @@ class BufferedReply:
                 self.retry = True
             else:
                 self.client.put(message)
+                if isinstance(message, Disconnected):
+                    self.settle()
             return
         self.messages.append(message)
         if message is None:
@@ -270,6 +317,7 @@ def share_table(detokenizer):
 
 def install_hold(generator, mx):
     """MLX-LM 0.31.3 runs all three methods on its generation thread."""
+    recovery = os.environ.pop("VOICELAYER_POLISH_PRESSURE_RECOVERY", "") == "1"
     generate_loop = generator._generate
     single = generator._serve_single
     take = generator._next_request
@@ -317,6 +365,12 @@ def install_hold(generator, mx):
                 if min(active, cap) <= 0:
                     raise ValueError()
                 owner._hold_limit = min(active + (64 << 20), cap)
+                if recovery and item[2].max_tokens == 1:
+                    # Drop server.main's startup wiring. Mark it pending first
+                    # so a failed reset follows the usual idle release retries.
+                    owner._hold_until = -1
+                    release(owner)
+                    return result
             if not owner._hold_until:
                 mx.set_wired_limit(owner._hold_limit)
             owner._hold_until = time.monotonic() + 600
@@ -361,6 +415,8 @@ def install(hold=False):
         request = chat(handler)
         # MLX-LM 0.31.3 otherwise leaves this flag on the HTTP thread.
         request._voicelayer_stream = getattr(handler, "stream", None)
+        if getattr(handler, "headers", {}).get("X-VoiceLayer-Pause") == "1":
+            request._pause_socket = handler.connection
         return request
 
     def settle():
@@ -373,7 +429,7 @@ def install(hold=False):
             pass
 
     def serve(owner, item):
-        return serve_single(single, owner, item, settle)
+        return pause_request(lambda worker, job: serve_single(single, worker, job, settle), owner, item)
 
     def step(prompt, model, **options):
         source = current.get()
@@ -392,7 +448,20 @@ def install(hold=False):
             except Exception:
                 pass
             fallback()
-        return standard(prompt, model, **options)
+        if pause_socket.get() is None:
+            return standard(prompt, model, **options)
+
+        def cancellable():
+            check_connection()
+            progress = options["prompt_progress_callback"]
+            def checked_progress(*args):
+                check_connection()
+                return progress(*args)
+            options["prompt_progress_callback"] = checked_progress
+            for row in standard(prompt, model, **options):
+                yield row
+                check_connection()
+        return cancellable()
 
     share_table(BPEStreamingDetokenizer)
     server.APIHandler.handle_chat_completions = chat_request
@@ -484,6 +553,8 @@ def drop_unknown_limits(args):
             for arg in call.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
         }
     except Exception:
+        if "--prompt-cache-size" in args or "--prompt-cache-bytes" in args:
+            say("cannot read cache options from server.py, omitting prompt cache limits")
         declared = set()
     for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
         if option in args and option not in declared:
@@ -507,11 +578,12 @@ def main():
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
-            hold = (versions == ("0.31.3", "0.31.2")
-                    and os.environ.get("VOICELAYER_STT_HOLD_MEMORY") != "0"
+            attach_fast_start = begin(versions)
+            hold = (os.environ.get("VOICELAYER_STT_HOLD_MEMORY") != "0"
                     and int(platform.mac_ver()[0].split(".")[0] or 0) >= 15)
             install(hold)
             say("installed")
+            attach_fast_start()
         else:
             say("off: MLX-LM {} with MLX {} is not a checked pair, using stock generation".format(*versions))
     except Exception:
@@ -527,6 +599,32 @@ def watch_daemon():
         os._exit(0)
 
 
+def report_listener():
+    from http.server import HTTPServer
+    report = os.fdopen(os.dup(1), "w")
+    with open(os.devnull, "w") as sink:
+        os.dup2(sink.fileno(), 1)
+    activate = HTTPServer.server_activate
+
+    def listening(httpd):
+        activate(httpd)
+        if httpd.server_address[0] != "127.0.0.1":
+            raise RuntimeError("Expected a loopback listener")
+        HTTPServer.server_activate = activate
+        # MLX keeps the socket open. Close the report pipe after one line.
+        with report:
+            print(httpd.server_port, file=report)
+
+    HTTPServer.server_activate = listening
+
+
 if __name__ == "__main__":
     threading.Thread(target=watch_daemon, daemon=True).start()
+    report_listener()
+    try:
+        from mlx_start import tokenizer_only
+    except ImportError:  # As above, the script directory may be off the path.
+        pass
+    else:
+        tokenizer_only()
     main()

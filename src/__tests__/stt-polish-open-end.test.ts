@@ -88,6 +88,15 @@ describe("a span in the middle of a sentence gains no end mark", () => {
   });
 });
 
+test("one refused span keeps his comma, his negation and his literal code, and still takes the reply's comma", async () => {
+  const span = "the old printer in the back room is loud and people said the blue lantern stays by the gate " +
+    "so do not delete the old backup and run `make a clean copy` on the second server late tonight";
+  const his = `We start the review today, ${span}, and we write the notes tomorrow.`;
+  const result = await polish(his, text => lastPolish(marks(text)).replace("not delete", "not. Delete").replace("`make a", "`make, a"));
+  expect(result.status).toBe("partial");
+  expect(result.text).toBe(lastPolish(his).replace("loud and", "loud, and"));
+});
+
 describe("controls: the same on main", () => {
   test("a refused span that ends the take still gains its mark", async () => {
     const result = await polish(`We write the notes tomorrow, ${middle}`, text => lastPolish(marks(text)));

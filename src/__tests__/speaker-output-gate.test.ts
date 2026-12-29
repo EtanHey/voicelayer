@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
 import { existsSync, unlinkSync, writeFileSync } from "fs";
@@ -7,6 +8,8 @@ import * as sessionBooking from "../session-booking";
 import * as socketClient from "../socket-client";
 import * as tts from "../tts";
 import * as launcher from "../voice-bar-launcher";
+
+useFixtureEdgePython();
 
 // Real subprocesses: standalone p95 <= 69 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;

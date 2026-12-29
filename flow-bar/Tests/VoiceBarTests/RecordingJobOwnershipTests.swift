@@ -72,6 +72,87 @@ final class RecordingJobOwnershipTests: XCTestCase {
         XCTAssertNil(state.lastTranscriptionPolishReason)
     }
 
+    func testLatestRetrySuccessReenablesLatestAndHistoryRetries() throws {
+        let state = makeState()
+        let path = "/synthetic/retry/audio.wav"
+        var commands: [[String: Any]] = []
+        var updatedPath: String?
+        state.sendCommand = { commands.append($0) }
+        state.onHistoryArchiveChange = { updatedPath = $0 }
+        state.retranscribeLastCapture()
+        XCTAssertEqual(commands.last?["cmd"] as? String, "retranscribe_last")
+        let id = try XCTUnwrap(commands.last?["id"] as? String)
+        state.handleEvent(["type": "ack", "command": "retranscribe_last", "id": id, "outcome": "accept"])
+        XCTAssertNil(state.pendingIntent)
+        snapshot(state, jobs: [(id, "history", "processing")])
+        XCTAssertFalse(state.canRetranscribeLatestCapture(hasLatestCapture: true))
+        state.handleEvent(["type": "transcription", "take_id": id, "job_kind": "history",
+            "text": "Recovered words", "recording_path": path, "recording_is_latest": true])
+        XCTAssertEqual(updatedPath, path)
+        snapshot(state, jobs: [])
+
+        XCTAssertEqual(state.mode, .idle)
+        XCTAssertTrue(state.canRetranscribeLatestCapture(hasLatestCapture: true))
+        state.retranscribeHistoryEntry(recordingPath: path)
+        XCTAssertEqual(commands.last?["cmd"] as? String, "retranscribe_recording")
+    }
+
+    func testLatestRetryFailureReenablesLatestAndHistoryRetries() throws {
+        for failure in ["reject", "error", "empty"] {
+            let state = makeState()
+            var commands: [[String: Any]] = []
+            state.sendCommand = { commands.append($0) }
+            state.retranscribeLastCapture()
+            let id = try XCTUnwrap(commands.last?["id"] as? String)
+            if failure == "reject" {
+                state.handleEvent(["type": "ack", "command": "retranscribe_last", "id": id,
+                    "outcome": "reject", "reason": "busy"])
+                XCTAssertEqual(state.confirmationText, "busy")
+            } else {
+                snapshot(state, jobs: [(id, "history", "processing")])
+                state.handleEvent(["type": "ack", "command": "retranscribe_last", "id": id, "outcome": "accept"])
+                if failure == "error" {
+                    state.handleEvent(["type": "error", "take_id": id, "job_kind": "history",
+                        "message": "Retry failed", "recoverable": true])
+                }
+                XCTAssertFalse(state.canRetranscribeLatestCapture(hasLatestCapture: true), failure)
+                snapshot(state, jobs: [])
+                if failure == "error" { XCTAssertEqual(state.confirmationText, "Retry failed") }
+            }
+            XCTAssertEqual(state.mode, .idle, failure)
+            XCTAssertTrue(state.canRetranscribeLatestCapture(hasLatestCapture: true), failure)
+            state.retranscribeHistoryEntry(recordingPath: "/synthetic/retry/audio.wav")
+            XCTAssertEqual(commands.last?["cmd"] as? String, "retranscribe_recording", failure)
+        }
+    }
+
+    func testQuickOwnedPasteKeepsMicLossWarning() throws {
+        let state = makeState()
+        let app = FakeApp("test.editor", 11001)
+        var commands: [[String: Any]] = []
+        var pasted: [String] = []
+        state.frontmostAppProvider = { app }
+        state.sendCommand = { commands.append($0) }
+        state.pasteHandler = { pasted.append($0); return true }
+        state.record(pressToTalk: true)
+        let id = try XCTUnwrap(commands.last?["take_id"] as? String)
+        micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+        state.handleEvent(["type": "mic_disconnected", "take_id": id, "job_kind": "live",
+            "at_ms": 42400, "reason": "device-removed", "message": "Mic disconnected at 0:42"])
+        let warning = MicDisconnectFeedback.pill(atMs: 42400)
+        XCTAssertEqual(state.confirmationText, warning)
+        snapshot(state, jobs: [(id, "live", "delivering")])
+        XCTAssertNil(state.microphoneTakeID)
+        state.handleEvent(["type": "transcription", "take_id": id, "job_kind": "live",
+            "delivery_id": id, "text": "Words before disconnect"])
+
+        XCTAssertEqual(pasted, ["Words before disconnect"])
+        XCTAssertEqual(state.latestDictationInsertionStatus, .pasted)
+        XCTAssertEqual(commands.last?["delivery_id"] as? String, id)
+        XCTAssertEqual(state.confirmationText, warning)
+        XCTAssertNil(state.pendingMicDisconnectNotice)
+    }
+
     func testF5StartsNewCaptureDuringHistoryAndNeverSendsHistoryCancel() throws {
         let state = makeState()
         var commands: [[String: Any]] = []
@@ -94,6 +175,114 @@ final class RecordingJobOwnershipTests: XCTestCase {
         XCTAssertFalse(commands.contains { $0["cmd"] as? String == "cancel" })
         state.cancel()
         XCTAssertEqual(commands.last?["take_id"] as? String, takeID)
+    }
+
+    @MainActor
+    func testUnsavedRecoveryFromLatestIsCopyOnlyAndKeepsItsOriginalTime() throws {
+        let state = makeState()
+        let menu = PillContextMenuController()
+        menu.unsavedRecoverySource = state
+        menu.now = { Date(timeIntervalSince1970: 120) }
+        var commands: [[String: Any]] = []
+        var writes: [String] = []
+        state.sendCommand = { commands.append($0) }
+        state.controlLayerEventWriter = { _, _ in }
+        state.frontmostAppProvider = { nil }
+        state.pasteHandler = { _ in XCTFail("History must never insert this result"); return false }
+        state.pasteboardWriter = { writes.append($0) }
+        state.pasteboardStringProvider = { writes.last }
+        state.onHistoryArchiveChange = { _ in XCTFail("The archive transaction rolled back") }
+        state.retranscribeLastCapture()
+        let id = try XCTUnwrap(commands.first?["id"] as? String)
+        snapshot(state, jobs: [(id, "history", "processing")])
+        state.handleEvent(["type": "ack", "command": "retranscribe_last", "id": id, "outcome": "accept"])
+        let warning = "voicebar archive finalization failed: archive-operation-failed"
+        state.handleEvent(["type": "error", "take_id": id, "job_kind": "history",
+            "message": warning, "recoverable": true])
+        let words = "  Keep these words.\r\nשלום fu…\n"
+        let final: [String: Any] = ["type": "transcription", "take_id": id, "job_kind": "history",
+            "text": words, "unsaved_recovery": ["created_at": "1970-01-01T00:00:00.000Z"]]
+        state.handleEvent(final)
+        // The job still owns its projected state until queue removal.
+        snapshot(state, jobs: [(id, "history", "processing")])
+        snapshot(state, jobs: [])
+        state.handleEvent(final)
+        XCTAssertTrue((state.errorMessage ?? state.confirmationText ?? "").contains(warning))
+        XCTAssertTrue(state.recentTranscriptionEntries.isEmpty)
+        XCTAssertNil(state.lastDictationCardEntry)
+        XCTAssertFalse(commands.contains { $0["cmd"] as? String == "dictation_delivered" })
+        XCTAssertTrue(writes.isEmpty)
+        let items = menu.makeNotchMenu().items.filter { $0.title.hasPrefix("Copy unsaved transcript") }
+        XCTAssertEqual(items.count, 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertTrue(item.title.contains("2 min ago"))
+
+        // A menu already open must still copy its own result after a later take.
+        let later = RecentTranscriptionEntry(text: "Later take.", recordingPath: "/synthetic/later/audio.wav")
+        state.recentTranscriptionEntries = [later]
+        _ = item.target?.perform(item.action, with: item)
+        XCTAssertEqual(writes, [words])
+        XCTAssertEqual(state.latestReusableTranscript, later.text)
+        XCTAssertEqual(state.recentTranscriptionEntries, [later])
+        state.handleEvent(final)
+        _ = item.target?.perform(item.action, with: item)
+        XCTAssertEqual(writes, [words], "A duplicate final or stale menu must not redeliver")
+        XCTAssertFalse(menu.makeMenu().items.contains { $0.title.hasPrefix("Copy unsaved transcript") })
+    }
+
+    @MainActor
+    func testUnsavedRecoveryDoesNotReplaceAnActiveTakeOrAnEarlierSavedTranscript() throws {
+        let state = makeState()
+        let menu = PillContextMenuController()
+        menu.unsavedRecoverySource = state
+        let saved = RecentTranscriptionEntry(text: "Saved words.", recordingPath: "/synthetic/original/audio.wav")
+        state.recentTranscriptionEntries = [saved]
+        state.onHistoryArchiveChange = { _ in XCTFail("No archive write succeeded") }
+        state.controlLayerEventWriter = { _, _ in }
+        state.frontmostAppProvider = { nil }
+        state.sendCommand = { _ in }
+        snapshot(state, jobs: [("retry", "history", "processing"), ("new", "live", "capturing")], mic: "new")
+        state.handleEvent(["type": "transcription", "partial": true, "take_id": "new",
+            "job_kind": "live", "text": "In progress"])
+        state.handleEvent(["type": "error", "take_id": "retry", "job_kind": "history",
+            "message": "voicebar archive finalization failed: EIO", "recoverable": true])
+        state.handleEvent(["type": "transcription", "take_id": "retry", "job_kind": "history",
+            "text": "Recovered.", "unsaved_recovery": ["created_at": "2026-06-25T10:11:12.000Z"]])
+        snapshot(state, jobs: [("new", "live", "capturing")], mic: "new")
+        state.handleEvent(["type": "transcription", "take_id": "other", "job_kind": "history",
+            "text": "Unmarked pathless result."])
+        XCTAssertEqual(state.mode, .recording)
+        XCTAssertEqual(state.microphoneTakeID, "new")
+        XCTAssertEqual(state.transcript, "In progress")
+        XCTAssertEqual(state.recentTranscriptionEntries, [saved])
+        XCTAssertEqual(menu.makeDockMenu().items.filter { $0.title.hasPrefix("Copy unsaved transcript") }.count, 1)
+    }
+
+    @MainActor
+    func testUnsavedRecoveryRemainsAvailableIfCopyIsUnconfirmed() throws {
+        let state = makeState()
+        let menu = PillContextMenuController()
+        menu.unsavedRecoverySource = state
+        state.controlLayerEventWriter = { _, _ in }
+        var writes: [String] = []
+        state.pasteboardWriter = { writes.append($0) }
+        state.pasteboardStringProvider = { nil }
+        state.handleEvent(["type": "transcription", "job_kind": "history", "take_id": "first",
+            "text": "First.", "unsaved_recovery": [String: String]()])
+        let first = try XCTUnwrap(menu.makeMenu().item(withTitle: "Copy unsaved transcript"))
+        state.handleEvent(["type": "transcription", "job_kind": "history", "take_id": "second",
+            "text": "Second.", "unsaved_recovery": ["created_at": "2026-06-25T10:11:12.000Z"]])
+        _ = first.target?.perform(first.action, with: first)
+        XCTAssertEqual(writes, ["First."])
+        XCTAssertNotEqual(state.confirmationText, "Copied")
+        XCTAssertEqual(menu.makeMenu().items.filter { $0.title.hasPrefix("Copy unsaved transcript") }.count, 2)
+        state.pasteboardStringProvider = { writes.last }
+        _ = first.target?.perform(first.action, with: first)
+        let remaining = menu.makeMenu().items.filter { $0.title.hasPrefix("Copy unsaved transcript") }
+        XCTAssertEqual(remaining.count, 1)
+        let second = try XCTUnwrap(remaining.first)
+        _ = second.target?.perform(second.action, with: second)
+        XCTAssertEqual(writes, ["First.", "First.", "Second."])
     }
 
     func testChangedOriginalTargetDeliversToReadyFocusAndLaterTakeStillDelivers() throws {
@@ -438,6 +627,74 @@ final class RecordingJobOwnershipTests: XCTestCase {
         XCTAssertEqual(state.microphoneTakeID, b)
         XCTAssertEqual(state.mode, .recording)
         assertNoDrainRefusal(state)
+    }
+
+    @MainActor
+    func testDeferredDisconnectReleaseWhileQueuedStopsAtOpen() throws {
+        let state = makeState()
+        state.frontmostAppProvider = { nil }
+        let router = VoiceBarCommandRouter(voiceState: state)
+        var commands: [[String: Any]] = []
+        state.sendCommand = { commands.append($0) }
+        snapshot(state, jobs: [("A", "live", "draining")], mic: "A")
+        router.handleHotkeyHoldStart()
+        let b = try XCTUnwrap(state.queuedRecordingTakeID)
+        XCTAssertEqual(state.activeCaptureTakeID, b)
+
+        // Deliver key-up strictly between removal and the next command hello.
+        state.setConnectionStatus(false)
+        XCTAssertEqual(state.mode, .disconnected)
+        router.handleHotkeyHoldEnd(holdDuration: 1)
+        state.prepareForCommandOwner()
+        state.setConnectionStatus(true)
+        XCTAssertFalse(commands.contains { $0["cmd"] as? String == "record" })
+        snapshot(state, jobs: [])
+        let starts = commands.filter { $0["cmd"] as? String == "record" }
+        XCTAssertEqual(starts.compactMap { $0["take_id"] as? String }, [b])
+        XCTAssertFalse(commands.contains { $0["cmd"] as? String == "stop" })
+
+        micOpened(state, id: b, jobs: [(b, "live", "capturing")])
+        let stops = commands.filter { $0["cmd"] as? String == "stop" }
+        XCTAssertEqual(stops.count, 1)
+        XCTAssertEqual(stops.first?["take_id"] as? String, b)
+        XCTAssertEqual(stops.first?["physical_press"] as? Bool, true)
+        XCTAssertEqual(state.mode, .transcribing)
+    }
+
+    @MainActor
+    func testDeferredDisconnectAfterAcceptBeforeOpenAllowsNextTake() throws {
+        let state = makeState()
+        state.frontmostAppProvider = { nil }
+        var commands: [[String: Any]] = []
+        state.sendCommand = { commands.append($0) }
+        snapshot(state, jobs: [("A", "live", "draining")], mic: "A")
+        state.record(pressToTalk: true)
+        let b = try XCTUnwrap(state.queuedRecordingTakeID)
+        snapshot(state, jobs: [("A", "live", "processing")])
+        let start = try XCTUnwrap(commands.last { $0["cmd"] as? String == "record" })
+        XCTAssertEqual(start["take_id"] as? String, b)
+        let id = try XCTUnwrap(start["id"] as? String)
+        XCTAssertEqual(state.pendingIntent?.id, id)
+        state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": id])
+        XCTAssertNil(state.pendingIntent)
+        XCTAssertNil(state.microphoneTakeID)
+
+        // The old owner accepted B but never sent a mic-open or level event.
+        state.setConnectionStatus(false)
+        state.prepareForCommandOwner()
+        state.setConnectionStatus(true)
+        snapshot(state, jobs: [])
+        XCTAssertEqual(state.mode, .idle)
+        XCTAssertNil(state.activeCaptureTakeID)
+        XCTAssertEqual(commands.filter { $0["cmd"] as? String == "record" }.count, 1)
+
+        commands.removeAll()
+        state.record(pressToTalk: true)
+        let starts = commands.filter { $0["cmd"] as? String == "record" }
+        XCTAssertEqual(starts.count, 1)
+        let c = try XCTUnwrap(starts.first?["take_id"] as? String)
+        XCTAssertNotEqual(c, b)
+        XCTAssertEqual(state.activeCaptureTakeID, c)
     }
 
     func testQueuedStartFailureRetiresOpeningIntentAndAllowsRecovery() throws {

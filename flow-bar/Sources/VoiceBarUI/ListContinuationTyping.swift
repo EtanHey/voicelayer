@@ -26,10 +26,10 @@ public enum ListContinuationReading: Equatable {
 /// AIDEV-NOTE (lane T7, 2026-11-13): a rich composer that continues a list on a line break (T3 Code:
 /// `splitOrLiftListItem` in rich mode, `listContinuationForEnter` in plain mode) inserts its own "2. "
 /// when we type Shift+Return after "1. …", and then we typed ours: "2. 2. …" (take bb63b989). The
-/// delivery stays typed — the pasteboard is never touched — but at each line break that precedes a
-/// list line the typing pauses, reads the focused element back over AX, and drops our marker only when
-/// the editor provably inserted the same one at exactly that place. Text without such a break is
-/// typed exactly as before, in one batch.
+/// delivery stays typed — the pasteboard is never touched. For consecutive lists we pause at each
+/// break before a list line and drop our marker only when AX proves the editor inserted the same
+/// one at exactly that place. Incompatible markers and notes between items can require one
+/// guarded batch instead.
 public enum ListContinuationTyping {
     /// Bullet glyphs a rich editor paints (and AX reports) for a bullet item it created itself.
     static let paintedBulletMarkers = ["• ", "◦ ", "▪ "]
@@ -77,6 +77,29 @@ public enum ListContinuationTyping {
         return segments
     }
 
+    /// Keep probing earlier lists. Batch from the start of the first list we cannot
+    /// follow, including the initial introduction if there was no list reset.
+    static func singleBatchStart(in plan: [ListContinuationSegment]) -> Int? {
+        var listStart = 0
+        for (index, segment) in plan.dropLast().enumerated() {
+            // The first segment has no leadingMarker, even when item one starts the text.
+            guard let prefix = segment.leadingMarker ?? marker(atStartOf: segment.text[...]) else { continue }
+            // Exclude the break before the next item. Only an empty line clears the editor's
+            // automatic marker. Even one space keeps it and changes the readback.
+            let lines = segment.text.dropLast().split(maxSplits: 2, omittingEmptySubsequences: false,
+                                                      whereSeparator: \.isNewline)
+            if lines.count > 1 {
+                if !lines[1].isEmpty { return listStart }
+                listStart = index + 1
+                continue
+            }
+            // A continuing editor increments the number but keeps its punctuation, or repeats the bullet.
+            let expected = Int(prefix.dropLast(2)).map { "\($0 + 1)\(prefix.suffix(2))" } ?? prefix
+            if plan[index + 1].leadingMarker != expected { return listStart }
+        }
+        return nil
+    }
+
     /// Markers that count as "the same one" as `ours` when the editor inserted them.
     static func equivalentEditorMarkers(for ours: String) -> [String] {
         ours.first.map { "-*+".contains($0) } == true ? [ours] + paintedBulletMarkers : [ours]
@@ -88,8 +111,10 @@ public enum ListContinuationTyping {
     /// the break and the editor's marker — up to the one trailing line break a rich editor reports for an
     /// empty last paragraph. Anything else is `.unknown`.
     public static func read(before: String, after: String, typedLine: String, nextMarker: String) -> ListContinuationReading {
+        // SynthesizedTyping sends one space for a tab. Only normalize our expected insertion.
         let normalized = typedLine.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
             .joined(separator: "\n")
+            .replacingOccurrences(of: "\t", with: " ")
         // A rich editor repaints our own leading bullet too ("- Passport" reads "• Passport").
         var typedForms = [Array(normalized)]
         if let own = marker(atStartOf: normalized[...]), own.count < normalized.count {

@@ -145,38 +145,6 @@ def download_audio(
     return wav_files
 
 
-def detect_music(wav_path: Path) -> bool:
-    """Simple heuristic: check if audio has significant non-speech energy.
-
-    Uses spectral analysis via ffprobe to detect music/background noise.
-    Returns True if Demucs separation is recommended.
-    """
-    # AIDEV-NOTE: This is a basic heuristic. For production, consider using
-    # a dedicated music detection model. For podcast audio (like t3dotgg),
-    # this should return False → skip Demucs.
-    try:
-        result = subprocess.run(
-            [
-                resolve_media_binary("ffprobe"), "-v", "quiet",
-                "-print_format", "json",
-                "-show_format",
-                str(wav_path),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        info = json.loads(result.stdout)
-        # If audio is very short or can't be analyzed, skip Demucs
-        duration = float(info.get("format", {}).get("duration", 0))
-        if duration < 10:
-            return False
-    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, KeyError):
-        pass
-
-    return False  # Default: assume clean audio, skip Demucs
-
-
 def run_demucs(wav_path: Path, output_dir: Path) -> Path:
     """Run Demucs vocal separation — extracts vocals from mixed audio."""
     print(f"[voicelayer] Running Demucs vocal separation on: {wav_path.name}")
@@ -552,18 +520,11 @@ def run_pipeline(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     # Stage 2: Optional Demucs vocal separation
-    processed_files = []
-    if args.demucs or (not args.skip_demucs and not args.single_speaker):
+    if args.demucs:
         print("\n=== Stage 2: Demucs Vocal Separation ===")
         demucs_dir = voice_dir / "demucs_output"
-        for wav in wav_files:
-            if args.demucs or detect_music(wav):
-                pipeline_config["demucs"] = True
-                processed = run_demucs(wav, demucs_dir)
-                processed_files.append(processed)
-            else:
-                print(f"[voicelayer] Skipping Demucs for {wav.name} (clean audio)")
-                processed_files.append(wav)
+        pipeline_config["demucs"] = True
+        processed_files = [run_demucs(wav, demucs_dir) for wav in wav_files]
     else:
         print("\n=== Stage 2: Demucs — SKIPPED (clean audio) ===")
         processed_files = wav_files
@@ -572,10 +533,10 @@ def run_pipeline(args: argparse.Namespace) -> None:
     print("\n=== Stage 3: VAD Segmentation ===")
     vad_segments_dir = voice_dir / "vad_segments"
     all_segments = []
-    for wav in processed_files:
+    for input_index, wav in enumerate(processed_files):
         segments = segment_with_vad(
             wav_path=wav,
-            output_dir=vad_segments_dir,
+            output_dir=vad_segments_dir / f"input_{input_index:04d}",
             min_segment_s=6.0,
             max_segment_s=30.0,
             merge_gap_ms=500,

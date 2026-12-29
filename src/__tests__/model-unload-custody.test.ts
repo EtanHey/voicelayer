@@ -91,11 +91,11 @@ test("polish retains idle child after both waits, retries and publishes stopped 
   let healthy = false, spawns = 0;
   const options = {
     env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.02" },
-    findBinary: () => "/fixture/mlx_lm.server", findPortOwnerPids: () => healthy ? [55114] : [],
+    findBinary: () => "/fixture/mlx_lm.server",
     isEndpointReady: async () => healthy, isProcessAlive: () => true,
     spawn: () => {
       spawns++; healthy = true;
-      return { pid: 55114, exited: spawns === 1 ? exited.promise : replacement.promise,
+      return { stdout: new Response("54321\n").body, pid: 55114, exited: spawns === 1 ? exited.promise : replacement.promise,
         kill: (signal?: NodeJS.Signals) => { signals.push(signal ?? "SIGTERM"); healthy = false; } };
     },
     appendEvent: () => {}, log: () => {}, sleep: async () => {},
@@ -124,11 +124,11 @@ test.each(["SIGTERM", "SIGKILL"] as const)("polish propagates %s failures and ke
   let healthy = false, spawns = 0, fail = true;
   const options = {
     env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
-    findPortOwnerPids: () => healthy ? [55115] : [], isEndpointReady: async () => healthy,
+    isEndpointReady: async () => healthy,
     isProcessAlive: () => true,
     spawn: () => {
       spawns++; healthy = true;
-      return { pid: 55115, exited: exited.promise, kill: (signal?: NodeJS.Signals) => {
+      return { stdout: new Response("54321\n").body, pid: 55115, exited: exited.promise, kill: (signal?: NodeJS.Signals) => {
         healthy = false;
         if (fail && signal === failedSignal) throw new Error(`fixture ${signal} refused`);
         if (!fail) exited.resolve(0);

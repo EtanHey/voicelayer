@@ -53,7 +53,9 @@ const REAL_TOOLS = [
   "dirname",
   "id",
   "mkdir",
-
+  "mktemp",
+  "mv",
+  "rm",
 ];
 
 const workspaces: string[] = [];

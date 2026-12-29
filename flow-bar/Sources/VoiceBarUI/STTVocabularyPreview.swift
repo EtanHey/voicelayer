@@ -311,6 +311,16 @@ public enum STTVocabularyCommandPayload {
         return payload
     }
 
+    public static func renameTerm(_ edit: DictionaryTermEdit) -> [String: Any]? {
+        guard let original = edit.original, !edit.trimmedCorrect.isEmpty,
+              !DictionaryTermEdit.sameTerm(original.canonical, edit.trimmedCorrect) else { return nil }
+        return [
+            "cmd": "vocab_rename_term", "from": original.canonical, "to": edit.trimmedCorrect,
+            "remove": edit.removedVariants.filter { original.variants.contains($0) },
+            "add": edit.trimmedWrong,
+        ]
+    }
+
     public static func addTerm(
         _ term: String,
         id: String? = nil
@@ -472,6 +482,19 @@ public struct DictionaryTermEdit: Equatable, Identifiable {
             return "Already a misheard spelling of \(owner.canonical)"
         }
         return nil
+    }
+
+    func renameConflicts(in entries: [STTDictionaryEntry]) -> Bool {
+        let key = Self.collisionKey(trimmedCorrect)
+        return entries.contains { entry in
+            guard !Self.sameTerm(entry.canonical, trimmedCorrect) else { return false }
+            return entry.variants.contains { variant in
+                if entry.canonical == original?.canonical {
+                    return !removedVariants.contains(variant) && Self.sameTerm(variant, trimmedCorrect)
+                }
+                return Self.collisionKey(variant) == key
+            }
+        }
     }
 
     private static func collisionKey(_ value: String) -> String {

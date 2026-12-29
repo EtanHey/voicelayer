@@ -45,7 +45,14 @@ for file in files:
         for name, server in data.get('mcpServers', {}).items():
             old_command = pathlib.Path(server.get('command', '')).name
             old_args = server.get('args', [])
-            on_bridge = old_command == 'voicelayer-mcp-bridge' or (old_command == 'bun' and any(pathlib.Path(arg).name in ('mcp-bridge.ts', 'voicelayer-mcp-bridge') for arg in old_args))
+            # A generic mcp-bridge.ts can belong to any project. Only migrate
+            # the dedicated launcher or the package's own Bun entry point.
+            on_bridge = old_command == 'voicelayer-mcp-bridge'
+            if old_command == 'bun' and isinstance(old_args, list) and len(old_args) == 1:
+                script = pathlib.Path(old_args[0])
+                on_bridge = (script.name == 'voicelayer-mcp-bridge' or
+                             script.parts[-4:] == ('node_modules', 'voicelayer-mcp', 'src', 'mcp-bridge.ts') or
+                             (bridge and script.is_absolute() and script == pathlib.Path(bridge).resolve()))
             voice_socat = old_command == 'socat' and 'UNIX-CONNECT:/tmp/voicelayer-mcp.sock' in old_args
             if not on_bridge and old_command != 'voicelayer-mcp' and not voice_socat:
                 continue

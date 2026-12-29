@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
+import { cleanupTranscriptionText } from "../stt-cleanup";
 
 import {
   classifyCorrectionContext,
@@ -9,6 +10,65 @@ import {
 } from "../stt-corrector";
 
 describe("stt-corrector", () => {
+  describe("rules preserve quantities and command arguments", () => {
+    const env = { ...process.env, QA_VOICE_STT_VOCABULARY_DISABLED: "1" };
+
+    function correct(input: string) {
+      const result = correctTranscriptionText(input, { mode: "rules", env });
+      expect(result.context).toBe("dictionary-heavy");
+      return result.text;
+    }
+
+    it("includes hyphenated tens in a decimal", () => {
+      expect(correct("voice bar costs twenty-five point six dollars")).toBe(
+        "VoiceBar costs 25.6 dollars",
+      );
+    });
+
+    it("keeps a decimal attached to its scale", () => {
+      expect(correct("voice bar processed two point five million words")).toMatch(
+        /^VoiceBar processed (?:2\.5 million|2500000|2,500,000) words$/,
+      );
+    });
+
+    it("keeps the last digit of a version before more", () => {
+      expect(correct("We use Voice Bar 2.1 more often")).toBe(
+        "We use VoiceBar 2.1 more often",
+      );
+    });
+
+    it("preserves prose, flag case and search text after a home path", () => {
+      expect(correct("Voice Bar, open ~/docs then run git log -S Foo")).toBe(
+        "VoiceBar, open ~/docs then run git log -S Foo",
+      );
+    });
+
+    it("preserves the same command when cleanup runs directly", () => {
+      const input = "Open ~/docs then run git log -S Foo";
+      expect(correctTranscriptionText(input, { mode: "rules", env })).toMatchObject({
+        context: "no-op",
+        text: input,
+      });
+      expect(cleanupTranscriptionText(input, env)).toBe(input);
+    });
+
+    it.each([
+      "Open ~/docs then run git log -S Foo",
+      "Open ~/docs then run rg -F FooBar",
+      "Open ~/docs then run git log --grep FooBar",
+    ])("keeps command arguments in %s", (input) => {
+      expect(correct(`Voice Bar, ${input}`)).toBe(`VoiceBar, ${input}`);
+    });
+
+    it.each([
+      "Keep the well-known phrase",
+      "Try a long-term plan",
+      "Read the step-by-step guide",
+    ])("keeps ordinary dashed prose in %s", (input) => {
+      expect(cleanupTranscriptionText(input, env)).toBe(input);
+    });
+  });
+
   it("defaults to off so callers can preserve existing cleanup behavior", () => {
     expect(getSTTCorrectorMode({})).toBe("off");
     expect(getSTTCorrectorMode({ QA_VOICE_CORRECTOR: "" })).toBe("off");

@@ -172,10 +172,18 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
     /// `goldenRenderAttempts` renders. Returns the changed-pixel count of each render; the last one is the verdict.
     static func goldenRenders(_ makeView: () -> AnyView, appearance: VoiceBarNotchAppearance, id: String,
                               expected: [UInt8]) throws -> [Int] {
+        try goldenRenders(id: id, expected: expected) {
+            try render(makeView(), appearance: appearance, name: "golden-\(id)")
+        }
+    }
+
+    /// The same bounded retry for the other drawers' goldens; `render` must use a fresh window each time.
+    static func goldenRenders(id: String, expected: [UInt8],
+                              render: () throws -> NSBitmapImageRep) throws -> [Int] {
         var counts: [Int] = []
         for attempt in 1 ... goldenRenderAttempts {
             if attempt > 1 { print("GOLDEN RERENDER attempt \(attempt)/\(goldenRenderAttempts) \(id)") }
-            let actual = try render(makeView(), appearance: appearance, name: "golden-\(id)")
+            let actual = try render()
             counts.append(try changedPixels(actual, expected))
             if counts[counts.count - 1] <= goldenPixelBudget { break }
             try keepMismatch(actual, id: "\(id)-render\(attempt)")
@@ -197,7 +205,7 @@ final class DictionaryNotchTrackDShotsTests: XCTestCase {
     /// Keeps a mismatching render under the package's ignored `.build.noindex/golden-mismatches/` for diagnosis.
     static func keepMismatch(_ bitmap: NSBitmapImageRep, id: String) throws {
         let directory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../.build.noindex/golden-mismatches/ui-dictionary").standardized
+            .appendingPathComponent("../../.build.noindex/golden-mismatches").standardized
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("\(id).png")
         try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)

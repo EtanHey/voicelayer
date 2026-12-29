@@ -45,6 +45,7 @@ REACHES_ORPHAN = frozenset({
     "src/log-rotation.ts", "src/speech-control.ts", "src/recording-provenance.ts",
     # Boot probes, child ownership and shutdown.
     "src/presence-daemon.ts", "src/presence-residency.ts", "src/recognizer-boot-warmup.ts",
+    "src/preview-pressure.ts",
     "src/recognizer-controller.ts", "src/stt.ts", "src/parakeet-server.ts", "src/parakeet-worker.py",
     "src/whisper-server.ts", "src/whisper-server-ownership.ts", "src/stt-polish-server.ts",
     "src/polish_copy_ahead.py", "src/stt-polish-daemon-status.ts", "src/tts.ts", "src/tts-health.ts",

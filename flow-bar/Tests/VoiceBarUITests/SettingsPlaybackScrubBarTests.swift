@@ -481,6 +481,48 @@ final class SettingsPlaybackScrubBarTests: XCTestCase {
         }
     }
 
+    private func uncachedSlotWidth(_ duration: TimeInterval) -> CGFloat {
+        let widestTotal = switch duration {
+        case ..<3600: "59:59"
+        case ..<36000: "9:59:59"
+        default: "99:59:59"
+        }
+        let clock = SettingsPlaybackScrubBar.teleprompterTextWidth(widestTotal, size: 10)
+        let suffix = SettingsPlaybackScrubBar.teleprompterTextWidth(" \(SettingsPlaybackScrubBar.growingNote)", size: 9)
+        return ceil(clock + suffix) + 2
+    }
+
+    func testTeleprompterSlotWidthsMatchOriginalMetrics() {
+        XCTAssertEqual(SettingsPlaybackScrubBar.growingNote, "so far")
+        let durations = boundaryDurations + [0, 3599.75, 3600.25, 35999.75, 36000.25, 36]
+        for duration in durations {
+            let expected = uncachedSlotWidth(duration)
+            let total = SettingsPlaybackScrubBar.teleprompterDurationLabel(duration)
+            let finalWidth = SettingsPlaybackScrubBar.teleprompterTextWidth(total, size: 10)
+            let growingWidth = finalWidth + SettingsPlaybackScrubBar.teleprompterTextWidth(" so far", size: 9)
+            // Both slots reserve the suffix even when the total becomes final.
+            for labelWidth in [growingWidth, finalWidth] {
+                let slot = SettingsPlaybackScrubBar.teleprompterLabelWidth(for: duration)
+                XCTAssertEqual(slot, expected, "duration \(duration)")
+                XCTAssertLessThanOrEqual(labelWidth, slot)
+            }
+        }
+    }
+
+    func testTeleprompterSlotLookupOnlySelectsCachedWidths() throws {
+        let bar = try source(named: "SettingsPlaybackScrubBar.swift")
+        let start = try XCTUnwrap(bar.range(of: "static func teleprompterLabelWidth("))
+        let end = try XCTUnwrap(bar.range(of: "\n    }", range: start.upperBound..<bar.endIndex))
+        let lookup = bar[start.upperBound..<end.lowerBound]
+        XCTAssertFalse(lookup.contains("teleprompterTextWidth("))
+        XCTAssertFalse(lookup.contains("slotWidth("))
+        for name in ["minuteSlotWidth", "singleHourSlotWidth", "doubleHourSlotWidth"] {
+            XCTAssertTrue(lookup.contains(name))
+            XCTAssertTrue(bar.contains("static let \(name) = slotWidth("))
+        }
+        XCTAssertTrue(bar.contains("static let growingNoteWidth = teleprompterTextWidth("))
+    }
+
     func testEachLabelSlotHoldsTheWidestLabelOfItsClockFormat() {
         for duration in boundaryDurations {
             let slot = SettingsPlaybackScrubBar.teleprompterLabelWidth(for: duration)

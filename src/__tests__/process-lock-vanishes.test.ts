@@ -88,6 +88,56 @@ describe("process lock file deleted under a live owner", () => {
     }
   });
 
+  it("a lost create followed by a missing file leaves the third live owner's record intact", () => {
+    const third = otherOwner();
+    // Only A (the child) sees the file hooks. B is this test process, C is a live sibling.
+    const script = join(dir, "contender.ts");
+    writeFileSync(script, `
+      import { mock } from "bun:test";
+      import * as real from "fs";
+      const fs = { ...real };
+      const [path, second, third] = process.argv.slice(2);
+      let lost = false;
+      let published = false;
+      mock.module("fs", () => ({ ...fs, default: fs,
+        linkSync(from, to) {
+          if (to !== path || lost) return fs.linkSync(from, to);
+          fs.writeFileSync(path, second, { flag: "wx" });
+          try { fs.linkSync(from, to); }
+          catch (error) {
+            if (error.code === "EEXIST") {
+              lost = true;
+              fs.unlinkSync(path);
+            }
+            throw error;
+          }
+        },
+        readFileSync(file, ...args) {
+          try { return fs.readFileSync(file, ...args); }
+          catch (error) {
+            if (file === path && lost && !published && error.code === "ENOENT") {
+              fs.writeFileSync(path, third, { flag: "wx" });
+              published = true;
+            }
+            throw error;
+          }
+        },
+      }));
+      const lock = await import(${JSON.stringify(PROCESS_LOCK_MODULE)});
+      const result = lock.acquireProcessLock(path, { killAlive: false });
+      console.log(JSON.stringify({ published, result }));
+    `);
+    const second = JSON.stringify({ pid: process.pid, startedAt: "second owner" });
+    const child = Bun.spawnSync([process.execPath, script, path, second, third], { env: process.env });
+    expect(child.exitCode, child.stderr.toString()).toBe(0);
+    const { published, result } = JSON.parse(child.stdout.toString());
+    expect(published).toBe(true);
+    expect({ result, record: readFileSync(path, "utf-8") }).toEqual({
+      result: { acquired: false, killedStale: false, stalePid: JSON.parse(third).pid },
+      record: third,
+    });
+  });
+
   it("a start that finds its own PID in the file holds the lock too", () => {
     writeFileSync(path, JSON.stringify({ pid: process.pid, startedAt: "earlier" }));
     expect(acquireProcessLock(path).acquired).toBe(true);

@@ -6,10 +6,14 @@ Prefix warming defaults on. With polish and its recording-start warm-up enabled,
 
 ## Managed launch
 
-On macOS 15+, Parakeet and managed copy-ahead polish (MLX-LM 0.31.3 with MLX 0.31.2) request GPU residency for ten minutes after load or priming and after each use. Set `VOICELAYER_STT_HOLD_MEMORY=0` to disable both holds.
+On macOS 15+, Parakeet and managed copy-ahead polish (MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0) request GPU residency for ten minutes after load or priming and after each use. Set `VOICELAYER_STT_HOLD_MEMORY=0` to disable both holds.
 Allow roughly 5 GiB combined. Each requests active bytes plus 64 MiB, capped at one eighth of Metal’s recommended working set. Parking and idle unload still take precedence.
 
-When the daemon starts with someone present, and on return from away, it starts the local polish server in the background alongside the recognizer. A take shares the owner check and launch. Maintenance leaves F5 free and does not move the voice activity clock. Boot while away skips this work. Model polish off, a custom endpoint or socket, `VOICELAYER_STT_POLISH_WARMUP=0` and Unload when idle all disable the early start. An existing listener keeps its port. A refusal or unreachable owner leaves only that step due for retry. A failed launch waits for demand or a new return. Parking or switching polish off cancels a pending start.
+After a warning releases polish, the daemon waits six minutes from the latest warning, beyond the five-minute window for repeated warnings. It remembers a boot or return during that wait. Critical pressure cancels recovery. When a background start is due, the daemon checks the current macOS pressure level asynchronously. Any level other than 1 defers the start for another minute. An unreadable level permits the start after the quiet interval. A recovery prime leaves GPU memory unwired until the first real request starts the ten-minute hold.
+
+Parakeet uses MLX Metal 0.32.4 or later to renew residency every 1.5 seconds. The native thread stays alive with the device and skips empty sets once the worker restores the default zero wired limit. Older or unidentified runtimes and managed polish use a half-second Python heartbeat during the hold.
+
+When the daemon starts with someone present, and on return from away, it starts the local polish server in the background alongside the recognizer. A take shares that launch. The launcher binds a system-assigned loopback port and reports it to the daemon over a pipe. The daemon sends managed requests only to that child, which exits when its input pipe closes. Maintenance leaves F5 free and does not move the voice activity clock. Boot while away skips this work. Model polish off, a custom endpoint or socket, `VOICELAYER_STT_POLISH_WARMUP=0` and Unload when idle all disable the early start. A refusal leaves only that step due for retry. A failed launch waits for demand or a new return. Parking or switching polish off cancels a pending start.
 
 This moves the memory cost of the managed `mlx-community/Qwen3-4B-Instruct-2507-4bit` model and its prompt cache to launch or return, even before the first dictation. Allow roughly 2.5 GiB for the primed process. The clone still follows its own keep-warm policy.
 
@@ -27,7 +31,7 @@ To restore the old launch behavior of checking for two similar readings 250 ms a
 
 ## Copy-ahead generation
 
-On by default, and independent of prefix warming. To turn it off, set `VOICELAYER_STT_POLISH_COPY_AHEAD=0` in the daemon environment before the next managed server launch. Unset, empty, whitespace-only, `1`, `true`, `yes` and `on` leave it on, ignoring case and surrounding whitespace. Any other value turns it off, so a mistyped off switch still works. With it off, the same launcher starts the server with stock generation and skips the copy-ahead hook.
+On by default, and independent of prefix warming. To turn it off, set `VOICELAYER_STT_POLISH_COPY_AHEAD=0` in the daemon environment before the next managed server launch. Unset, empty, whitespace-only, `1`, `true`, `yes` and `on` leave it on, ignoring case and surrounding whitespace. Any other value turns it off, so a mistyped off switch still works. With it off the same launcher uses stock generation.
 
 The launcher runs the installed `mlx_lm.server` with that script's own Python. It recognizes two pairs, MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0. Any other pair, newer or older, runs the server unchanged and says so in the log. Before adding a pair to `CHECKED` in [the launcher](../src/polish_copy_ahead.py), compare its replies token for token with stock generation on that Mac.
 
@@ -62,6 +66,30 @@ Daemon stderr carries these lines after `[voicelayer-polish]`. Under the VoiceBa
 | `copy-ahead unavailable, using stock launcher` | The server script could not be read or is not a Python script |
 | `copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts` | The server process ended without the daemon stopping it |
 | `copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts` | Two starts in a row passed the 120 s limit |
+
+The journal event `transcription.polish_server_ready` carries `copy_ahead`: true only if that server printed `copy-ahead installed`. The event records the port reported by the child.
+
+The daemon always gives the launcher both prompt cache limits. The launcher looks for them in the text of the installed `mlx_lm/server.py` at every launch and drops an option that is not there, or both if it cannot read the file. A stock launch instead asks `mlx_lm.server --help` every time, which takes about a second.
+
+## Fast start
+
+Most of a polish server's start goes into reading the same 1,383 tokens of fixed instructions. The copy-ahead launcher keeps the model's state after them in one file, `polish-fast-start.bin` (about 195 MiB) in the VoiceLayer state folder. The next start gives that state to its first request, which then reads only what follows.
+
+On by default, as part of the copy-ahead launcher. `VOICELAYER_STT_POLISH_FAST_START=0` turns it off from the next launch, with the same values as the copy-ahead switch. With copy-ahead off, or on a version pair it does not list, the fast start is off too. Switching it off leaves the file where it is, and it can be deleted at any time.
+
+**Only the instructions are saved.** The daemon passes the messages of its synthetic "Warm up." request to the launcher (`VOICELAYER_STT_POLISH_WARMUP_MESSAGES`, set by the daemon itself). The launcher turns them into tokens. The file is made only if the first request of a server equals those tokens one for one, and only up to the token where "Warm up." begins. After any other first request (a take, another system text, an earlier turn) that server saves nothing. It also neither saves nor loads if the request has any field the daemon does not send (`FIELDS` in `src/polish_fast_start.py`), or if the tokenizer has no chat template. The messages are the fixed, public instructions. They stand in the server process's environment, never in its arguments or the log. The state is copied from the memory the start has already filled, so a start from the file has the same bits as one that read the instructions, and the scores and words of later replies are the same.
+
+**It is used only if everything matches:** the format, MLX and MLX-LM versions, the chip, the kernel build, every model file (name, real path, size, modification time, change time, inode), and each instruction token, both with the launcher's own and with the actual request. The checksum of the whole file is compared before anything in it is looked at, and the content is plain numbers and JSON, so loading it cannot run code. The file must be a regular file of the same user that nobody else may read, of at most 1 GiB. In every other case the server reads the instructions as before, and replaces the file.
+
+**Writing** happens in the background once the server has been quiet for 2 s, and pauses while a request runs. The file is written under a private name (`polish-fast-start.<process ID>-<32 hex digits>.writing`) and moved into place, so two servers cannot disturb each other. Each write replaces the last file. It also removes unfinished files with exactly that form of name whose process has ended. A running writer keeps its file at any age. No other file is touched. Below 5 GiB of free disk space, or above 1 GiB for the file, nothing is written.
+
+| Line after `[voicelayer-polish]` | Meaning |
+|---|---|
+| `fast start used` | The first request started from the file |
+| `fast start not used (…), reading the instructions` | An ordinary start: `none saved`, `damaged`, `not private`, `over 1 GiB`, `unreadable`, `made by another version` or `other instructions` (also a request with other fields) |
+| `fast start saved for the next start` | The file was written |
+| `fast start not saved (…)` | Too little disk space, a file over 1 GiB, or an error. The next start is an ordinary one |
+| `fast start unavailable` | The hook could not load. Copy-ahead is not affected |
 
 ## Installed-app release gate
 

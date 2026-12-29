@@ -208,7 +208,10 @@ describe("release_only_diff.py on a real diff (safe side first)", () => {
     put("release-proofs/v2.4.7.json");
     chmodSync(join(dir, "release-proofs/v2.4.7.json"), 0o755);
     commit("executable");
-    expect(classify(b).err).toContain("git mode 100755");
+    const result = classify(b);
+    expect(result.err).toContain("git mode 100755");
+    expect(result.code).toBe(1);
+    expect(outFile()).toBe("release_only=false\n");
   });
 
   test("r2 #5: removing the executable bit from a proof is NOT release-only", () => {

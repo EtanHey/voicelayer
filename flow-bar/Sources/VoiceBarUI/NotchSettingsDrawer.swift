@@ -34,7 +34,6 @@ public enum NotchSettingsDrawerPresentation {
     public static let rowTrailingPadding: CGFloat = 10
     public static let titleFontSize: CGFloat = 13
     public static let detailFontSize: CGFloat = 11.5
-    public static let tabGlyphSize: CGFloat = 13
 
     /// The height, in History row units, a drawer opens at before its grip has resized it: expanded History's
     /// eight. C6 L2c (N16): the grip drags it taller, up to `maximumRows`, and it reopens at the height it was left
@@ -81,21 +80,6 @@ public enum NotchSettingsDrawerPresentation {
         case .transcription: "The local recognizer, its model and the processing options."
         case .general: "Permissions, the dictation key, your microphone and updates."
         }
-    }
-}
-
-/// One notch glyph in its own colour, with no outline (owner r1). The drawer's icons once vanished (N3, N12) because
-/// the panel's backing-scale pass asked SwiftUI's symbol image layers to redraw, which empties them; that is fixed
-/// in `VoiceBarBackingScaleSynchronizer` and guarded by `NotchGlyphRepaintN12Tests`, not by how the glyph is drawn.
-struct NotchGlyph: View {
-    let systemName: String
-    var pointSize: CGFloat = NotchSettingsDrawerPresentation.tabGlyphSize
-    let color: Color
-
-    var body: some View {
-        Image(systemName: systemName)
-            .font(.system(size: pointSize, weight: .semibold))
-            .foregroundStyle(color)
     }
 }
 

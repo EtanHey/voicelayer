@@ -209,20 +209,15 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         for scenario in Scenario.allCases {
             for appearance in [VoiceBarNotchAppearance.dark, .light] {
                 let id = "\(scenario.rawValue)-\(appearance == .dark ? "dark" : "light")"
-                let actual = try Self.render(Self.drawer(scenario, appearance: appearance), appearance: appearance,
-                                             height: 760, name: "golden-\(id)")
-                let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
+                let render = { try Self.render(Self.drawer(scenario, appearance: appearance), appearance: appearance,
+                                               height: 760, name: "golden-\(id)") }
                 let reference = references.appendingPathComponent("\(id).png")
-                if record { try png.write(to: reference) }
-                let expected = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)")
-                let a = try Self.rgba(actual), e = try Self.rgba(expected)
-                var changed = Int.max
-                if a.count == e.count {
-                    changed = stride(from: 0, to: a.count, by: 4).filter { offset in
-                        (0 ..< 4).contains { abs(Int(a[offset + $0]) - Int(e[offset + $0])) > 16 }
-                    }.count
-                }
-                XCTAssertLessThanOrEqual(changed, 25, "\(id): \(changed) pixels changed")
+                if record { try XCTUnwrap(render().representation(using: .png, properties: [:])).write(to: reference) }
+                let expected = try Self.rgba(XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)"))
+                // A render is sometimes laid out wrong under load; see the track D goldens (w12).
+                let counts = try DictionaryNotchTrackDShotsTests.goldenRenders(id: id, expected: expected, render: render)
+                XCTAssertLessThanOrEqual(counts.last!, DictionaryNotchTrackDShotsTests.goldenPixelBudget,
+                                         "\(id): pixels changed in each of \(counts.count) fresh renders: \(counts)")
             }
         }
     }

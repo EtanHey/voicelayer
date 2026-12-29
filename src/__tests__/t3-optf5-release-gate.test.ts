@@ -52,6 +52,8 @@ function writeInfoPlist(path: string, fields: Record<string, string>) {
 // it is gone (or after 10 minutes), so an interrupted hook cannot leak it or its fixture parent
 // (the parent shell's `wait` returns when this child exits).
 const SYNTHETIC_DAEMON = `const owner = ${process.pid};
+import { writeFileSync } from "node:fs";
+writeFileSync(process.env.FIXTURE_READY!, String(process.pid));
 setInterval(() => { try { process.kill(owner, 0); } catch { process.exit(0); } }, 250);
 setTimeout(() => process.exit(0), 600_000); // synthetic daemon
 `;
@@ -746,12 +748,19 @@ const liveFakeVoiceBars = new Set<ReturnType<typeof Bun.spawn>>();
 function launchFakeVoiceBar(app: string, interpreter = "/bin/bash", script = join(app, "Contents", "Resources", "src", "mcp-server-daemon.ts")) {
   mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
   if (!existsSync(join(app, "Contents", "MacOS", "VoiceBar"))) symlinkSync(interpreter, join(app, "Contents", "MacOS", "VoiceBar"));
+  // Darwin uses microsecond kernel start times. Finish installing before
+  // spawning, then wait for the actual script to load before replacing it.
+  const ready = join(runtimeRoot, crypto.randomUUID());
   const proc = Bun.spawn(
     [join(app, "Contents", "MacOS", "VoiceBar"), "-c", '"$1" run "$2" & wait', "fixture", fixtureBun(), script],
-    { stdout: "ignore", stderr: "ignore", env: process.env },
+    { stdout: "ignore", stderr: "ignore", env: { ...process.env, FIXTURE_READY: ready } },
   );
   liveFakeVoiceBars.add(proc);
-  sleepSync(300); // let the daemon-like child appear
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(ready)) {
+    if (proc.exitCode !== null || Date.now() >= deadline) throw Error("fixture daemon did not load");
+    sleepSync(10);
+  }
   return proc;
 }
 
@@ -1173,7 +1182,8 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     const swapped = makeApp(join(dir, "swapped"));
     const old = launchFakeVoiceBar(swapped);
     try {
-      sleepSync(1_100);
+      // Non-Darwin probes only see whole seconds. Keep the original separation there.
+      if (process.platform !== "darwin") sleepSync(1_100);
       // Re-install the bundle under the running process.
       writeInfoPlist(join(swapped, "Contents", "Info.plist"), {
         CFBundleShortVersionString: version,
@@ -1197,7 +1207,6 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     mkdirSync(join(staged, "Contents", "MacOS"), { recursive: true });
     symlinkSync("/bin/zsh", join(staged, "Contents", "MacOS", "VoiceBar"));
     const live = makeApp(join(root, "live"));
-    sleepSync(1_100);
     const old = launchFakeVoiceBar(live);
     try {
       Bun.spawnSync(["mv", live, join(root, "live-old.app")], { env: process.env });
@@ -1228,14 +1237,13 @@ exec /bin/ps "$@"
 
   macosProcessTest("a stale daemon after its script is replaced refuses even with an unchanged plist and executable", async () => {
     const app = makeApp(join(dir, "daemon-swap"));
-    sleepSync(1_100);
     const old = launchFakeVoiceBar(app);
     try {
-      sleepSync(1_100);
       writeFileSync(join(app, "Contents", "Resources", "src", "mcp-server-daemon.ts"), "// newer daemon\n");
       const r = start(producerFixture(app));
       expect(r.code).not.toBe(0);
       expect(r.err).toContain("mcp-server-daemon");
+      expect(r.err).toContain("older than the installed daemon script");
       expect(existsSync(join(dir, "state.json"))).toBe(false);
     } finally {
       await stopFakeVoiceBar(old);
@@ -1244,7 +1252,6 @@ exec /bin/ps "$@"
 
   macosProcessTest("a daemon child using a script outside the installed Resources refuses", async () => {
     const app = makeApp(join(dir, "outside-daemon"));
-    sleepSync(1_100);
     const outside = join(dir, "mcp-server-daemon.ts");
     writeFileSync(outside, SYNTHETIC_DAEMON);
     const child = launchFakeVoiceBar(app, "/bin/bash", outside);
@@ -1252,6 +1259,7 @@ exec /bin/ps "$@"
       const r = start(producerFixture(app));
       expect(r.code).not.toBe(0);
       expect(r.err).toContain("mcp-server-daemon");
+      expect(r.err).toContain("is not running bun run");
     } finally {
       await stopFakeVoiceBar(child);
     }
@@ -1264,7 +1272,6 @@ exec /bin/ps "$@"
     writeFileSync(outside, `${SYNTHETIC_DAEMON}// outside bundle\n`);
     rmSync(script);
     symlinkSync(outside, script);
-    sleepSync(1_100);
     const child = launchFakeVoiceBar(app);
     try {
       const r = start(producerFixture(app));

@@ -1,5 +1,7 @@
 # VoiceBar 2.3 QA build
 
+> Written for version 2.3.0.
+
 This builds a real daemon/hotkey app, not the old UIE2E-only preview. Merge the
 version PR first. The stacked handover PR owns switch/restore/status and M1 acceptance.
 

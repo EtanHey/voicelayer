@@ -724,7 +724,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(spyRouter.handledURLs.map(\.absoluteString), ["voicebar://stop-recording"])
     }
 
-    func testAppDelegateSuppressesLaunchGraceNativeHotkeyStarts() {
+    func testAppDelegateRoutesNativeHoldDuringLaunchGrace() {
         let app = AppDelegate()
         let spyRouter = SpyCommandRouter()
         app.commandRouter = spyRouter
@@ -734,8 +734,86 @@ final class VoiceBarCommandRouterTests: XCTestCase {
 
         app.handleHotkeyHoldStart()
 
-        XCTAssertEqual(spyRouter.holdStartCount, 0)
-        XCTAssertEqual(app.voiceState.hotkeyPhase, .idle)
+        XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding)
+    }
+
+    private func launchGraceDelegate() -> AppDelegate {
+        let app = AppDelegate()
+        app.externalStartCommandGraceDeadline = CFAbsoluteTimeGetCurrent() + 60
+        app.hotkeyEnabled = true
+        app.voiceState.hotkeyEnabled = true
+        app.voiceState.frontmostAppProvider = { nil }
+        return app
+    }
+
+    func testLaunchGraceNativeKeyDownStartsOneHold() {
+        let app = launchGraceDelegate()
+        let router = SpyCommandRouter()
+        app.commandRouter = router
+        app.configureHotkeyCallbacksForTesting()
+
+        app.handleHotkeyKeyDown(from: .native)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .pressing)
+        runMainLoop(until: { router.holdStartCount == 1 })
+        app.handleHotkeyKeyUp(from: .native)
+        XCTAssertEqual(router.holdStartCount, 1)
+        XCTAssertEqual(router.holdEndCount, 1)
+    }
+
+    func testLaunchGraceDictationSideButtonStartsOneHold() {
+        let app = launchGraceDelegate()
+        let router = SpyCommandRouter()
+        app.commandRouter = router
+        app.configureHotkeyCallbacksForTesting()
+
+        app.handleHotkeyMouseDown(from: .native)
+        runMainLoop(until: { router.holdStartCount == 1 })
+        app.handleHotkeyMouseUp(from: .native)
+        XCTAssertEqual(router.holdStartCount, 1)
+        XCTAssertEqual(router.holdEndCount, 1)
+    }
+
+    func testLaunchGraceAlreadyHeldKeyIgnoresOrphanRepeats() {
+        for keycode in HotkeyManager.defaultTargetKeycodes {
+            var sequence = HotkeySequenceState()
+            func down(repeatValue: Int64) -> HotkeyAction {
+                sequenceAwareHotkeyAction(
+                    type: .keyDown, keycode: keycode, flags: [], autorepeat: repeatValue,
+                    targetKeycodes: HotkeyManager.defaultTargetKeycodes, useModifierMode: false,
+                    currentModifierFlags: [], sequenceState: &sequence
+                )
+            }
+            XCTAssertEqual(down(repeatValue: 1), .ignore)
+            XCTAssertEqual(down(repeatValue: 1), .ignore)
+            XCTAssertEqual(down(repeatValue: 0), .keyDown)
+        }
+    }
+
+    func testLaunchGraceFailedPressDoesNotRecordOnReconnect() throws {
+        let app = launchGraceDelegate()
+        app.configureHotkeyCallbacksForTesting()
+        let state = app.voiceState
+        XCTAssertFalse(state.isConnected)
+        var attempts: [[String: Any]] = []
+        state.sendCommand = { command in
+            if command["cmd"] as? String == "record" { attempts.append(command) }
+        }
+
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { !attempts.isEmpty })
+        state.handleCommandDeliveryFailure(try XCTUnwrap(attempts.first))
+        XCTAssertEqual(state.errorMessage, "VoiceLayer is starting")
+        XCTAssertNil(state.pendingIntent)
+        XCTAssertEqual(state.hotkeyPhase, .idle)
+
+        state.setConnectionStatus(true)
+        app.handleHotkeyKeyUp(from: .native)
+        state.handleEvent(["type": "state", "state": "idle"])
+        XCTAssertTrue(state.isConnected)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNil(state.queuedRecordingTakeID)
+        XCTAssertNotEqual(state.mode, .recording)
     }
 
     func testAppDelegateRoutesHotkeyCallbacksThroughInjectedRouterWithoutDirectStateMutation() {

@@ -2,7 +2,7 @@ import { withChildFixtureEnv } from "./setup/child-env";
 import { describe, expect, it, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
 import { randomUUID } from "crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { assertNoCanaryDiagnostics, canaryChildEnv, diagnosticLeaks, streamLeaks } from "./setup/privacy-canary";
 import * as outro from "../stt-outro-gate";
@@ -78,6 +78,16 @@ const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
       db.query("INSERT INTO diagnostics VALUES (?)").run("CANARY-TXT-detector");
       db.close();
       expect(diagnosticLeaks(root, ["CANARY-TXT-detector"]).sort()).toEqual(["daemon.log", "debug.log", "journal.db"]);
+      // The replay list is private content only in its own folder and only while its owner alone can read it.
+      const replay = join(root, "state/media/voicelayer-history.json");
+      mkdirSync(join(root, "state/media"), { recursive: true });
+      writeFileSync(replay, "CANARY-TXT-detector", { mode: 0o600 });
+      expect(diagnosticLeaks(root, ["CANARY-TXT-detector"])).not.toContain("voicelayer-history.json");
+      chmodSync(replay, 0o644);
+      expect(diagnosticLeaks(root, ["CANARY-TXT-detector"])).toContain("voicelayer-history.json");
+      rmSync(replay);
+      writeFileSync(join(root, "state/voicelayer-history.json"), "CANARY-TXT-detector", { mode: 0o600 });
+      expect(diagnosticLeaks(root, ["CANARY-TXT-detector"])).toContain("voicelayer-history.json");
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 

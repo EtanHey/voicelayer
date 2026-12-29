@@ -137,6 +137,15 @@ function warnOnProfileDrift(profile: VoiceProfile, requestedName: string): void 
   );
 }
 
+// The clone CLI writes JSON double-quoted YAML scalars. Keep legacy plain
+// text and manual profiles with non-JSON escapes readable.
+function profileTranscript(value: string): string {
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value); } catch { /* legacy profile */ }
+  }
+  return value.replace(/^["']|["']$/g, "");
+}
+
 /**
  * Parse a simple YAML file into a VoiceProfile.
  * Handles the specific structure of profile.yaml without requiring a full YAML parser.
@@ -187,10 +196,7 @@ export function parseProfileYaml(content: string): VoiceProfile {
       }
       // Array item text field
       if (line.match(/^\s+text:/) && currentClip) {
-        currentClip.text = line
-          .replace(/^\s+text:\s*/, "")
-          .trim()
-          .replace(/^["']|["']$/g, "");
+        currentClip.text = profileTranscript(line.replace(/^\s+text:\s*/, "").trim());
         continue;
       }
       // End of array — next top-level key
@@ -211,6 +217,10 @@ export function parseProfileYaml(content: string): VoiceProfile {
     if (match) {
       const [, key, rawValue] = match;
       arrayKey = null;
+      if (key === "reference_text" && rawValue.trim().endsWith('"')) {
+        result[key] = profileTranscript(rawValue.trim());
+        continue;
+      }
       // Strip quotes and comments
       const value = rawValue
         .replace(/\s*#.*$/, "")

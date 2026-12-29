@@ -1,6 +1,24 @@
 import { expect, it } from "bun:test";
 import { TakeStageTimings, measureTakeStage, measureTakeStageAsync, withTakeStageTimings } from "../take-stage-timings";
 
+it("measures only the first stop through capture end and keeps the original take ID", () => {
+  let now = 10;
+  const a = new TakeStageTimings(() => now);
+  const b = new TakeStageTimings(() => now);
+  const id = "00000000-0000-4000-8000-000000000001";
+  a.stopSeen();
+  now = 15;
+  a.stopSeen();
+  b.captureEnded();
+  now = 37;
+  a.captureEnded();
+  now = 100;
+  expect(a.snapshot().stop_seen_to_capture_end).toBe(27);
+  expect(b.snapshot().stop_seen_to_capture_end).toBeUndefined();
+  expect(a.logLine([], id)).toContain("take_id=" + id + " stage_timings_ms=");
+  expect(b.logLine([], "invalid")).not.toContain("invalid");
+});
+
 it("splits nested gates out of decode and accumulates chunks without double counting", async () => {
   let now = 100;
   const take = new TakeStageTimings(() => now);

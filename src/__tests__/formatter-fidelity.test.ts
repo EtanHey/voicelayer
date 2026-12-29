@@ -6,6 +6,14 @@ import layoutCorpus from "./fixtures/layout-intent-corpus.json";
 for (const { input, old } of [...layoutCorpus.commands, ...layoutCorpus.percent]) {
   test(`matches OLD command/quantity bytes: ${input}`, () => expect(applyRules(input)).toBe(old));
 }
+// Before 2.4.25 the first text left a stray "Second" at the end of its line. An ordinal that a
+// spoken "new line" separates from its words now starts a list item, as it does without the command.
+for (const [input, expected] of [
+  ["Okay, first, check the build. Second, new line, run the tests.", "Okay\n1. Check the build.\n2. Run the tests."],
+  ["Okay, first, check the build. New line, run the tests.", "Okay, first, check the build\nRun the tests."],
+] as const) {
+  test(`reads a spoken new line beside an ordinal: ${input}`, () => expect(applyRules(input)).toBe(expected));
+}
 for (const { input, old } of layoutCorpus.legacyCommands) {
   test(`keeps OLD's non-command interpretation: ${input}`, () => {
     expect(old).not.toContain("\n");

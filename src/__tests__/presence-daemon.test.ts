@@ -69,6 +69,15 @@ test("after boot a failed async HID read is unreadable until the next refresh, n
 });
 
 test("the boot HID read is bounded", () => {
+  const spawn = spyOn(Bun, "spawnSync").mockImplementation(() => {
+    throw new Error("intercepted boot probe");
+  });
+  spies.push(spawn);
+  expect(residency.readHidIdleSeconds()).toBeNull();
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const [command, options] = spawn.mock.calls[0] as unknown as [string[], { timeout?: number }];
+  expect(command[0]).toBe("/usr/sbin/ioreg");
+  expect(options.timeout).toBe(residency.HID_SYNC_READ_TIMEOUT_MS);
   expect(residency.HID_SYNC_READ_TIMEOUT_MS).toBeGreaterThan(0);
   expect(residency.HID_SYNC_READ_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
 });

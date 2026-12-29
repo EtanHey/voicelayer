@@ -66,6 +66,7 @@ export function createSpeechControl(token: string, handle: (
     if (params.wait) {
       const outcome = await read.completion;
       if (outcome.error) throw new Error(outcome.error);
+      if (outcome.stopped) throw new Error("Speech stopped before completion");
     }
     return { id: read.id, status: params.wait ? "completed" : "started" };
   };

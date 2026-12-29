@@ -172,7 +172,6 @@ public struct VoiceBarNotchOperationalInput: Equatable {
     /// QUEUE1: pause/play alone is 1 slot; Next and the "+N" count widen the leading wing.
     public var readQueueLeadingSlotCount: Int
     public var confirmationText: String?
-    public var commandModeState: CommandModeState?
     public var activeClipMarker: ClipMarkerState?
     public var queueDepth: Int
     public var keepsPasteFlowEnvelope: Bool
@@ -209,7 +208,6 @@ public struct VoiceBarNotchOperationalInput: Equatable {
         isPlaybackPaused: Bool = false,
         readQueueLeadingSlotCount: Int = 1,
         confirmationText: String? = nil,
-        commandModeState: CommandModeState? = nil,
         activeClipMarker: ClipMarkerState? = nil,
         queueDepth: Int = 0,
         keepsPasteFlowEnvelope: Bool = false,
@@ -234,7 +232,6 @@ public struct VoiceBarNotchOperationalInput: Equatable {
         self.isPlaybackPaused = isPlaybackPaused
         self.readQueueLeadingSlotCount = readQueueLeadingSlotCount
         self.confirmationText = confirmationText
-        self.commandModeState = commandModeState
         self.activeClipMarker = activeClipMarker
         self.queueDepth = queueDepth
         self.keepsPasteFlowEnvelope = keepsPasteFlowEnvelope
@@ -308,7 +305,6 @@ public enum VoiceBarPresentation {
             // as well, the note's launcher shell already surfaces both.
             let collapsedNotice = isCollapsedIdle && !confirmation.isEmpty && (input.transientNote ?? "").isEmpty
             hasCompactStatus = collapsedNotice || !isCollapsedIdle && (!confirmation.isEmpty || hasWaitingReadQueue ||
-                input.commandModeState != nil ||
                 input.activeClipMarker != nil ||
                 input.queueDepth > 0 ||
                 input.keepsPasteFlowEnvelope ||
@@ -785,11 +781,9 @@ public enum VoiceBarPresentation {
     public static func transcriptPreviewText(
         mode: VoiceMode,
         confirmationText: String?,
-        commandModeState: CommandModeState?,
         activeClipMarker: ClipMarkerState?
     ) -> String? {
         guard mode == .idle,
-              commandModeState == nil,
               activeClipMarker == nil else {
             return nil
         }
@@ -841,28 +835,8 @@ public enum VoiceBarPresentation {
         hotkeyEnabled: Bool,
         errorMessage: String?,
         transcribingStatusText: String? = nil,
-        commandModeState: CommandModeState?,
         activeClipMarker: ClipMarkerState?
     ) -> String {
-        if let commandModeState {
-            switch commandModeState.phase {
-            case .applying:
-                let promptText = commandModeState.prompt?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                return "Command: \((promptText?.isEmpty == false ? promptText! : "Apply to selection"))"
-            case .fallback:
-                return "Command fallback"
-            case .done:
-                return "Command applied"
-            case .error:
-                return "Command failed"
-            case .listening:
-                return "Command: listening"
-            case .capturing:
-                return "Command: capture selection"
-            }
-        }
-
         if let activeClipMarker {
             let label = activeClipMarker.label.trimmingCharacters(in: .whitespacesAndNewlines)
             return label.isEmpty ? "Clip marked" : "Clip marked: \(label)"

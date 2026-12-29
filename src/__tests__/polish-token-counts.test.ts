@@ -8,7 +8,10 @@ const counts = (prompt: number, cached: number) => ({
   prompt_tokens: prompt, prompt_tokens_details: { cached_tokens: cached },
 });
 
-async function exercise(replies: [string, unknown][], prefix = false, logThrows = false) {
+async function exercise(
+  replies: [string, unknown][],
+  { prefix = false, logThrows = false, expectedText = formatted } = {},
+) {
   const bodies: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -33,7 +36,7 @@ async function exercise(replies: [string, unknown][], prefix = false, logThrows 
       };
       expect((await warmPolishEndpoint(env)).status).toBe("warmed");
       const result = await polishTranscriptionText({ rawText: input, cleanedText: input, env });
-      expect(result).toMatchObject({ status: "applied", text: formatted });
+      expect(result).toMatchObject({ status: "applied", text: expectedText });
       await new Promise<void>(resolve => setImmediate(resolve));
       if (!enabled) expect(log.mock.calls).toHaveLength(0);
     }
@@ -47,18 +50,22 @@ async function exercise(replies: [string, unknown][], prefix = false, logThrows 
   }
 }
 
-it("logs only response counts and attempt metadata for warm-up, polish and both no-op retries", async () => {
+it("logs only response counts and attempt metadata for warm-up, polish and one no-op retry", async () => {
   const rows = await exercise([
     [".", counts(1401, 0)], [input, counts(1415, 1383)],
-    [input, counts(1450, 1373)], [formatted, counts(1450, 1449)],
-  ], true);
+    [input, counts(1450, 1373)],
+  ], { prefix: true, expectedText: input });
   const common = { event: "polish_token_counts", warm_prefix: true };
   expect(rows).toEqual([
     { ...common, kind: "warmup", attempt: 1, retry: null, prompt_tokens: 1401, cached_tokens: 0 },
     { ...common, kind: "polish", attempt: 1, retry: null, prompt_tokens: 1415, cached_tokens: 1383 },
     { ...common, kind: "polish", attempt: 2, retry: "noop", prompt_tokens: 1450, cached_tokens: 1373 },
-    { ...common, kind: "polish", attempt: 3, retry: "noop", prompt_tokens: 1450, cached_tokens: 1449 },
   ]);
+});
+
+it("delivers the punctuation added by the first retry", async () => {
+  const rows = await exercise([[".", null], [input, null], [formatted, null]]);
+  expect(rows.map(row => row.retry)).toEqual([null, null, "noop"]);
 });
 
 it("keeps the result and logs null counts for absent or malformed usage including a rejection retry", async () => {
@@ -75,5 +82,5 @@ it("keeps the result and logs null counts for absent or malformed usage includin
 });
 
 it("a failing log sink cannot turn a successful response into a failure", async () => {
-  expect(await exercise([[".", null], [formatted, counts(12, 5)]], false, true)).toHaveLength(2);
+  expect(await exercise([[".", null], [formatted, counts(12, 5)]], { logThrows: true })).toHaveLength(2);
 });

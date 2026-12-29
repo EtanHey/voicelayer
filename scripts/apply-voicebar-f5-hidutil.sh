@@ -6,27 +6,30 @@ readonly F5_SRC_DEC="30064771134" # 0x70000003E
 readonly DICTATION_SRC_DEC="51539607759" # 0xC000000CF
 readonly F18_DST_DEC="30064771181" # 0x70000006D
 
-if [[ -n "${VOICELAYER_HIDUTIL_CURRENT_MAPPING:-}" ]]; then
+# An explicitly empty dry-run fixture represents empty hidutil output.
+# Never let it fall through to the host's actual mappings.
+if [[ "${VOICELAYER_HIDUTIL_DRY_RUN:-0}" = 1 && "${VOICELAYER_HIDUTIL_CURRENT_MAPPING+x}" = x && -z "${VOICELAYER_HIDUTIL_CURRENT_MAPPING}" ]]; then
+  current_mapping_json='[]'
+elif [[ -n "${VOICELAYER_HIDUTIL_CURRENT_MAPPING:-}" ]]; then
   current_mapping_json="$VOICELAYER_HIDUTIL_CURRENT_MAPPING"
 else
-  current_mapping_json="$(
-    /usr/bin/hidutil property --get UserKeyMapping 2>/dev/null \
-      | /usr/bin/plutil -convert json -o - - 2>/dev/null \
-      || printf '[]'
-  )"
+  if ! raw_mapping="$(/usr/bin/hidutil property --get UserKeyMapping 2>/dev/null)"; then
+    echo "Cannot read UserKeyMapping. Leaving key mappings untouched." >&2
+    exit 1
+  fi
+  # At login hidutil can report no mappings as empty output or OpenStep
+  # (null). Neither needs to be understood by this Mac's plutil.
+  empty_mapping='^[[:space:]]*(\(null\))?[[:space:]]*$'
+  if [[ $raw_mapping =~ $empty_mapping ]]; then
+    current_mapping_json='[]'
+  elif ! current_mapping_json="$(/usr/bin/plutil -convert json -o - - <<<"$raw_mapping" 2>/dev/null)"; then
+    echo "Cannot convert UserKeyMapping. Leaving key mappings untouched." >&2
+    exit 1
+  fi
 fi
 
-# AIDEV-NOTE: Fresh boot — `hidutil property --get UserKeyMapping` prints the
-# OpenStep literal `(null)`. Piping that through `plutil -convert json` does
-# NOT emit empty stdout (the earlier fix's wrong assumption). On current macOS
-# it emits the JSON array `["null"]` and exits 0, so the `|| printf '[]'`
-# fallback never fires. A naive "accept any `[...]`" normalizer then lets
-# `["null"]` into the merge; `Number("null".Src)` is NaN → JSON `null`, and
-# `hidutil property --set` with a null Src/Dst entry leaves UserKeyMapping as
-# `(null)`. LaunchAgent still exits 0 → silent "F5 dies every reboot".
-# Unit tests that inject raw `(null)` via VOICELAYER_HIDUTIL_CURRENT_MAPPING
-# bypass plutil and cannot catch this. Reject non-arrays AND plutil's
-# `["null"]` (and any other non-object-array garbage) before merging.
+# Preconverted input may still contain ["null"]. Keep it out of the merge
+# so the relay never writes a null source or destination.
 compact_mapping="${current_mapping_json//[[:space:]]/}"
 case "$compact_mapping" in
   '[]') : ;;

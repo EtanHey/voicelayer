@@ -1,3 +1,7 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
+import { createSpeechControl } from "../speech-control";
+import { handleMcpRequest } from "../mcp-handler";
+import { parseSpeakArgs } from "../cli/speak";
 import * as journal from "../control-layer-journal";
 import { finishBarCapture, acknowledgeDictationDelivery, runBarCapture } from "../recording-jobs";
 import { z } from "zod";
@@ -17,6 +21,10 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, unlinkSync, writeFi
 import * as socket from "../socket-client";
 import * as recording from "../recording-state";
 import * as qwen from "../tts/qwen3";
+import * as f5 from "../tts/f5tts";
+import * as xtts from "../tts/xtts";
+import * as generation from "../tts/generation-process";
+import { mkdirSync, rmSync } from "node:fs";
 import * as alignment from "../tts/clone-alignment";
 import * as binaries from "../resolve-binary";
 import { createHash } from "node:crypto";
@@ -32,12 +40,15 @@ import { TTS_HISTORY_FILE } from "../paths";
 import { readTTSControlsStatus, recordFirstAudio } from "../tts-controls-status";
 import { fixtureBarrier, fixtureCheckpoint } from "./long-read-fixture-barriers";
 import { TEST_TMP } from "./setup/test-tmp";
+import { withChildFixtureEnv } from "./setup/child-env";
 import { planProsody } from "../tts/prosody";
 import { projectSpeakableText } from "../speakable-text";
 import { PreparedReadStart } from "../tts/selection-read-preparation";
 import { playbackSessionViolations, resetPlaybackSessionLedger } from "../playback/ledger";
 import { narrationSource, setNarrationSource, type NarrationSource } from "../narration/source";
 import { createEngineNarrationSource, splitClonePieces, CLONE_PIECE_MAX_WORDS } from "../narration/engines";
+
+useFixtureEdgePython();
 
 function deferred<T>() { let resolve!: (v: T) => void, reject!: (e: Error) => void; const promise = new Promise<T>((r, fail) => { resolve = r; reject = fail; }); return { promise, resolve, reject }; }
 const text = Array.from({ length: 80 }, (_, i) => `Sentence ${i} has enough words to fill the next chunk.`).join(" ");
@@ -907,6 +918,97 @@ describe("long-read real runtime with owned synth/player fakes", () => {
     players[0].exit.resolve(0);
     await h.done;
   });
+
+  for (const [size, tuned, engine] of [
+    [13, false, "f5-tts-mlx"],
+    [240, true, "xtts-v2"],
+    [241, true, "f5-tts-mlx"],
+    [300, false, "f5-tts-mlx"],
+    [301, false, "qwen3-tts"],
+    [350, false, "qwen3-tts"],
+    [350, true, "qwen3-tts"],
+  ] as const) it(`speech delivery: F5-TTS cascade preserves ${size} characters (XTTS=${tuned})`, async () => {
+    const root = mkdtempSync(join(TEST_TMP, "f5-brief-"));
+    const priorTmp = process.env.TMPDIR;
+    const marker = "Choose amber.";
+    const prefix = {
+      13: "",
+      240: "Read this sample. ".repeat(12) + "Last note. ",
+      241: "Read this sample. ".repeat(12) + "Final word. ",
+      300: "Read this sample. ".repeat(15) + "Final direction. ",
+      301: "Read this sample. ".repeat(15) + "Final directions. ",
+      350: "Read this sample. ".repeat(18) + "Final words. ",
+    };
+    const brief = prefix[size] + marker;
+    const generated: string[] = [];
+    const fallback: string[] = [];
+    try {
+      expect(brief.length).toBe(size);
+      const bin = join(root, ".voicelayer/venv/bin");
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, "python3"), "");
+      const ref = join(root, "reference.wav");
+      writeFileSync(ref, "synthetic reference");
+      // Load the bridges synchronously so the fixture home is restored before any await.
+      process.env.TMPDIR = root;
+      const { bridge, tunedBridge } = withChildFixtureEnv({ HOME: root }, () => ({
+        bridge: require(`../tts/f5tts.ts?fixture=${size}-${tuned}`) as typeof f5,
+        tunedBridge: require(`../tts/xtts.ts?fixture=${size}-${tuned}`) as typeof xtts,
+      }));
+      if (tuned) {
+        const xttsBin = join(root, ".voicelayer/xtts-finetune-env/bin");
+        mkdirSync(xttsBin, { recursive: true, mode: 0o700 });
+        writeFileSync(join(xttsBin, "python3"), "", { mode: 0o700 });
+        const training = join(root, ".voicelayer/voices/fixture/fine-tuned-model/run/training");
+        const run = join(training, "GPT_XTTS_fixture");
+        const originals = join(training, "XTTS_v2.0_original_model_files");
+        mkdirSync(run, { recursive: true });
+        mkdirSync(originals);
+        for (const path of [join(run, "config.json"), join(run, "best_model.pth"), join(originals, "vocab.json")]) {
+          writeFileSync(path, "synthetic");
+        }
+      }
+      expect(tunedBridge.isXTTSAvailable("fixture")).toBe(tuned);
+      spies.push(
+        spyOn(qwen, "loadProfile").mockReturnValue({ name: "fixture", engine: "f5-tts-mlx",
+          reference_clip: ref, reference_text: "sample", reference_clips: [], model_path: root,
+          fallback: "jenny", created: "2026-01-01" }),
+        spyOn(xtts, "isXTTSAvailable").mockImplementation(tunedBridge.isXTTSAvailable),
+        spyOn(xtts, "synthesizeXTTS").mockImplementation(tunedBridge.synthesizeXTTS),
+        spyOn(f5, "isF5TTSAvailable").mockImplementation(bridge.isF5TTSAvailable),
+        spyOn(f5, "synthesizeF5TTS").mockImplementation(bridge.synthesizeF5TTS),
+        spyOn(qwen, "synthesizeCloned").mockImplementation(async part => {
+          fallback.push(part);
+          return Buffer.from("synthetic clone");
+        }),
+        spyOn(binaries, "resolveBinary").mockImplementation(name => name),
+        spyOn(generation, "runSpeechGeneration").mockImplementation(async argv => {
+          const script = argv[2];
+          const output = JSON.parse((script.match(/^    output_path=(.*),$/m) ??
+            script.match(/^torchaudio\.save\((.*), wav, 24000\)$/m))![1]) as string;
+          if (!output.startsWith(root + "/")) throw new Error("Unisolated generation output");
+          generated.push(JSON.parse(script.match(/^    (?:generation_)?text=(.*),$/m)![1]));
+          writeFileSync(output, "synthetic wave");
+          return 0;
+        }),
+      );
+      const fakeSync = Bun.spawnSync;
+      Bun.spawnSync = ((argv: string[]) => {
+        if (argv.includes("libmp3lame")) writeFileSync(argv.at(-1)!, "synthetic mp3");
+        return fakeSync(argv, { env: process.env });
+      }) as unknown as typeof Bun.spawnSync;
+      autoPlay = true;
+      const result = await speak(brief, { voice: "fixture", rate: "+0%", waitForPlayback: true });
+      expect(result.engine).toBe(engine);
+      expect(generated).toEqual(engine === "qwen3-tts" ? [] : [brief]);
+      expect(fallback).toEqual(engine === "qwen3-tts" ? [brief] : []);
+      expect(players).toHaveLength(1);
+    } finally {
+      if (priorTmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = priorTmp;
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 4000);
 
   function cloneFixture() {
     spies.push(spyOn(qwen, "synthesizeCloned").mockResolvedValue(Buffer.from("clone audio")));
@@ -1783,7 +1885,9 @@ describe("long-read real runtime with owned synth/player fakes", () => {
     expect(speaking.map((e) => e.text).join(" ")).toBe(text);
     expect(speaking.map((e) => e.long_read.chunk_start_ms)).toEqual(speaking.map((_, i) => i * 1000));
     expect(speaking.every((e) => e.long_read.id === h.id && e.long_read.chunk_count === speaking.length)).toBe(true);
-    expect(events.filter((e) => e.type === "subtitle").every((e) => e.words[0].offset_ms === 0)).toBe(true);
+    const subtitles = events.filter((e) => e.type === "subtitle");
+    expect(subtitles).toHaveLength(speaking.length);
+    expect(subtitles.every((e) => e.words[0].offset_ms === 0)).toBe(true);
     expect(loadHistory()).toHaveLength(1); expect(loadHistory()[0].text).toBe(text);
     expect(historyInputs[0]).toHaveLength(speaking.length);
     await flushSpeechArchives();
@@ -1863,6 +1967,100 @@ describe("long-read real runtime with owned synth/player fakes", () => {
     const receipts = (id: string) => events.filter(e => e.type === "state" && e.state === "speaking" && e.request_id === id);
     const settle = async () => { for (let i = 0; i < 20; i++) await fixtureCheckpoint(); await flushSpeechArchives(); };
     afterEach(() => resetSelectionReadQueueForTests());
+
+    // Exercise the CLI wire contract in memory. No daemon, credentials or IPC.
+    async function cli(args: string[], onAck?: () => void) {
+      const control = createSpeechControl("fixture", async (request, observe) => {
+        const ack = await handleSocketCommand(request, observe);
+        onAck?.();
+        return ack;
+      });
+      const command = await parseSpeakArgs(args, {
+        readStdin: async () => "", readFile: async () => "", stdout() {}, stderr() {},
+      });
+      return handleMcpRequest({
+        jsonrpc: "2.0", id: 1, method: "voicelayer/speech",
+        params: { ...command, token: "fixture", ...(command.cmd === "speak_text" ? { source: "cli" } : {}) },
+      }, undefined, undefined, control);
+    }
+
+    it("speech RPC: a failed CLI request during F5 must not launch on release", async () => {
+      const opened = deferred<void>(), take = deferred<string | null>();
+      const launch = spyOn(tts, "speakText");
+      spies.push(launch, spyOn(booking, "isVoiceBooked").mockReturnValue({ booked: true, ownedByUs: true }),
+        spyOn(input, "waitForInput").mockImplementation((_timeout, _silence, _ptt, options) => {
+          options?.onCaptureStart?.();
+          opened.resolve();
+          return finishSyntheticCapture(() => take.promise);
+        }));
+      // VoiceBar's record command opens the capture loan before the CLI submits.
+      let pending: ReturnType<typeof cli>;
+      try {
+        expect(await handleSocketCommand({ cmd: "record", take_id: "cli-loan" })).toMatchObject({ outcome: "accept" });
+        await opened.promise;
+        const admission = deferred<void>();
+        pending = cli(["Read after release.", "--profile", "short"], admission.resolve);
+        await admission.promise;
+        expect(launch).not.toHaveBeenCalled();
+        expect(players).toHaveLength(0);
+      } finally {
+        take.resolve(null);
+      }
+      await settleRecordingJobs();
+      await settle();
+      const reply = await pending;
+      expect(reply).not.toBeNull();
+      if (reply?.error) {
+        expect(launch).not.toHaveBeenCalled();
+        expect(players).toHaveLength(0);
+      } else {
+        expect(reply?.result?.status).toBe("started");
+        expect(launch).toHaveBeenCalledTimes(1);
+        expect(players).toHaveLength(1);
+      }
+    }, 4000);
+
+    it("speech RPC: --wait cannot complete when the player was interrupted without a read abort", async () => {
+      const run = longReadRunner.runLongRead;
+      let interrupted = false;
+      spies.push(spyOn(longReadRunner, "runLongRead").mockImplementation((texts, id, signal, deps, lookahead) =>
+        run(texts, id, signal, { ...deps, play: (...args) => {
+          const playback = deps.play(...args);
+          // The cursor can interrupt just the player, without aborting the read controller.
+          void playback.started.then(started => {
+            if (started && playback.interrupt) {
+              interrupted = true;
+              playback.interrupt();
+            }
+          });
+          return playback;
+        } }, lookahead)));
+      const reply = await cli(["--wait", "A single chunk."]);
+      expect(interrupted).toBe(true);
+      expect(players[0].killed).toBe(true);
+      expect(reply?.error?.message).toMatch(/failed|interrupted|incomplete/i);
+    }, 4000);
+
+    for (const stop of [false, true]) it(`speech RPC: --wait with ${stop ? "a second CLI stop" : "natural exit"}`, async () => {
+      let settled = false;
+      const waiting = cli(["--wait", "--profile", "short", "Read until the end."]).finally(() => { settled = true; });
+      const player = await playerBarrier.at(0);
+      await fixtureCheckpoint();
+      expect(settled).toBe(false);
+      if (stop) {
+        // A second CLI enters the speech-only stop route after first audio.
+        expect((await cli(["--stop"]))?.result?.status).toBe("accept");
+        expect(player.killed).toBe(true);
+      } else {
+        player.exit.resolve(0);
+      }
+      const reply = await waiting;
+      if (stop) {
+        expect(reply?.error?.message ?? reply?.result?.status).toMatch(/stop|interrupt|cancel|abort/i);
+      } else {
+        expect(reply?.result?.status).toBe("completed");
+      }
+    }, 4000);
 
     it("R2-01 D2 two waiting reads survive F5 park and resume and play once in order", async () => {
       const opened = deferred<void>(), take = deferred<string | null>();

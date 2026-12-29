@@ -69,36 +69,51 @@ final class SettingsHistorySearchTests: XCTestCase {
             try #"{"id": "e\#(index)", "created_at": "\#(day)T00:00:00.000Z"}"#
                 .write(to: dir.appendingPathComponent("metadata.json"), atomically: false, encoding: .utf8)
         }
-        var roots = [("synthetic", synthetic)]
-        if FileManager.default.fileExists(atPath: SettingsHistoryArchive.defaultRoot.path) {
-            roots.append(("real-readonly", SettingsHistoryArchive.defaultRoot))
+        await measureFirstSearch(from: synthetic, synthetic: true)
+    }
+
+    func testFirstSearchAfterPrewarmOnTheRealArchive() async throws {
+        guard ProcessInfo.processInfo.environment["VOICELAYER_SETTINGS_PERF_BENCHMARK"] == "1" else {
+            throw XCTSkip("Set VOICELAYER_SETTINGS_PERF_BENCHMARK=1 to run timing evidence")
         }
-        for (label, root) in roots {
-            func ms(_ start: UInt64) -> Double {
-                Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-            }
-            let index = SettingsArchiveIndex()
-            _ = await index.dictationPage(from: root, limit: 100)
-            await index.release()
-            // Reopen: first page, Ask prefetch, then the prewarm, as the view runs them.
-            _ = await index.dictationPage(from: root, limit: 100)
-            _ = await index.askPage(from: root, limit: 100)
-            var start = DispatchTime.now().uptimeNanoseconds
-            await index.prewarmSearchText(from: root)
-            let prewarm = ms(start)
-            start = DispatchTime.now().uptimeNanoseconds
-            let miss = await index.dictationPage(from: root, limit: 100, matching: "zq-no-such-word-zq")
-            let firstSearch = ms(start)
-            start = DispatchTime.now().uptimeNanoseconds
-            _ = await index.askPage(from: root, limit: 100, matching: "zq-no-such-word-zq")
-            let firstAskSearch = ms(start)
-            let cached = await index.cachedSearchTextCount()
-            print(String(
-                format: "H1C_PREWARM %@ entries=%d misses=%d prewarm_ms=%.1f first_search_ms=%.1f first_ask_search_ms=%.1f",
-                label, cached, miss.loadedEntryCount, prewarm, firstSearch, firstAskSearch
-            ))
-            XCTAssertLessThan(firstSearch, 300, "\(label): the first search after a prewarm")
-            XCTAssertLessThan(firstAskSearch, 300, "\(label): the first Ask search after a prewarm")
+        let root = SettingsHistoryArchive.defaultRoot
+        guard FileManager.default.fileExists(atPath: root.path) else { throw XCTSkip("no archive on this machine") }
+        await measureFirstSearch(from: root, synthetic: false)
+    }
+
+    private func measureFirstSearch(from root: URL, synthetic: Bool) async {
+        let label = synthetic ? "synthetic" : "real-readonly"
+        func ms(_ start: UInt64) -> Double {
+            Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+        }
+        let index = SettingsArchiveIndex()
+        _ = await index.dictationPage(from: root, limit: 100)
+        await index.release()
+        // Reopen: first page, Ask prefetch, then the prewarm, as the view runs them.
+        _ = await index.dictationPage(from: root, limit: 100)
+        _ = await index.askPage(from: root, limit: 100)
+        var start = DispatchTime.now().uptimeNanoseconds
+        await index.prewarmSearchText(from: root)
+        let prewarm = ms(start)
+        let cached = await index.cachedSearchTextCount()
+        if synthetic { XCTAssertEqual(cached, 11000) }
+        start = DispatchTime.now().uptimeNanoseconds
+        let miss = await index.dictationPage(from: root, limit: 100, matching: "zq-no-such-word-zq")
+        let firstSearch = ms(start)
+        start = DispatchTime.now().uptimeNanoseconds
+        _ = await index.askPage(from: root, limit: 100, matching: "zq-no-such-word-zq")
+        let firstAskSearch = ms(start)
+        print(String(
+            format: "H1C_PREWARM %@ entries=%d misses=%d prewarm_ms=%.1f first_search_ms=%.1f first_ask_search_ms=%.1f",
+            label, cached, miss.loadedEntryCount, prewarm, firstSearch, firstAskSearch
+        ))
+        XCTAssertLessThan(firstSearch, 300, "\(label): the first search after a prewarm")
+        XCTAssertLessThan(firstAskSearch, 300, "\(label): the first Ask search after a prewarm")
+        if synthetic {
+            XCTAssertEqual(miss.loadedEntryCount, 0)
+            let hit = await index.dictationPage(from: root, limit: 100, matching: "dictation 10999 about")
+            XCTAssertEqual(hit.loadedEntryCount, 1)
+            XCTAssertEqual(hit.groups.first?.entries.first?.transcript, "Synthetic dictation 10999 about the notch")
         }
     }
 }

@@ -263,6 +263,8 @@ def main():
         hebrew_only=args.hebrew_only,
     )
 
+    if not results and not args.dry_run:
+        raise SystemExit(1)
     if results:
         print("\n[eval] === DONE ===")
         for agg in results.get("aggregates", []):

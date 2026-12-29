@@ -1,6 +1,6 @@
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
 import { join } from "path";
 
 // Real subprocesses: standalone p95 <= 19 ms; 4x rounded up, with a 5 s scheduling floor.
@@ -195,39 +195,94 @@ describe("build-app.sh Developer ID release contract", () => {
     }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
-  test("preserves the canonical bundle directory while replacing its contents in place", () => {
-    const canonical = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        'VOICEBAR_BUILD_APP_SOURCE_ONLY=1 source "$1"; find() { printf "find:%s\\n" "$*"; }; rm() { printf "rm:%s\\n" "$*"; }; APP_DIR="/Applications/VoiceBar.app"; clear_app_bundle_for_rebuild',
-        "_",
-        buildScriptPath,
-      ],
-      { env: process.env, stdout: "pipe", stderr: "pipe" },
-    );
-    const noncanonical = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        'VOICEBAR_BUILD_APP_SOURCE_ONLY=1 source "$1"; find() { printf "find:%s\\n" "$*"; }; rm() { printf "rm:%s\\n" "$*"; }; APP_DIR="/tmp/VoiceBar.app"; clear_app_bundle_for_rebuild',
-        "_",
-        buildScriptPath,
-      ],
-      { env: process.env, stdout: "pipe", stderr: "pipe" },
-    );
-    const canonicalOutput = new TextDecoder().decode(canonical.stdout);
-    const noncanonicalOutput = new TextDecoder().decode(noncanonical.stdout);
-
-    expect(canonical.exitCode).toBe(0);
-    expect(canonicalOutput).toContain(
-      "find:/Applications/VoiceBar.app -mindepth 1 -maxdepth 1 -exec rm -rf {} +",
-    );
-    expect(canonicalOutput).not.toContain("rm:");
-    expect(noncanonical.exitCode).toBe(0);
-    expect(noncanonicalOutput).toContain("rm:-rf -- /tmp/VoiceBar.app");
-    expect(noncanonicalOutput).not.toContain("find:");
-  }, SUBPROCESS_TEST_TIMEOUT_MS);
+  for (const mode of ["dependency", "identity", "notary", "resident", "scratch", "escape", "fresh", "publish"]) {
+    test(`staged rebuild: ${mode}`, () => {
+      const root = mkdtempSync(join(bundleFixtureRoot(), "rebuild-"));
+      const output = join(root, "out");
+      const app = join(output, "Example.app");
+      try {
+        if (mode !== "fresh") {
+          mkdirSync(join(app, "Contents"), { recursive: true });
+          writeFileSync(join(app, "Contents/previous"), "kept");
+        }
+        const inode = mode === "resident" ? statSync(app).ino : undefined;
+        for (const name of ["Info.plist", "binary", "Assets.car", "package.json", "bun.lock",
+          "scripts/install-voicebar-f5-hidutil.sh", "scripts/apply-voicebar-f5-hidutil.sh",
+          "launchd/com.voicelayer.f5-to-f18-hidutil.plist"]) {
+          mkdirSync(join(root, name, ".."), { recursive: true });
+          writeFileSync(join(root, name), "fixture");
+        }
+        if (mode === "escape") symlinkSync(join(root, "..", ".."), join(root, "outside"));
+        // Exercise the production assembly through publication, excluding compiler and lifecycle.
+        const check = buildScript.indexOf('bash "$REPO_ROOT/scripts/check-voicebar-qa-free.sh"');
+        expect(check).toBeGreaterThan(0);
+        const start = buildScript.indexOf("\nfi\n", check) + 4;
+        const end = buildScript.indexOf("\nunregister_throwaway_bundle\n", start);
+        expect(start).toBeGreaterThan(3);
+        expect(end).toBeGreaterThan(start);
+        const result = Bun.spawnSync(["bash", "-c", `
+          VOICEBAR_BUILD_APP_SOURCE_ONLY=1 source "$1"
+          source "$2"
+          REPO_ROOT=$3; BUNDLE_DIR=$3; symbol_stage=$3; BINARY=$3/binary; READ_PLAYER_BINARY=$BINARY
+          VOICEBAR_ENTITLEMENTS=$BINARY; VOICEBAR_BACKUP_DIR=$3/backups
+          APP_DIR=$4; mode=$5; original=$4
+          if [[ $mode == escape ]]; then APP_DIR=$3/outside/Example.app; fi
+          normalize_app_dir_path
+          is_resident_app_dir() { [[ $mode != scratch && $mode != fresh ]]; }
+          ditto() { test -f "$original/Contents/previous"; }
+          rsync() { :; }; bash() { :; }; git_commit() { :; }; git_describe() { :; }
+          build_time_utc() { :; }; package_version() { :; }; stamp_info_plist() { :; }
+          strip_voicebar_security_xattrs() { :; }; sign_nested_native_dependencies() { :; }
+          bun() {
+            if [[ $mode == dependency ]]; then echo dependency-failed >&2; return 3; fi
+            mkdir -p "$5/node_modules/zod" "$5/node_modules/@modelcontextprotocol/sdk"
+          }
+          SIGN_IDENTITY="Developer ID Application: Fixture (TEST)"; VOICEBAR_REQUIRED_TEAM_ID=TEST
+          security() { echo "$SIGN_IDENTITY"; }
+          codesign() {
+            if [[ $1 == -d ]]; then echo TEST; fi
+            if [[ $1 == -dvvv ]]; then
+              echo "$APP_DIR" > "$REPO_ROOT/verified"
+              if [[ -f "$original/Contents/previous" ]]; then touch "$REPO_ROOT/preserved"; fi
+              if [[ $mode == identity ]]; then echo "Authority=Developer ID Application: Other (TEST)"
+              else echo "Authority=$SIGN_IDENTITY"; fi
+              echo "Authority=Developer ID Certification Authority"
+              echo "Authority=Apple Root CA"
+              echo "TeamIdentifier=TEST"
+            fi
+          }
+          verify_spctl_assessment() { :; }
+          notarize_and_staple() {
+            if [[ $mode == notary ]]; then echo notary-failed >&2; return 4; fi
+            touch "$APP_DIR/Contents/stapled"
+            if [[ $mode == publish ]]; then mv "$APP_DIR/Contents" "$APP_DIR/missing"; fi
+          }
+          ${buildScript.slice(start, end)}
+        `, "_", buildScriptPath, join(import.meta.dir, "../../scripts/lib/noindex-path.sh"), root, app, mode],
+        { env: { ...process.env, VOICEBAR_RELEASE_ZIP: "", VOICEBAR_QA23_BUILD: "0", VOICEBAR_UIE2E_ADHOC: "0" },
+          stdout: "pipe", stderr: "pipe" });
+        const error = result.stderr.toString();
+        const failures: Record<string, string> = { dependency: "dependency-failed", identity: "leaf authority",
+          notary: "notary-failed", escape: "output must be under", publish: "No such file or directory" };
+        if (failures[mode]) {
+          expect(result.exitCode).not.toBe(0);
+          expect(error).toContain(failures[mode]);
+          expect(readFileSync(join(app, "Contents/previous"), "utf8")).toBe("kept");
+        } else {
+          expect(result.exitCode, error).toBe(0);
+          if (mode !== "fresh") expect(existsSync(join(root, "preserved"))).toBe(true);
+          expect(readFileSync(join(root, "verified"), "utf8").trim()).not.toBe(app);
+          expect(existsSync(join(app, "Contents/previous"))).toBe(false);
+          expect(existsSync(join(app, "Contents/stapled"))).toBe(true);
+          expect(readFileSync(join(app, "Contents/MacOS/VoiceBar"), "utf8")).toBe("fixture");
+          if (mode === "resident") expect(statSync(app).ino).toBe(inode);
+        }
+        expect(readdirSync(output)).toEqual(["Example.app"]);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }, SUBPROCESS_TEST_TIMEOUT_MS);
+  }
 
   test("uses the Developer ID Application identity with hardened runtime and a real timestamp", () => {
     expect(buildScript).toContain(

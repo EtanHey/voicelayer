@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -479,6 +480,32 @@ class DictationReadyTests(unittest.TestCase):
         self.assertIn("timing: take synthetic-0 clip was not played at real-time pace", failures)
         self.assertIn("timing: take synthetic-1 released before its clip finished playing", failures)
 
+    def test_delayed_release_with_matching_silence_fails(self):
+        with mock.patch.dict(SECONDS, {"synthetic-10s": 10.0}):
+            t = take("synthetic-10s", 600, 1_000_000)
+        t["identity_sha256"] = "a" * 64
+        clip = dict(seconds=10.0)
+        end = t["clip_end_wall_ms"] = t["first_pcm_wall_ms"] + 10_000
+        for offset in (-5, 0, 5, 23.896240234375, 27, 100):
+            t["release_wall_ms"] = end + offset
+            t["ready_wall_ms"] = t["release_wall_ms"] + t["release_to_ready_ms"]
+            self.assertEqual(dr.take_failures(t, clip), [])
+
+        for offset in (-5.001, 100.001):
+            with self.subTest(offset=offset):
+                t["release_wall_ms"] = end + offset
+                t["ready_wall_ms"] = t["release_wall_ms"] + t["release_to_ready_ms"]
+                failures = dr.take_failures(t, clip)
+                self.assertTrue(any(f.startswith("timing: take synthetic-10s ") for f in failures), failures)
+
+        # The recorder keeps writing silence while the benchmark worker stalls before stop.
+        t["release_wall_ms"] = end + 2000
+        t["ready_wall_ms"] = t["release_wall_ms"] + t["release_to_ready_ms"]
+        t["recorder_bytes_emitted"] += 64_000
+        t["captured_bytes"] += 64_000
+        failures = dr.take_failures(t, clip)
+        self.assertTrue(any(f.startswith("timing: take synthetic-10s ") for f in failures), failures)
+
     def test_recorded_totals_must_match_the_takes(self):
         self.repo.receipt(receipt_for(self.repo.path, self.base, value_ms=1.0))
         self.assertFailure(self.judge(), "malformed: recorded value")
@@ -660,6 +687,29 @@ class DictationReadyTests(unittest.TestCase):
         self.repo.git("switch", "-q", "-c", "topic")
         self.repo.config(ceiling_receipt=None, ceiling_ms=900)
         self.assertFailure(self.judge(base="main"), "loosened: ceiling 610.0 ms at base, 900.0 ms at head")
+
+    def test_set_ceiling_cli_rejects_invalid_limits_without_writing(self):
+        self.repo.receipt(receipt_for(self.repo.path, self.base))
+        self.repo.write(dr.CHECKER, MODULE.read_text())
+        receipt = f"{dr.RECEIPT_DIR}/{dr.ROW}-{self.base[:12]}.json"
+        policy = self.repo.path / dr.CONFIG
+        original = policy.read_bytes()
+
+        def run(limit):
+            return subprocess.run([sys.executable, dr.CHECKER, "set-ceiling", "--receipt", receipt,
+                                   f"--ceiling-ms={limit}"], cwd=self.repo.path, env=self.repo.env,
+                                  capture_output=True, text=True)
+
+        for limit in ("0", "-1", "nan", "inf", "-inf"):
+            with self.subTest(limit=limit):
+                policy.write_bytes(original)
+                result = run(limit)
+                self.assertEqual((result.returncode != 0, policy.read_bytes() == original),
+                                 (True, True), result.stderr)
+        policy.write_bytes(original)
+        result = run("0.5")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(dr.validate_config(json.loads(policy.read_text()), "fixture")["ceiling_ms"], 0.5)
 
     def test_set_ceiling_reads_the_value_from_the_named_receipt_and_never_loosens(self):
         data = receipt_for(self.repo.path, self.base)

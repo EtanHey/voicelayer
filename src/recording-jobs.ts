@@ -57,6 +57,7 @@ export function mayUpdateRetainedCapture(): boolean {
 export function recordingJobCancellationState(id: string): boolean | undefined {
   return queue.jobs.find(entry => entry.take.id === id)?.take.signal.aborted;
 }
+export function recordingJobSignal(): AbortSignal | undefined { return ownership.getStore()?.signal; }
 export function recordingJobCancelled(): boolean | undefined { return ownership.getStore()?.signal.aborted; }
 
 export function registerBarRecorderExit(proof: Promise<void>): void {
@@ -101,7 +102,7 @@ export function runHistoryTranscription(id: string, work: () => Promise<string |
 
 /** Requires a complete archive; recorder and VAD settlement fence the next mic owner. */
 export async function finishBarCapture<T>(recorderExited: Promise<void>, archivePath: string | null,
-  process: () => Promise<T>): Promise<T | null> {
+  process: (signal?: AbortSignal) => Promise<T>): Promise<T | null> {
   const take = ownership.getStore();
   if (!take) {
     try { await boundedSettlement(recorderExited, 5000); }
@@ -113,7 +114,7 @@ export async function finishBarCapture<T>(recorderExited: Promise<void>, archive
   await queue.finishCapture(take, {
     recorderExited,
     archive: async () => archivePath,
-    transcribe: async () => { result = await process(); },
+    transcribe: async (_, signal) => { result = await process(signal); },
     deliver: async () => {},
   });
   return result;

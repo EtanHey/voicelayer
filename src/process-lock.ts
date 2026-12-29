@@ -249,7 +249,7 @@ function holdUnlessTaken(pidPath: string, record: string): void {
  * 4. Otherwise (legacy lock, PID reuse, unknown/changed/stale evidence) →
  *    claim WITHOUT signalling
  *
- * Always succeeds when killAlive is true — we're the new owner regardless.
+ * Repeated create races with no observable owner throw like other file errors.
  *
  * @param pidPath Optional PID file path. Defaults to MCP_PID_FILE.
  *   Use DAEMON_PID_FILE from paths.ts for the standalone daemon.
@@ -262,16 +262,20 @@ export function acquireProcessLock(
   const killAlive = options.killAlive ?? true;
   let existing = inspectPidFile(pidPath);
 
-  if (existing === "missing") {
+  for (let attempt = 0; existing === "missing" && attempt < 3; attempt++) {
     const record = ownRecord();
     if (createPidFile(pidPath, record)) {
       holdUnlessTaken(pidPath, record);
       return { acquired: true, killedStale: false };
     }
-    // Another process created it first: judge that owner like any other.
+    // If the winner already left, retry exclusively. A third owner can appear at any time.
     existing = inspectPidFile(pidPath);
   }
-  if (typeof existing === "string") {
+  if (existing === "missing") {
+    heldLocks.delete(resolve(pidPath));
+    throw new Error("PID lock kept disappearing during acquisition");
+  }
+  if (existing === "damaged") {
     writePidFile(pidPath);
     return { acquired: true, killedStale: false };
   }

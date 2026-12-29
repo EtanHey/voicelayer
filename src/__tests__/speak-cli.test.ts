@@ -87,7 +87,7 @@ describe("speak CLI", () => {
   test("local fallback runs in the foreground until completion", async () => {
     const dir = join(STATE_DIR, "fallback"); mkdirSync(dir, { recursive: true });
     const scripts: Record<string, string> = {
-      python3: "#!/bin/bash\nfor arg in \"$@\"; do case \"$arg\" in --write-media=*) printf audio > \"${arg#*=}\" ;; --write-metadata=*) printf '{ \"text\": \"hello\", \"offset\": 0, \"duration\": 5000000 }' > \"${arg#*=}\" ;; esac; done\n",
+      python3: "#!/bin/bash\nif [[ $1 == -c ]]; then echo 7.3.1; exit 0; fi\nfor arg in \"$@\"; do case \"$arg\" in --write-media=*) printf audio > \"${arg#*=}\" ;; --write-metadata=*) printf '{ \"text\": \"hello\", \"offset\": 0, \"duration\": 5000000 }' > \"${arg#*=}\" ;; esac; done\n",
       ffprobe: '#!/bin/bash\nprintf "1\\n"\n',
       ffmpeg: '#!/bin/bash\nif [[ "${1:-}" == "-version" ]]; then exit 0; fi\nlast="${@: -1}"\nif [[ "$last" == "pipe:1" ]]; then printf "00000000"; else printf audio > "$last"; fi\n',
       afplay: '#!/bin/bash\nsleep 0.1\n',
@@ -227,6 +227,7 @@ describe("speak CLI review regressions", () => {
     const dir = join(STATE_DIR, `r1-${phase}`); mkdirSync(dir, { recursive: true });
     const fixture = `#!${process.execPath}
 import { writeFileSync } from "node:fs";
+if (process.argv[2] === "-c") { console.log("7.3.1"); process.exit(0); }
 const dir = process.env.R1_DIR;
 const kind = process.argv[1].endsWith("python3") ? "synth" : "player";
 writeFileSync(dir + "/" + kind + ".pid", String(process.pid));

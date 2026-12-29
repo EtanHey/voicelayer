@@ -75,6 +75,8 @@ final class GestureStateMachine {
     private(set) var state: State = .idle {
         didSet { activity.setGestureActive(state != .idle) }
     }
+    private enum PressOwner { case keyboard, mouse }
+    private var pressOwner: PressOwner?
     private var keyDownTime: TimeInterval?
     private var holdTimer: DispatchWorkItem?
     private var doubleTapTimer: DispatchWorkItem?
@@ -137,11 +139,11 @@ final class GestureStateMachine {
         lastStopRelease = nil
         switch state {
         case .idle:
-            startPressing(now: now)
+            startPressing(now: now, owner: .keyboard)
         case .waitingForDoubleTap:
             if isDoubleTapWindowExpired(now: now) {
                 expireDoubleTapWindow()
-                startPressing(now: now)
+                startPressing(now: now, owner: .keyboard)
                 return
             }
             clearDoubleTapTimer()
@@ -173,6 +175,8 @@ final class GestureStateMachine {
             lastStopRelease = clock()
             return
         }
+        guard pressOwner == .keyboard else { return }
+        pressOwner = nil
         switch state {
         case .pressing:
             clearHoldTimer()
@@ -196,7 +200,7 @@ final class GestureStateMachine {
         let now = clock()
         switch state {
         case .idle:
-            startPressing(now: now)
+            startPressing(now: now, owner: .mouse)
         case .locked:
             state = .idle
             publishPhase(.idle)
@@ -207,6 +211,8 @@ final class GestureStateMachine {
     }
 
     func handleMouseButtonUp() {
+        guard pressOwner == .mouse else { return }
+        pressOwner = nil
         switch state {
         case .pressing:
             clearHoldTimer()
@@ -238,6 +244,7 @@ final class GestureStateMachine {
 
     /// Reset state (e.g., on permission changes).
     func reset() {
+        pressOwner = nil
         lastStopRelease = nil
         stoppedOnKeyDown = false
         ignoringStopBounce = false
@@ -250,7 +257,8 @@ final class GestureStateMachine {
         publishPhase(.idle)
     }
 
-    private func startPressing(now: TimeInterval) {
+    private func startPressing(now: TimeInterval, owner: PressOwner) {
+        pressOwner = owner
         clearHoldTimer()
         holdTimerGeneration += 1
         let generation = holdTimerGeneration
@@ -727,6 +735,7 @@ final class SuppressedDictationMousePresses {
 /// The accepted press belongs to this tap. Suppressed presses stay paired until release.
 struct MouseDictationPresses {
     private(set) var owner: Int64?
+    private(set) var interruptedOwner: Int64?
     let suppressed: SuppressedDictationMousePresses
 
     init(suppressed: SuppressedDictationMousePresses = SuppressedDictationMousePresses()) {
@@ -737,23 +746,31 @@ struct MouseDictationPresses {
         if suppressed.consumes(type, button: button) { return .consume }
         switch action {
         case .keyDown:
-            if let owner, owner != button {
+            if let current = owner ?? interruptedOwner, current != button {
                 suppressed.remember(button)
                 return .consume
             }
+            interruptedOwner = nil
             owner = button
             return action
         case .keyUp:
-            guard owner == button else { return .ignore }
-            self.owner = nil
+            guard (owner ?? interruptedOwner) == button else { return .ignore }
+            clearOwner()
             return action
         default:
             return action
         }
     }
 
+    // Keep pairing through repeated disables without reserving Escape for a lost press.
+    mutating func interrupt() {
+        interruptedOwner = owner ?? interruptedOwner
+        owner = nil
+    }
+
     mutating func clearOwner() {
         owner = nil
+        interruptedOwner = nil
     }
 }
 
@@ -859,6 +876,14 @@ final class TapContext {
     }
     var readModifierFlags: () -> CGEventFlags = { CGEventSource.flagsState(.hidSystemState) }
     var reenableTap: (() -> Void)?
+    var mouseButtonDown: (Int64) -> Bool? = { _ in nil }
+    func reconcileMouseRelease() {
+        guard let button = mouseDictationPresses.interruptedOwner,
+              mouseButtonDown(button) == false else { return }
+        mouseDictationPresses.clearOwner()
+        dispatchHotkeyAction(.keyUp, onKeyDown: {}, onKeyUp: onMouseUp, onCancel: {},
+                             isCurrent: { [self] in isActive }, onComplete: trackGestureDelivery(.keyUp))
+    }
     var recovery = HotkeyTapRecovery()
     var scheduleRecovery: ((TimeInterval, @escaping () -> Void) -> Void)?
     var debounceState = HotkeyDebounceState()
@@ -922,7 +947,8 @@ func hotkeyCallback(
     let ctx = Unmanaged<TapContext>.fromOpaque(userInfo).takeUnretainedValue()
     guard ctx.isActive else { return Unmanaged.passUnretained(event) }
     if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        ctx.clearPendingPresses()
+        ctx.pressedKeycodes.removeAll()
+        ctx.mouseDictationPresses.interrupt()
         let recovery = ctx.recovery.disabled(by: type)
         let reason = type == .tapDisabledByTimeout ? "timeout" : "user input"
         HotkeyDiagnostics.log("[HotkeyManager] Tap disabled by \(reason); count=\(recovery.count), retry=\(String(describing: recovery.delay))")
@@ -931,6 +957,7 @@ func hotkeyCallback(
                 guard let ctx, ctx.isActive,
                       ctx.recovery.disableCount == recovery.count else { return }
                 ctx.reenableTap?()
+                ctx.reconcileMouseRelease()
                 HotkeyDiagnostics.log("[HotkeyManager] Deliberate tap re-enable after \(reason); count=\(recovery.count)")
             }
         }
@@ -980,6 +1007,11 @@ func hotkeyCallback(
         )
     }
     if isMouseHotkeyEvent {
+        // A cancelled take may never get its interrupted release. Let a fresh
+        // press start on either binding once the gesture has returned to idle.
+        if action == .keyDown, !gestureIsActive, ctx.mouseDictationPresses.interruptedOwner != nil {
+            ctx.mouseDictationPresses.clearOwner()
+        }
         action = ctx.mouseDictationPresses.pair(action, type: type, button: mouseButtonNumber)
     }
     // Track physical presses before main can process their queued gesture actions.
@@ -1008,11 +1040,13 @@ func hotkeyCallback(
     }
     dispatchHotkeyAction(
         action,
-        onKeyDown: {
+        onKeyDown: DictationTiming.hotkeyAction(release: false, timestamp: event.timestamp) {
             if let observedKey { ctx.onObservedSelectedKey(observedKey) }
             isMouseHotkeyEvent ? ctx.onMouseDown() : ctx.onKeyDown()
         },
-        onKeyUp: { isMouseHotkeyEvent ? ctx.onMouseUp() : ctx.onKeyUp() },
+        onKeyUp: DictationTiming.hotkeyAction(release: true, timestamp: event.timestamp) {
+            isMouseHotkeyEvent ? ctx.onMouseUp() : ctx.onKeyUp()
+        },
         onCancel: ctx.onCancel,
         onPasteLastTranscript: ctx.onPasteLastTranscript,
         onSpeakSelection: ctx.onSpeakSelection,
@@ -1180,6 +1214,12 @@ final class HotkeyManager {
             createdSource = source
             ctx.tap = tap
             ctx.reenableTap = { driver.enable(tap, true) }
+            ctx.mouseButtonDown = { number in
+                // The mask includes side buttons beyond left, right and center.
+                guard driver.isEnabled(tap), CGPreflightListenEventAccess(),
+                      (0..<32).contains(number) else { return nil }
+                return NSEvent.pressedMouseButtons & (1 << number) != 0
+            }
             ctx.scheduleRecovery = { delay, work in
                 HotkeyTapRunLoop.schedule(on: loop, after: delay, work)
             }

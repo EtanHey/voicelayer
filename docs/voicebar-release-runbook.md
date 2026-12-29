@@ -321,7 +321,7 @@ A driver-made proof cannot test this because the driver enables the tree itself
    - a `utf16_count` equal to the expected paragraph's length (one trailing newline from a
      triple-click is tolerated), which ties the capture to the paragraph without logging text;
    - exactly one `speak_text` command UUID since `start`, and it comes after the capture;
-   - exactly one new TTS history entry (`/tmp/voicelayer-history.json`), within 30 s of the
+   - exactly one new TTS history entry (`~/.local/state/voicelayer/media/voicelayer-history.json`), within 30 s of the
      capture.
 
    It stores hashes only, never the paragraph text (RULINGS 2026-10-18T02:53Z: request logs
@@ -333,7 +333,7 @@ Any failure means the release is NOT live. Fix forward; do not edit the proof.
 
 **Release vs test receipts.** A proof is a `release` receipt only when it is collected from
 the resident's real paths: `/Applications/VoiceBar.app`, the VoiceBar log and
-`/tmp/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
+`~/.local/state/voicelayer/media/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
 overrides work only under the bun test preload. Their proofs are `test` receipts, and the
 gate rejects those.
 

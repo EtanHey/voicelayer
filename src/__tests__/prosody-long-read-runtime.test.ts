@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { existsSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { join } from "path";
@@ -17,6 +18,8 @@ import { projectStructuredSpeech } from "../tts/structured-speech";
 import { normalizedSpeechHash } from "../speech-identity";
 import { fixtureBarrier, fixtureCheckpoint } from "./long-read-fixture-barriers";
 import { TEST_TMP } from "./setup/test-tmp";
+
+useFixtureEdgePython();
 
 /** PROSODY (b): structured edge reads synthesize planned utterances and splice later chunks;
  * plain prose is untouched. Every child (edge synth, ffmpeg, player) is a fake. */

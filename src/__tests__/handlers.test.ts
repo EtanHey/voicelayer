@@ -223,10 +223,10 @@ describe("handleThink", () => {
 
   it("includes category in output", async () => {
     const result = await handleThink({
-      thought: "Test insight",
-      category: "insight",
+      thought: "Check the queue",
+      category: "question",
     });
     const text = (result.content[0] as { text: string }).text;
-    expect(text).toContain("insight");
+    expect(text).toContain("question: Check the queue");
   });
 });

@@ -6,7 +6,9 @@ FastAPI server on port 8880. Qwen3-TTS Base (4-bit MLX quantized)
 loads before the server is ready and releases idle Metal/MPS memory.
 
 Endpoints:
-  POST /synthesize  — Generate speech from text + reference audio (cloned voice)
+  POST /synthesize  — Generate speech from text + reference audio (cloned voice).
+                      With stream: true, sends NDJSON sound frames as they are
+                      generated (docs/streaming-contract.md)
   GET  /health      — Health check + model status
   POST /warmup      — Pre-warm model with a short synthesis
   POST /synthesis-session — Hold a clone read or prompt open across requests
@@ -25,6 +27,7 @@ Usage:
 
 import gc
 import asyncio
+import contextlib
 import json
 import threading
 from functools import wraps
@@ -49,7 +52,7 @@ import tempfile
 import time
 from pathlib import Path
 from time import monotonic
-from typing import Mapping, NamedTuple
+from typing import Any, Mapping, NamedTuple
 
 logging.basicConfig(level=logging.INFO, format="[tts-daemon] %(message)s")
 logger = logging.getLogger("tts-daemon")
@@ -181,13 +184,14 @@ def check_cancelled(cancelled):
 
 
 @contextmanager
-def cancellable_generation(model, cancelled, *, deadline, max_tokens):
+def cancellable_generation(model, cancelled, *, deadline, max_tokens, clock=None):
+    # clock is the time the deadline is written in; the default is the wall clock.
     originals = {}
     codec_steps = 0
 
     def check_generation():
         check_cancelled(cancelled)
-        if monotonic() >= deadline:
+        if (clock or monotonic)() >= deadline:
             raise SynthesisLimitReached("wall-clock deadline")
 
     def checked_step(step):
@@ -438,6 +442,37 @@ def speaker_conditioning(model):
         yield
 
 
+def clone_attempt_limits(text: str) -> tuple[int, float, float]:
+    """(tokens per attempt, seconds per attempt, seconds for all attempts) for one request."""
+    max_tokens = clone_codec_token_budget(text)
+    attempt_seconds = max(12, 8 + max_tokens / QWEN_CODEC_FRAMES_PER_SECOND / 3)
+    # Retries share 2.4.16's two-attempt allowance, so a slow host fails no later than
+    # before. It is computed from 2.4.16's estimate, not the budget above, which grows
+    # for digits and symbols.
+    legacy_audio_seconds = 4 + max(len(text.split()), len(text.strip()) / 4)
+    legacy_attempt_seconds = max(12, 8 + legacy_audio_seconds / 3)
+    return max_tokens, attempt_seconds, 2 * min(attempt_seconds, legacy_attempt_seconds)
+
+
+def log_discarded_take(text, attempt, conditioning, limit):
+    logger.warning(
+        "Qwen synthesis discarded: text_sha256=%s attempt=%d/%d conditioning=%s reason=%s",
+        hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
+        conditioning, limit,
+    )
+
+
+def log_speaker_take(text, attempt):
+    logger.info(
+        "Qwen synthesis used speaker conditioning: text_sha256=%s attempt=%d/%d",
+        hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
+    )
+
+
+# SpokenLayer matches this exact message to treat the piece as a generation limit.
+GENERATION_LIMIT_MESSAGE = "Qwen synthesis exceeded its limits on both attempts"
+
+
 def synthesize_mp3_bytes(
     generate_audio_func,
     *,
@@ -448,14 +483,8 @@ def synthesize_mp3_bytes(
     cancelled: threading.Event,
 ) -> bytes:
     """Return a complete MP3, retrying a runaway generation with a fresh sample, then speaker conditioning."""
-    max_tokens = clone_codec_token_budget(text)
-    attempt_seconds = max(12, 8 + max_tokens / QWEN_CODEC_FRAMES_PER_SECOND / 3)
-    # Retries share 2.4.16's two-attempt allowance, so a slow host fails no later than
-    # before. It is computed from 2.4.16's estimate, not the budget above, which grows
-    # for digits and symbols.
-    legacy_audio_seconds = 4 + max(len(text.split()), len(text.strip()) / 4)
-    legacy_attempt_seconds = max(12, 8 + legacy_audio_seconds / 3)
-    request_deadline = monotonic() + 2 * min(attempt_seconds, legacy_attempt_seconds)
+    max_tokens, attempt_seconds, request_seconds = clone_attempt_limits(text)
+    request_deadline = monotonic() + request_seconds
 
     for attempt in range(1, CLONE_ATTEMPTS + 1):
         conditioning = "icl" if attempt <= CLONE_ICL_ATTEMPTS else "speaker"
@@ -491,25 +520,96 @@ def synthesize_mp3_bytes(
                 if not mp3_bytes:
                     raise RuntimeError(f"mlx-audio wrote empty {output_file.name}")
                 if conditioning != "icl":
-                    logger.info(
-                        "Qwen synthesis used speaker conditioning: text_sha256=%s attempt=%d/%d",
-                        hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
-                    )
+                    log_speaker_take(text, attempt)
                 return mp3_bytes
         except SynthesisLimitReached as limit:
-            logger.warning(
-                "Qwen synthesis discarded: text_sha256=%s attempt=%d/%d conditioning=%s reason=%s",
-                hashlib.sha256(text.encode()).hexdigest()[:12], attempt, CLONE_ATTEMPTS,
-                conditioning, limit,
-            )
+            log_discarded_take(text, attempt, conditioning, limit)
 
         clear_generation_cache()
         check_cancelled(cancelled)
         if monotonic() >= request_deadline:
             break
 
-    # SpokenLayer matches this exact message to treat the piece as a generation limit.
-    raise RuntimeError("Qwen synthesis exceeded its limits on both attempts")
+    raise RuntimeError(GENERATION_LIMIT_MESSAGE)
+
+
+RUNAWAY_CUT_REASONS = {
+    "codec token cap": "token_cap",
+    "audio duration cap": "duration_cap",
+    "wall-clock deadline": "deadline",
+}
+
+
+def stream_speech(generate, *, text, model, reference_seconds, cancelled, stages, emit):
+    """Emit PCM frames as they are decoded; return the contract's (status, reason).
+
+    The limits and retries are synthesize_mp3_bytes()'s. A take is retried only while none of it
+    has been emitted. Once a frame is out, a limit ends the stream as runaway_cut.
+    """
+    from tts_stream import holds_whole_take, pcm_frames
+
+    max_tokens, attempt_seconds, request_seconds = clone_attempt_limits(text)
+    started = monotonic()
+
+    def clock():
+        # The file path decodes after its last token, outside every deadline. Decoding between
+        # tokens must not spend the same allowance.
+        return monotonic() - stages.decode_ms / 1000
+
+    request_deadline = clock() + request_seconds
+
+    def elapsed_ms():
+        return (monotonic() - started) * 1000
+
+    for attempt in range(1, CLONE_ATTEMPTS + 1):
+        conditioning = "icl" if attempt <= CLONE_ICL_ATTEMPTS else "speaker"
+        held = [] if holds_whole_take(conditioning, reference_seconds) else None
+        emitted = False
+        stages.attempts = attempt
+        stages.first_frame_ms = None
+        try:
+            with cancellable_generation(
+                model, cancelled, max_tokens=max_tokens, clock=clock,
+                deadline=min(clock() + attempt_seconds, request_deadline),
+            ), (speaker_conditioning(model) if conditioning == "speaker" else nullcontext()):
+                # The model's own methods are restored before the wrappers around them.
+                with contextlib.closing(generate(max_tokens=max_tokens + 1)) as segments:
+                    for segment in segments:
+                        for pcm in pcm_frames(segment.audio):
+                            if stages.first_frame_ms is None:
+                                stages.first_frame_ms = elapsed_ms()
+                            if held is not None:
+                                held.append(pcm)
+                                continue
+                            if not emitted:
+                                stages.released_ms = elapsed_ms()
+                            emitted = True
+                            emit(pcm)
+            stages.generated_ms = elapsed_ms()
+            if held:
+                stages.released_ms = stages.generated_ms
+                for pcm in held:
+                    emit(pcm)
+            elif not emitted:
+                raise RuntimeError("mlx-audio generated no audio")
+            if conditioning != "icl":
+                log_speaker_take(text, attempt)
+            return "ok", None
+        except SynthesisLimitReached as limit:
+            if emitted:
+                logger.warning("Qwen stream cut: text_sha256=%s attempt=%d/%d conditioning=%s reason=%s",
+                               hashlib.sha256(text.encode()).hexdigest()[:12], attempt,
+                               CLONE_ATTEMPTS, conditioning, limit)
+                clear_generation_cache()
+                return "runaway_cut", RUNAWAY_CUT_REASONS[str(limit)]
+            log_discarded_take(text, attempt, conditioning, limit)
+
+        clear_generation_cache()
+        check_cancelled(cancelled)
+        if clock() >= request_deadline:
+            break
+
+    return "error", GENERATION_LIMIT_MESSAGE
 
 
 def model_pin_matches(requested_model: str | None, loaded_model_path: str) -> bool:
@@ -656,9 +756,15 @@ def create_app(
     from tts_clone_runtime import (
         QwenCloneRuntime, REFERENCE_CACHE_SIZE, SynthesisStages, reference_identity, replace_method,
     )
+    from tts_stream import (
+        SAMPLE_RATE, StreamFeed, StreamRefused, StreamRequests, TOKENS_PER_FRAME, WRITE_LIMIT_SECONDS,
+        ReaderStalled, ResponseDelivery, make_stream_response, stream_request_id, wants_stream,
+    )
 
     try:
         from fastapi import FastAPI, HTTPException, Request
+        from fastapi.exception_handlers import request_validation_exception_handler
+        from fastapi.exceptions import RequestValidationError
         from fastapi.middleware.cors import CORSMiddleware
         from fastapi.responses import JSONResponse, Response
         from pydantic import BaseModel
@@ -721,6 +827,19 @@ def create_app(
         allow_headers=["Authorization", "Content-Type"],
     )
     logger.info(f"Using bearer auth token file {token_file}")
+    StreamResponse = make_stream_response(Response)
+    stream_requests = StreamRequests()
+
+    @app.exception_handler(StreamRefused)
+    async def refuse_stream(request: Request, exc: StreamRefused):
+        return JSONResponse({"reason": exc.reason}, status_code=exc.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_body(request: Request, exc: RequestValidationError):
+        if isinstance(exc.body, dict) and exc.body.get("stream") is True:
+            return JSONResponse({"reason": "text, reference_wav and reference_text must be strings"},
+                                status_code=400)
+        return await request_validation_exception_handler(request, exc)
 
     model = None
     clone_runtime = None
@@ -787,8 +906,18 @@ def create_app(
             self.app = app
 
         async def __call__(self, scope, receive, send):
+            delivery = ResponseDelivery(receive, send, lambda: closing or server_stopping())
+
+            async def write(message):
+                if scope.get("voicelayer.synthesis_admitted"):
+                    await delivery.write(message)
+                else:
+                    await send(message)
+
             try:
-                await self.app(scope, receive, send)
+                await self.app(scope, receive, write)
+            except ReaderStalled:
+                delivery.abort()
             finally:
                 if scope.pop("voicelayer.synthesis_admitted", False):
                     end_work()
@@ -827,9 +956,21 @@ def create_app(
             if not closing:
                 model_executor.submit(unload_model, generation, True)
 
+    def arm_idle_timer():
+        """On the model worker only: a generation holds model_lock until it ends. While a stream is
+        still being delivered the timer stays off; its close arms it."""
+        nonlocal idle_timer
+        with model_lock:
+            if idle_timer:
+                idle_timer.cancel()
+            if model is not None and not stream_requests.live and model_idle_unload_enabled():
+                idle_timer = threading.Timer(model_idle_seconds(), queue_unload, args=(idle_generation,))
+                idle_timer.daemon = True
+                idle_timer.start()
+
     @contextmanager
     def resident_model(stages):
-        nonlocal model, clone_runtime, model_load_time, idle_timer, idle_generation
+        nonlocal model, clone_runtime, model_load_time, idle_generation
         with model_lock:
             idle_generation += 1
             if idle_timer:
@@ -849,10 +990,7 @@ def create_app(
                     check_retirement_baseline("after model load")
                 yield
             finally:
-                if model is not None and model_idle_unload_enabled():
-                    idle_timer = threading.Timer(model_idle_seconds(), queue_unload, args=(idle_generation,))
-                    idle_timer.daemon = True
-                    idle_timer.start()
+                arm_idle_timer()
 
     def unload_for_presence(checked_generation):
         """Presence park (2.4.18): drop the model, keep this process and its 8880 listener. Runs on
@@ -911,6 +1049,10 @@ def create_app(
         reference_wav: str  # path to 24kHz mono 16-bit PCM WAV
         reference_text: str  # transcript of the reference audio
         model: str | None = None  # profile-pinned model identity/path
+        # Checked by hand, so a body without stream: true keeps today's answers.
+        stream: Any = None
+        request_id: Any = None
+        priority: Any = None
 
     class SynthesizeResponse(BaseModel):
         audio_b64: str  # base64-encoded MP3
@@ -967,9 +1109,61 @@ def create_app(
         guard_request(request)
         return SynthesisSession()
 
+    def submit_synthesis(job, *args):
+        """Queue one job on the model worker and count it until it has really finished."""
+        work = model_executor.submit(job, *args, enqueued=time.perf_counter())
+        # A disconnected HTTP task can finish before its model thread unwinds.
+        begin_work()
+        stream_requests.jobs.append(work)
+
+        def finished():
+            stream_requests.jobs.remove(work)
+            end_work()
+
+        loop = asyncio.get_running_loop()
+        work.add_done_callback(lambda _: loop.call_soon_threadsafe(finished))
+        return work
+
+    def open_stream(req, request):
+        request_id = stream_request_id(req.request_id, req.priority)
+        if not req.text.strip():
+            raise StreamRefused(400, "text must be a non-empty string")
+        if retiring or closing or server_stopping() or not startup_finished:
+            raise StreamRefused(503, "engine_unavailable")
+        if not model_pin_matches(req.model, model_path):
+            raise StreamRefused(400, "model does not match the loaded model")
+        try:
+            try:
+                ref_path = validate_reference_wav_path(req.reference_wav, voices_root=voices_root_path)
+            except PermissionError:
+                raise StreamRefused(403, "reference_wav is outside the voices directory") from None
+            # A permitted path can still deny reads. Probe one byte before reserving the id.
+            with ref_path.open("rb", buffering=0) as clip:
+                clip.read(1)
+        except (OSError, ValueError):
+            raise StreamRefused(400, "reference_wav is not a readable reference clip") from None
+        stream_requests.admit(request_id)
+        begin_work()
+        request.scope["voicelayer.synthesis_admitted"] = True
+        feed = StreamFeed(asyncio.get_running_loop())
+        work = submit_synthesis(stream_resident, req, ref_path, feed)
+
+        def close():
+            work.cancel()  # a job still waiting never runs; a running one sees feed.cancelled
+            stream_requests.release(request_id)
+            if not stream_requests.live and not closing:
+                model_executor.submit(arm_idle_timer)
+
+        return StreamResponse(
+            request_id, feed, queue_position=lambda: stream_requests.ahead_of(work),
+            stopping=lambda: closing or server_stopping(), on_close=close,
+        )
+
     @app.post("/synthesize", response_model=SynthesizeResponse)
     async def synthesize(req: SynthesizeRequest, request: Request):
         guard_request(request)
+        if wants_stream(req.stream):
+            return open_stream(req, request)
         if not req.text.strip():
             raise HTTPException(400, "text must not be empty")
         if not startup_finished:
@@ -979,11 +1173,7 @@ def create_app(
         begin_work()
         request.scope["voicelayer.synthesis_admitted"] = True
         cancelled = threading.Event()
-        work = model_executor.submit(synthesize_resident, req, request, cancelled, enqueued=time.perf_counter())
-        # A disconnected HTTP task can finish before its model thread unwinds.
-        begin_work()
-        loop = asyncio.get_running_loop()
-        work.add_done_callback(lambda _: loop.call_soon_threadsafe(end_work))
+        work = submit_synthesis(synthesize_resident, req, request, cancelled)
         future = asyncio.wrap_future(work)
         try:
             while not future.done():
@@ -1010,6 +1200,75 @@ def create_app(
                     raise
         finally:
             stages.log(req.text)
+
+    def stream_resident(req, ref_path, feed, *, enqueued):
+        """Model-worker half of one stream: always ends the feed, unless the client is gone."""
+        if not feed.started.wait(WRITE_LIMIT_SECONDS):  # no model work before `start` is sent
+            feed.cancelled.set()
+        stages = SynthesisStages(queue_ms=(time.perf_counter() - enqueued) * 1000)
+        status, reason = "error", "synthesis failed"
+        try:
+            check_cancelled(feed.cancelled)
+            if model is None:
+                feed.state("loading")
+            with resident_model(stages):
+                try:
+                    check_cancelled(feed.cancelled)
+                    feed.state("generating")
+                    status, reason = stream_loaded(req, ref_path, feed, stages)
+                except SynthesisCancelled:
+                    clear_generation_cache()
+                    raise
+        except SynthesisCancelled:
+            status, reason = "cancelled", "engine_stopped" if server_stopping() or closing else "client"
+        except HTTPException:
+            reason = "model could not be loaded"  # resident_model logged the cause
+        except Exception as exc:
+            logger.error("Stream synthesis failed (%s)", type(exc).__name__)
+        finally:
+            stages.log(req.text)
+            stages.log_stream(req.text, status, reason)
+            feed.end(status, reason, stages.stream_figures())
+
+    def stream_loaded(req, ref_path, feed, stages):
+        model_type = getattr(getattr(model, "config", None), "tts_model_type", None)
+        if model_type is not None and model_type != "base":
+            return "error", "clone_model_incompatible"
+        key = reference_identity(ref_path, req.reference_text) if request_retirement is not None else None
+        # Without the matching runtime the library's own incremental decode is not trusted: the
+        # take is decoded whole and then sent in frames, which is correct but no faster.
+        incremental = clone_runtime is not None
+        conditioning = (clone_runtime.condition(ref_path, req.reference_text, stages, stream=True)
+                        if incremental else nullcontext())
+        with conditioning as waveform:
+            def generate(max_tokens):
+                with replace_method(model, "generate", stages.timed_segments):
+                    # generate_audio() plays what it streams, so call the model with the
+                    # arguments generate_audio() passes for the file path.
+                    yield from model.generate(
+                        text=req.text, voice="af_heart", speed=1.0, lang_code="en",
+                        ref_audio=waveform if waveform is not None else str(ref_path),
+                        ref_text=req.reference_text, temperature=0.7, verbose=False,
+                        stream=incremental, streaming_interval=TOKENS_PER_FRAME / QWEN_CODEC_FRAMES_PER_SECOND,
+                        instruct=None, use_zero_spk_emb=False, max_tokens=max_tokens,
+                    )
+
+            outcome = stream_speech(
+                generate, text=req.text, model=model, cancelled=feed.cancelled, stages=stages,
+                reference_seconds=None if waveform is None else waveform.size / SAMPLE_RATE,
+                emit=feed.audio,
+            )
+        if outcome[0] == "ok" and key is not None:
+            note_synthesized_reference(key)
+        return outcome
+
+    def note_synthesized_reference(key):
+        if key not in synthesized_references:
+            check_retirement_baseline("after first synthesis for reference")
+            synthesized_references[key] = None
+            if len(synthesized_references) > REFERENCE_CACHE_SIZE:
+                synthesized_references.popitem(last=False)
+        synthesized_references.move_to_end(key)
 
     def synthesize_loaded(req: SynthesizeRequest, request: Request, cancelled, stages):
         """Synthesize speech using a bearer-authenticated WAV under ~/.voicelayer/voices/."""
@@ -1093,12 +1352,7 @@ def create_app(
 
             duration_ms = (time.time() - start) * 1000
             if key is not None:
-                if key not in synthesized_references:
-                    check_retirement_baseline("after first synthesis for reference")
-                    synthesized_references[key] = None
-                    if len(synthesized_references) > REFERENCE_CACHE_SIZE:
-                        synthesized_references.popitem(last=False)
-                synthesized_references.move_to_end(key)
+                note_synthesized_reference(key)
             logger.info(
                 f"Synthesized {len(req.text)} chars in {duration_ms:.0f}ms"
             )
@@ -1256,4 +1510,6 @@ def main():
 
 
 if __name__ == "__main__":
+    from mlx_start import tokenizer_only
+    tokenizer_only(voice=True)
     main()

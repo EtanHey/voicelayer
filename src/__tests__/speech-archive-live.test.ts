@@ -79,7 +79,7 @@ describe("10k terminal archive recovery", () => {
   const root = join(process.env.VOICELAYER_TEST_RUN_ROOT!, "ten-thousand-terminal");
   const day = join(root, "2026-10-26");
   // On a busy Mac, writing 10,000 folders took 5.4 s (M4) and the test over 5 s (M1), 25 Dec: past Bun's 5 s default.
-  // Both limits below are for this group only; the 100 ms check in the test is what guards the event loop.
+  // Both limits below are for this group only; scheduling gets 100 ms and the first timer gets 200 ms on a busy host.
   beforeAll(() => {
     mkdirSync(root, { mode: 0o700 });
     mkdirSync(day, { mode: 0o700 });
@@ -98,12 +98,13 @@ describe("10k terminal archive recovery", () => {
       try {
         // Startup only schedules a worker; terminal count cannot add synchronous I/O.
         const start = performance.now();
+        const heartbeat = new Promise<number>(resolve => setTimeout(() => resolve(performance.now() - start), 0));
         const recovered = recoverSpeechArchives();
-        expect(performance.now() - start).toBeLessThan(100);
-        let heartbeat = false;
-        await new Promise<void>(resolve => setTimeout(() => { heartbeat = true; resolve(); }, 0));
-        expect(heartbeat).toBe(true);
+        const scheduledMs = performance.now() - start;
+        const heartbeatMs = await heartbeat;
         await recovered;
+        expect(heartbeatMs).toBeLessThan(200);
+        expect(scheduledMs).toBeLessThan(100);
         expect(errors).not.toHaveBeenCalled();
         expect(readFileSync(join(day, "2026-10-26T00-00-00-000Z-00000000", "metadata.json"), "utf8")).toBe('{"source":"speak","status":"completed"}');
       } finally { errors.mockRestore(); }

@@ -3,6 +3,8 @@
 import json
 import os
 import tempfile
+from subprocess import CompletedProcess
+from unittest.mock import patch
 
 import pytest
 from datasets import (
@@ -42,9 +44,15 @@ class TestHebrewSamples:
 
 
 class TestCarmitVoice:
-    def test_carmit_detection(self):
-        result = get_carmit_voice()
-        assert result is None or result == "Carmit"
+    @pytest.mark.parametrize("inventory, expected", [
+        ("Alex en_US\nCarmit he_IL\n", "Carmit"),
+        ("Carmit en_US\nOther he_IL\n", None),
+    ])
+    def test_carmit_detection(self, inventory, expected):
+        command = ["say", "-v", "?"]
+        with patch("datasets.subprocess.run", return_value=CompletedProcess(command, 0, inventory)) as run:
+            assert get_carmit_voice() == expected
+            run.assert_called_once_with(command, capture_output=True, text=True, timeout=5)
 
 
 class TestSyntheticAudioGeneration:

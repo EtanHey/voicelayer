@@ -16,10 +16,10 @@ bun install
 brew install sox whisper-cpp
 pip3 install 'edge-tts>=7.3.1'
 
-# Download a whisper model for STT tests
+# Download the default Whisper model for local recognition
 mkdir -p ~/.cache/whisper
-curl -L -o ~/.cache/whisper/ggml-base.en.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+curl -L -o ~/.cache/whisper/ggml-large-v3-turbo.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo.bin
 ```
 
 ## Project Structure
@@ -30,7 +30,7 @@ voicelayer/
 │   ├── mcp-server.ts          # MCP server entry point
 │   ├── tts.ts                 # Text-to-speech (edge-tts)
 │   ├── input.ts               # Mic recording (sox)
-│   ├── stt.ts                 # STT backends (whisper.cpp + Wispr)
+│   ├── stt.ts                 # STT backends (Parakeet, Whisper, Wispr)
 │   ├── audio-utils.ts         # Shared audio utilities
 │   ├── paths.ts               # /tmp path constants
 │   ├── session-booking.ts     # Lockfile-based session mutex
@@ -63,7 +63,7 @@ bun test src/__tests__/tts.test.ts
 bun test --grep "session booking"
 ```
 
-The test suite covers 230 tests with 463 assertions across:
+The suite covers these areas.
 
 - TTS synthesis and playback
 - STT backend detection and transcription
@@ -122,9 +122,9 @@ chore: update dependencies
 
 ## Adding a New Voice Mode
 
-1. Define the tool in `mcp-server.ts` (ListToolsRequestSchema handler)
-2. Add a handler function (`handleYourMode`)
-3. Route it in the CallToolRequestSchema switch
+1. Extend the existing tool schema in `src/mcp-tools.ts` for a new mode.
+2. Implement the mode in `src/handlers.ts`, including validation.
+3. For a separate tool, check shared routing in `src/mcp-handler.ts` and wire both `src/mcp-server.ts` (stdio) and `src/mcp-server-daemon.ts` (daemon).
 4. Add tests in `src/__tests__/`
 5. Document in `docs/modes/your-mode.md`
 6. Add to the nav in `mkdocs.yml`

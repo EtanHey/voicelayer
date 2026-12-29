@@ -12,12 +12,11 @@
  */
 import { access, mkdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { appendControlLayerEvent } from "./control-layer-journal";
 import { asPresenceMaintenance } from "./model-residency";
 import { parakeetServer, type WakeOutcome } from "./parakeet-server";
 import { getStateDir } from "./paths";
 import { isCurrentProcessLockOwner } from "./process-lock";
-import { beginRecognizerRequestAfterMaintenance, finishRecognizerRequest, readRecognizerStatus, recognizerPreference, recognizerRecovery, type Recognizer } from "./recognizer-state";
+import { beginRecognizerRequestAfterMaintenance, finishRecognizerRequest, readRecognizerStatus, recognizerPreference, recognizerRecovery, recognizerRecoveryWhisper, type Recognizer } from "./recognizer-state";
 import { ensureServer } from "./whisper-server";
 
 /** Under 2 minutes decodes are fast; from 2 to 10 minutes 4 of 11 already took over 1 s (w91 cold.txt). */
@@ -68,7 +67,8 @@ const defaults = (): RecognizerWakeDeps => ({
   release: () => finishRecognizerRequest(),
   silence: silentWav,
   now: () => performance.now(),
-  log: row => appendControlLayerEvent("transcription.recognizer.wake", row, { topic: "voice.transcription" }),
+  // Like recognizer_decode, keep SQLite's writer wait off the capture loop.
+  log: row => console.error(`[voicelayer] ${JSON.stringify({ event: "recognizer_wake", t_ms: Date.now(), ...row })}`),
 });
 
 export interface RecognizerWake {
@@ -102,7 +102,8 @@ export function wakeRecognizerAtRecordingStart(overrides: Partial<RecognizerWake
         if (ended.signal.aborted) { status = "yielded"; return; }
         await deps.admit(ended.signal);
         try {
-          if (engine === "parakeet") status = await deps.parakeet.wake(path, due);
+          // A failed return may have restored Whisper while this wake waited for admission.
+          if (engine === "parakeet") status = recognizerRecoveryWhisper() ? "yielded" : await deps.parakeet.wake(path, due);
           // Load only: Whisper encodes a full 30 s window even for silence, and a short take would wait behind it.
           else { await deps.loadWhisper(); status = "loaded"; }
         } finally { deps.release(); }

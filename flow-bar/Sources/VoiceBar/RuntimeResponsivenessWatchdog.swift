@@ -75,6 +75,7 @@ final class RuntimeResponsivenessWatchdog {
     private let threshold: TimeInterval
     private let quietPeriod: TimeInterval
     private let alwaysReportAfter: TimeInterval
+    private let uptime: () -> TimeInterval
     private var timer: DispatchSourceTimer?
     private var pendingAcknowledgement: DispatchWorkItem?
     private var pending: TimeInterval?
@@ -109,6 +110,7 @@ final class RuntimeResponsivenessWatchdog {
          alwaysReportAfter: TimeInterval = 2,
          stackAfter: TimeInterval = 1,
          stack: (() -> [String])? = nil,
+         uptime: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
          enqueue: @escaping (DispatchWorkItem) -> Void,
          sink: @escaping (String) -> Void = { NSLog("%@", $0) }) {
         self.loop = loop
@@ -119,6 +121,7 @@ final class RuntimeResponsivenessWatchdog {
         self.alwaysReportAfter = alwaysReportAfter
         self.stackAfter = stackAfter
         self.stack = stack
+        self.uptime = uptime
         self.enqueue = enqueue
         self.sink = sink
     }
@@ -156,7 +159,7 @@ final class RuntimeResponsivenessWatchdog {
 
     private func tick() {
         guard timer != nil else { return }
-        let now = ProcessInfo.processInfo.systemUptime
+        let now = uptime()
         if let pending {
             noteStall(elapsed: now - pending, now: now)
             // One stack per logged stall, taken while the loop is still stuck: function names only.
@@ -175,7 +178,7 @@ final class RuntimeResponsivenessWatchdog {
             guard let self else { return }
             self.queue.async { [weak self] in
                 guard let self, self.generation == generation, let pending = self.pending else { return }
-                let now = ProcessInfo.processInfo.systemUptime
+                let now = self.uptime()
                 let elapsed = now - pending
                 // Recovery can beat the timer after an actual stall.
                 self.noteStall(elapsed: elapsed, now: now)

@@ -8,7 +8,7 @@ import XCTest
 final class DictionaryRenameSameTermTests: XCTestCase {
     private final class Calls {
         var addedTerms: [String] = []
-        var removedTerms: [String] = []
+        var renames: [DictionaryTermEdit] = []
         var addedAliases: [String] = []
     }
 
@@ -18,7 +18,7 @@ final class DictionaryRenameSameTermTests: XCTestCase {
             edit,
             localEntries: &entries,
             onAddPromptTerm: { calls.addedTerms.append($0) },
-            onRemovePromptTerm: { calls.removedTerms.append($0) },
+            onRenamePromptTerm: { calls.renames.append($0) },
             onAddVocabularyAlias: { calls.addedAliases.append("\($1)→\($0)") },
             onRemoveVocabularyAlias: { _ in }
         )
@@ -35,31 +35,19 @@ final class DictionaryRenameSameTermTests: XCTestCase {
         let (saved, calls) = apply(edit, to: &entries)
 
         XCTAssertEqual(saved, "Zephyr Board")
-        XCTAssertEqual(
-            entries,
-            [STTDictionaryEntry(canonical: "Zephyr Board", variants: ["zefir board", "nimbis", "zeffer bored"])],
-            "one row: Nimbus merged into the existing term, no differently spaced duplicate"
-        )
-        XCTAssertEqual(calls.addedTerms, [], "no new term is created")
-        XCTAssertEqual(calls.removedTerms, ["Nimbus"])
-        XCTAssertEqual(calls.addedAliases, ["nimbis→Zephyr Board", "zeffer bored→Zephyr Board"])
+        XCTAssertEqual(entries.map(\.canonical), ["Zephyr Board", "Nimbus"])
+        edit.correct = "Zephyr Board"
+        XCTAssertEqual(calls.renames, [edit])
+        XCTAssertTrue(calls.addedTerms.isEmpty && calls.addedAliases.isEmpty)
     }
 
     func testRenameCollisionUsesTheSharedRuleDirectly() {
-        var entries = [
-            STTDictionaryEntry(canonical: "Zephyr Board", variants: []),
-            STTDictionaryEntry(canonical: "Nimbus", variants: []),
-        ]
-        var text = "  ZEPHYR\tboard "
-        var added: [String] = []
-
-        SettingsDictionaryMutations.renameTerm(
-            "Nimbus", editText: &text, localEntries: &entries,
-            onAddPromptTerm: { added.append($0) }, onRemovePromptTerm: { _ in }, onAddVocabularyAlias: { _, _ in }
-        )
-
-        XCTAssertEqual(entries.map(\.canonical), ["Zephyr Board"])
-        XCTAssertEqual(added, [])
+        let source = STTDictionaryEntry(canonical: "Nimbus", variants: [])
+        var entries = [STTDictionaryEntry(canonical: "Zephyr Board", variants: []), source]
+        let edit = DictionaryTermEdit(original: source, correct: "  ZEPHYR\tboard ")
+        let (_, calls) = apply(edit, to: &entries)
+        XCTAssertEqual(calls.renames.map(\.correct), ["Zephyr Board"])
+        XCTAssertTrue(calls.addedTerms.isEmpty)
     }
 
     /// A spacing-only change to a term's own spelling is not a rename, the same as a case-only change.
@@ -74,7 +62,7 @@ final class DictionaryRenameSameTermTests: XCTestCase {
         XCTAssertEqual(saved, "Zephyr Board")
         XCTAssertEqual(entries, [original])
         XCTAssertEqual(calls.addedTerms, [])
-        XCTAssertEqual(calls.removedTerms, [])
+        XCTAssertTrue(calls.renames.isEmpty)
     }
 
     func testARealRenameStillRenames() {
@@ -86,9 +74,8 @@ final class DictionaryRenameSameTermTests: XCTestCase {
         let (saved, calls) = apply(edit, to: &entries)
 
         XCTAssertEqual(saved, "Nimbus Cloud")
-        XCTAssertEqual(entries.map(\.canonical), ["Zephyr Board", "Nimbus Cloud"])
-        XCTAssertEqual(calls.addedTerms, ["Nimbus Cloud"])
-        XCTAssertEqual(calls.removedTerms, ["Nimbus"])
-        XCTAssertEqual(calls.addedAliases, ["nimbis→Nimbus Cloud"])
+        XCTAssertEqual(entries.map(\.canonical), ["Zephyr Board", "Nimbus"])
+        XCTAssertEqual(calls.renames, [edit])
+        XCTAssertTrue(calls.addedTerms.isEmpty && calls.addedAliases.isEmpty)
     }
 }

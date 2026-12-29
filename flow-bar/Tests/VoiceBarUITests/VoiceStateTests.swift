@@ -1460,6 +1460,25 @@ final class VoiceStateTests: XCTestCase {
         XCTAssertEqual(state.latestReusableTranscript, "later unrelated transcript")
     }
 
+    func testRejectedVoiceToggleShowsMatchingReply() throws {
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in }
+        )
+        var sentID: String?
+        state.sendCommand = { sentID = $0["id"] as? String }
+        state.toggle(scope: "mic", enabled: false)
+        let id = try XCTUnwrap(sentID)
+        let reason = "Couldn't update voice settings"
+        for replyID in ["other", id] {
+            state.handleEvent(["type": "ack", "command": "toggle", "id": replyID,
+                               "outcome": "reject", "reason": reason])
+            XCTAssertEqual(state.confirmationText, replyID == id ? reason : nil)
+        }
+        XCTAssertNil(state.pendingIntent)
+        XCTAssertEqual(state.mode, .idle)
+    }
+
     func testPendingIntentClearsOnMatchingAck() throws {
         let state = VoiceState()
         var sentCommand: [String: Any]?
@@ -1497,7 +1516,15 @@ final class VoiceStateTests: XCTestCase {
     }
 
     func testStopShowsTranscribingImmediatelyWhileWaitingForDaemon() async {
-        let state = VoiceState()
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] },
+            recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] },
+            recentTranscriptionEntriesSaver: { _ in }
+        )
+        let clock = VoiceStateRecoveryTests.TranscriptionClock()
+        state.transcriptionSleep = { await clock.sleep(for: $0) }
+        defer { clock.advance(to: .seconds(3600)) }
         var modes: [VoiceMode] = []
         state.onModeChange = { modes.append($0) }
         state.handleEvent([
@@ -1507,8 +1534,16 @@ final class VoiceStateTests: XCTestCase {
         ])
 
         state.stop()
-        try? await Task.sleep(for: .milliseconds(2200))
 
+        XCTAssertEqual(state.mode, .transcribing)
+        XCTAssertEqual(modes, [.recording, .transcribing])
+
+        // With no daemon reply, stay in transcribing past the former two-second idle fallback.
+        let armed = await settle { clock.deadline != nil }
+        XCTAssertTrue(armed)
+        XCTAssertEqual(clock.deadline, .seconds(900))
+        clock.advance(to: .seconds(3))
+        await Task.yield()
         XCTAssertEqual(state.mode, .transcribing)
         XCTAssertEqual(modes, [.recording, .transcribing])
     }
