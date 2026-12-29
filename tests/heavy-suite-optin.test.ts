@@ -22,6 +22,9 @@ function runHook(availability: Availability, status: number, guardStatus = 0) {
     const record = join(root, "events");
     mkdirSync(home);
     mkdirSync(bin);
+    mkdirSync(join(root, ".github/workflows"), { recursive: true });
+    writeFileSync(join(root, ".github/workflows/ci.yml"), readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url)));
+    symlinkSync(process.execPath, join(bin, "bun"));
     mkdirSync(join(root, "scripts"));
     symlinkSync(bash, join(bin, "bash"));
     symlinkSync(Bun.which("cat")!, join(bin, "cat"));
