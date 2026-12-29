@@ -161,7 +161,6 @@ describe("the rule knows every repository file the Swift tests use", () => {
       if (file.endsWith(".py")) queue.push(...withImports(file));
     }
     expect(seen.size).toBeGreaterThan(8);
-    seen.add(".github/workflows/ci.yml");
     const answers = classify([...seen]);
     expect([...seen].filter((file) => answers[file] !== "swift")).toEqual([]);
   });
@@ -171,7 +170,7 @@ describe("the rule knows every repository file the Swift tests use", () => {
       "flow-bar/Sources/VoiceBarUI/New.swift", "formal/new/check.sh", "launchd/x.plist", ".githooks/pre-push", "package.json",
       "bun.lock", "bunfig.toml", "tsconfig.json", "brand-new-area/file.ts", "srcs/a.ts", "tests/fixtures/e2e-2.4/new.json",
     ]))) expect(answer, path).toBe("swift");
-    for (const [path, answer] of Object.entries(classify(["src/stt.ts", "docs/README.md", "scripts/bench-dictation-m1.ts", "CLAUDE.details.md"]))) {
+    for (const [path, answer] of Object.entries(classify(["src/stt.ts", "docs/README.md", "scripts/bench-dictation-m1.ts", "CLAUDE.details.md", ".github/workflows/ci.yml"]))) {
       expect(answer, path).toBe("other");
     }
   });

@@ -75,7 +75,6 @@ REACHES_SWIFT = frozenset({
     "src/update-gate-storage.ts",
     "src/update-gate.ts",
     # The hook and the runner.
-    ".github/workflows/ci.yml",
     "scripts/guard-no-docslocal.sh",
     "scripts/guard-no-personal-device-names.sh",
     "scripts/pre_push_prerequisites.py",
