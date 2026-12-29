@@ -11,6 +11,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import polish_copy_ahead as ahead
@@ -168,6 +169,34 @@ class CopyAhead(unittest.TestCase):
         reply.put(stopped)
         self.assertEqual(settled, [stopped])
         self.assertTrue(client.empty())
+
+    def test_a_request_hands_back_its_own_copies(self):
+        class Copy:
+            pass
+        client = SimpleQueue()
+        alive = []
+        settled = []
+
+        def single(owner, item):
+            own = Copy()
+            alive.append(weakref.ref(own))
+            item[0].put("reply")
+
+        def settle():
+            # The reply has left and nothing holds the request's copy any more.
+            settled.append((client.get_nowait(), alive[-1]() is None))
+
+        item = (client, SimpleNamespace(messages=[{"content": "synthetic"}]), SimpleNamespace(seed=None))
+        ahead.serve_request(single, SimpleNamespace(model_provider=SimpleNamespace()), item, settle)
+        self.assertEqual(settled, [("reply", True)])
+
+        def broken(owner, item):
+            single(owner, item)
+            raise RuntimeError("synthetic")
+
+        with self.assertRaisesRegex(RuntimeError, "synthetic"):
+            ahead.serve_request(broken, SimpleNamespace(model_provider=SimpleNamespace()), item, settle)
+        self.assertEqual(len(settled), 2)
 
     def test_only_checked_engines_skip_torch(self):
         versions = {"mlx": "0.31.2", "mlx-lm": "0.31.3", "transformers": "5.12.1", "mlx-audio": "0.4.4"}

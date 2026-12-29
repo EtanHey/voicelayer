@@ -295,6 +295,15 @@ def serve_single(single, owner, item, settle):
         single(owner, item)
 
 
+def serve_request(single, owner, item, settle):
+    try:
+        return pause_request(lambda worker, job: serve_single(single, worker, job, settle), owner, item)
+    finally:
+        # A request holds its own copy of the saved prompt until it returns, after
+        # the reply has left. Hand that back too, or each early start leaves one.
+        settle()
+
+
 def share_table(detokenizer):
     """MLX-LM 0.31.3 rebuilds its id-to-text table for every request.
 
@@ -429,7 +438,7 @@ def install(hold=False):
             pass
 
     def serve(owner, item):
-        return pause_request(lambda worker, job: serve_single(single, worker, job, settle), owner, item)
+        return serve_request(single, owner, item, settle)
 
     def step(prompt, model, **options):
         source = current.get()
