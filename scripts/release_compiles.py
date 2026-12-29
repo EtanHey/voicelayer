@@ -20,7 +20,7 @@ REVIEWED = {
     "flow-bar/build-app.sh": "17abcfe254466a475894e7cf2f62269cd5951002",
     "flow-bar/Sources/HotkeyAtomics": "96f56d42f3863d4f372e6a959f4c56c60a1db602",
     "flow-bar/Sources/StallSampler": "fde5b393a5c28e7076d4f34f43a44f4d8474c9fe",
-    "scripts/check-voicebar-qa-compile.sh": "2f32ab30a85a8133773fd1d0b321728e0aea9406",
+    "scripts/check-voicebar-qa-compile.sh": "6b621c44e0e648c31b386b31705654052d643038",
     "scripts/check-voicebar-qa-free.sh": "ab5bd29c96ea55beef8918db182057eee4f4f194",
 }
 

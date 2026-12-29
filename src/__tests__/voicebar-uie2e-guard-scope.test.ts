@@ -107,7 +107,7 @@ describe("QA-only sources are compiled in CI (C1)", () => {
     }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
-  test("the compile check derives its flags from build-app.sh for hide1 and gate2246", () => {
+  test("both QA builds keep release defines, use isolated scratch and disable optimization last", () => {
     const result = Bun.spawnSync(["bash", join(repoRoot, "scripts", "check-voicebar-qa-compile.sh")], {
       env: { ...process.env, VOICEBAR_QA_COMPILE_DRY_RUN: "1" },
       stdout: "pipe",
@@ -116,8 +116,8 @@ describe("QA-only sources are compiled in CI (C1)", () => {
     expect(result.exitCode).toBe(0);
     const lines = result.stdout.toString().trim().split("\n");
     expect(lines).toEqual([
-      "hide1: swift build -c release --package-path flow-bar --product VoiceBar -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245",
-      "gate2246: swift build -c release --package-path flow-bar --product VoiceBar -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -DVOICEBAR_UIE2E_GATE2246_CAPTURE",
+      "hide1: swift build -c release --package-path flow-bar --product VoiceBar --scratch-path .build.noindex/qa-compile -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -Onone",
+      "gate2246: swift build -c release --package-path flow-bar --product VoiceBar --scratch-path .build.noindex/qa-compile -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -DVOICEBAR_UIE2E_GATE2246_CAPTURE -Xswiftc -Onone",
     ]);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
