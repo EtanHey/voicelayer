@@ -18,6 +18,32 @@
 
 set -uo pipefail
 
+# Bun's module mock behavior can change between minor releases. Match the CI
+# test job before starting Git probes, release shortcuts or the suite queue.
+workflow=.github/workflows/ci.yml
+in_test=0
+wanted=""
+pin_pattern="^[[:space:]]+bun-version:[[:space:]]*['\"]?([0-9]+\.[0-9]+\.[0-9]+)['\"]?[[:space:]]*(#.*)?$"
+while IFS= read -r line || [[ -n "$line" ]]; do
+  if [[ "$line" =~ ^\ \ [^[:space:]#] ]]; then
+    if [[ "$line" =~ ^\ \ test:[[:space:]]*$ ]]; then in_test=1; else in_test=0; fi
+  fi
+  if [[ $in_test == 1 && "$line" =~ $pin_pattern ]]; then
+    wanted=${BASH_REMATCH[1]}
+    break
+  fi
+done < "$workflow"
+if [[ -z "$wanted" ]]; then
+  echo "[pre-push] Cannot read test job bun-version in $workflow" >&2
+  exit 1
+fi
+bun_path=$(command -v bun) || bun_path="not found"
+found=$(bun --version 2>/dev/null) || found="unreadable"
+if [[ ! "$found" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "${found%.*}" != "${wanted%.*}" ]]; then
+  echo "[pre-push] Bun at $bun_path reports ${found:-unreadable}. Use Bun ${wanted%.*}.x on PATH (CI test job pins $wanted)." >&2
+  exit 1
+fi
+
 # Git exports repository-local state to hooks. Clear it before any child can
 # operate on a fixture repository; retain a fallback if discovery is unavailable.
 git_local_env="$(git rev-parse --local-env-vars 2>/dev/null || true)"

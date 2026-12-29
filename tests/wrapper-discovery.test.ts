@@ -70,7 +70,7 @@ for (const suite of ["brew-cask-sync", "deploy-check"]) {
     const root = fixture();
     try {
       for (const path of ["tests/pre-push-git-env.test.ts", "src/__tests__/setup/child-env.ts",
-        ".githooks/pre-push", "scripts/guard-no-docslocal.sh"]) copy(root, path);
+        ".github/workflows/ci.yml", ".githooks/pre-push", "scripts/guard-no-docslocal.sh"]) copy(root, path);
       const target = `src/__tests__/${suite}.test.ts`;
       const filter = suite === "brew-cask-sync"
         ? "the tap is refreshed with an explicit remote and branch" : "readRepoGitCommit";

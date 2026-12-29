@@ -59,6 +59,8 @@ for (const fallback of [false, true]) {
       const before = snapshot();
       mkdirSync(join(lane, "scripts"));
       mkdirSync(join(lane, ".githooks"));
+      mkdirSync(join(lane, ".github/workflows"), { recursive: true });
+      writeFileSync(join(lane, ".github/workflows/ci.yml"), readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url)));
       writeFileSync(join(lane, ".githooks/pre-push"), hook, { mode: 0o755 });
       writeFileSync(join(lane, "scripts/guard-no-docslocal.sh"), guard);
       writeFileSync(join(lane, "scripts/queue-heavy-suite.py"),
