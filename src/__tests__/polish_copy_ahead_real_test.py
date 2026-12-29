@@ -236,8 +236,9 @@ class RealServer(unittest.TestCase):
         finally:
             mx.clear_cache = clear
         # Three while the 40-token prompt is read in steps of 16, as stock does, and one for the reply.
+        # The last comes after the reply, when the request's own copies are gone.
         self.assertEqual(self.attempts, 1)
-        self.assertEqual(calls, [True] * 4)
+        self.assertEqual(calls, [True] * 4 + [False])
 
     def test_table_is_shared_between_requests(self):
         first, second = self.tokenizer.detokenizer, self.tokenizer.detokenizer
