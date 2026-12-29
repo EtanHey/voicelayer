@@ -22,7 +22,6 @@ function fakePolish(stderrLines: string[] = []) {
     findBinary: () => "/tmp/mlx_lm.server",
     // Not answering before the spawn (otherwise it adopts an external server), ready after it.
     isEndpointReady: async () => ++readinessChecks >= 2,
-    findPortOwnerPids: () => (readinessChecks >= 2 ? [4567] : []),
     startupTimeoutMs: 2_000,
     sleep: (ms: number) => Bun.sleep(Math.min(ms, 5)),
     appendEvent: () => {},
@@ -30,7 +29,7 @@ function fakePolish(stderrLines: string[] = []) {
     spawn: (args: string[]) => {
       spawnCalls.push(args);
       return {
-        pid: 4567, exited,
+        stdout: new Response("54321\n").body, pid: 4567, exited,
         kill: () => exit(0),
         stderr: new ReadableStream<Uint8Array>({
           start(controller) {

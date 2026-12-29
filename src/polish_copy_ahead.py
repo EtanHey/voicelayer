@@ -15,6 +15,12 @@ import threading
 import platform
 import time
 
+try:
+    from polish_fast_start import begin
+except ImportError:  # Python was told not to look beside the script.
+    def begin(versions):
+        return lambda: None
+
 # MLX-LM and MLX pairs, each checked token for token against stock generation.
 # Any other pair may score words differently, so it turns the whole feature off.
 CHECKED = ("0.31.3", "0.31.2"), ("0.31.3", "0.32.0")
@@ -484,6 +490,8 @@ def drop_unknown_limits(args):
             for arg in call.args if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
         }
     except Exception:
+        if "--prompt-cache-size" in args or "--prompt-cache-bytes" in args:
+            say("cannot read cache options from server.py, omitting prompt cache limits")
         declared = set()
     for option in ("--prompt-cache-size", "--prompt-cache-bytes"):
         if option in args and option not in declared:
@@ -507,11 +515,13 @@ def main():
     try:
         versions = importlib.metadata.version("mlx-lm"), importlib.metadata.version("mlx")
         if versions in CHECKED:
+            attach_fast_start = begin(versions)
             hold = (versions == ("0.31.3", "0.31.2")
                     and os.environ.get("VOICELAYER_STT_HOLD_MEMORY") != "0"
                     and int(platform.mac_ver()[0].split(".")[0] or 0) >= 15)
             install(hold)
             say("installed")
+            attach_fast_start()
         else:
             say("off: MLX-LM {} with MLX {} is not a checked pair, using stock generation".format(*versions))
     except Exception:
@@ -527,6 +537,26 @@ def watch_daemon():
         os._exit(0)
 
 
+def report_listener():
+    from http.server import HTTPServer
+    report = os.fdopen(os.dup(1), "w")
+    with open(os.devnull, "w") as sink:
+        os.dup2(sink.fileno(), 1)
+    activate = HTTPServer.server_activate
+
+    def listening(httpd):
+        activate(httpd)
+        if httpd.server_address[0] != "127.0.0.1":
+            raise RuntimeError("Expected a loopback listener")
+        HTTPServer.server_activate = activate
+        # MLX keeps the socket open. Close the report pipe after one line.
+        with report:
+            print(httpd.server_port, file=report)
+
+    HTTPServer.server_activate = listening
+
+
 if __name__ == "__main__":
     threading.Thread(target=watch_daemon, daemon=True).start()
+    report_listener()
     main()

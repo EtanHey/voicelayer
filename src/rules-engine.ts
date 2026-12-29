@@ -31,16 +31,35 @@ export interface RulesConfig {
  * Apply all post-processing rules to raw transcription text.
  * Returns cleaned, dev-formatted text ready for paste.
  */
-export function applyRules(text: string, config?: RulesConfig): string {
+export function applyRules(text: string, config?: RulesConfig, normalizeTerms?: (text: string) => string): string {
+  const result = applyRulesKeepingFillerGaps(text, config);
+  return (normalizeTerms ? normalizeTerms(result) : result).replaceAll(FILLER_GAP, " ");
+}
+
+function applyRulesKeepingFillerGaps(text: string, config?: RulesConfig): string {
+  const names = new Set<string>();
+  // Stage 1: Filler removal (highest priority — clean noise first)
+  if (config?.disabledStages?.has("fillers")) return applyRulesAfterFillers(text, names, config);
+  const { out, compare } = removeFillers(text, config?.aggressiveFillerRemoval ?? false, names);
+  const plain = applyRulesAfterFillers(out, names, config);
+  if (!compare) return plain;
+  // Taking a filler and its marks away ("My goals are, um, first, …") can break a list or make one.
+  // The old removal decides: where it gives no list there is none, and where it gives one no item is lost.
+  const old = applyRulesAfterFillers(compare.old, names, config);
+  const items = (value: string) => value.match(/^\d+\. \S/gmu)?.length ?? 0;
+  const listed = items(old) > 1, fits = (value: string) => listed ? items(value) >= items(old) : items(value) < 2;
+  if (fits(plain)) return plain;
+  const other = listed ? applyRulesAfterFillers(compare.kept, names, config)
+    : applyRulesAfterFillers(out, names, { ...config, disabledStages: new Set([...(config?.disabledStages ?? []), "enumerators"]) });
+  return fits(other) ? other : old;
+}
+
+// `afterFillers`: the names a removed filler and its comma stood before ("It failed. Um, config.ts is gone.").
+function applyRulesAfterFillers(text: string, afterFillers: Set<string>, config?: RulesConfig): string {
   let result = text;
 
   const disabled = config?.disabledStages;
   const appliedAliasTerms = new Set<string>();
-
-  // Stage 1: Filler removal (highest priority — clean noise first)
-  if (!disabled?.has("fillers")) {
-    result = removeFillers(result, config?.aggressiveFillerRemoval ?? false);
-  }
 
   // Whisper's comma-wrapped commands are unwrapped FIRST, before any other
   // substitution. preserveCodeTokens rewrites "open paren" to "(" and would
@@ -133,7 +152,7 @@ export function applyRules(text: string, config?: RulesConfig): string {
 
   // Stage 6: Auto-capitalization (last — after all text transformations)
   if (!disabled?.has("capitalization")) {
-    result = autoCapitalize(result);
+    result = autoCapitalize(result, afterFillers);
   }
 
   // Final cleanup: collapse multiple spaces, drop the horizontal whitespace
@@ -157,7 +176,6 @@ function applyPreNumberFormatting(text: string, disabled?: Set<string>): string 
 }
 
 const CODE_TOKEN_PATTERNS: [RegExp, string][] = [
-  [/\bdot\s+([A-Za-z_][\w$]*)\b/g, ".$1"],
   [/\bon click\b/gi, "onClick"],
   [/\bon change\b/gi, "onChange"],
   [/\bon submit\b/gi, "onSubmit"],
@@ -166,7 +184,13 @@ const CODE_TOKEN_PATTERNS: [RegExp, string][] = [
 ];
 
 export function preserveCodeTokens(text: string): string {
-  let result = text;
+  let result = text.replace(/\bdot[ \t]+([A-Za-z_][\w$]*)\b/g, (match, token: string, start: number) => {
+    // An article alone is also common before a file name ("the dot env file").
+    const next = token.toLowerCase();
+    const noun = NOUN_FOLLOWERS_AFTER.has(next) || /^(?:and|or|that|which|has|had|will|can|product)$/.test(next);
+    if (noun && NOUN_DETERMINERS_BEFORE.has(wordBefore(text, start))) return match;
+    return "." + token;
+  });
   for (const [pattern, replacement] of CODE_TOKEN_PATTERNS) {
     result = result.replace(pattern, replacement);
   }
@@ -178,15 +202,9 @@ export function preserveCodeTokens(text: string): string {
 
 // --- Stage 1: Filler removal ---
 
-const DISFLUENCY_PATTERNS: RegExp[] = [
-  // English acoustic disfluencies.
-  /\b(?:um|uh|er)\b(?!…|\.{2,}|[\p{Pd}])/giu,
-  // Hebrew acoustic fillers. Keep discourse markers like "כאילו" in prose.
-  // The lookahead excludes ש so legitimate words starting with אמ
-  // (e.g. אמש "last night", אמת "truth") and אה (e.g. אהבה "love") are
-  // never partially matched and corrupted.
-  /(?:^|\s)(?:אמ|אה)(?=\s|$)/g,
-];
+// A hair space is whitespace for prose context ("the um dash"), but cannot
+// complete a literal phrase. Keep it through both alias passes and final casing.
+const FILLER_GAP = "\u200A";
 
 // These expressions can carry meaning and are ordinary English. They remain
 // available only for callers that explicitly opt into the legacy aggressive
@@ -200,7 +218,116 @@ const AGGRESSIVE_FILLER_PATTERNS: RegExp[] = [
   /\s+like$/gi,
 ];
 
-function removeFillers(text: string, aggressive: boolean): string {
+// English and Hebrew acoustic fillers. Discourse markers like "כאילו" stay in prose, and the Hebrew ones go only
+// between spaces, so words that start like them (אמש "last night", אהבה "love") are never cut.
+// One or more fillers in a row, with the marks between and after them.
+const FILLER = String.raw`\b(?!(?:UM|UH|ER)\b)(?:[Uu][Mm]|[Uu][Hh]|[Ee][Rr])\b(?!…|\.{2,}|\p{Pd})`;
+const FILLER_RUN = new RegExp(
+  String.raw`${FILLER}(?:[,.!?]?[^\S\n]*${FILLER})*(?:[^\S\n]*,|[.!?](?=\s|$))?|(?<=^|\s)(?:אמ|אה)(?=\s|$)`, "gu");
+
+// Words that take no comma after them, so one that stood beside a removed filler was the filler's.
+const DETERMINERS = new Set("the a an my your our their its every של".split(" "));
+// These take one only where a clause ends on them ("if you can, call me", "that is what it is, nobody minds").
+const LINKS = [
+  "is are was were am it's that's there's i'm we're they're you're he's she's",
+  "of to from into at with for",
+  "can could will would should must",
+  "i we they he she",
+].map(group => new Set(group.split(" ")));
+const CLAUSE_ENDS_ON_LINK = /(?:^|[^\p{L}])(?:if|when|what|where|who|how|why|which|whatever|wherever|than|as)(?=[^\p{L}])/iu;
+// A word that opens a clause or a new try keeps the comma before it.
+const OPENS_CLAUSE = new Set((
+  "and but or so because which who that then if when while where what how why nor yet though although unless until since " +
+  "i you he she it we they there here nobody everyone someone nothing everything yes yeah no okay ok well thanks please maybe " +
+  "never actually sorry anyway let let's um uh er " +
+  "i'm it's that's there's he's she's we're you're they're"
+).split(" "));
+
+/** Whether the comma beside a removed filler was the filler's own. When it is not clear, the comma stays. */
+function commaWasTheFillers(before: string, after: string): boolean {
+  if (/^\s*(?:$|[.,;:!?)\]}])/u.test(after)) return true;
+  const spelled = /(?<![\p{L}\p{N}_'’])[\p{L}'’]+$/u.exec(before)?.[0];
+  const next = /^\s*([\p{L}\p{N}'’]*)/u.exec(after)![1]!;
+  if (!spelled) return false;
+  const word = spelled.toLowerCase().replace(/’/gu, "'"), follows = next.toLowerCase().replace(/’/gu, "'");
+  if (word === follows || OPENS_CLAUSE.has(follows)) return false;
+  // "Plan A" is a name; "A" opening a sentence is the article.
+  if (DETERMINERS.has(word)) return !DETERMINERS.has(follows) && !/^(?:this|these|those|his|her|some|any)$/u.test(follows) && !(spelled === "A" && !/(?:^|[.!?…\n])\s*A$/u.test(before));
+  if (word === "את") return next.startsWith("ה");
+  const group = LINKS.find(words => words.has(word));
+  if (!group || group.has(follows) || !/^[\p{Ll}\p{N}]/u.test(next)) return false;
+  return !CLAUSE_ENDS_ON_LINK.test(before.slice(Math.max(...[..."\n,.;:!?…"].map(mark => before.lastIndexOf(mark))) + 1));
+}
+
+/** Without its trailing spaces; a line break stays. */
+function trimSpacesRight(text: string): string {
+  let end = text.length;
+  while (end > 0 && /[^\S\n]/u.test(text[end - 1]!)) end--;
+  return text.slice(0, end);
+}
+
+// How fillers were removed until w130: each alone, with every mark around it left standing. Only asked about its lists.
+function oldFillerRemoval(text: string): string {
+  return text.replace(/,\s*[Ee]r\s*,/gu, ",").replace(new RegExp(FILLER, "gu"), FILLER_GAP)
+    .replace(/(?:^|\s)(?:אמ|אה)(?=\s|$)/gu, FILLER_GAP).replace(/  +/gu, " ");
+}
+
+/**
+ * Takes out every filler after the opening one. A mark that belongs to the words around it stays: a sentence end
+ * before the filler, a full stop after it, a comma the words need. The filler's own comma or full stop goes with it.
+ * keepCommas: the commas right after or before a list head stay.
+ * `names` collects the names ("config.ts") that follow a removed filler and its comma.
+ */
+function withoutFillerRuns(text: string, keepCommas: boolean, names?: Set<string>): string {
+  let out = "", from = 0;
+  for (const run of text.matchAll(FILLER_RUN)) {
+    out += text.slice(from, run.index);
+    from = run.index + run[0].length;
+    let left = trimSpacesRight(out);
+    const comma = left.endsWith(",");
+    if (comma) left = trimSpacesRight(left.slice(0, -1));
+    const end = /[.!?]/u.exec(run[0])?.[0] ?? "", place = placeBefore(left.slice(-60), /^\p{Lu}/u.test(run[0]));
+    let mark = place === "sentence" ? "" : end;
+    const commas = comma || run[0].includes(","), after = text.slice(from, from + 60);
+    if (place === "word" && !end && commas &&
+        (!commaWasTheFillers(left.slice(-300), after) || joinsSpokenCommand(left, text.slice(from)))) mark = ",";
+    const name = commas && names && nameAt(text.slice(from).trimStart());
+    if (name) names.add(name);
+    const closesHead = keepCommas && commas && LIST_HEAD_BEFORE_FILLER.test(left.slice(-60));
+    if (closesHead) left = left.replace(/[.,:]?\s*$/u, "");
+    if (closesHead || (keepCommas && commas && !/[.?!;:\n]$/u.test(left) && LIST_HEAD_AFTER_FILLER.test(after.trimStart()))) mark = ",";
+    // A filler alone on its line takes the line with it.
+    if (left.endsWith("\n")) from += /^[^\S\n]*\n?/u.exec(after)![0].length;
+    out = left + mark + (place === "word" && !mark ? FILLER_GAP : " ");
+  }
+  return out + text.slice(from);
+}
+
+// The whole word the text begins with, if it is shaped like a file or code name: a capital, digit, . _ or / inside.
+function nameAt(text: string): string | undefined {
+  const word = /^[a-z][\w$]*(?:[./-]+[\w$]+)*/u.exec(text)?.[0];
+  return word && /.[A-Z\d._/]/u.test(word) ? word : undefined;
+}
+
+const TITLES = /(?:^|[^\p{L}])(?:dr|mr|mrs|ms|prof|st)\.$/iu;
+
+/** What a removed filler stood after: a sentence end (or line start), another mark, or a word. */
+function placeBefore(left: string, capital: boolean): "sentence" | "mark" | "word" {
+  if (/^$|\n$/u.test(left)) return "sentence";
+  // After a cut-off word everything stays as it was.
+  if (/(?:…|\.\.)$/u.test(left)) return "word";
+  if (/[.!?]$/u.test(left)) {
+    // "etc. um, whatever" goes on; "etc. Um, whatever" is a new sentence.
+    const goesOn = !capital && !TITLES.test(left) && left.endsWith(".") && preservesPeriodBeforeComma(/\S+$/u.exec(left)![0].slice(0, -1));
+    return goesOn ? "word" : "sentence";
+  }
+  // A quote can end the sentence too. The next word keeps its letter case: it may be a name ("npm", "config.ts").
+  if (capital && /[.!?]["'”’)\]]+$/u.test(left)) return "sentence";
+  return /(?:[:;([{]|\p{Pd})$/u.test(left) ? "mark" : "word";
+}
+
+// `compare`, where a filler went: the text with the commas beside list heads kept, and with the old removal.
+function removeFillers(text: string, aggressive: boolean, names: Set<string>): { out: string; compare?: { kept: string; old: string } } {
   let result = text;
   const protectedTokens: string[] = [];
   if (!aggressive) {
@@ -226,14 +353,10 @@ function removeFillers(text: string, aggressive: boolean): string {
       return "\uE000" + (protectedTokens.length - 1) + "\uE001";
     });
   }
-  if (!aggressive) result = result.replace(/,\s*[Ee]r\s*,/g, ",");
-  const patterns = aggressive
-    ? [...DISFLUENCY_PATTERNS, ...AGGRESSIVE_FILLER_PATTERNS]
-    : DISFLUENCY_PATTERNS;
   // Reported 2026-11-12: leading filler removal left orphaned punctuation.
   // Remove only that filler's comma or full stop; retain words, cut-off marks, and uppercase abbreviations.
   const isAcronym = (match: string) => /\b(?:UM|UH|ER)\b/.test(match);
-  // Only at the very start: after a sentence the existing period-comma collapse already decides the join.
+  // Only at the very start; withoutFillerRuns does the rest of the take.
   // One token at a time, so a protected word ("ER") ends the run without keeping an earlier filler's comma;
   // a comma or full stop goes only when whitespace or the end follows it, never a decimal point or ".com".
   // A comma always belongs to the filler (also unspaced: "Um,uh, hello"); a full stop only before whitespace,
@@ -242,10 +365,14 @@ function removeFillers(text: string, aggressive: boolean): string {
   for (let match = opening.exec(result); match && !isAcronym(match[1]!); match = opening.exec(result)) {
     result = result.slice(match[0].length);
   }
-  for (const pattern of patterns) {
-    result = result.replace(pattern, match => (isAcronym(match) ? match : " "));
-  }
-  return result.replace(/\uE000(\d+)\uE001/g, (_, index) => protectedTokens[Number(index)]!).replace(/  +/g, " ").trim();
+  const finish = (value: string) => {
+    if (aggressive) for (const pattern of AGGRESSIVE_FILLER_PATTERNS) value = value.replace(pattern, FILLER_GAP);
+    return value.replace(/\uE000(\d+)\uE001/g, (_, index) => protectedTokens[Number(index)]!)
+      .replace(/  +/g, " ").replace(/[\t ]?\u200A[ \t\u200A]*/gu, FILLER_GAP).trim();
+  };
+  const out = withoutFillerRuns(result, false, names);
+  if (out === result) return { out: finish(out) };
+  return { out: finish(out), compare: { kept: finish(withoutFillerRuns(result, true)), old: finish(oldFillerRemoval(result)) } };
 }
 
 // --- Stage 2: Spoken punctuation ---
@@ -254,7 +381,7 @@ function removeFillers(text: string, aggressive: boolean): string {
 // Separate unambiguous commands from ambiguous words; require contextual evidence before replacing the latter.
 // Preserve noun mentions of mark names and never discard genuine spoken words.
 
-/** Never ordinary prose: multi-word phrases, or single words only ever dictated as symbols. */
+/** Default symbol commands. Keep patterns literal for wrapped commands and filler splits. */
 const ALWAYS_PUNCTUATION_MAP: [RegExp, string][] = [
   [/\bperiod\b/gi, "."],
   [/\bcomma\b/gi, ","],
@@ -311,9 +438,6 @@ const AMBIGUOUS_PUNCTUATION_MAP: [RegExp, string][] = [
   [/\bnew line\b/gi, "\n"],
   [/\bnew paragraph\b/gi, "\n\n"],
 ];
-
-/** Deletes a word rather than replacing one, so it needs its own evidence bar. */
-const SPACE_COMMAND: [RegExp, string] = [/\bspace\b/gi, " "];
 
 // A determiner or adjective immediately before an ambiguous word means the
 // speaker said a noun: "a new line", "the dash", "some space", "that hash".
@@ -377,9 +501,23 @@ const AMBIGUOUS_COMMAND_PHRASES: Set<string> = new Set(
 
 // Longest first so "new paragraph" is not matched as "new" would be, and
 // "question mark" wins over any shorter overlap.
-const COMMAND_ALTERNATION = [...COMMAND_REPLACEMENTS.keys()]
-  .sort((a, b) => b.length - a.length)
-  .join("|");
+export const SPOKEN_COMMAND_PHRASES: readonly string[] = [...COMMAND_REPLACEMENTS.keys()]
+  .sort((a, b) => b.length - a.length);
+const COMMAND_ALTERNATION = SPOKEN_COMMAND_PHRASES.join("|");
+
+// A comma in "at, um, sign" separates words. Removing it would issue a command.
+const COMMAND_SPLITS = SPOKEN_COMMAND_PHRASES.flatMap(phrase => {
+  const words = phrase.split(" ");
+  return words.slice(1).map((_, i) => [
+    new RegExp(String.raw`\b${words.slice(0, i + 1).join(" +")}$`, "i"),
+    new RegExp(String.raw`^${words.slice(i + 1).join(" +")}\b`, "i"),
+  ] as const);
+});
+
+function joinsSpokenCommand(left: string, right: string): boolean {
+  const next = right.trimStart();
+  return COMMAND_SPLITS.some(([before, after]) => before.test(left) && after.test(next));
+}
 
 // AIDEV-NOTE: this matches a RUN of adjacent commands, not a single one,
 // because neighbours SHARE a delimiter. Taking them one at a time consumes the
@@ -802,13 +940,28 @@ function isSpokenAsNoun(text: string, start: number, end: number): boolean {
   return false;
 }
 
-/**
- * The utterance already looks like code, which is the only context where a
- * dictated "space" is plausible enough to justify deleting a word.
- */
 function isCodeShaped(text: string): boolean {
   if (/[{}()[\]<>=+*\/\\|@#$%^~_`]/.test(text)) return true;
   return /\b[a-z][\w$]*[A-Z][\w$]*\b/.test(text);
+}
+
+const SPACE_PRODUCT_NAMES = new Set([
+  "iPhone", "iPad", "iPadOS", "iOS", "macOS", "tvOS", "watchOS", "visionOS", "iCloud", "iMessage", "iMac", "eBay",
+]);
+
+// "Space" deletes a word. Require an immediate code operand and a following
+// token, with no sentence stop, layout command or removed filler in between.
+function replaceCodeSpaces(sentence: string): string {
+  return sentence.replace(/\bspace\b/gi, (match, start: number) => {
+    const end = start + match.length;
+    const left = /(?:^|\s)(\S+)[ \t]+$/u.exec(sentence.slice(0, start))?.[1];
+    if (!left || /[.,;:!?]$/u.test(left)) return match;
+    if (!isCodeShaped(left) || SPACE_PRODUCT_NAMES.has(left)) return match;
+    // Signs around a number can be currency or units, as in "$5" and "20%".
+    if (/\p{N}/u.test(left) && !/\p{L}/u.test(left)) return match;
+    if (!/^[ \t]+[\p{L}\p{N}_$@#([{§=+*\/\\|<>%&-]/u.test(sentence.slice(end))) return match;
+    return isSpokenAsNoun(sentence, start, end) || isMetaMention(sentence, start, end) ? match : " ";
+  });
 }
 
 export const TERMINAL_PERIOD_ABBREVIATIONS = new Set([
@@ -887,11 +1040,30 @@ function replaceUnlessSpokenAsNoun(
   });
 }
 
+// Keep stops inside file names and decimals. Spoken layout commands still
+// have placeholders here, and a closing quote can follow a sentence stop.
+const CODE_SENTENCE_BREAK = /([.!?…]["'”’»)\]]*(?=\s|$)|[\n\uE000\uE001])/u;
+
+function followsCodeOperator(text: string, offset: number): boolean {
+  const head = text.slice(0, offset).trimEnd();
+  if (!/[?:=+*\/<>]$/u.test(head)) return false;
+  const sentence = head.split(CODE_SENTENCE_BREAK).at(-1) ?? "";
+  if (isCodeShaped(sentence)) return true;
+  // Both strings in a ternary attach to their operator.
+  return head.endsWith("?") ? /^\s*["'][^"']*["']\s*:\s*["']/u.test(text.slice(offset))
+    : /\?\s*["'][^"']*["']\s*:$/u.test(head);
+}
+
+// In "look at sign language" the noun belongs to the following phrase.
+// Keep these compounds and phrasal verbs even when a handle is also plausible.
+const SIGN_CONTINUATION = /^(?:[^\S\r\n]+|-)(?:language|in|up|off|out|on|painting|making)\b/i;
+
 function applyPunctuation(text: string): string {
   let result = text;
 
   for (const [pattern, replacement] of ALWAYS_PUNCTUATION_MAP) {
     result = result.replace(pattern, (match: string, offset: number) =>
+      (replacement === "@" && SIGN_CONTINUATION.test(result.slice(offset + match.length))) ||
       isMetaMention(result, offset, offset + match.length)
         ? match
         : ` ${replacement}`,
@@ -902,38 +1074,23 @@ function applyPunctuation(text: string): string {
     result = replaceUnlessSpokenAsNoun(result, pattern, placeholderFor(replacement));
   }
 
-  // Last, and only in code-shaped speech: "space" is the sole command that
-  // removes a word instead of swapping one for a symbol.
-  //
-  // AIDEV-NOTE: the gate is the SHAPE of the utterance, never the fact that
-  // some other command fired. Arming it on "a command fired somewhere" made
-  // every sentence ending in a dictated "period" a candidate for word loss:
-  // A sentence about the night sky lost its final noun (Macroscope, PR #17).
-  // The shape is read off `result` rather than `text` so the symbols the maps
-  // above just produced count — "foo space bar open paren close paren" is code
-  // only once "open paren" has become "(".
-  if (isCodeShaped(result)) {
-    const [spacePattern, spaceReplacement] = SPACE_COMMAND;
-    result = replaceUnlessSpokenAsNoun(result, spacePattern, spaceReplacement);
+  if (/\bspace\b/i.test(result)) {
+    result = result.split(CODE_SENTENCE_BREAK).map(replaceCodeSpaces).join("");
   }
   const closingQuotes = new Set([
     ...quoteBoundaryPositions(result, '"').closing,
     ...quoteBoundaryPositions(result, "'").closing,
   ]);
-  const quotedCodeExpression = isCodeShaped(result) ||
-    /\?\s*["'][^"']*["']\s*:\s*["']/u.test(result);
   // A quote attaches left only when it closes a quoted span. Treating every
   // quote as closing also glues the preceding word to an opening quote.
   result = result.replace(
     /\s+([.,;:?%)}\]`'"]|!(?!=))/g,
     (match: string, punctuation: string, offset: number) => {
       const nextChar = result[offset + match.length] ?? "";
-      const followsCodeOperator = quotedCodeExpression &&
-        /[?:=+*\/<>]$/u.test(result.slice(0, offset).trimEnd());
       if (
         (punctuation === '"' || punctuation === "'") &&
         !closingQuotes.has(offset + match.length - 1) &&
-        !followsCodeOperator
+        !followsCodeOperator(result, offset)
       ) return match;
       if (punctuation === "." && /[A-Za-z_]/u.test(nextChar)) {
         return match;
@@ -1175,6 +1332,74 @@ const NUMBER_WORDS = new Set([
   ...Object.keys(MULTIPLIERS),
 ]);
 
+/**
+ * Describing words: "the next one", "a better one", "the big blue one". None of them is also a verb: in "the man left one
+ * lamp" and "this left one lamp" the lamp is counted.
+ */
+const DESCRIBES_ONE = new Set((
+  "next last previous final same different similar other main original actual current latest recent " +
+  "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth " +
+  "better best worse worst good bad great nice perfect right wrong correct real fake special favorite favourite " +
+  "new newer newest old older oldest big bigger biggest small smaller smallest large larger largest little tiny huge " +
+  "long longer longest short shorter shortest tall high higher highest low lower lowest early earlier earliest late later latter " +
+  "full whole single extra easy easier hard harder simple simpler fast faster fastest slower cheap cheaper expensive " +
+  "broken dirty heavy dark bright flat thin thick hot loud quiet middle top bottom upper " +
+  "red green blue yellow orange purple pink brown black white gray grey gold golden silver"
+).split(" "));
+
+/** "The phase one plan": after these, "one" is a number. */
+const NUMBERED_BY_ONE = new Set((
+  "phase part stage day week month year quarter half round group type model player unit question answer lane worker ticket " +
+  "task issue bug point rule case test example exhibit figure table slide scene act episode season series volume book verse " +
+  "track take run batch wave sprint milestone iteration attempt pass draft revision release build gen generation class grade " +
+  "room floor door gate building house apartment street highway terminal platform channel lap leg game match set heat " +
+  "team squad seat slot tab pane window screen monitor display camera mic speaker device server node core thread process " +
+  "agent bot field cell box list index key block chunk layer mode state status priority severity category zone area region " +
+  "district appendix note plan plus minus count total score rank size formula square " +
+  "digit value bit argument parameter shard replica partition pr"
+).split(" "));
+
+const MONTHS = new Set("january february march april may june july august september october november december".split(" "));
+
+/** After "one", these make it a quantity or a time. Singular only: "the last one times out" is a verb. */
+const COUNTED_BY_ONE = new Set((
+  "millisecond second sec minute min hour hr day night week weekend month quarter year decade century time thing am pm a.m p.m o'clock " +
+  "dollar cent euro pound shekel buck k x bit byte kilobyte megabyte gigabyte terabyte kb mb gb tb gig pixel px point degree " +
+  "inch foot mile yard meter metre centimeter centimetre millimeter millimetre kilometer kilometre km cm mm gram kilogram kilo kg " +
+  "liter litre ounce token word character letter digit line dozen half third fourth fifth million billion trillion " +
+  "page paragraph sentence step click tap press key button call shot file folder commit room bedroom person man woman way side hand star " +
+  "lane row column seat horse copy liner user core repo result"
+).split(" "));
+
+/** What can follow "the kitchen one" but not a counted thing: "I gave the driver one lamp". Also any verb in -s ("leaks"). */
+const FOLLOWS_PRONOUN = new Set((
+  "is are was were has have had will would isn't aren't wasn't doesn't didn't won't can't couldn't wouldn't shouldn't " +
+  "that which who where when while if unless until because since so but and or nor than then as " +
+  "to for from with without on in at by into during about against between through out up down off here there now again too instead please already " +
+  "i you we he she they it my your his her our their the a an this these those not never always"
+).split(" "));
+
+/** "The next one", "a big blue one", "the kitchen one": a determiner and what describes the thing stand before "one". */
+function isDescribedOne(before: string[], after: string[]): boolean {
+  const [near = "", middle = "", far = ""] = before, [next = "", second = "", third = ""] = after;
+  // A single letter is a label too: "the F one race".
+  if (near.length < 2 || NUMBER_WORDS.has(near) || NUMBERED_BY_ONE.has(near) || MONTHS.has(near)) return false;
+  // "The last one and a half hours", "the first one on one meeting".
+  if (next === "and" && /^(?:half|quarter|third)$/u.test(second === "a" ? third : second)) return false;
+  // "The last one oh one build", "a simple one to many mapping", "the first one a m slot".
+  if (/^(?:on|for|at|versus|vs|oh)$/u.test(next) && NUMBER_WORDS.has(second)) return false;
+  if ((next === "to" && second === "many") || (/^[ap]$/u.test(next) && second === "m")) return false;
+  const determiner = /^(?:the|an?|this|that|my|your|his|her|our|their)$/u;
+  // "A single one pass scan" counts the passes; "did the last one pass?" and "the new one set it" do not.
+  const counted = COUNTED_BY_ONE.has(next) || (NUMBERED_BY_ONE.has(next) && !/^(?:set|run|plus|minus)$/u.test(next) &&
+    second !== "" && !FOLLOWS_PRONOUN.has(second));
+  if (DESCRIBES_ONE.has(near) && !counted &&
+      (determiner.test(middle) || (DESCRIBES_ONE.has(middle) && determiner.test(far)))) return true;
+  // Not after "this" or "that" ("this is one"), nor after a possessive ("the team's one weakness").
+  return /^(?:the|an?)$/u.test(middle) && !/(?:['’]s|s['’])$/u.test(near) &&
+    (!next || FOLLOWS_PRONOUN.has(next.replace(/’/gu, "'")) || (/[^suia]s$/u.test(next) && !/^(?:lens|series|species|news|means)$/u.test(next)));
+}
+
 /** Only clear pronoun uses override the existing numeric rendering. */
 export function isProseOne(words: string[], index: number): boolean {
   const bare = (value?: string) => value?.toLowerCase().replace(/[,.!?;:]+$/u, "") ?? "";
@@ -1188,17 +1413,31 @@ export function isProseOne(words: string[], index: number): boolean {
   if (NUMBER_WORDS.has(after) || isTensThenUnit(before, "one")) return false;
   if (/^(?:number|step|version|tier|level|line|row|column|page|chapter|section|item|option|port|code|route)$/u.test(before)) return false;
   if (/^(?:or|and|to|through|in|plus|minus|by|times)$/u.test(after) && numeric(bare(words[index + 2]))) return false;
+  // Both ends of "job one to job three" are written the same way.
+  if (/^(?:or|and|to|through)$/u.test(after) && before && bare(words[index + 2]) === before && numeric(bare(words[index + 3]))) return false;
   if (after === "out" && bare(words[index + 2]) === "of" && numeric(bare(words[index + 3]))) return false;
   if (/^(?:the|this|that|which|each|every|any|no|another|other|either|neither|same)$/u.test(before) ||
       /^(?:of|more|another)$/u.test(after)) return true;
   if (/^(?:can|could|should|would|must|may|might|cannot|does|did|knows)$/u.test(after)) return true;
+  // The words before "one", nearest first, up to the last comma or full stop.
+  const nearby: string[] = [];
+  for (let i = index - 1; i >= Math.max(0, index - 3) && !/[,.!?;:…]$/u.test(words[i]!); i--) nearby.push(bare(words[i]));
+  // And the words after it, up to and with the first one that ends in a mark.
+  const follows: string[] = [];
+  for (let i = index; i < Math.min(words.length, index + 4); i++) {
+    if (i > index) follows.push(bare(words[i]));
+    if (/[,.!?;:…]$/u.test(words[i]!)) break;
+  }
+  if (isDescribedOne(nearby, follows)) return true;
   return /^(?:need|want|pick|choose|take|get|use|try|keep|select)$/u.test(before) &&
     /^(?:|now|instead|please|too|as|that|which|with|for)$/u.test(after);
 }
 
 // Two-pair years need contextual evidence, even in lists. Quantity/plural
 // followers veto each candidate before evidence propagates to list siblings.
-function formatSpokenYears(text: string): string {
+function formatSpokenYears(source: string): string {
+  // Read year cues at the same offsets, retaining every gap outside a folded year.
+  const text = source.replaceAll(FILLER_GAP, " ");
   const tens = "(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)";
   const unit = "(?:one|two|three|four|five|six|seven|eight|nine)";
   const teen = "(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)";
@@ -1243,10 +1482,10 @@ function formatSpokenYears(text: string): string {
   let cursor = 0;
   let result = "";
   for (const candidate of candidates) {
-    result += text.slice(cursor, candidate.start) + (candidate.qualifies ? candidate.value : text.slice(candidate.start, candidate.end));
+    result += source.slice(cursor, candidate.start) + (candidate.qualifies ? candidate.value : source.slice(candidate.start, candidate.end));
     cursor = candidate.end;
   }
-  return result + text.slice(cursor);
+  return result + source.slice(cursor);
 }
 
 /** Code spans stay untouched but keep their place: each is masked as one opaque word, so text after a span is
@@ -1258,17 +1497,26 @@ function formatSpokenYearsAroundCode(text: string): string {
   return formatSpokenYears(masked).replace(/\uE010([\uE200-\uEFFF])\uE011/g, (_, i: string) => spans[i.charCodeAt(0) - 0xE200]);
 }
 
+const NUMBER_SPACE = /[ \t\u200A]+/u;
+
 function formatNumbersInLine(text: string, options: { years?: boolean } = {}): string {
   if (options.years !== false) text = formatSpokenYearsAroundCode(text);
   const cardinal = [...NUMBER_WORDS].join("|");
   const digit = "zero|one|two|three|four|five|six|seven|eight|nine";
-  const decimal = new RegExp(`\\b((?:${cardinal})(?:[ \\t]+(?:${cardinal}))*)[ \\t]+point[ \\t]+((?:${digit})(?:[ \\t]+(?:${digit}))*)\\b`, "gi");
+  const gap = NUMBER_SPACE.source;
+  const decimal = new RegExp(`\\b((?:${cardinal})(?:${gap}(?:${cardinal}))*)${gap}point${gap}((?:${digit})(?:${gap}(?:${digit}))*)\\b`, "gi");
   text = text.split(/(`[^`]*`)/g).map(part => part.startsWith("`") ? part : part.replace(decimal, (match, left: string, right: string) => {
-    const integer = parseNumberWords(left.toLowerCase().split(/[ \t]+/));
-    return integer === null ? match : `${integer}.${right.toLowerCase().split(/[ \t]+/).map(word => WORD_TO_NUMBER[word]).join("")}`;
+    const integer = parseNumberWords(left.toLowerCase().split(NUMBER_SPACE));
+    return integer === null ? match : `${integer}.${right.toLowerCase().split(NUMBER_SPACE).map(word => WORD_TO_NUMBER[word]).join("")}`;
   })).join("");
   // Horizontal whitespace only — a \n never reaches here.
+  // Record the gap on the expanded token stream, so "the next um one"
+  // still has its prose context while "six um boxes" cannot match "6 boxes".
+  const spaces = text.includes(FILLER_GAP) ? text.match(/[^\S\n]+/g) : null;
+  const gaps = spaces ? new Set<number>() : null;
+  let expanded = 0;
   const words = text.split(/[^\S\n]+/).flatMap((token, index, tokens) => {
+    if (spaces?.[index - 1]?.includes(FILLER_GAP)) gaps?.add(expanded);
     // A decoder commonly attaches sentence punctuation to the final number.
     // Make it a boundary token so it cannot block a cardinal or merge sentences.
     const trailing = !/(?:\.{2,}|…)$/u.test(token) ? /^(.+?)([,.;:!?])$/u.exec(token) : null;
@@ -1282,7 +1530,9 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
     const punctuation = splitPunctuation ? [trailing![2]] : [];
     // Split only complete tens-unit cardinals, never hyphenated prose/code.
     const match = /^(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)-(one|two|three|four|five|six|seven|eight|nine)$/i.exec(word);
-    return [...(match ? [match[1], match[2]] : [word]), ...punctuation];
+    const parts = [...(match ? [match[1], match[2]] : [word]), ...punctuation];
+    expanded += parts.length;
+    return parts;
   });
   const result: string[] = [];
   let numBuffer: string[] = [];
@@ -1302,6 +1552,10 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
     }
   };
 
+  // A filler separates output tokens, never the parts of one number.
+  const beginToken = (index: number) => {
+    if (gaps?.has(index)) result.push(FILLER_GAP);
+  };
   for (let index = 0; index < words.length; index++) {
     const word = words[index];
     const lower = word.toLowerCase();
@@ -1326,10 +1580,7 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
     } else if (lower === "k" && numBuffer.length > 0) {
       flushBuffer();
       result[result.length - 1] += word;
-    } else if (isProseOne(words, index)) {
-      flushBuffer();
-      result.push(word);
-    } else if (NUMBER_WORDS.has(lower)) {
+    } else if (NUMBER_WORDS.has(lower) && !isProseOne(words, index)) {
       const previous = numBuffer.at(-1)?.toLowerCase();
       if (previous && previous in WORD_TO_NUMBER && lower in WORD_TO_NUMBER) {
         // Only a tens word followed by a nonzero unit forms one cardinal.
@@ -1337,15 +1588,18 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
         // speech: "two three" must stay "2 3", never their sum "5".
         if (!isTensThenUnit(previous, lower)) flushBuffer();
       }
+      if (!numBuffer.length) beginToken(index);
       numBuffer.push(word);
     } else {
       flushBuffer();
+      beginToken(index);
       result.push(word);
     }
   }
   flushBuffer();
 
-  return result.join(" ");
+  const joined = result.join(" ");
+  return gaps ? joined.replace(/ \u200A /gu, FILLER_GAP) : joined;
 }
 
 // --- Stage 4a: an identifier read digit by digit ---
@@ -1367,9 +1621,9 @@ const DIGIT_WORD = "(?:zero|one|two|three|four|five|six|seven|eight|nine)";
 // The number stage leaves a period-final digit word as a word ("4 9 eight."),
 // so the last token of a run may still be spelled out.
 const IDENTIFIER_DIGIT_RUN = new RegExp(
-  "\\b(PR(?:[ \\t]+number)?)(\\?)?([ \\t]+)(#[ \\t]*)?" +
-    `(\\d(?:[ \\t]+\\d)+(?!\\d)(?:[ \\t]+${DIGIT_WORD}\\b)?|\\d+)` +
-    `(?![\\d:%]|[.,]\\d|[ \\t]+\\d|[ \\t]+${DIGIT_WORD}\\b|[ \\t]*(?:%|percent\\b))(\\.(?=\\s|$))?`,
+  "\\b(PR(?:[ \\t\\u200A]+number)?)(\\?)?([ \\t\\u200A]+)(#[ \\t\\u200A]*)?" +
+    `(\\d(?:[ \\t\\u200A]+\\d)+(?!\\d)(?:[ \\t\\u200A]+${DIGIT_WORD}\\b)?|\\d+)` +
+    `(?![\\d:%]|[.,]\\d|[ \\t\\u200A]+\\d|[ \\t\\u200A]+${DIGIT_WORD}\\b|[ \\t\\u200A]*(?:%|percent\\b))(\\.(?=\\s|$))?`,
   "giu",
 );
 
@@ -1387,7 +1641,7 @@ function joinSpokenIdentifierDigits(text: string): string {
     (match: string, head: string, mark: string | undefined, gap: string,
       hash: string | undefined, run: string, period: string | undefined,
       offset: number, whole: string) => {
-      const tokens = run.split(/[ \t]+/u);
+      const tokens = run.split(NUMBER_SPACE);
       // Two spoken digits may be two values; only a longer run is one identifier.
       if (tokens.length === 2) return match;
       const identifier = tokens.map((token) => /^\d+$/u.test(token)
@@ -1467,18 +1721,21 @@ function applyTechVocab(text: string): string {
 
 // --- Stage 6: Auto-capitalization ---
 
-function autoCapitalize(text: string): string {
+function autoCapitalize(text: string, afterFillers: Set<string>): string {
   if (!text) return text;
 
   let result = capitalizeLeadingToken(text);
+  const keepsSpelling = (source: string, at: number) => afterFillers.size > 0 && afterFillers.has(nameAt(source.slice(at)) ?? "");
 
   // Capitalize after sentence-ending punctuation followed by space
-  result = result.replace(/([.!?]\s+)([a-z][\w$]*)/g, (_m, prefix, word) => {
+  result = result.replace(/([.!?]\s+)([a-z][\w$]*)/g, (match, prefix, word, start, source) => {
+    if (keepsSpelling(source, start + prefix.length)) return match;
     return `${prefix}${capitalizeWordUnlessCodeIdentifier(word)}`;
   });
 
   // Capitalize after newline
-  result = result.replace(/(\n\s*)([a-z][\w$]*)/g, (_m, prefix, word) => {
+  result = result.replace(/(\n\s*)([a-z][\w$]*)/g, (match, prefix, word, start, source) => {
+    if (keepsSpelling(source, start + prefix.length)) return match;
     return `${prefix}${capitalizeWordUnlessCodeIdentifier(word)}`;
   });
 
@@ -1683,18 +1940,18 @@ const CONTENT_ENUMERATOR_HEADS = new Set([
   "first off",
 ]);
 
-const SPOKEN_ENUMERATOR_HEAD_PATTERN = new RegExp(
-  [
-    "(^|([.?!,;:\\n])([ \\t]*))",
-    // A spoken lead-in ("So number one, ...") stays in the item's words.
-    "(?:(so,?)[ \\t]+)?",
-    "(?:(and|or)[ \\t]+)?",
-    "(?:(number|step)[ \\t]+)?",
-    "(first of all|second of all|third of all|first off|then lastly|then next|firstly|secondly|thirdly|fourthly|finally|lastly|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|next|then|one|two|three|four|five|six|seven|eight|nine|ten|\\d{1,2})",
-    "[ \\t]*(,|:)",
-  ].join(""),
-  "gi",
-);
+const SPOKEN_ENUMERATOR_HEAD = [
+  "(^|([.?!,;:\\n])([ \\t]*))",
+  // A spoken lead-in ("So number one, ...") stays in the item's words.
+  "(?:(so,?)[ \\t]+)?",
+  "(?:(and|or)[ \\t]+)?",
+  "(?:(number|step)[ \\t]+)?",
+  "(first of all|second of all|third of all|first off|then lastly|then next|firstly|secondly|thirdly|fourthly|finally|lastly|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|next|then|one|two|three|four|five|six|seven|eight|nine|ten|\\d{1,2})",
+].join("");
+const SPOKEN_ENUMERATOR_HEAD_PATTERN = new RegExp(`${SPOKEN_ENUMERATOR_HEAD}[ \\t]*(,|:)`, "gi");
+// For the filler stage: a head that ends where a filler stood ("Number one."), and one that begins there.
+const LIST_HEAD_BEFORE_FILLER = new RegExp(`${SPOKEN_ENUMERATOR_HEAD}[ \\t]*[.,:]?\\s*$`, "i");
+const LIST_HEAD_AFTER_FILLER = new RegExp(`^${SPOKEN_ENUMERATOR_HEAD}\\s*(?:[,:.]|(?:um|uh|er)\\b)`, "i");
 
 interface SpokenEnumeratorHead {
   start: number;
@@ -1785,7 +2042,8 @@ export function applySpokenEnumeratorsWithDetail(text: string): {
 } {
   if (!text || isCodeShaped(text)) return { text, removedWords: [] };
 
-  const heads = findSpokenEnumeratorHeads(text);
+  // List heads use ordinary horizontal spacing. Their offsets are unchanged.
+  const heads = findSpokenEnumeratorHeads(text.replaceAll(FILLER_GAP, " "));
   if (heads.length < 2 || heads[0].value !== 1) {
     return { text, removedWords: [] };
   }

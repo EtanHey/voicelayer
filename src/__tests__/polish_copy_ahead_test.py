@@ -1,11 +1,13 @@
 """Standard library only. No server, model, HTTP or user state."""
 import contextlib
 import io
+import json
 import os
 import secrets
 from pathlib import Path
 from queue import SimpleQueue
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -57,6 +59,14 @@ class Residency(unittest.TestCase):
             self.assertEqual(len(log.getvalue().splitlines()), 1)
             if failures == 3:
                 self.assertEqual(waits[1:], [.5, .5])
+
+    def test_unreadable_server_reports_omitted_cache_limits(self):
+        args = ["--model", "fixture", "--prompt-cache-size", "1", "--prompt-cache-bytes", "10"]
+        with patch("importlib.util.find_spec", return_value=SimpleNamespace(submodule_search_locations=["."])), \
+                patch("builtins.open", side_effect=OSError()), contextlib.redirect_stderr(io.StringIO()) as log:
+            ahead.drop_unknown_limits(args)
+        self.assertEqual(args, ["--model", "fixture"])
+        self.assertEqual(log.getvalue(), "copy-ahead cannot read cache options from server.py, omitting prompt cache limits\n")
 
     def test_removed_flag_in_comment_is_not_an_argument(self):
         source = 'parser.add_argument("--prompt-cache-size")\n# parser.add_argument("--prompt-cache-bytes")'
@@ -117,7 +127,7 @@ class Layer:
 
 
 class CopyAhead(unittest.TestCase):
-    def launch(self, lm, mlx, error=None):
+    def launch(self, lm, mlx, error=None, begin=None):
         argv = ["launcher", "/fixture/mlx_lm.server", "--port", "0"]
         versions = {"mlx-lm": lm, "mlx": mlx}
         errors = io.StringIO()
@@ -125,6 +135,7 @@ class CopyAhead(unittest.TestCase):
                 patch.object(ahead.importlib.metadata, "version", side_effect=versions.get), \
                 patch.object(ahead, "install", side_effect=error) as install, patch.object(ahead, "start_server") as run, \
                 patch.dict(os.environ, VOICELAYER_POLISH_CREDENTIAL=secrets.token_hex()), \
+                patch.object(ahead, "begin", begin or (lambda versions: lambda: None)), \
                 contextlib.redirect_stderr(errors):
             ahead.main()
             self.installed = install.call_args
@@ -151,6 +162,13 @@ class CopyAhead(unittest.TestCase):
             with self.subTest(lm=lm, mlx=mlx):
                 self.assertEqual(self.launch(lm, mlx)[0], count)
 
+    def test_limits_go_when_the_package_cannot_be_read(self):
+        for missing in (None, SimpleNamespace(submodule_search_locations=["/nowhere"])):
+            args = ["server", "--prompt-cache-size", "1", "--port", "0", "--prompt-cache-bytes", "5"]
+            with patch.object(ahead.importlib.util, "find_spec", return_value=missing):
+                ahead.drop_unknown_limits(args)
+            self.assertEqual(args, ["server", "--port", "0"])
+
     def test_console_import_path(self):
         for mlx in ("0.31.2", "0.32.0", "unknown"):
             self.assertEqual(self.launch("0.31.3", mlx)[1], ["/fixture", "/other"])
@@ -162,6 +180,30 @@ class CopyAhead(unittest.TestCase):
                          ["copy-ahead off: MLX-LM 0.31.3 with MLX 0.33.0 is not a checked pair, using stock generation"])
         self.assertEqual(self.launch("0.31.3", "0.32.0", RuntimeError())[2],
                          ["copy-ahead unavailable, using stock generation"])
+
+    def test_fast_start_belongs_to_checked_pairs_and_its_faults_change_nothing(self):
+        begun = []
+        for mlx in ("0.31.2", "0.32.0", "0.33.0"):
+            self.launch("0.31.3", mlx, begin=lambda versions: begun.append(versions) or (lambda: begun.append("attached")))
+        self.assertEqual(begun, [("0.31.3", "0.31.2"), "attached", ("0.31.3", "0.32.0"), "attached"])
+        fast = sys.modules["polish_fast_start"]
+        messages = [{"role": "system", "content": "Check spelling."}, {"role": "user", "content": "Warm up."}]
+        with tempfile.TemporaryDirectory(dir=os.environ.get("VOICELAYER_STATE_DIR")) as folder, patch.dict(
+                os.environ, VOICELAYER_STATE_DIR=folder, VOICELAYER_STT_POLISH_FAST_START="1",
+                VOICELAYER_STT_POLISH_WARMUP_MESSAGES=json.dumps(messages)):
+            for stage in ("place", "constructor", "attach"):
+                with self.subTest(stage=stage), patch.object(fast, "place", wraps=fast.place) as place, \
+                        patch.object(fast, "FastStart") as constructor:
+                    fault, error = {"place": (place, OSError), "constructor": (constructor, RuntimeError),
+                                    "attach": (constructor.return_value.attach, KeyError)}[stage]
+                    fault.side_effect = error
+                    count, path, lines = self.launch("0.31.3", "0.32.0", begin=ahead.begin)
+                    fault.assert_called_once()
+                    self.assertEqual((count, path), (1, ["/fixture", "/other"]))
+                    expected = ["copy-ahead installed"]
+                    if stage == "attach":
+                        expected.append("fast start unavailable")
+                    self.assertEqual(lines, expected)
 
     def test_table_is_built_once_per_tokenizer(self):
         built = []

@@ -201,6 +201,7 @@ describe("stt-polish", () => {
   it("uses the scaled budget on the HTTP request without trimming the transcript", async () => {
     const text = "keep these spoken words ".repeat(75).trim();
     const timers: number[] = [];
+    const timerCountsAtPost: number[] = [];
     const originalTimeout = globalThis.setTimeout;
     const timerSpy = spyOn(globalThis, "setTimeout").mockImplementation(((handler: TimerHandler, ms?: number, ...args: unknown[]) => {
       if (ms && ms >= 18_000) timers.push(ms);
@@ -208,6 +209,7 @@ describe("stt-polish", () => {
     }) as typeof setTimeout);
     const http = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: async (request) => {
       if (request.method === "GET") return Response.json({ data: [] });
+      timerCountsAtPost.push(timers.length);
       await Bun.sleep(25);
       return Response.json({ choices: [{ message: { content: text } }] });
     } });
@@ -217,11 +219,13 @@ describe("stt-polish", () => {
         QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG,
       } });
       expect(result.status).toBe("applied");
-      expect(timers).toHaveLength(3);
-      expect(timers[0]).toBeLessThanOrEqual(text.length * 20);
-      expect(timers[0]).toBeGreaterThan(text.length * 20 - 2_000);
+      expect(timerCountsAtPost).toEqual([1, 2]);
+      expect(timers).toHaveLength(2);
+      for (const timeout of timers) {
+        expect(timeout).toBeLessThanOrEqual(text.length * 20);
+        expect(timeout).toBeGreaterThan(text.length * 20 - 2_000);
+      }
       expect(timers[1]).toBeLessThan(timers[0]);
-      expect(timers[2]).toBeLessThan(timers[1]);
       expect(result.text.toLowerCase().match(/[a-z]+/g)).toEqual(text.match(/[a-z]+/g));
     } finally { timerSpy.mockRestore(); http.stop(true); }
   });
@@ -2037,7 +2041,7 @@ describe("stt-polish", () => {
     ["take the 21st train", "Take the twenty-first train.", "Take the 21st train."],
     ["1. Wait six seconds.\n2. Wait 6 more.", "1. Wait 6 seconds.\n2. Wait six more.", "1. Wait six seconds.\n2. Wait 6 more."],
     ["יש 6 דקות", "יש 6 דקות.", "יש 6 דקות."],
-    ["run `echo six` then wait six seconds", "Run `echo 6`, then wait 6 seconds.", "Run `echo 6`, then wait six seconds."],
+    ["run `echo six` then wait six seconds", "Run `echo six`, then wait 6 seconds.", "Run `echo six`, then wait six seconds."],
     ["use foo(six) then wait 6 seconds", "Use foo(6), then wait six seconds.", "Use foo(6), then wait 6 seconds."],
   ])("preserves number form in %s", async (cleanedText, reply, expected) => {
     server = createMockPolishServer(() => ({ text: reply }));
@@ -2071,7 +2075,8 @@ describe("stt-polish", () => {
         rawText: cleanedText, cleanedText,
         env: { QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_SOCKET: TEST_SOCKET, QA_VOICE_STT_POLISH_LOG_PATH: TEST_LOG },
       });
-      expect(result.text).toBe("Run `echo 6` tonight.");
+      expect(result.status).toBe("rejected");
+      expect(result.text).toBe(cleanedText);
       expect(errors.mock.calls).toEqual([['[voicelayer] {"event":"polish_number_form_unmapped","count":1}']]);
     } finally {
       errors.mockRestore();
@@ -3106,10 +3111,10 @@ describe("stt-polish", () => {
     }
   });
 
-  it("retries twice and adds a deterministic punctuation floor when HTTP polish keeps no-oping", async () => {
-    const requests: Record<string, unknown>[] = [];
+  it("retries once and adds a deterministic punctuation floor when HTTP polish keeps no-oping", async () => {
+    const requests: string[] = [];
     const cleanedText =
-      "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
+      "did the silver fox return did it find the blue lantern did it cross the river what happened near the old bridge before sunrise";
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -3118,7 +3123,7 @@ describe("stt-polish", () => {
         if (url.pathname === "/v1/models") {
           return Response.json({ data: [] });
         }
-        requests.push((await request.json()) as Record<string, unknown>);
+        requests.push(await request.text());
         return Response.json({
           choices: [{ message: { content: cleanedText } }],
         });
@@ -3136,9 +3141,12 @@ describe("stt-polish", () => {
         },
       });
 
-      expect(requests).toHaveLength(3);
+      expect(requests).toHaveLength(2);
+      expect(requests[1]).toContain("previous response copied the input unchanged");
+      expect(requests[0]).not.toContain("Retry instruction:");
+      expect(JSON.parse(requests[1])).toMatchObject({ temperature: 0, seed: 0 });
       expect(result).toMatchObject({
-        text: "Did your skill weave lead finish? Did it do a full weave? Did you consume it? What happened here on your watch because i need the answer now?",
+        text: "Did the silver fox return? Did it find the blue lantern? Did it cross the river? What happened near the old bridge before sunrise?",
         status: "applied",
         changed: true,
         retried: true,
@@ -3151,7 +3159,7 @@ describe("stt-polish", () => {
   it("marks a failed HTTP no-op retry fallback as failed", async () => {
     let completionRequests = 0;
     const cleanedText =
-      "did your skill weave lead finish did it do a full weave did you consume it what happened here on your watch because i need the answer now";
+      "did the silver fox return did it find the blue lantern did it cross the river what happened near the old bridge before sunrise";
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -3183,7 +3191,7 @@ describe("stt-polish", () => {
 
       expect(completionRequests).toBe(2);
       expect(result).toMatchObject({
-        text: "Did your skill weave lead finish? Did it do a full weave? Did you consume it? What happened here on your watch because i need the answer now?",
+        text: "Did the silver fox return? Did it find the blue lantern? Did it cross the river? What happened near the old bridge before sunrise?",
         status: "failed",
         changed: true,
         retried: true,
@@ -3603,23 +3611,29 @@ describe("stt-polish terminal question marks", () => {
     expect(repaired.result.text).toBe(`${candidate} ${control.expected}`);
   });
 
-  it.each(["", "."])("does not guard a rejected candidate's projected punctuation: terminal %s", async (terminal) => {
+  // Salvage asks the guard about a refused reply, to find the seams it shares
+  // with his text. When nothing is saved, he gets the rejected text, untouched.
+  it.each(["", "."])("a rejected candidate's text does not depend on the guard: terminal %s", async (terminal) => {
     const cleanedText =
       `we merged the fix yesterday and the tests are green now i'm not sure which crate it is but anyway${terminal}`;
     const candidate =
       "We merged the patch yesterday, and the tests are green now. I'm not sure which crate it is, but anyway?";
     // Projection never overwrites the recognizer's existing terminal period.
-    // A throwing spy makes this fail if the guard is called on rejection.
-    const guard = spyOn(questionMarkGuard, "guardPolishQuestionMarks").mockImplementation(() => {
-      throw new Error("rejected candidate reached the question-mark guard");
-    });
-    try {
-      const { result, events } = await polishWith(cleanedText, candidate);
+    const check = ({ result }: Awaited<ReturnType<typeof polishWith>>) => {
       expect(result.status).toBe("rejected");
       expect(result.text.endsWith(`but anyway${terminal || "?"}`)).toBe(true);
       expect(words(result.text)).toEqual(words(cleanedText));
-      expect(events).toEqual([]);
-      expect(guard).not.toHaveBeenCalled();
+      return result.text;
+    };
+    const guarded = check(await polishWith(cleanedText, candidate));
+    const guard = spyOn(questionMarkGuard, "guardPolishQuestionMarks").mockImplementation(() => {
+      throw new Error("the guard failed");
+    });
+    try {
+      const failed = await polishWith(cleanedText, candidate);
+      expect(check(failed)).toBe(guarded);
+      expect(guard).toHaveBeenCalled();
+      expect(new Set(failed.events)).toEqual(new Set(['[voicelayer] {"event":"polish_question_mark_guard_error"}']));
     } finally {
       guard.mockRestore();
     }

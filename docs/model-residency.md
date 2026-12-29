@@ -21,9 +21,10 @@ Active recording, transcription, voice operations and playback prevent Whisper
 and polish eviction, including captures booked by the daemon itself. Active
 inference prevents eviction. Requests arriving during eviction wait for
 cleanup and then reload. Whisper and polish respect the voice-session
-maintenance reservation. Whisper and polish only stop children they own; an
-externally managed or adopted server, including an orphan from an earlier daemon,
-keeps its owner's lifecycle and is not idle-unloaded here. An explicit Settings
+maintenance reservation. Whisper and polish only stop children they own. An
+externally managed or adopted Whisper server, including an orphan from an earlier
+daemon, keeps its owner's lifecycle and is not idle-unloaded here. Polish is never
+adopted: the daemon uses only the child it launched. An explicit Settings
 Load is also subject to the idle timeout. Qwen releases
 weights and clears MLX's allocator cache while its authenticated HTTP daemon stays
 available. MLX load, synthesis and unload execute on one dedicated worker thread.

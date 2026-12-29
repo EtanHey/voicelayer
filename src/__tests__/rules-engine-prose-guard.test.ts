@@ -96,8 +96,42 @@ describe("spoken-command prose guard", () => {
     });
   });
 
+  for (const [said, wanted] of [
+    ["Fix the dot env file.", "Fix the .env file."],
+    ["Read a dot md file.", "Read a .md file."],
+    ["Open the dot claude folder.", "Open the .claude folder."],
+    ["Check the dot gitignore file.", "Check the .gitignore file."],
+    ["The dot is blue.", "The dot is blue."],
+    ["Place a dot on the map.", "Place a dot on the map."],
+    ["Find the dot product.", "Find the dot product."],
+    ["The dot and the circle.", "The dot and the circle."],
+    ["Mark the dot.", "Mark the dot."],
+    ["Call fooBar dot on.", "Call fooBar .on."],
+  ] as const) it(`distinguishes a spoken file from a dot in ${said}`, () => {
+    expect(applyRules(said)).toBe(wanted);
+  });
+
   // Decision 2026-09-06: preserve the space word unless code operands establish command intent.
   describe("'space' errs verbatim", () => {
+    for (const said of [
+      "Use iPhone. We need more space.",
+      "Use iPhone! We need more space.",
+      "Use iPhone? We need more space.",
+      "Use iPhone. The dot is blue.",
+      "Use iPhone. The dash is short.",
+      'Use iPhone. The sign says: "Welcome."',
+      "We need more space. Use iPhone.",
+      "Use iPhone. We need more space. Use myVariable.",
+      "Use myVariable\nWe need more space.",
+      'She said "use myVariable." We need more space.',
+    ]) it(`keeps prose outside the code sentence in ${said}`, () => {
+      expect(applyRules(said)).toBe(said);
+    });
+    it("still accepts a local space command beside prose", () => {
+      expect(applyRules("Use fooBar space baz. We need more space.")).toBe("Use fooBar baz. We need more space.");
+      expect(applyRules("Use fooBar period we need more space.")).toBe("Use fooBar. We need more space.");
+      expect(applyRules("Use fooBar new line we need more space.")).toBe("Use fooBar\nWe need more space.");
+    });
     it("keeps the word in prose", () => {
       expect(applyRules("I need some space to think")).toBe(
         "I need some space to think",
@@ -108,10 +142,36 @@ describe("spoken-command prose guard", () => {
       );
     });
 
-    it("still fires in code-shaped dictation", () => {
-      expect(applyRules("foo space bar open paren close paren")).not.toMatch(
-        /\bspace\b/,
-      );
+    for (const [said, wanted] of [
+      ["My iPhone needs more space.", "My iPhone needs more space."],
+      ["The iPhone video shows outer space today.", "The iPhone video shows outer space today."],
+      ["Use fooBar space.", "Use fooBar space."],
+      ["Use fooBar space", "Use fooBar space"],
+      ["Use fooBar space! Start again.", "Use fooBar space! Start again."],
+      ["Use fooBar space for files.", "Use fooBar space for files."],
+      ["Use fooBar space baz.", "Use fooBar baz."],
+      ["We need five space heaters.", "We need 5 space heaters."],
+      ["There are two space stations now.", "There are 2 space stations now."],
+      ["The OpenAI space moves fast.", "The OpenAI space moves fast."],
+      ["Hold the M1 space bar down.", "Hold the M1 space bar down."],
+      ["Clear 50GB space tonight.", "Clear 50GB space tonight."],
+      ["The iPhone space moves fast.", "The iPhone space moves fast."],
+      ["It costs $5 space included.", "It costs $5 space included."],
+      ["Only 20% space remains free.", "Only 20% space remains free."],
+      // A capitalized name or a digit alone is too ambiguous to authorize deletion.
+      ["Use FooBar space baz.", "Use FooBar space baz."],
+      ["Use item2 space baz.", "Use item2 space baz."],
+      ["const item2 space equals 5", "Const item2 space = 5"],
+      ["Use src/file space baz.", "Use src/file baz."],
+      ["Use = space baz.", "Use = baz."],
+      ["Use fooBar space = baz.", "Use fooBar = baz."],
+      ["Use fooBar space, then stop.", "Use fooBar space, then stop."],
+      ["Use foo_bar space baz.", "Use foo_bar baz."],
+      ["Use fooBar um space baz.", "Use fooBar space baz."],
+      ["Use fooBar space um baz.", "Use fooBar space baz."],
+      ["foo space bar open paren close paren", "Foo space bar ()"],
+    ] as const) it(`requires a local code operand before space and a token after it in ${said}`, () => {
+      expect(applyRules(said)).toBe(wanted);
     });
 
     // Macroscope on PR #17 (src/rules-engine.ts:355): applyPunctuation gated
