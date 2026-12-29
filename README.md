@@ -18,10 +18,21 @@ Secure fields are never read. If a safe clipboard backup is unavailable, the sho
 
 ```
   You ──🎤──> whisper.cpp ──> Claude Code ──> edge-tts ──🔊──> You
-         STT (local)           MCP tools         TTS (free)
+         STT (local)           MCP tools       TTS (free, online)
 ```
 
-**Local-first. Free. Open-source.** No cloud APIs, no API keys, no data leaves your machine.
+**Local-first. Free. Open-source.** No API keys needed.
+
+### What leaves your machine
+
+- **Your voice: nothing by default.** Dictation and answers are recognized on your machine. If you set
+  `QA_VOICE_WISPR_KEY`, your audio goes to Wispr Flow's cloud when you select that backend, and also when the recognizer is
+  detected automatically and no local Whisper is found. Without the key it never does.
+- **Spoken text: yes, by default.** The standard voice is Microsoft Edge's online voice (`edge-tts`), so the text to be
+  spoken goes to Microsoft. That covers `voice_speak`, `voice_ask` questions, and text you read aloud with Option+F5.
+- **To keep most of it on your machine,** choose a [cloned voice](docs/tts-settings.md), which is made locally. Depending
+  on your settings, the online voice may still speak short announcements or step in when the local voice is unavailable.
+- **The transcript goes to the agent that asked,** under that agent's own terms.
 
 **[Website](https://voicelayer.etanheyman.com)** · **[Docs](https://voicelayer.etanheyman.com/)** · **[npm](https://www.npmjs.com/package/voicelayer-mcp)**
 

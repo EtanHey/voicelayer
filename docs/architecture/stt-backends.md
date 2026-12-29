@@ -16,7 +16,7 @@ VoiceLayer supports two speech-to-text backends with automatic detection. Local 
 
 ## whisper.cpp (Recommended)
 
-Local-first, free, open-source. All processing on your machine — no cloud APIs, no data leaves your device.
+Free and open-source. Recognition runs on your machine and sends no audio anywhere. Spoken output is separate: see [what leaves your machine](https://github.com/EtanHey/voicelayer#what-leaves-your-machine).
 
 !!! note "Binary name change in v1.8.3+"
     Homebrew v1.8.3+ installs the binary as `whisper-cli` (was `whisper-cpp`). VoiceLayer auto-detects both names.
