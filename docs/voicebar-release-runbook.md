@@ -49,6 +49,9 @@ the real app by `record` and again by promotion, which must be given the committ
 1. **Build the candidate.** `scripts/release-voicebar.sh --skip-tap-check`. It prints the
    zip sha256 and stamps the clean candidate’s version in `VoiceBarReleaseVersion` before signing.
    Do NOT tag yet.
+   Open the pull request to main with this commit now, and let its required checks pass before the
+   install. GitHub's Linux runs the test files in another order than a Mac: 2.4.25 passed on the M1,
+   was tagged, and then failed there in `publish.yml`.
 2. **Install exactly that build on the M1** (see "Where the proof runs: the M1"). Check
    old helper shutdown as described below before allowing the candidate to start. Install it
    from that `VoiceBar.zip` or app through the M1's update gate, not through the cask: the

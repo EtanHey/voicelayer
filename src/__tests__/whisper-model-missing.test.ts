@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import { mkdirSync, writeFileSync, rmSync } from "fs";
 import { join } from "path";
+import { restoreEnv } from "./setup/child-env";
 import { testTmp } from "./setup/test-tmp";
 
 test("missing configured Whisper model never substitutes cached weights", () => {
@@ -56,7 +57,7 @@ test("missing weights leave availability boolean and auto cloud fallback usable"
     expect(await new WhisperCppBackend().isAvailable()).toBe(false);
     expect(await new WhisperServerBackend().isAvailable()).toBe(false);
     expect(await new ParakeetBackend({ isAvailable: () => false, fallbackBackend: new WhisperCppBackend() }).isAvailable()).toBe(false);
-  } finally { process.env = saved; resetBackendCache(); }
+  } finally { restoreEnv(saved); resetBackendCache(); }
 });
 
 test("selected Parakeet succeeds without Whisper; a true failure preserves archived audio and names missing weights", async () => {
@@ -94,5 +95,5 @@ test("selected Parakeet succeeds without Whisper; a true failure preserves archi
     const metadata = JSON.parse(readFileSync(join(dirname(path), "metadata.json"), "utf8"));
     expect(metadata.not_transcribed_reason).toBe("transcription-failed");
     expect(metadata.not_transcribed_detail).toContain(`Whisper model is missing: ${process.env.QA_VOICE_WHISPER_MODEL}`);
-  } finally { process.env = saved; resetBackendCache(); }
+  } finally { restoreEnv(saved); resetBackendCache(); }
 });

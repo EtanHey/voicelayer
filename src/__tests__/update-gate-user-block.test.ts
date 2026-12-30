@@ -2,12 +2,13 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acknowledgeVoiceDrain, captureVoiceAdmission, updateVoiceGate, withVoiceAdmission } from "../update-gate-admission";
+import { restoreEnv } from "./setup/child-env";
 import { runGatedInstall } from "../update-gate-installer";
 import { createVoiceDrainControl } from "../update-gate-native-participant";
 import { createInstallerParticipant, type InstallerParticipant } from "../update-gate-installer-participant";
 
 const saved = { ...process.env };
-afterEach(() => { process.env = { ...saved }; });
+afterEach(() => { restoreEnv(saved); });
 function fixture() {
   const root = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "user-block-")), gate = join(root, "gate"), proof = join(root, "proof");
   mkdirSync(gate + ".admissions");

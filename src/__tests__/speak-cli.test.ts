@@ -1,4 +1,4 @@
-import { withChildFixtureEnv } from "./setup/child-env";
+import { restoreEnv, withChildFixtureEnv } from "./setup/child-env";
 import { describe, test, expect } from "bun:test";
 import { parseSpeakArgs, runSpeakCli, requestSpeech } from "../cli/speak";
 import { createMcpDaemon } from "../mcp-daemon";
@@ -118,7 +118,7 @@ describe("speak CLI", () => {
       expect(loadSpeechSecret()).toBe(token);
       expect(statSync(speechSecretPath()).mode & 0o777).toBe(0o600);
       unlinkSync(speechSecretPath());
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("default awaits start, wait awaits completion; failed start propagates", async () => {
     let finish!: (value: {}) => void;
@@ -171,7 +171,7 @@ describe("speak CLI review regressions", () => {
       if (kind === "symlink") symlinkSync(file, link);
       process.env.VOICELAYER_DAEMON_SECRET_PATH = kind === "symlink" ? link : file;
       expect(() => loadSpeechSecret()).toThrow(kind === "world-readable" ? "0600" : kind === "symlink" ? "symlink" : "Empty");
-    } finally { process.env = old; for (const path of [link, file]) try { unlinkSync(path); } catch {} }
+    } finally { restoreEnv(old); for (const path of [link, file]) try { unlinkSync(path); } catch {} }
   });
   test("isolated state and socket secret paths outrank TTS aliases", () => {
     const old = { ...process.env };
@@ -191,7 +191,7 @@ describe("speak CLI review regressions", () => {
         "/isolated/state/daemon.secret", "/isolated/mcp.sock.secret",
         "/isolated/legacy.sock.secret", "/explicit/speech.secret",
       ]);
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("secret recognizes the existing TTS path aliases", () => {
     const old = { ...process.env };
@@ -203,7 +203,7 @@ describe("speak CLI review regressions", () => {
       expect(speechSecretPath()).toBe("/isolated/tts.secret");
       delete process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE;
       expect(speechSecretPath()).toBe("/isolated/alias.secret");
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("wait unblocks after a concurrent stop; tools remain the canonical two", async () => {
     const socketPath = testSocket("sr.sock");
