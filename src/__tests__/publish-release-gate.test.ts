@@ -45,6 +45,26 @@ function gate(raw: unknown, facts: BuildCommitFacts | null = descendant, package
   return () => checkReleaseRecord(raw, { tag: "v2.4.0", tagCommit: TAG_COMMIT, packageVersion, buildCommit: () => facts });
 }
 
+test("publishing names every test file in one fixed order, and stops when the list breaks", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/publish.yml"), "utf8");
+  expect(workflow).toMatch(/^ {8}run: bun test \$\(cat "\$RUNNER_TEMP\/test-files"\)$/m);
+  const step = workflow.match(/- name: List every test file in one fixed order\n {8}run: \|\n((?: {10}.+\n)+)/)?.[1];
+  expect(step).toBeDefined();
+  // GitHub runs a step as `bash -e`: a pipe that breaks in the middle passes unless the step says otherwise.
+  const list = (path: string) => Bun.spawnSync(["bash", "-e", "-c", step!], { cwd: repoRoot, env: { ...process.env, PATH: path, RUNNER_TEMP: dir } });
+  expect(list(process.env.PATH!).exitCode).toBe(0);
+  const named = readFileSync(join(dir, "test-files"), "utf8").trim().split("\n");
+  const tracked = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: repoRoot, env: process.env }).stdout.toString().split("\0");
+  const tests = tracked.filter(path => /[._](test|spec)\.[cm]?[jt]sx?$/.test(path)).map(path => `./${path}`);
+  expect(tests.length).toBeGreaterThan(400);
+  expect(named).toEqual(tests.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))));
+  expect(named.some(path => /\s/.test(path))).toBe(false); // the shell splits the list on spaces
+  for (const git of ["echo src/one.test.ts; exit 1", "exit 0"]) { // breaks halfway; finds nothing
+    writeFileSync(join(dir, "git"), `#!/bin/sh\n${git}\n`, { mode: 0o755 });
+    expect(list(`${dir}:${process.env.PATH}`).exitCode).not.toBe(0);
+  }
+});
+
 describe("release gate rule (checkReleaseRecord)", () => {
   test("a valid record on a tag that adds only release-proofs/ passes", () => {
     expect(gate(recordFor())().gitCommit).toBe(BUILD);

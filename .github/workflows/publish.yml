@@ -80,10 +80,18 @@ jobs:
       - name: Install narration detector test dependencies
         run: python3 -m pip install numpy==2.2.6 scipy==1.16.2
 
+      # Without names Bun follows the folder's own order, which differs from machine to machine:
+      # v2.4.25 failed here on tests that only break after another file. A list that breaks stops here.
+      - name: List every test file in one fixed order
+        run: |
+          set -o pipefail
+          git ls-files | grep -E '[._](test|spec)\.[cm]?[jt]sx?$' | LC_ALL=C sort | sed 's|^|./|' > "$RUNNER_TEMP/test-files"
+          echo "$(wc -l < "$RUNNER_TEMP/test-files") test files"
+
       - name: Run tests
         env:
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
-        run: bun test
+        run: bun test $(cat "$RUNNER_TEMP/test-files")
 
       - name: Type check
         run: bun run typecheck
