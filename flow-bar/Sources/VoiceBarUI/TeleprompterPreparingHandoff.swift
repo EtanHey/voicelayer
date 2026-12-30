@@ -85,3 +85,13 @@ public final class TeleprompterPreparingHandoffGate {
         }
     }
 }
+
+/// One gate per mounted teleprompter body. The gate used to belong to `BarView`, so it outlived the read it was
+/// for: the next panel opened on the last read's "text is showing" and drew neither side, an empty panel for as
+/// long as the first words took. Nothing is leaving when a body mounts, so a new body starts with a new gate.
+struct TeleprompterPreparingHandoffScope<Content: View>: View {
+    @State private var gate = TeleprompterPreparingHandoffGate()
+    @ViewBuilder let content: (TeleprompterPreparingHandoffGate) -> Content
+
+    var body: some View { content(gate) }
+}

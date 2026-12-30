@@ -431,7 +431,6 @@ public struct BarView: View {
     /// Visual shots only: the scroll indicator as if mid-scroll.
     private var historyForcedScrollOffset: CGFloat?
     @State private var settledLeadingWingWidth: CGFloat = 0
-    @State private var preparingHandoff = TeleprompterPreparingHandoffGate()
     @State private var historyDismissal: NotchDrawerDismissal?
     @State private var hostWindow = HostWindowBox()
     @State private var notchAppearance = VoiceBarNotchAppearance.dark
@@ -1927,68 +1926,69 @@ public struct BarView: View {
 
     /// NOTCH2: "Preparing speech…" is a status, not text being read, so it sits on the body's optical centre
     /// instead of the reading flow's top-leading corner, then hands off to the text on the first chunk.
-    @ViewBuilder
     private func notchTeleprompterBody(text: String) -> some View {
-        ZStack {
-            if preparingHandoff.showsStatus(isPreparing: state.isPreparingSpeech) {
-                Text(text)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(notchPalette.secondary.color)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        TeleprompterPreparingHandoffScope { preparingHandoff in
+            ZStack {
+                if preparingHandoff.showsStatus(isPreparing: state.isPreparingSpeech) {
+                    Text(text)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(notchPalette.secondary.color)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                        .transition(TeleprompterPreparingHandoff.transition)
+                } else if preparingHandoff.showsText(isPreparing: state.isPreparingSpeech), showsTeleprompterA {
+                    TeleprompterAView(
+                        text: text,
+                        wordBoundaries: state.teleprompterWordBoundaries,
+                        displayBlocks: state.teleprompterDisplayBlocks,
+                        hasCompleteDisplay: state.teleprompterHasCompleteDisplay,
+                        speechWords: state.speechWords,
+                        isPaused: state.isPlaybackPaused,
+                        footerState: TeleprompterA.footerState(isPaused: state.isPlaybackPaused,
+                                                               isPausedForDictation: state.isF5SpeechPausedDuringCapture),
+                        visibleLines: state.teleprompterVisibleLines,
+                        // Lane B: the column is the body's whole text width (no 404 pt cap).
+                        columnWidth: VoiceBarNotchContract.material.teleprompterTextWidth(
+                            coreWidth: notchPresentation.geometry.coreWidth),
+                        playbackElapsedMilliseconds: state.playbackElapsedMilliseconds,
+                        onSpeechSeek: { state.seekSpeechWord(utteranceID: $0, wordIndex: $1) },
+                        onSeek: state.seek,
+                        onTextLinesChange: { state.reportTeleprompterTextLines($0) },
+                        narrationOrigin: state.narrationOrigin,
+                        allowsBrowsing: !state.isTeleprompterDismissed,
+                        readIdentity: state.teleprompterReadIdentity,
+                        pendingSeekToken: state.pendingSpeechSeekWordIndex,
+                        dragBodyHeight: teleprompterDragBodyHeight
+                    )
                     .transition(TeleprompterPreparingHandoff.transition)
-            } else if preparingHandoff.showsText(isPreparing: state.isPreparingSpeech), showsTeleprompterA {
-                TeleprompterAView(
-                    text: text,
-                    wordBoundaries: state.teleprompterWordBoundaries,
-                    displayBlocks: state.teleprompterDisplayBlocks,
-                    hasCompleteDisplay: state.teleprompterHasCompleteDisplay,
-                    speechWords: state.speechWords,
-                    isPaused: state.isPlaybackPaused,
-                    footerState: TeleprompterA.footerState(isPaused: state.isPlaybackPaused,
-                                                           isPausedForDictation: state.isF5SpeechPausedDuringCapture),
-                    visibleLines: state.teleprompterVisibleLines,
-                    // Lane B: the column is the body's whole text width (no 404 pt cap).
-                    columnWidth: VoiceBarNotchContract.material.teleprompterTextWidth(
-                        coreWidth: notchPresentation.geometry.coreWidth),
-                    playbackElapsedMilliseconds: state.playbackElapsedMilliseconds,
-                    onSpeechSeek: { state.seekSpeechWord(utteranceID: $0, wordIndex: $1) },
-                    onSeek: state.seek,
-                    onTextLinesChange: { state.reportTeleprompterTextLines($0) },
-                    narrationOrigin: state.narrationOrigin,
-                    allowsBrowsing: !state.isTeleprompterDismissed,
-                    readIdentity: state.teleprompterReadIdentity,
-                    pendingSeekToken: state.pendingSpeechSeekWordIndex,
-                    dragBodyHeight: teleprompterDragBodyHeight
-                )
-                .transition(TeleprompterPreparingHandoff.transition)
-            } else if preparingHandoff.showsText(isPreparing: state.isPreparingSpeech) {
-                TeleprompterView(
-                    text: text,
-                    wordBoundaries: state.teleprompterWordBoundaries,
-                    displayBlocks: state.teleprompterDisplayBlocks,
-                    hasCompleteDisplay: state.teleprompterHasCompleteDisplay,
-                    isReadback: state.isTeleprompterReadback,
-                    playbackEpoch: state.playbackEpoch,
-                    playbackElapsedMilliseconds: state.playbackElapsedMilliseconds,
-                    playbackRate: state.playbackRate,
-                    onSeek: state.seek,
-                    onSeekUnavailable: state.reportWordTimingUnavailable,
-                    estimatedPlaybackStartMilliseconds: state.playbackChunkStartMilliseconds,
-                    wrapWidth: VoiceBarNotchContract.material.teleprompterTextWidth(
-                        coreWidth: notchPresentation.geometry.coreWidth
-                    ),
-                    viewportHeight: teleprompterBodyHeight,
-                    contentInset: VoiceBarNotchContract.material.teleprompterTextInnerInset
-                )
-                .transition(TeleprompterPreparingHandoff.transition)
+                } else if preparingHandoff.showsText(isPreparing: state.isPreparingSpeech) {
+                    TeleprompterView(
+                        text: text,
+                        wordBoundaries: state.teleprompterWordBoundaries,
+                        displayBlocks: state.teleprompterDisplayBlocks,
+                        hasCompleteDisplay: state.teleprompterHasCompleteDisplay,
+                        isReadback: state.isTeleprompterReadback,
+                        playbackEpoch: state.playbackEpoch,
+                        playbackElapsedMilliseconds: state.playbackElapsedMilliseconds,
+                        playbackRate: state.playbackRate,
+                        onSeek: state.seek,
+                        onSeekUnavailable: state.reportWordTimingUnavailable,
+                        estimatedPlaybackStartMilliseconds: state.playbackChunkStartMilliseconds,
+                        wrapWidth: VoiceBarNotchContract.material.teleprompterTextWidth(
+                            coreWidth: notchPresentation.geometry.coreWidth
+                        ),
+                        viewportHeight: teleprompterBodyHeight,
+                        contentInset: VoiceBarNotchContract.material.teleprompterTextInnerInset
+                    )
+                    .transition(TeleprompterPreparingHandoff.transition)
+                }
             }
-        }
-        // R2-04: the status and the text hand off in sequence (see `TeleprompterPreparingHandoff`), never crossfade.
-        .animation(.easeOut(duration: TeleprompterPreparingHandoff.exitDuration), value: state.isPreparingSpeech)
-        .animation(.easeOut(duration: TeleprompterPreparingHandoff.enterDuration), value: preparingHandoff.holdsIncoming)
-        .onChange(of: state.isPreparingSpeech, initial: true) { old, isPreparing in
-            preparingHandoff.preparingChanged(to: isPreparing, initial: old == isPreparing)
+            // R2-04: the status and the text hand off in sequence (see `TeleprompterPreparingHandoff`), never crossfade.
+            .animation(.easeOut(duration: TeleprompterPreparingHandoff.exitDuration), value: state.isPreparingSpeech)
+            .animation(.easeOut(duration: TeleprompterPreparingHandoff.enterDuration), value: preparingHandoff.holdsIncoming)
+            .onChange(of: state.isPreparingSpeech, initial: true) { old, isPreparing in
+                preparingHandoff.preparingChanged(to: isPreparing, initial: old == isPreparing)
+            }
         }
     }
 

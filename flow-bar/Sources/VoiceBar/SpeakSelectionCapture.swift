@@ -43,6 +43,9 @@ struct SelectionFocusAX {
     var readApplicationRole: ((AppIdentity) -> AXError)? = nil
     /// `queryFocus` with a longer limit for the element's own answers. Nil uses `queryFocus`.
     var queryFocusPatiently: (() -> (AXError, Focus?))? = nil
+    /// Reports the pid of every app that comes to the front, on main, until the returned closure is called; nil
+    /// when macOS did not say which. Asking who is in front now misses an app that came and went.
+    var watchActivations: ((_ activated: @escaping (pid_t?) -> Void) -> () -> Void)? = nil
 
     static let live = SelectionFocusAX(
         secureInputEnabled: { IsSecureEventInputEnabled() },
@@ -76,7 +79,15 @@ struct SelectionFocusAX {
             AXUIElementSetMessagingTimeout(element, 0.2)
             return readRole(of: element)
         },
-        queryFocusPatiently: { querySystemFocus(elementTimeout: SecureFieldEvidence.lastMessageTimeout) })
+        queryFocusPatiently: { querySystemFocus(elementTimeout: SecureFieldEvidence.lastMessageTimeout) },
+        watchActivations: { activated in
+            let center = NSWorkspace.shared.notificationCenter
+            let token = center.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+                                           queue: nil) { note in
+                activated((note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier)
+            }
+            return { center.removeObserver(token) }
+        })
 
     private static func querySystemFocus(elementTimeout: Float) -> (AXError, Focus?) {
         // Set on the system-wide element, this timeout is the whole process's default, so it stays short.
@@ -112,6 +123,12 @@ struct SelectionFocusAX {
 
     /// A Chromium/Electron app whose AX tree is off answers the focus query with one of these.
     static func isUnreadable(_ status: AXError) -> Bool { status == .noValue || status == .cannotComplete }
+
+    /// An answer the app will give again. A timeout, a vanished element or a plain failure may pass; -25211 can
+    /// also mean VoiceBar's own permission, so it is not blamed on the app.
+    static func isLastingRefusal(_ status: AXError) -> Bool {
+        [.noValue, .attributeUnsupported, .notImplemented].contains(status)
+    }
 
     /// The result of one recovery.
     struct ManualAccessibilityRecovery {
@@ -211,9 +228,11 @@ final class SpeakSelectionCapture {
     private let readSelection: (_ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionRead
     private let pasteboard: NSPasteboard
     private let postCopy: () -> Bool
-    private let readCopiedString: () -> String?
+    /// Runs off main: an app can promise text and deliver it late. Throws when no answer came in time.
+    private let readCopiedString: () throws -> String?
     private let clipboardChangeCount: () -> Int
     private let clipboardSecureInputEnabled: () -> Bool
+    private let watchActivations: ((@escaping (pid_t?) -> Void) -> () -> Void)?
     private let schedule: (TimeInterval, @escaping () -> Void) -> Void
     private let now: () -> TimeInterval
 
@@ -227,13 +246,15 @@ final class SpeakSelectionCapture {
          },
          pasteboard: NSPasteboard = .general,
          postCopy: @escaping () -> Bool = SpeakSelectionCapture.postCopyShortcut,
-         readCopiedString: (() -> String?)? = nil,
+         readCopiedString: (() throws -> String?)? = nil,
          clipboardChangeCount: (() -> Int)? = nil,
          schedule: @escaping (TimeInterval, @escaping () -> Void) -> Void = {
              SpeakSelectionCapture.captureQueue.asyncAfter(deadline: .now() + $0, execute: $1)
          },
          now: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
-        self.preflight = canCapture.map { check in { _, _, _ in SelectionFocusPreflight(blockReason: check() ? nil : .secureField) } }
+        self.preflight = canCapture.map { check in { _, _, _ in
+            SelectionFocusPreflight(blockReason: check() ? nil : .secureField, pinnedApp: focusAX.frontmostApp())
+        } }
             ?? { SpeakSelectionCapture.preflight(focusAX, recover: $0, copyExemptApp: $1, pinnedApp: $2) }
         self.frontmostApp = focusAX.frontmostApp
         self.bundleIdentifier = focusAX.bundleIdentifier
@@ -243,11 +264,23 @@ final class SpeakSelectionCapture {
         self.readSelection = readAXSelection.map { read in { _ in .text(read()) } } ?? readSelection
         self.pasteboard = pasteboard
         self.postCopy = postCopy
-        self.readCopiedString = readCopiedString ?? { pasteboard.string(forType: .string) }
+        self.readCopiedString = readCopiedString ?? {
+            try SelectionPasteboardSnapshot.readTextInHelper(name: pasteboardName)
+        }
         self.clipboardChangeCount = clipboardChangeCount ?? { pasteboard.changeCount }
         self.clipboardSecureInputEnabled = focusAX.secureInputEnabled
+        self.watchActivations = focusAX.watchActivations
         self.schedule = schedule
         self.now = now
+    }
+
+    /// Wires Option+F5 and the Read Clipboard button to a new capture for each press.
+    static func install(on state: VoiceState,
+                        make: @escaping () -> SpeakSelectionCapture = { SpeakSelectionCapture() }) {
+        state.selectionTextCaptureHandler = { [weak state] completion in
+            make().capture(isCurrent: state?.selectionCaptureIsWanted ?? { false }, completion: completion)
+        }
+        state.clipboardTextReadHandler = { make().readClipboard(isCurrent: $0, completion: $1) }
     }
 
     /// Explicit user action only. No Copy, snapshot, restoration, AX recovery or trust prompt.
@@ -262,9 +295,8 @@ final class SpeakSelectionCapture {
                 guard gate.clipboardFocusResolved else { completion(.captureFailed); return }
                 guard !self.clipboardSecureInputEnabled() else { completion(.secureField); return }
                 let generation = self.clipboardChangeCount()
-                let text = self.readCopiedString()
-                guard self.clipboardChangeCount() == generation else { completion(.clipboardChanged); return }
                 Self.captureQueue.async {
+                    let read = Result { try self.readCopiedString() }
                     let recheck = self.preflight(false, nil, nil)
                     Self.onMain {
                         guard isCurrent() else { completion(.captureFailed); return }
@@ -272,6 +304,7 @@ final class SpeakSelectionCapture {
                         guard recheck.clipboardFocusResolved else { completion(.captureFailed); return }
                         guard !self.clipboardSecureInputEnabled() else { completion(.secureField); return }
                         guard self.clipboardChangeCount() == generation else { completion(.clipboardChanged); return }
+                        guard case let .success(text) = read else { completion(.captureFailed); return }
                         completion(.completed(text).observed(axRead: .notAttempted, path: .clipboard))
                     }
                 }
@@ -279,7 +312,9 @@ final class SpeakSelectionCapture {
         }
     }
 
-    func capture(completion: @escaping (SelectionCaptureResult) -> Void) {
+    /// `isCurrent` turns false when the read is no longer wanted, as when F5 starts a dictation. Checked on main.
+    func capture(isCurrent: @escaping () -> Bool = { true },
+                 completion: @escaping (SelectionCaptureResult) -> Void) {
         Self.captureQueue.async {
             // AX IPC can take multiple messaging timeouts. Never do it on the tap's run loop.
             let preflight = self.preflight(true, nil, nil)
@@ -333,7 +368,7 @@ final class SpeakSelectionCapture {
                                                 pinnedApp: preflight.pinnedApp,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
                                                     ? sourceApp : nil,
-                                                axSelection: selectedText) { result in
+                                                axSelection: selectedText, isCurrent: isCurrent) { result in
                         var observed = result.observed(axRead: axRead, path: .copy)
                         if repairsStructure, let selectedText {
                             observed = Self.resolveStructure(ax: selectedText, copy: observed,
@@ -568,8 +603,13 @@ final class SpeakSelectionCapture {
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
                                         pinnedApp: SelectionFocusAX.AppIdentity?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
-                                        axSelection: String?,
+                                        axSelection: String?, isCurrent: @escaping () -> Bool,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
+        // With no app to hold on to, nothing could tell our Copy from one made in another app.
+        guard let pinnedApp else {
+            completion(.captureFailed.withPreflightDetails(["copy_refused": "no_front_app"]))
+            return
+        }
         // Unlike the transcript-paste snapshot, keep dynamic and org.nspasteboard
         // types too. Fail closed if any advertised representation cannot be saved.
         let changeCount = pasteboard.changeCount
@@ -579,6 +619,10 @@ final class SpeakSelectionCapture {
             Self.onMain {
                 let complete = { (result: SelectionCaptureResult) in
                     completion(result.withPreflightDetails(recheck.details))
+                }
+                guard isCurrent() else {
+                    complete(.captureFailed.withPreflightDetails(["cancelled_at": "copy"]))
+                    return
                 }
                 guard let snapshot else { complete(.captureFailed); return }
                 let preCopyCount = self.pasteboard.changeCount
@@ -595,26 +639,35 @@ final class SpeakSelectionCapture {
                     return
                 }
                 // A separate pin: intendedCopyApp also decides which clipboard bursts are accepted.
-                if let pinnedApp = pinnedApp ?? recheck.pinnedApp, self.frontmostApp() != pinnedApp {
+                guard self.frontmostApp() == pinnedApp else {
                     complete(.captureFailed.withPreflightDetails(["app_changed_at": "copy"]))
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
-                                 intendedCopyApp: intendedCopyApp, axSelection: axSelection,
-                                 completion: complete)
+                                 pinnedApp: pinnedApp, intendedCopyApp: intendedCopyApp, axSelection: axSelection,
+                                 isCurrent: isCurrent, completion: complete)
             }
         }
     }
 
     private func copyAndPoll(snapshot: Snapshot, changeCount: Int, copyExemptApp: SelectionFocusAX.AppIdentity?,
+                             pinnedApp: SelectionFocusAX.AppIdentity,
                              intendedCopyApp: SelectionFocusAX.AppIdentity?, axSelection: String?,
+                             isCurrent: @escaping () -> Bool,
                              completion: @escaping (SelectionCaptureResult) -> Void) {
         let deadline = now() + 0.4
         let burstApp = intendedCopyApp ?? copyExemptApp
         var pendingBurstCount: Int?
         var copyAttempted = false
         var clipboardDetails = ["clipboard_start_count": String(changeCount)]
+        // Both are used on main only. An app that came to the front may have copied, also if it has left again.
+        var anotherAppCameForward = false
+        let stopWatching = watchActivations?({ if $0 != pinnedApp.pid { anotherAppCameForward = true } })
+        func pinnedAppStayedInFront() -> Bool {
+            !anotherAppCameForward && frontmostApp() == pinnedApp
+        }
         func complete(_ result: SelectionCaptureResult) {
+            stopWatching?()
             let observed = result.withPreflightDetails(clipboardDetails)
             completion(copyAttempted ? observed.withCopyAttempt(resolvedAs: result.outcome) : observed)
         }
@@ -658,10 +711,10 @@ final class SpeakSelectionCapture {
         clipboardDetails["clipboard_after_copy_count"] = String(pasteboard.changeCount)
         guard copyPosted else { finish(.copyFailed, expectedChangeCount: changeCount); return }
         func burstAppIsFrontmost() -> Bool {
-            guard let burstApp else { return false }
+            guard let burstApp, !anotherAppCameForward else { return false }
             return frontmostApp() == burstApp
         }
-        func burstOwnerEvidence(_ text: String?) -> String? {
+        func ownerEvidence(_ text: String?) -> String? {
             // An unavailable selection leaves only the pinned foreground process as evidence.
             guard let axSelection, !axSelection.isEmpty else { return "no_ax" }
             let expected = Self.lettersAndDigits(in: axSelection)
@@ -677,6 +730,45 @@ final class SpeakSelectionCapture {
                 }
             }
             return nil
+        }
+        /// Waiting for the text took time, so everything that made it ours is checked again.
+        func use(_ read: Result<String?, Error>, changeCount observedChangeCount: Int, isBurst: Bool) {
+            let copiedChangeCount = pasteboard.changeCount
+            clipboardDetails["clipboard_post_read_count"] = String(copiedChangeCount)
+            guard copiedChangeCount == observedChangeCount else {
+                if isBurst {
+                    refuseClipboardChange(at: "burst_generation_moved")
+                    return
+                }
+                clipboardDetails["clipboard_changed_at"] = "post_read"
+                finish(.clipboardChanged, expectedChangeCount: observedChangeCount)
+                return
+            }
+            let text = try? read.get()
+            let stayedInFront = isBurst ? burstAppIsFrontmost() : pinnedAppStayedInFront()
+            let evidence = isBurst || !stayedInFront ? ownerEvidence(text) : nil
+            // After a switch, one change is still ours if it holds the selection that was read before the Copy.
+            guard stayedInFront || (!isBurst && evidence == "ax_match") else {
+                refuseClipboardChange(at: isBurst ? "burst_focus_changed" : "post_read_focus_changed")
+                return
+            }
+            guard !isBurst || evidence != nil else {
+                refuseClipboardChange(at: "burst_content_mismatch")
+                return
+            }
+            clipboardDetails["owner_evidence"] = evidence
+            // From here the change is our own Copy, so the old clipboard goes back whatever the read gave.
+            guard isCurrent() else {
+                clipboardDetails["cancelled_at"] = "post_read"
+                finish(.captureFailed, expectedChangeCount: copiedChangeCount)
+                return
+            }
+            guard case .success = read else {
+                clipboardDetails["clipboard_text_late"] = "true"
+                finish(.copyTimedOut, expectedChangeCount: copiedChangeCount)
+                return
+            }
+            finish(text?.isEmpty == false ? .completed(text) : .copyEmpty, expectedChangeCount: copiedChangeCount)
         }
         func poll() {
             Self.onMain { [self] in
@@ -708,31 +800,18 @@ final class SpeakSelectionCapture {
                         refuseClipboardChange(at: "poll_delta")
                         return
                     }
-                    clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
-                    let text = readCopiedString()
-                    let copiedChangeCount = pasteboard.changeCount
-                    clipboardDetails["clipboard_post_read_count"] = String(copiedChangeCount)
-                    guard copiedChangeCount == observedChangeCount else {
-                        if isBurst {
-                            refuseClipboardChange(at: "burst_generation_moved")
-                            return
-                        }
-                        clipboardDetails["clipboard_changed_at"] = "post_read"
-                        finish(.clipboardChanged, expectedChangeCount: observedChangeCount)
+                    // One change can also be the user's own copy in another app: neither read it aloud nor restore
+                    // over it. Only a selection that was read before can still show it is ours, once the text is
+                    // here. A burst has checked its app above.
+                    guard isBurst || pinnedAppStayedInFront() || axSelection?.isEmpty == false else {
+                        refuseClipboardChange(at: "poll_focus_changed")
                         return
                     }
-                    if isBurst {
-                        guard burstAppIsFrontmost() else {
-                            refuseClipboardChange(at: "burst_focus_changed")
-                            return
-                        }
-                        guard let evidence = burstOwnerEvidence(text) else {
-                            refuseClipboardChange(at: "burst_content_mismatch")
-                            return
-                        }
-                        clipboardDetails["owner_evidence"] = evidence
+                    clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
+                    Self.captureQueue.async {
+                        let read = Result { try self.readCopiedString() }
+                        Self.onMain { use(read, changeCount: observedChangeCount, isBurst: isBurst) }
                     }
-                    finish(text?.isEmpty == false ? .completed(text) : .copyEmpty, expectedChangeCount: copiedChangeCount)
                 } else if now() >= deadline {
                     finish(.copyTimedOut, expectedChangeCount: changeCount)
                 } else {
@@ -804,8 +883,17 @@ final class SpeakSelectionCapture {
             result.blockReason = result.blockReason?.withPreflightDetails(result.details)
             return result
         }
+        /// The refusal is the same either way; `lasting` only chooses its words, and only for the first check
+        /// of an app that is still in front.
+        func captureFailure(lasting: Bool) -> SelectionCaptureResult {
+            guard lasting, recover, let app = result.pinnedApp, ax.frontmostApp() == app else { return .captureFailed }
+            return .lastingCaptureFailure(.appTextUnreadable)
+        }
         if ax.secureInputEnabled() { result.blockReason = .secureField; return done("secure_input") }
-        guard ax.trusted() else { result.blockReason = .captureFailed; return done("ax_untrusted") }
+        guard ax.trusted() else {
+            result.blockReason = .lastingCaptureFailure(.accessibilityOff)
+            return done("ax_untrusted")
+        }
         // Named before the first query: a query that times out leaves time to switch apps.
         if recover { result.pinnedApp = ax.frontmostApp() }
         var (status, focus) = ax.queryFocus()
@@ -827,7 +915,8 @@ final class SpeakSelectionCapture {
             // answers a role read, so that answer never earns the unreadable-focus Copy exemption below.
             guard recovery.enableStatus == .success || recovery.status == .success else {
                 result.axEnable = .failed
-                result.blockReason = .captureFailed
+                result.blockReason = captureFailure(lasting: SelectionFocusAX.isLastingRefusal(recovery.enableStatus)
+                    && SelectionFocusAX.isLastingRefusal(recovery.status))
                 return done("focus_query_failed")
             }
             result.axEnable = .attempted
@@ -851,7 +940,8 @@ final class SpeakSelectionCapture {
         guard status == .success, var focus else {
             if result.unreadableFocusAllowsCopy, !ax.secureInputEnabled() { return done("focus_query_failed") }
             result.copyExemptApp = nil
-            result.blockReason = .captureFailed
+            // An app that accepted AXManualAccessibility may still be building its tree: that can pass.
+            result.blockReason = captureFailure(lasting: result.axEnable == nil && SelectionFocusAX.isLastingRefusal(status))
             return done(focus?.failure?.rawValue ?? (status == .success ? "focus_absent" : "focus_query_failed"))
         }
         if focus.secureReadError != nil {
@@ -885,7 +975,8 @@ final class SpeakSelectionCapture {
             result.blockReason = .fieldUnchecked
             return done("secure_state_unknown")
         } else if focus.role == nil {
-            result.blockReason = .captureFailed
+            result.blockReason = captureFailure(
+                lasting: focus.roleStatus == .success || SelectionFocusAX.isLastingRefusal(focus.roleStatus))
             return done(focus.failure?.rawValue ?? "role_absent")
         } else if let app = result.pinnedApp, let owner = focus.ownerPID, owner != app.pid {
             // Another app's field answered, though the pinned app is in front again.

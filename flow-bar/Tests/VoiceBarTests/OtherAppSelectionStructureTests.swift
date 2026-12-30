@@ -185,7 +185,8 @@ final class OtherAppSelectionStructureTests: XCTestCase {
         return SpeakSelectionCapture(focusAX: host.ax, snapshotReader: {
             DispatchQueue.main.sync(execute: afterSnapshot)
             return snapshot
-        }, readAXSelection: { ax }, pasteboard: board, postCopy: postCopy, schedule: schedule, now: now)
+        }, readAXSelection: { ax }, pasteboard: board, postCopy: postCopy,
+           readCopiedString: copiedText(on: board), schedule: schedule, now: now)
     }
 
     private func run(_ capture: SpeakSelectionCapture) -> SelectionCaptureResult {

@@ -42,6 +42,9 @@ public struct SelectionCaptureResult: Equatable {
         case copyEmpty = "copy_empty"
         case copyFailed = "copy_failed"
     }
+    /// Why a capture failed, where pressing the key again cannot help. It chooses the note's words and nothing
+    /// else; a failure without one may pass on the next press.
+    public enum LastingFailure { case appTextUnreadable, accessibilityOff }
     public enum AXRead: String { case notAttempted = "not_attempted", unavailable, empty, text }
     public enum Path: String { case unknown, ax, copy, clipboard }
     /// AXManualAccessibility recovery for a Chromium/Electron app whose AX tree was still off.
@@ -49,6 +52,7 @@ public struct SelectionCaptureResult: Equatable {
 
     public private(set) var outcome: Outcome
     public private(set) var text: String?
+    public private(set) var lastingFailure: LastingFailure?
     public private(set) var axRead: AXRead = .notAttempted
     public private(set) var path: Path = .unknown
     public private(set) var preflightAXEnable: AXEnable?
@@ -67,6 +71,11 @@ public struct SelectionCaptureResult: Equatable {
     public static let secureField = Self(.secureField)
     public static let fieldUnchecked = Self(.fieldUnchecked)
     public static let captureFailed = Self(.captureFailed)
+    public static func lastingCaptureFailure(_ reason: LastingFailure) -> Self {
+        var result = Self(.captureFailed)
+        result.lastingFailure = reason
+        return result
+    }
     public static let clipboardRestoreFailed = Self(.clipboardRestoreFailed)
     public static let nothingSelected = Self(.nothingSelected)
     public static let copyTimedOut = Self(.copyTimedOut)
@@ -1416,6 +1425,9 @@ public final class VoiceState {
     public var clipboardTextReadHandler: (@escaping () -> Bool, @escaping (SelectionCaptureResult) -> Void) -> Void = { _, done in
         done(.captureFailed)
     }
+    /// Whether the selection capture that was started last is still wanted. F5 turns it false at once, and the
+    /// capture asks before it presses Copy. Set before `selectionTextCaptureHandler` runs.
+    @ObservationIgnored public private(set) var selectionCaptureIsWanted: () -> Bool = { false }
     private var selectionCaptureInFlight = false
     private var selectionCaptureCancelled = false
     private var selectionCaptureID: UUID?
@@ -1641,8 +1653,9 @@ public final class VoiceState {
         let isCurrent = { [weak self] in
             guard let self else { return false }
             return self.selectionCaptureID == captureID && !self.selectionCaptureCancelled
-                && self.isConnected && self.sendCommand != nil && self.selectionSpeechEpoch == speechEpoch
-                && self.mode != .disconnected && self.mode != .error
+                && self.sendCommand != nil && self.selectionSpeechEpoch == speechEpoch && self.mode != .disconnected
+                // Option+F5 also works while an error shows; the button does not.
+                && (!fromClipboard || (self.isConnected && self.mode != .error))
                 && VoiceBarPresentation.selectionBusyReason(mode: self.mode, hotkeyPhase: self.hotkeyPhase) == nil
         }
         let complete: (SelectionCaptureResult) -> Void = { [weak self] result in
@@ -1749,7 +1762,16 @@ public final class VoiceState {
                 case .copyTimedOut: showConfirmation(SelectionErrorFeedback.copyTimedOut)
                 case .copyEmpty: showConfirmation(SelectionErrorFeedback.copyEmpty)
                 case .copyFailed: showConfirmation(SelectionErrorFeedback.copyFailed)
-                case .captureFailed: showConfirmation("Couldn't read the selection, try again")
+                case .captureFailed:
+                    switch result.lastingFailure {
+                    case .appTextUnreadable:
+                        showConfirmation(SelectionErrorFeedback.appTextUnreadable,
+                                         duration: SelectionErrorFeedback.instructionSeconds)
+                    case .accessibilityOff:
+                        showConfirmation(SelectionErrorFeedback.accessibilityOff,
+                                         duration: SelectionErrorFeedback.instructionSeconds)
+                    case nil: showConfirmation("Couldn't read the selection, try again")
+                    }
                 case .completed: showConfirmation("No text selected")
                 }
                 startCollapseTimer()
@@ -1786,7 +1808,10 @@ public final class VoiceState {
             sendCommand?(command)
         }
         if fromClipboard { clipboardTextReadHandler(isCurrent, complete) }
-        else { selectionTextCaptureHandler(complete) }
+        else {
+            selectionCaptureIsWanted = isCurrent
+            selectionTextCaptureHandler(complete)
+        }
     }
 
     /// Callback when the pill's rendered size changes — used to resize the NSPanel.

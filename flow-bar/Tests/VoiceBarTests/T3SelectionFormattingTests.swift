@@ -383,7 +383,7 @@ That completes the orchard route.
             DispatchQueue.main.sync(execute: afterSnapshot)
             return snapshotFails ? nil : snapshot
         }, readAXSelection: { axText }, pasteboard: board, postCopy: postCopy,
-           readCopiedString: readCopiedString, schedule: schedule, now: now)
+           readCopiedString: readCopiedString ?? copiedText(on: board), schedule: schedule, now: now)
     }
 
     private func run(_ capture: SpeakSelectionCapture) -> SelectionCaptureResult {
