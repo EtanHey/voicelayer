@@ -18,7 +18,7 @@
     "src/__tests__/update-gate-drain-readback.test.ts": "e1204f9a3d50a5ae52444e5310f06693a737bfba6c1be5aaa613cf0fad02ad6c",
     "flow-bar/Sources/VoiceBarUI/NativeUpdateGate.swift": "4a65b08844c2664fcae549ca641c03ec8e1efdb85c3fc06b595dd8e4ba5ced52",
     "src/update-gate-drain-status.ts": "05b34ac493ce81f2629240f21527283891dd061dfbdd73660050b0d6bc41118a",
-    "src/__tests__/update-gate-user-block.test.ts": "b105aa02c47bf93fdfbd04d8d5e74de5858b8e35a457cf41eb69cc0c089542bf",
+    "src/__tests__/update-gate-user-block.test.ts": "d90b68f57ea58fc49a58d101b51161a271c7a4b86ba13f8d506b522c179c58a7",
     "src/update-gate-native-participant.ts": "ff8b16b965e44271ab62aafc85a83d200780f15a9ccd988579704ba5bdd1caa0",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
