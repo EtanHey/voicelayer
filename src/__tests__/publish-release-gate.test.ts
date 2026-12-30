@@ -57,7 +57,9 @@ test("publishing names every test file in one fixed order, and stops when the li
   const tracked = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: repoRoot, env: process.env }).stdout.toString().split("\0");
   const tests = tracked.filter(path => /[._](test|spec)\.[cm]?[jt]sx?$/.test(path)).map(path => `./${path}`);
   expect(tests.length).toBeGreaterThan(400);
-  expect(named).toEqual(tests.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))));
+  tests.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
+  const replaces = (path: string) => readFileSync(join(repoRoot, path), "utf8").includes(["process.env", "= "].join(" "));
+  expect(named).toEqual([...tests.filter(path => !replaces(path)), ...tests.filter(replaces)]);
   expect(named.some(path => /\s/.test(path))).toBe(false); // the shell splits the list on spaces
   for (const git of ["echo src/one.test.ts; exit 1", "exit 0"]) { // breaks halfway; finds nothing
     writeFileSync(join(dir, "git"), `#!/bin/sh\n${git}\n`, { mode: 0o755 });
