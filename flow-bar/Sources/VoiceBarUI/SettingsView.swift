@@ -696,6 +696,7 @@ public struct SettingsView: View {
     public let onRemoveVocabularyAlias: (STTVocabularyAliasPreview) -> Void
     public let onAddPromptTerm: (String) -> Void
     public let onRemovePromptTerm: (String) -> Void
+    public let onRenamePromptTerm: (DictionaryTermEdit) -> Void
     public let isHotkeyRemapActive: () -> Bool
     /// C12: when the latest left-mouse press happened (system uptime), from the app's event source. It tells one
     /// drag session from the next; nil means unknown. VoiceBarUI stays presentation-only, so the app reads it.
@@ -822,6 +823,7 @@ public struct SettingsView: View {
     @State private var selectedTermRowID: String?
     @State private var flashingTermRowID: String?
     @State private var pendingScrollRowID: String?
+    @State private var pendingDictionaryRename: DictionaryTermEdit?
     @State private var dictionaryLoading = false
     @State private var hasLoadedDictionaryOnce: Bool
     @State private var dictionaryReloadQueued = false
@@ -834,6 +836,11 @@ public struct SettingsView: View {
     private let initialTermSheet: DictionaryTermEdit?
     /// A term deleted from Your terms that Undo can still put back (4 s; spec Dictionary).
     @State private var pendingDeletion: DictionaryPendingDeletion?
+    // Keep the deadline, keyboard Undo and deferred commit on the same clock in hosted tests.
+    var deletionNow: () -> Date = { Date() }
+    var deletionSleep: (TimeInterval) async throws -> Void = { delay in
+        try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+    }
     @State private var hoveredTermRowID: String?
     /// True once the user works the list (click, arrow, Delete) and until focus leaves the list and its row actions.
     /// Focus AppKit assigns on its own (the key-view loop, a window ordering front) never shows the selection
@@ -919,6 +926,7 @@ public struct SettingsView: View {
         onRemoveVocabularyAlias: @escaping (STTVocabularyAliasPreview) -> Void = { _ in },
         onAddPromptTerm: @escaping (String) -> Void = { _ in },
         onRemovePromptTerm: @escaping (String) -> Void = { _ in },
+        onRenamePromptTerm: @escaping (DictionaryTermEdit) -> Void = { _ in },
         isHotkeyRemapActive: @escaping () -> Bool = { false },
         lastMousePressUptime: @escaping () -> TimeInterval? = { nil },
         onCheckShortcut: @escaping (@escaping (String) -> Void) -> Void = { $0("Shortcut check unavailable.") },
@@ -1053,6 +1061,7 @@ public struct SettingsView: View {
         self.onRemoveVocabularyAlias = onRemoveVocabularyAlias
         self.onAddPromptTerm = onAddPromptTerm
         self.onRemovePromptTerm = onRemovePromptTerm
+        self.onRenamePromptTerm = onRenamePromptTerm
         self.isHotkeyRemapActive = isHotkeyRemapActive
         self.lastMousePressUptime = lastMousePressUptime
         self.onCheckShortcut = onCheckShortcut
@@ -3102,10 +3111,10 @@ public struct SettingsView: View {
         .animation(reduceMotion ? .easeOut(duration: 0.15) : .easeOut(duration: 0.2), value: pendingDeletion)
         .task(id: pendingDeletion?.deadline) {
             guard let deadline = pendingDeletion?.deadline else { return }
-            let delay = deadline.timeIntervalSinceNow
-            if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+            let delay = deadline.timeIntervalSince(deletionNow())
+            if delay > 0 { try? await deletionSleep(delay) }
             guard !Task.isCancelled else { return }
-            DictionaryDeletion.commitIfExpired(now: Date(), pending: &pendingDeletion, commit: commitDeletion)
+            DictionaryDeletion.commitIfExpired(now: deletionNow(), pending: &pendingDeletion, commit: commitDeletion)
         }
         .modifier(DictionaryTermEditorPresentation(edit: $termSheet, inDrawer: notchEmbeddedTab != nil) { edit in
             DictionaryAddSheetView(edit: edit, existingEntries: localEntries, onSave: { saved in
@@ -3440,7 +3449,7 @@ public struct SettingsView: View {
         let rows = dictionaryDisplayIndex.entries(source: "personal", matching: dictionarySearch).map(\.rowID)
         let nextSelection = DictionaryDeletion.selection(afterRemoving: rowID, from: rows)
         guard DictionaryDeletion.begin(
-            canonical, localEntries: &localEntries, pending: &pendingDeletion, now: Date(), commit: commitDeletion
+            canonical, localEntries: &localEntries, pending: &pendingDeletion, now: deletionNow(), commit: commitDeletion
         ) != nil else { return }
         if selectedTermRowID == rowID { selectedTermRowID = nextSelection }
         if hoveredTermRowID == rowID { hoveredTermRowID = nil }
@@ -3452,7 +3461,7 @@ public struct SettingsView: View {
     }
 
     private func undoDeletion() {
-        guard let entry = DictionaryDeletion.undo(localEntries: &localEntries, pending: &pendingDeletion, now: Date())
+        guard let entry = DictionaryDeletion.undo(localEntries: &localEntries, pending: &pendingDeletion, now: deletionNow())
         else { return }
         selectedTermRowID = STTDictionaryDisplayEntry(source: "personal", entry: entry).rowID
         pendingScrollRowID = selectedTermRowID
@@ -3833,18 +3842,26 @@ public struct SettingsView: View {
 
     private func saveTermSheet(_ edit: DictionaryTermEdit) {
         guard edit.variantWarning(in: localEntries) == nil else { return }
+        pendingDictionaryRename = nil
         let entriesBefore = localEntries
         let saved = SettingsDictionaryMutations.apply(
             edit,
             localEntries: &localEntries,
             onAddPromptTerm: onAddPromptTerm,
-            onRemovePromptTerm: onRemovePromptTerm,
+            onRenamePromptTerm: { rename in
+                pendingDictionaryRename = rename
+                onRenamePromptTerm(rename)
+            },
             onAddVocabularyAlias: onAddVocabularyAlias,
             onRemoveVocabularyAlias: onRemoveVocabularyAlias
         )
-        if localEntries != entriesBefore { dictionaryReloadGate.mutationSent() }
+        if localEntries != entriesBefore || pendingDictionaryRename != nil { dictionaryReloadGate.mutationSent() }
         termSheet = nil
-        guard let saved else { return }
+        guard let saved, pendingDictionaryRename == nil else { return }
+        focusSavedTerm(saved)
+    }
+
+    private func focusSavedTerm(_ saved: String) {
         let savedVariants = localEntries.first { $0.canonical == saved }?.variants ?? []
         let focus = Self.dictionaryFocus(afterSaving: saved, variants: savedVariants, search: dictionarySearch)
         if focus.clearsSearch {
@@ -3883,6 +3900,13 @@ public struct SettingsView: View {
             localEntries = preview.entries
             dictionaryDisplayIndex = index
             hasLoadedDictionaryOnce = true
+            if let rename = pendingDictionaryRename {
+                pendingDictionaryRename = nil
+                if !preview.entries.contains(where: { $0.canonical == rename.original?.canonical }),
+                   let target = preview.entries.first(where: { DictionaryTermEdit.sameTerm($0.canonical, rename.trimmedCorrect) }) {
+                    focusSavedTerm(target.canonical)
+                }
+            }
         }
     }
 
@@ -3970,14 +3994,13 @@ struct DictionaryTermEditorPresentation<Editor: View>: ViewModifier {
 }
 
 enum SettingsDictionaryMutations {
-    /// Applies one Add/Edit sheet save through the existing single-step mutations (remove variants, rename,
-    /// add), and returns the canonical spelling the term ends up under, so the list can scroll to it.
+    /// A rename is one store transaction. Keep the old row until the refreshed list arrives.
     @discardableResult
     static func apply(
         _ edit: DictionaryTermEdit,
         localEntries: inout [STTDictionaryEntry],
         onAddPromptTerm: (String) -> Void,
-        onRemovePromptTerm: (String) -> Void,
+        onRenamePromptTerm: (DictionaryTermEdit) -> Void,
         onAddVocabularyAlias: (String, String) -> Void,
         onRemoveVocabularyAlias: (STTVocabularyAliasPreview) -> Void
     ) -> String? {
@@ -3985,18 +4008,18 @@ enum SettingsDictionaryMutations {
         guard !correct.isEmpty else { return nil }
         // Reject the whole edit before removing any old spelling.
         guard edit.variantWarning(in: localEntries) == nil else { return nil }
-        var canonical = correct
         if let original = edit.original {
-            canonical = original.canonical
+            let canonical = original.canonical
+            if !sameCanonical(correct, canonical) {
+                guard !edit.renameConflicts(in: localEntries) else { return nil }
+                var rename = edit
+                rename.correct = localEntries.first(where: { sameCanonical($0.canonical, correct) })?.canonical ?? correct
+                onRenamePromptTerm(rename)
+                return rename.correct
+            }
             for variant in edit.removedVariants where original.variants.contains(variant) {
                 removeVariant(canonical: canonical, variant: variant, localEntries: &localEntries,
                               onRemoveVocabularyAlias: onRemoveVocabularyAlias)
-            }
-            if correct != canonical {
-                var editText = correct
-                renameTerm(canonical, editText: &editText, localEntries: &localEntries,
-                           onAddPromptTerm: onAddPromptTerm, onRemovePromptTerm: onRemovePromptTerm,
-                           onAddVocabularyAlias: onAddVocabularyAlias)
             }
         } else if !localEntries.contains(where: { sameCanonical($0.canonical, correct) }) {
             // Persist a new term before adding its distinct misheard spelling.
@@ -4023,47 +4046,6 @@ enum SettingsDictionaryMutations {
         upsertEntry(trimmed, in: &localEntries)
         onAddPromptTerm(trimmed)
         newTermText = ""
-    }
-
-    static func renameTerm(
-        _ canonical: String,
-        editText: inout String,
-        localEntries: inout [STTDictionaryEntry],
-        onAddPromptTerm: (String) -> Void,
-        onRemovePromptTerm: (String) -> Void,
-        onAddVocabularyAlias: (String, String) -> Void
-    ) {
-        let trimmed = editText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let index = localEntries.firstIndex(where: { $0.canonical == canonical }) else {
-            return
-        }
-        // F2b (#201 r2): the same `sameCanonical` rule as the save's lookup in `apply`. A case-only check here let a
-        // rename onto "zephyr   board" create a second row while the new variant went to "Zephyr Board".
-        guard !sameCanonical(localEntries[index].canonical, trimmed) else {
-            editText = ""
-            return
-        }
-        let variants = localEntries[index].variants
-        if let existingIndex = localEntries.firstIndex(where: { sameCanonical($0.canonical, trimmed) }) {
-            let targetCanonical = localEntries[existingIndex].canonical
-            for variant in variants where !localEntries[existingIndex].variants.contains(variant) {
-                localEntries[existingIndex].variants.append(variant)
-            }
-            localEntries.remove(at: index)
-            for variant in variants {
-                onAddVocabularyAlias(targetCanonical, variant)
-            }
-            onRemovePromptTerm(canonical)
-            editText = ""
-            return
-        }
-        localEntries[index] = STTDictionaryEntry(canonical: trimmed, variants: variants)
-        onAddPromptTerm(trimmed)
-        for variant in variants {
-            onAddVocabularyAlias(trimmed, variant)
-        }
-        onRemovePromptTerm(canonical)
-        editText = ""
     }
 
     static func addVariant(

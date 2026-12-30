@@ -13,7 +13,6 @@ import { throwIfAbortedSafe } from "../abort";
 import { existsSync, readFileSync, unlinkSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { truncateAtWordBoundary } from "./truncate";
 
 const VENV_PYTHON = join(
   process.env.HOME || "~",
@@ -67,8 +66,11 @@ export async function synthesizeF5TTS(
     `voicelayer-f5tts-${process.pid}-${Date.now()}.wav`,
   );
 
-  // Truncate at word boundary to avoid OOM and garbled speech
-  const truncatedText = truncateAtWordBoundary(text, 300);
+  // Let the next engine synthesize the whole request.
+  if (text.length > 300) {
+    console.error("[voicelayer] F5-TTS input exceeds 300 characters, falling back");
+    return null;
+  }
 
   // Build inline Python script for F5-TTS generation
   const script = `
@@ -76,7 +78,7 @@ import sys
 sys.path.insert(0, "${join(process.env.HOME || "~", ".voicelayer", "venv", "lib")}")
 from f5_tts_mlx.generate import generate
 generate(
-    generation_text=${JSON.stringify(truncatedText)},
+    generation_text=${JSON.stringify(text)},
     ref_audio_path=${JSON.stringify(refPath)},
     ref_audio_text=${JSON.stringify(referenceText)},
     output_path=${JSON.stringify(outputPath)},

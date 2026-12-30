@@ -160,8 +160,14 @@ class VoiceBarCommandRouter: BarCommandRouting {
         let captureID = physicalCaptureTakeID
         physicalKeyDown = false
         physicalCaptureTakeID = nil
-        guard wasDown, holdDuration > 0, voiceState.mode == .recording, !hotkeyLocked,
+        guard wasDown, holdDuration > 0, !hotkeyLocked,
               captureID == voiceState.activeCaptureTakeID else { return }
+        // A queued press owns its release even before the command client replays state.
+        if let captureID, captureID == voiceState.queuedRecordingTakeID {
+            resetHotkeyState()
+            voiceState.stop(physicalPress: true)
+            return
+        }
         handlePhysicalPressStop()
     }
 

@@ -8,12 +8,6 @@ struct CommandModeSelectionSnapshot: Equatable {
     var selectedRange: NSRange
 }
 
-enum AXWriteDisposition: Equatable {
-    case failed
-    case appliedVerified
-    case appliedUnverified
-}
-
 enum AXEnabledAttributeRead: Equatable {
     case value(Bool), absent, failure(AXError)
 
@@ -25,73 +19,12 @@ enum AXInsertionStrategy: Equatable {
     case valueRewrite
     case selectionLocal
     case requiresNativeProof
-    case selectedTextStreaming(maxChunkUTF16Length: Int, interChunkDelay: TimeInterval)
-}
-
-enum AXSelectedTextStreamingDisposition: Equatable {
-    case failedBeforeWrite
-    case partiallyApplied(writtenChunkCount: Int, totalChunkCount: Int)
-    case applied(writtenChunkCount: Int)
-
-    var suppressesWholeTranscriptFallback: Bool {
-        self != .failedBeforeWrite
-    }
 }
 
 final class CommandModeAXHelper {
     private static let atomicValueRewriteBundleIdentifiers = Set([
         "com.cmuxterm.app",
     ])
-
-    private let readSelection: () -> CommandModeSelectionSnapshot?
-    private let writeValue: (String) -> Bool
-    private let readBackValue: () -> String?
-    private let writePasteboard: (String) -> Void
-    private let postPasteShortcut: () -> Bool
-
-    init(
-        readSelection: @escaping () -> CommandModeSelectionSnapshot? = CommandModeAXHelper.readFocusedSelectionSnapshot,
-        writeValue: @escaping (String) -> Bool = CommandModeAXHelper.writeFocusedValue,
-        readBackValue: @escaping () -> String? = CommandModeAXHelper.readFocusedValue,
-        writePasteboard: @escaping (String) -> Void = CommandModeAXHelper.writeStringToPasteboard,
-        postPasteShortcut: @escaping () -> Bool = CommandModeAXHelper.postPasteShortcutLive
-    ) {
-        self.readSelection = readSelection
-        self.writeValue = writeValue
-        self.readBackValue = readBackValue
-        self.writePasteboard = writePasteboard
-        self.postPasteShortcut = postPasteShortcut
-    }
-
-    func applyReplacement(_ replacement: String) -> CommandModeApplyResult {
-        guard let snapshot = readSelection() else {
-            writePasteboard(replacement)
-            return postPasteShortcut()
-                ? .clipboardFallback("Pasted fallback")
-                : .failed("No writable selection")
-        }
-
-        guard let swiftRange = Range(snapshot.selectedRange, in: snapshot.value) else {
-            writePasteboard(replacement)
-            return postPasteShortcut()
-                ? .clipboardFallback("Pasted fallback")
-                : .failed("Invalid selection range")
-        }
-
-        let updatedValue = snapshot.value.replacingCharacters(in: swiftRange, with: replacement)
-        let disposition = Self.assessAXWrite(
-            expectedValue: updatedValue,
-            didWrite: writeValue(updatedValue),
-            readBackValue: readBackValue()
-        )
-        guard disposition != .failed else {
-            writePasteboard(replacement)
-            return postPasteShortcut()
-                ? .clipboardFallback("Pasted fallback")
-                : .failed("AX write failed")
-        }
-        return .axVerified("Applied to selection")
-    }
 
     /// Identity only: all hosts, including terminals and Electron, must retain the same app/window/element.
     static func captureFocusedTargetIdentity() -> (() -> Bool)? {
@@ -117,16 +50,24 @@ final class CommandModeAXHelper {
     }
 
     /// Captures focus identity and metadata only; never reads the element's text.
-    static func captureFocusedTargetEligibility(requiresWritableAX: Bool = true, allowsTerminalGroup: Bool = false) -> DictationFocusedTargetEligibility? {
-        guard AXIsProcessTrusted() else {
+    static func captureFocusedTargetEligibility(
+        requiresWritableAX: Bool = true, allowsTerminalGroup: Bool = false,
+        trusted: @escaping () -> Bool = { AXIsProcessTrusted() },
+        frontPID: @escaping () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier },
+        query: @escaping () -> (status: AXError, element: AXUIElement?) = focusedElementQuery,
+        windowOf: @escaping (AXUIElement) -> AXUIElement? = { readElement($0, attribute: kAXWindowAttribute as CFString) },
+        inspect: @escaping (AXUIElement, pid_t, @escaping () -> Bool, @escaping () -> Bool)
+            -> DictationFocusedTargetEligibility = targetEligibility
+    ) -> DictationFocusedTargetEligibility? {
+        guard trusted() else {
             logNativePaste("paste_native_focus", ["reason": "ax_untrusted"])
             return nil
         }
-        let query = focusedElementQuery()
-        guard let element = query.element else {
+        let initial = query()
+        guard let element = initial.element else {
             // The status tells a Chromium tree that is off (-25212/-25204) from every other failure.
             logNativePaste("paste_native_focus", ["reason": "focused_element_unavailable",
-                                                  "axStatus": String(query.status.rawValue)])
+                                                  "axStatus": String(initial.status.rawValue)])
             return nil
         }
         var pid = pid_t()
@@ -134,24 +75,29 @@ final class CommandModeAXHelper {
             logNativePaste("paste_native_focus", ["reason": "focused_pid_unavailable"])
             return nil
         }
-        let window = readElement(element, attribute: kAXWindowAttribute as CFString)
-        // A later check can lose the answer the capture had; the refusal then has the same reason.
-        var recheckLostSecureState = false
-        return targetEligibility(element, pid: pid, secureStateLost: { recheckLostSecureState }) {
-            guard AXIsProcessTrusted() else { return focusDeclined("ax_untrusted", pid: pid) }
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else {
-                return focusDeclined("frontmost_pid_changed", pid: pid)
-            }
-            guard let current = focusedElement() else { return focusDeclined("focused_element_unavailable", pid: pid) }
-            guard CFEqual(current, element) else { return focusDeclined("element_changed", pid: pid) }
+        let window = windowOf(element)
+        func sameWindow() -> Bool {
             if let window {
-                guard let currentWindow = readElement(current, attribute: kAXWindowAttribute as CFString) else {
-                    return focusDeclined("window_unavailable", pid: pid)
-                }
+                guard let currentWindow = windowOf(element) else { return focusDeclined("window_unavailable", pid: pid) }
                 guard CFEqual(currentWindow, window) else { return focusDeclined("window_changed", pid: pid) }
             }
-            let rechecked = targetEligibility(current, pid: pid, matchesCurrentFocus: { true })
+            return true
+        }
+        func stillFocused() -> Bool {
+            guard sameWindow() else { return false }
+            guard let current = query().element else { return focusDeclined("focused_element_unavailable", pid: pid) }
+            guard CFEqual(current, element) else { return focusDeclined("element_changed", pid: pid) }
+            guard frontPID() == pid else { return focusDeclined("frontmost_pid_changed", pid: pid) }
+            return true
+        }
+        // A later check can lose the answer the capture had; the refusal then has the same reason.
+        var recheckLostSecureState = false
+        var target = inspect(element, pid, { recheckLostSecureState }) {
+            guard trusted() else { return focusDeclined("ax_untrusted", pid: pid) }
+            // Ask the captured field, then compare focus after any retries.
+            let rechecked = inspect(element, pid, { false }, { true })
             recheckLostSecureState = rechecked.secureStateUnknown()
+            guard !recheckLostSecureState, stillFocused() else { return false }
             let reason: String? = requiresWritableAX ? rechecked.typingRejectionReason(into: pid)
                 : rechecked.typingHostRejectionReason(into: pid, allowsTerminalGroup: allowsTerminalGroup)
             var details = rechecked.diagnosticDetails
@@ -162,6 +108,8 @@ final class CommandModeAXHelper {
             logNativePaste("paste_native_focus_revalidated", details)
             return reason == nil
         }
+        target.listTarget = ({ CFEqual($0, element) && sameWindow() }, stillFocused)
+        return target
     }
 
     static func typingEligibility(
@@ -233,30 +181,6 @@ final class CommandModeAXHelper {
         )
         guard status == .success, let focused else { return (status, nil) }
         return (status, (focused as! AXUIElement))
-    }
-
-    private static func readFocusedSelectionSnapshot() -> CommandModeSelectionSnapshot? {
-        guard let element = focusedElement(),
-              let value = readAttributeString(element, attribute: kAXValueAttribute as CFString),
-              let selectedRange = readSelectedRange(element)
-        else {
-            return nil
-        }
-        return CommandModeSelectionSnapshot(value: value, selectedRange: selectedRange)
-    }
-
-    private static func readFocusedValue() -> String? {
-        guard let element = focusedElement() else { return nil }
-        return readAttributeString(element, attribute: kAXValueAttribute as CFString)
-    }
-
-    private static func writeFocusedValue(_ value: String) -> Bool {
-        guard let element = focusedElement() else { return false }
-        return AXUIElementSetAttributeValue(
-            element,
-            kAXValueAttribute as CFString,
-            value as CFTypeRef
-        ) == .success
     }
 
     private static func insertText(
@@ -465,117 +389,6 @@ final class CommandModeAXHelper {
         return AXUIElementIsAttributeSettable(element, attribute, &settable) == .success && settable.boolValue
     }
 
-    static func selectedTextChunks(
-        for text: String,
-        maxUTF16Length: Int
-    ) -> [String] {
-        guard !text.isEmpty else { return [] }
-        let maxLength = max(1, maxUTF16Length)
-        var chunks: [String] = []
-        var current = ""
-        var currentLength = 0
-
-        for scalar in text.unicodeScalars {
-            let scalarString = String(scalar)
-            let scalarLength = (scalarString as NSString).length
-            if currentLength + scalarLength > maxLength, !current.isEmpty {
-                chunks.append(current)
-                current = ""
-                currentLength = 0
-            }
-            current.append(scalarString)
-            currentLength += scalarLength
-        }
-
-        if !current.isEmpty {
-            chunks.append(current)
-        }
-        return chunks
-    }
-
-    static func beginSelectedTextStreaming(
-        for text: String,
-        maxUTF16Length: Int,
-        interChunkDelay: TimeInterval,
-        writeChunk: @escaping (String) -> Bool,
-        enqueueRemainder: (@escaping () -> Void) -> Void,
-        sleep: @escaping (TimeInterval) -> Void,
-        onCompletion: @escaping (AXSelectedTextStreamingDisposition) -> Void
-    ) -> Bool {
-        let chunks = selectedTextChunks(for: text, maxUTF16Length: maxUTF16Length)
-        guard let firstChunk = chunks.first else {
-            onCompletion(.applied(writtenChunkCount: 0))
-            return true
-        }
-        guard writeChunk(firstChunk) else {
-            onCompletion(.failedBeforeWrite)
-            return false
-        }
-        guard chunks.count > 1 else {
-            onCompletion(.applied(writtenChunkCount: 1))
-            return true
-        }
-
-        enqueueRemainder {
-            var writtenChunkCount = 1
-            for chunk in chunks.dropFirst() {
-                if interChunkDelay > 0 {
-                    sleep(interChunkDelay)
-                }
-                guard writeChunk(chunk) else {
-                    onCompletion(
-                        .partiallyApplied(
-                            writtenChunkCount: writtenChunkCount,
-                            totalChunkCount: chunks.count
-                        )
-                    )
-                    return
-                }
-                writtenChunkCount += 1
-            }
-            onCompletion(.applied(writtenChunkCount: writtenChunkCount))
-        }
-        return true
-    }
-
-    static func selectedTextStreamingDisposition(
-        for text: String,
-        maxUTF16Length: Int,
-        interChunkDelay: TimeInterval,
-        writeChunk: (String) -> Bool,
-        sleep: (TimeInterval) -> Void
-    ) -> AXSelectedTextStreamingDisposition {
-        let chunks = selectedTextChunks(for: text, maxUTF16Length: maxUTF16Length)
-        guard !chunks.isEmpty else { return .applied(writtenChunkCount: 0) }
-
-        var writtenChunkCount = 0
-        for (index, chunk) in chunks.enumerated() {
-            guard writeChunk(chunk) else {
-                return writtenChunkCount == 0
-                    ? .failedBeforeWrite
-                    : .partiallyApplied(
-                        writtenChunkCount: writtenChunkCount,
-                        totalChunkCount: chunks.count
-                    )
-            }
-            writtenChunkCount += 1
-            if index < chunks.count - 1, interChunkDelay > 0 {
-                sleep(interChunkDelay)
-            }
-        }
-        return .applied(writtenChunkCount: writtenChunkCount)
-    }
-
-    static func assessAXWrite(
-        expectedValue: String,
-        didWrite: Bool,
-        readBackValue: String?
-    ) -> AXWriteDisposition {
-        guard didWrite else { return .failed }
-        guard let readBackValue else { return .appliedUnverified }
-        return readBackValue == expectedValue ? .appliedVerified : .appliedUnverified
-    }
-
     private static func readAttributeString(_ element: AXUIElement, attribute: CFString) -> String? {
         var raw: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(element, attribute, &raw)
@@ -615,26 +428,5 @@ final class CommandModeAXHelper {
             kAXSelectedTextRangeAttribute as CFString,
             value
         ) == .success
-    }
-
-    private static func writeStringToPasteboard(_ string: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(string, forType: .string)
-    }
-
-    private static func postPasteShortcutLive() -> Bool {
-        guard AXIsProcessTrusted() else { return false }
-        guard let source = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
-        else {
-            return false
-        }
-        down.flags = .maskCommand
-        up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
-        return true
     }
 }

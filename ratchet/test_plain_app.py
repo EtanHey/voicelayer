@@ -43,13 +43,15 @@ exit 0
 
 class PlainAppTests(unittest.TestCase):
     def setUp(self):
-        # Short, because the runner refuses socket paths of 100 bytes and more.
-        parent = Path.home() / ".vlv"
-        parent.mkdir(mode=0o700, exist_ok=True)
-        directory = tempfile.TemporaryDirectory(prefix="pdv-", dir=parent)
+        # Independent of the caller's home. On macOS the nested resident.sock
+        # path is 90 bytes, exercising the upper end of the allowed range (<100).
+        directory = tempfile.TemporaryDirectory(prefix="voicelayer-ratchet-plain-app-tests-", dir="/tmp")
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name).resolve()
         self.repo, self.tools, self.home = (self.root / name for name in ("repo", "tools", "h"))
+        home = patch.dict(os.environ, HOME=str(self.home))
+        home.start()
+        self.addCleanup(home.stop)
         for path in (self.repo, self.tools, self.home):
             path.mkdir()
         for name, text in (("swift", SWIFT), ("bun", BUN), ("xcrun", "#!/bin/sh\necho sdk\n"),
@@ -78,7 +80,7 @@ class PlainAppTests(unittest.TestCase):
             return int(faults.exists() and row in faults.read_text().split())
         for item in (patch.object(harness, "REPO", self.repo),
                      patch.dict(harness.ROWS, {row: ("HEAD", "HEAD") for row in harness.ROWS}),
-                     patch.dict(os.environ, HOME=str(self.home), PATH=f"{self.tools}:{os.environ['PATH']}"),
+                     patch.dict(os.environ, PATH=f"{self.tools}:{os.environ['PATH']}"),
                      patch.object(harness, "resident_defaults_fingerprint", return_value={"absent": True}),
                      patch.object(harness, "wire_row", scenario),
                      patch.object(harness, "isolation", lambda run: scenario(run, SOCKET)),

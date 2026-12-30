@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync } from "fs";
+import { mkdirSync, writeFileSync, rmSync, existsSync, symlinkSync, linkSync, lstatSync } from "fs";
 import { join } from "path";
 import { testTmp } from "./setup/test-tmp";
 import { deleteRecognizer } from "../recognizer-management";
@@ -50,6 +50,27 @@ for (const engine of ["parakeet", "whisper"] as const) test(`loaded ${engine} is
   expect(paths.some(existsSync)).toBe(false);
   expect(readRecognizerStatus().effective).toBeNull();
 });
+test("explicit delete sweeps only the selected model's regular UUID backups", async () => {
+  const model = join(root, "model.safetensors");
+  const backup = model + ".delete-" + crypto.randomUUID();
+  linkSync(model, backup);
+  const other = join(root, "whisper.bin");
+  const link = model + ".delete-" + crypto.randomUUID();
+  const directory = model + ".delete-" + crypto.randomUUID();
+  symlinkSync(other, link);
+  mkdirSync(directory);
+  const keep = [other + ".delete-" + crypto.randomUUID(), backup + ".bak",
+    model + ".delete-invalid", join(root, "other.delete-" + crypto.randomUUID())];
+  for (const path of keep) writeFileSync(path, "fixture");
+  readRecognizerStatus();
+  expect(existsSync(backup)).toBe(true);
+  expect((await deleteRecognizer("parakeet", async () => {})).outcome).toBe("accept");
+  expect(existsSync(backup)).toBe(false);
+  expect(lstatSync(link).isSymbolicLink()).toBe(true);
+  expect(lstatSync(directory).isDirectory()).toBe(true);
+  for (const path of keep) expect(existsSync(path)).toBe(true);
+});
+
 test("unconfirmed process exit leaves weights and selection intact", async () => {
   const before = readRecognizerStatus().desired;
   expect(await deleteRecognizer("whisper", async () => { throw new Error("cleanup-unconfirmed"); })).toMatchObject({ outcome: "reject", reason: "cleanup-unconfirmed" });

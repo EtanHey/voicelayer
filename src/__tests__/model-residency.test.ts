@@ -1,6 +1,7 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { fixtureCheckpoint } from "./long-read-fixture-barriers";
 import { rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { cloneKeepWarm, modelIdlePolicy, setModelUnloadWhenIdle, ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
@@ -128,6 +129,13 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
     const tts = await import("../tts");
     const operations = await import("../voice-operation-reservation");
     const booking = await import("../session-booking");
+    const reserve = booking.reserveVoiceMaintenance;
+    const reservations: boolean[] = [];
+    const maintenance = spyOn(booking, "reserveVoiceMaintenance").mockImplementation(busy => {
+      const release = reserve(busy);
+      reservations.push(release !== null);
+      return release;
+    });
     const previous = process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS;
     process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS = "0.04";
     const recording = spyOn(input, "getRecordingState").mockReturnValue(state === "voice_ask" ? "idle" : state);
@@ -146,6 +154,7 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
     try {
       expect(booking.bookVoiceSession().success).toBe(true);
       expect(booking.isVoiceBooked().ownedByUs).toBe(true);
+      jest.useFakeTimers();
       await ensureServer(18890);
       await withSTTPolishServer(async () => {}, {
         env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
@@ -155,15 +164,33 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
           kill: () => { polishStops++; polishAlive = false; polishExit.resolve(0); } }; },
         appendEvent: () => {}, log: () => {}, sleep: async () => {},
       });
-      await Bun.sleep(110);
+      jest.advanceTimersByTime(80); // expiry and first busy poll
+      await fixtureCheckpoint();
       expect([whisperStops, polishStops]).toEqual([0, 0]);
       recording.mockReturnValue("idle"); operation.mockReturnValue(false);
-      await Bun.sleep(25);
+      // The next poll observes idle and arms a fresh 40 ms window.
+      jest.advanceTimersByTime(40 + 39);
+      await fixtureCheckpoint();
       expect([whisperStops, polishStops]).toEqual([0, 0]);
-      const deadline = Date.now() + 2000;
-      while ((!whisperStops || !polishStops) && Date.now() < deadline) await Bun.sleep(10);
+      jest.advanceTimersByTime(1);
+      await fixtureCheckpoint();
+      // Both must try at expiry. If their teardown overlaps, the shared
+      // maintenance reservation makes the loser retry one idle window later.
+      expect(reservations).toHaveLength(2);
+      if (reservations.includes(false)) {
+        expect(reservations).toEqual([true, false]);
+        expect(whisperStops + polishStops).toBe(1);
+        jest.advanceTimersByTime(39);
+        await fixtureCheckpoint();
+        expect(reservations).toHaveLength(2);
+        jest.advanceTimersByTime(1);
+        await fixtureCheckpoint();
+        expect(reservations).toEqual([true, false, true]);
+      }
       expect([whisperStops, polishStops]).toEqual([1, 1]);
     } finally {
+      jest.useRealTimers();
+      maintenance.mockRestore();
       recording.mockRestore(); playback.mockRestore(); operation.mockRestore();
       booking.releaseVoiceSession();
       __resetWhisperServerStateForTests(null); __setWhisperServerTestHooksForTests({});

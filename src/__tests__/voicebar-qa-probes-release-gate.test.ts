@@ -13,6 +13,38 @@ const repoRoot = new URL("../..", import.meta.url).pathname;
 const read = (...parts: string[]) => readFileSync(join(repoRoot, ...parts), "utf8");
 const checker = join(repoRoot, "scripts", "check-voicebar-qa-free.sh");
 
+// Execute the production build-to-check boundary only. Stop before staging or verification.
+function expectCheckerRefusal(source: string, release: boolean) {
+  const start = source.indexOf(release ? 'echo "[release-voicebar] Building notarized' : 'echo "[build-app] Building VoiceBar');
+  const end = source.indexOf(release ? "VERIFY_ARGS=(" : "# Keep the update gate's EXIT trap", start);
+  expect(start).toBeGreaterThan(0);
+  expect(end).toBeGreaterThan(start);
+  const root = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "checker-"));
+  writeFileSync(join(root, "VoiceBar"), "");
+  writeFileSync(join(root, "VoiceLayerReadPlayer"), "", { mode: 0o755 });
+  const script = `
+    set -euo pipefail
+    REPO_ROOT=$PWD PACKAGE_ROOT=$PWD PACKAGE_DIR=$PWD APP_PATH=$PWD/.build.noindex/VoiceBar.app
+    VERSION=1 ENTITLEMENTS_PLIST=x NOTARY_PROFILE=x ZIP_PATH=x VOICEBAR_QA_BUILD=0
+    swift() { echo "$PWD"; }
+    bash() {
+      if [[ "$1" == flow-bar/build-app.sh ]]; then return 0; fi
+      [[ "$1" == "$PWD/scripts/check-voicebar-qa-free.sh" ]] || exit 90
+      echo "checking $2"
+      return 47
+    }
+    ${source.slice(start, end)}
+    echo continued
+  `;
+  const result = Bun.spawnSync(["/bin/bash", "-c", script], {
+    cwd: root, env: { ...process.env, HOME: root, PATH: root }, stdout: "pipe", stderr: "pipe",
+  });
+  expect(result.exitCode).toBe(47);
+  expect(result.stdout.toString().trim().split("\n").at(-1)).toBe(
+    "checking " + join(root, release ? ".build.noindex/VoiceBar.app/Contents/MacOS/VoiceBar" : "VoiceBar"),
+  );
+}
+
 function runChecker(contents: string) {
   const dir = mkdtempSync(join(process.env.TMPDIR ?? "/tmp", "qa-free-"));
   try {
@@ -68,12 +100,14 @@ describe("VoiceBar QA probes are dev/CI-only", () => {
     expect(source).toContain("VOICEBAR_REQUIRE_NOTARIZATION");
     expect(source).toContain("refusing a QA build for a notarized release");
     expect(source).toContain('check-voicebar-qa-free.sh" "$BINARY"');
+    expectCheckerRefusal(source, false);
   });
 
   test("the release script clears the opt-in and checks the notarized binary", () => {
     const source = read("scripts", "release-voicebar.sh");
     expect(source).toContain("VOICEBAR_QA_BUILD=0");
     expect(source).toContain('check-voicebar-qa-free.sh" "$APP_PATH/Contents/MacOS/VoiceBar"');
+    expectCheckerRefusal(source, true);
   });
 
   test("CI builds the release configuration and checks it", () => {

@@ -12,3 +12,13 @@ test('M4 measured notch fixture leaves eight points on both physical edges', () 
   expect(excluded.left).toBeGreaterThan(0);
   expect(excluded.right).toBeLessThan(screen.frame.width);
 });
+
+// GitHub's isolated E2E job refuses a stale list; this finds it before the push.
+test('the list of covered Swift tests matches the test files', () => {
+  const check = Bun.spawnSync(['python3', '-B', 'scripts/generate-e2e-2.4-coverage.py', '--check'], {
+    cwd: `${import.meta.dir}/..`,
+    env: process.env,
+  });
+  expect(check.stderr.toString()).toBe('');
+  expect(check.exitCode).toBe(0);
+}, 30_000);

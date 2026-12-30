@@ -1,6 +1,6 @@
 // G5: these pre-completion fixtures retain COMMITTED; child exit 0 alone returns refusal (1).
 import { test as bunTest, expect, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync, readdirSync, utimesSync, watch } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, unlinkSync, readdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { testSocket } from "./setup/test-tmp";
 const repo = process.cwd();
@@ -88,12 +88,13 @@ catch (e) { console.error(String(e)); process.exitCode = 1; }`);
 function waitFor(root: string, condition: () => boolean, description: string, child?: Child): Promise<void> {
   return new Promise((resolve, reject) => {
     let settled = false;
-    const watcher = watch(root, check);
+    // Poll: a folder notification can get lost on a busy Mac, and every condition here stays true.
+    const poll = setInterval(check, 20);
     const timeout = () => Error(`fixture timeout (${FIXTURE_TIMEOUT_MS} ms) before ${description}`);
     const timer = setTimeout(() => finish(timeout()), FIXTURE_TIMEOUT_MS);
     function finish(error?: unknown) {
       if (settled) return;
-      settled = true; clearTimeout(timer); watcher.close();
+      settled = true; clearTimeout(timer); clearInterval(poll);
       if (error) reject(error); else resolve();
     }
     function check() {
@@ -107,9 +108,8 @@ function waitFor(root: string, condition: () => boolean, description: string, ch
       finish(child && timedOut.has(child) ? timeout()
         : Error(`fixture exited (${code}) before ${description}; calls=${JSON.stringify(calls)}`));
     }
-    watcher.on("error", finish);
     void child?.exited.then(exited, finish);
-    check(); // Subscribe before reading so an already-published event cannot be lost.
+    check();
   });
 }
 async function cancel(child: ReturnType<ReturnType<typeof fixture>["start"]>) {

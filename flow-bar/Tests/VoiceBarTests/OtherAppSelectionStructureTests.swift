@@ -119,15 +119,22 @@ final class OtherAppSelectionStructureTests: XCTestCase {
         XCTAssertEqual(contents(board), original)
     }
 
-    func testNoFrontmostAppSplitsWithoutCopy() {
+    func testNoFrontmostAppRefusesBeforeReadingSelectionOrCopying() {
         let host = Host()
         host.app = nil
         let board = makeBoard()
         defer { board.releaseGlobally() }
-        let result = run(makeCapture(host, board: board, ax: Self.bulletsAX,
-                                     afterSnapshot: { XCTFail("no app to address a Copy to") }))
-        XCTAssertEqual(result.text, Self.bulletsSplit)
-        XCTAssertEqual(result.path, .ax)
+        let original = contents(board), generation = board.changeCount
+        let result = run(SpeakSelectionCapture(focusAX: host.ax, snapshotReader: {
+            XCTFail("no clipboard snapshot without an identified app"); return nil
+        }, readAXSelection: {
+            XCTFail("no selection read without an identified app"); return Self.bulletsAX
+        }, pasteboard: board, postCopy: { XCTFail("must not synthesize Copy"); return false }))
+        XCTAssertEqual(result.outcome, .captureFailed)
+        XCTAssertEqual(result.diagnosticDetails["preflight_initial_reason"], "app_unavailable")
+        XCTAssertNil(result.text)
+        XCTAssertEqual(board.changeCount, generation)
+        XCTAssertEqual(contents(board), original)
     }
 
     func testClipboardRaceDuringStructureCopyIsReportedNotOverwritten() {

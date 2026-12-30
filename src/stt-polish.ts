@@ -1,5 +1,6 @@
 import { inlineCodeSpans } from "./stt-coherent-paragraphs";
-import { POLISH_CHUNK_CHARS, polishLongTake } from "./stt-polish-chunks";
+import type { PausePolish } from "./pause-polish";
+import { POLISH_CHUNK_CHARS, planLongTakeChunks, polishLongTake } from "./stt-polish-chunks";
 import { salvageSpans } from "./stt-polish-salvage";
 import { getSTTDictionaryCommands } from "./stt-cleanup";
 import { canonicalDeliveryInput, restoreSourceEllipsisMarkers } from "./stt-delivery-format";
@@ -50,6 +51,8 @@ export interface STTPolishEnv {
 }
 
 export interface STTPolishInput {
+  signal?: AbortSignal;
+  pause?: PausePolish;
   rawText: string;
   cleanedText: string;
   surface?: STTPolishSurface;
@@ -1434,6 +1437,10 @@ function isAddedContentGuardEnabled(env: STTPolishEnv): boolean {
   return value === "on" || value === "true" || value === "yes" || value === "1";
 }
 
+function withoutSpokenListMarkers(text: string): string {
+  return text.replace(/(^|\n)\s*\d{1,2}\.\s+/gu, "$1");
+}
+
 function numberedMarkdownListMarkers(text: string): number[] {
   return [...text.matchAll(/\b(\d{1,2})\.\s+/gu)].map((match) => Number(match[1]));
 }
@@ -1504,6 +1511,8 @@ function proseOnes(text: string): boolean[] {
   });
 }
 
+const CONSERVED_CODE_JOINS = [["brain", "layer"], ["handle", "socket", "command"]] as const;
+
 // markOnes keeps some "one"s apart from 1: "prose" those that stand for a
 // thing (for the cleaned text), "spelled" all of them (for the reply). Only the
 // cleaned text is judged, so a reply that moves a comma cannot change it.
@@ -1548,7 +1557,7 @@ function conservedContentTokens(
   const conserved: string[] = [];
   for (let start = 0; start < tokens.length; start++) {
     let token = tokens[start];
-    for (const words of [["brain", "layer"], ["handle", "socket", "command"]]) {
+    for (const words of CONSERVED_CODE_JOINS) {
       if (!words.every((word, index) => tokens[start + index] === word)) continue;
       token = words.join("");
       start += words.length - 1;
@@ -1773,9 +1782,7 @@ function validatePolishCandidate(
   // head. Every other candidate word must already exist in the cleaned text,
   // with the same multiplicity. A model can otherwise add a plausible clause
   // while staying under the old 35% length and similarity thresholds.
-  const contentCandidate = allowedSpokenListRewrite
-    ? candidate.replace(/(^|\n)\s*\d{1,2}\.\s+/gu, "$1")
-    : candidate;
+  const contentCandidate = allowedSpokenListRewrite ? withoutSpokenListMarkers(candidate) : candidate;
   if (
     isAddedContentGuardEnabled(env) &&
     hasUngroundedContent(cleanedText, contentCandidate) &&
@@ -1796,6 +1803,12 @@ function validatePolishCandidate(
     conservedContentTokens(cleanedText, undefined, "source"),
     conservedContentTokens(markedCandidate, undefined, "candidate"),
   )) return POLISH_REJECTION_REASONS.CHANGED_LEXICAL_CONTENT;
+
+  // Once spoken cues are accounted for, protect punctuation inside ordinary
+  // numbers too (for example, 12.5 must not become 12,5).
+  if (allowedSpokenListRewrite && changedProtectedTokens(cleanedText, contentCandidate)) {
+    return POLISH_REJECTION_REASONS.PROTECTED_TOKENS_CHANGED;
+  }
 
   // By now both texts hold the same words and numbers in the same places. What
   // is left to refuse is a 1 where he said "one" for a thing.
@@ -1939,27 +1952,62 @@ const CASE_TOKEN = /[\p{L}\p{M}\p{N}_]+(?:['’.\-][\p{L}\p{M}\p{N}_]+)*/gu;
 const CASE_PART = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 const CLEANED_WORD = /[\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*/gu;
 
+const JOINED_CODE_WORDS = new Map(CONSERVED_CODE_JOINS.map(words => [words.join(""), words]));
+
 // Match signs at their word boundary, including which side they attach to.
 // Comparisons may gain spaces. A prose dash or a sentence stop is not a sign.
-function polishSigns(text: string): string[] {
-  const marks: string[] = [];
-  let words = 0;
+function polishSigns(text: string) {
+  const marks: { mark: string; words: string[]; rawCount: number; expandedCount: number }[] = [];
+  const literal = literalPositions(text);
+  let words: string[] = [];
+  let rawCount = 0, expandedCount = 0;
   const tokens = /([\p{L}\p{M}\p{N}_]+(?:['’][\p{L}\p{M}\p{N}_]+)*)|(`+|!=+|[<>=≤≥≠≈]+)|[+#%‰\p{Sc}±−]+|-(?=\.?\p{N})|(?<![.\p{L}\p{M}\p{N}_])\.(?=[\p{L}\p{N}_])/gu;
   let wordEnd = -1;
   for (let match; (match = tokens.exec(text));) {
     if (match[1]) {
-      words++;
+      const key = match[1].normalize("NFKC").toLowerCase().replace(/’/gu, "'");
+      // An approved prose join is still one indivisible word inside a path.
+      const inLiteral = literal?.[match.index];
+      const join = !inLiteral && JOINED_CODE_WORDS.get(key);
+      rawCount++;
+      if (join) {
+        words.push(...join);
+        expandedCount += join.length;
+      } else {
+        // Count the parts of brain_layer, but never approve it as a prose join.
+        words.push(key);
+        expandedCount += !inLiteral && key.includes("_") ? key.split("_").filter(Boolean).length : 1;
+      }
       wordEnd = tokens.lastIndex;
       continue;
     }
-    let mark = words + ":" + match[0];
+    let mark = match[0];
     if (!match[2]) {
       if (match.index === wordEnd) mark += "L";
       if (/^[\p{L}\p{M}\p{N}_]/u.test(text.slice(tokens.lastIndex, tokens.lastIndex + 2))) mark += "R";
     }
-    marks.push(mark);
+    marks.push({ mark, words, rawCount, expandedCount });
+    words = [];
+    rawCount = expandedCount = 0;
   }
   return marks;
+}
+
+function polishSignsChanged(cleaned: string, result: string): boolean {
+  // Count word boundaries in the same content as the lexical check. Existing
+  // lists keep their numbers, and literal code is checked on the original reply.
+  const content = hasNumberedMarkdownList(result) && isAllowedSpokenListRewrite(cleaned, result)
+    ? withoutSpokenListMarkers(result) : result;
+  const before = polishSigns(cleaned), after = polishSigns(content);
+  return before.length !== after.length || before.some(({ mark, words, rawCount, expandedCount }, i) => {
+    const other = after[i];
+    if (mark !== other.mark) return true;
+    // The lexical guard allows one-for-one edits such as 1 → one. Only
+    // approved joins can explain a change in the raw count between signs.
+    return rawCount === other.rawCount
+      ? expandedCount !== other.expandedCount
+      : !sameTokenSequence(words, other.words);
+  });
 }
 
 type CaseScope = "whole" | "repair";
@@ -1978,27 +2026,47 @@ function polishMeaningRejection(cleaned: string, result: string, scope: CaseScop
       return POLISH_REJECTION_REASONS.PROTECTED_TOKENS_CHANGED;
     }
   }
-  const left = polishSigns(cleaned), right = polishSigns(result);
-  if (left.length !== right.length || left.some((mark, i) => mark !== right[i])) {
+  if (polishSignsChanged(cleaned, result)) {
     return POLISH_REJECTION_REASONS.PROTECTED_TOKENS_CHANGED;
   }
   if (scope === "aligned") return null;
   return polishCaseRuleViolated(cleaned, result, scope, CASE_TOKEN, edits) ? POLISH_REJECTION_REASONS.CHANGED_LEXICAL_CONTENT : null;
 }
 
-// Both paths preserve existing mixed case, digits and underscores. Only a
-// whole reply may supply inner capitals to an otherwise plain word.
+// Mark the entire path or address, including parts split by "+" or by the
+// word guard. A sentence-final period alone doesn't make a word a filename.
+function literalPositions(text: string): Uint8Array | undefined {
+  const marker = /[/\\@~]|\.[\p{L}\p{M}\p{N}_]/u;
+  if (!marker.test(text)) return;
+  const literal = new Uint8Array(text.length);
+  for (const match of text.matchAll(/[\p{L}\p{M}\p{N}_'’./\\@~+-]+/gu)) {
+    if (marker.test(match[0])) literal.fill(1, match.index, match.index + match[0].length);
+  }
+  return literal;
+}
+
+function literalCaseWords(text: string, token: RegExp): boolean[] {
+  const literal = literalPositions(text);
+  return literal ? Array.from(text.matchAll(token), word => literal[word.index] === 1) : [];
+}
+
+// Both paths preserve literals, existing mixed case, digits and underscores.
+// Only a whole reply may supply inner capitals to a plain prose word.
 export function polishCaseRuleViolated(cleaned: string, result: string, scope: CaseScope = "repair", token = CASE_TOKEN, edits?: CleanedEdit[]): boolean {
   if (token === CASE_TOKEN && /[._-][\p{L}\p{M}\p{N}]/u.test(`${cleaned}\n${result}`) &&
       polishCaseRuleViolated(cleaned, result, scope, CASE_PART, edits) && !edits?.length) return true;
   const positions = edits && [...result.matchAll(token)];
   const a = cleaned.match(token) ?? [], b = positions?.map(m => m[0]) ?? result.match(token) ?? [];
-  const key = (word: string) => word.toLowerCase().replace(/’/gu, "'");
+  // Match the word guard's width folding. changed() then compares the original spellings.
+  const key = (word: string) => word.normalize("NFKC").toLowerCase().replace(/’/gu, "'");
   const rest = (text: string) => text.slice(text.codePointAt(0)! > 0xffff ? 2 : 1);
-  const changed = (from: string, to: string, j: number) => {
+  let literals: boolean[] | undefined;
+  const changed = (i: number, j: number) => {
+    const from = a[i], to = b[j];
     if (from === to) return false;
     const source = from.replace(/’/gu, "'"), word = to.replace(/’/gu, "'");
-    const exact = /[\p{N}_]/u.test(source) || /\p{Lu}/u.test(rest(source));
+    const exact = /[\p{N}_]/u.test(source) || /\p{Lu}/u.test(rest(source)) ||
+      (literals ??= literalCaseWords(cleaned, token))[i];
     if (!exact) return scope === "repair" && rest(word) !== rest(source);
     if (word === source) return false;
     if (!positions || !edits) return true;
@@ -2008,7 +2076,7 @@ export function polishCaseRuleViolated(cleaned: string, result: string, scope: C
   };
   // Punctuation-only edits have a complete alignment. No quadratic table.
   if (a.length === b.length && a.every((w, i) => w === b[i] || key(w) === key(b[i]))) {
-    return a.some((w, i) => changed(w, b[i], i)) || !!edits?.length;
+    return a.some((_, i) => changed(i, i)) || !!edits?.length;
   }
   if ((a.length + 1) * (b.length + 1) > MAX_PUNCTUATION_PROJECTION_ALIGNMENT_CELLS) {
     if (edits) edits.length = 0;
@@ -2030,7 +2098,7 @@ export function polishCaseRuleViolated(cleaned: string, result: string, scope: C
   }
   for (let i = 0, j = 0; i < a.length && j < b.length;) {
     if (ka[i] === kb[j]) {
-      if (changed(a[i], b[j], j)) return true;
+      if (changed(i, j)) return true;
       i++; j++;
     } else if (lcs[i + 1][j] >= lcs[i][j + 1]) i++;
     else j++;
@@ -2218,7 +2286,7 @@ function validateWithCleanedForms(
   }
   if (firstScope !== "whole") return first;
   const brokenSign = first.validationReason === POLISH_REJECTION_REASONS.PROTECTED_TOKENS_CHANGED &&
-    !sameTokenSequence(polishSigns(cleaned), polishSigns(candidate));
+    polishSignsChanged(cleaned, candidate);
   if (!brokenSign && first.validationReason !== POLISH_REJECTION_REASONS.CHANGED_NEGATION_PAIR) return first;
   const edges = shortPolishEdges(cleaned, originalReply);
   if (edges === cleaned) return first;
@@ -2422,7 +2490,10 @@ export function polishHttpOptions(endpoint: string, json = false): RequestInit {
 }
 
 function getPolishHealthEndpoint(endpoint: string): string {
-  const url = new URL(endpoint);
+  const url = new URL(polishDestination(endpoint));
+  // MLX-LM scans the download cache for /v1/models. Only our launcher
+  // guarantees /health, so distinguish the configured route before dispatch.
+  if (endpoint === DEFAULT_POLISH_ENDPOINT) return new URL("/health", url).href;
   const originalPathname = url.pathname;
   url.pathname = url.pathname.replace(/\/chat\/completions\/?$/u, "/models");
   if (url.pathname === originalPathname) {
@@ -2456,7 +2527,7 @@ async function checkPolishEndpointHealth(
 ): Promise<{ ok: true } | { ok: false; error: string; failureKind: STTPolishFailureKind }> {
   let healthEndpoint: string;
   try {
-    healthEndpoint = getPolishHealthEndpoint(polishDestination(endpoint));
+    healthEndpoint = getPolishHealthEndpoint(endpoint);
   } catch (err) {
     if (err instanceof PolishTransportError) return { ok: false, failureKind: err.failureKind, error: err.message };
     return {
@@ -2544,13 +2615,28 @@ let lastProbe: {
   joined?: Promise<STTPolishWarmupResult>;
 } | undefined;
 
+function requestBody(env: STTPolishEnv, raw: string, cleaned: string, retry?: STTPolishRetryReason) {
+  return JSON.stringify(polishRequestBody(env, raw, cleaned, getSTTPolishMaxTokens(cleaned), retry));
+}
+
+export function pauseRequest({ rawText, cleanedText, env = processingEnv() }: STTPolishInput) {
+  const endpoint = getSTTPolishEndpoint(env);
+  if (!endpoint || getSTTPolishMode(env) !== "on" || !cleanedText.trim()) return;
+  if (cleanedText.length > POLISH_CHUNK_CHARS * 2) {
+    const first = planLongTakeChunks(cleanedText).find(part => part.eligible);
+    if (!first) return;
+    rawText = cleanedText = first.text.trim();
+  }
+  return { endpoint: polishDestination(endpoint), body: requestBody(env, rawText, cleanedText) };
+}
+
 async function requestPolishOverHttp(
   endpoint: string,
   rawText: string,
   cleanedText: string,
   env: STTPolishEnv,
   timeoutMs: number,
-  options: { retryReason?: STTPolishRetryReason; attempt: number } = { attempt: 1 },
+  options: { retryReason?: STTPolishRetryReason; attempt: number; pause?: PausePolish } = { attempt: 1 },
 ): Promise<string> {
   const managed = endpoint === DEFAULT_POLISH_ENDPOINT;
   const joined = managed && !lastProbe?.signal.aborted && lastProbe?.joined;
@@ -2562,11 +2648,14 @@ async function requestPolishOverHttp(
   try {
     const reused = !!joined && lastProbe?.joined === joined && !lastProbe.signal.aborted;
     if (managed) lastProbe = undefined;
-    const pending = fetch(polishDestination(endpoint), {
+    const body = requestBody(env, rawText, cleanedText, options.retryReason);
+    const early = options.pause && await options.pause.take(polishDestination(endpoint), body, controller.signal);
+    controller.signal.throwIfAborted();
+    const pending = early ?? fetch(polishDestination(endpoint), {
       method: "POST",
       ...polishHttpOptions(endpoint, true),
       signal: controller.signal,
-      body: JSON.stringify(polishRequestBody(env, rawText, cleanedText, getSTTPolishMaxTokens(cleanedText), options.retryReason)),
+      body,
     });
     // Same synchronous turn as dispatch, before any completion can run.
     if (managed && options.attempt === 1 && env.VOICELAYER_STT_POLISH_TOKEN_COUNTS === "1") {
@@ -2868,14 +2957,18 @@ export async function polishTranscriptionText(input: STTPolishInput): Promise<ST
 
 async function polishTranscriptionTextWithinBudget(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
-  if (getSTTPolishMode(env) === "off" || !input.cleanedText.trim() || getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT) return polishTranscriptionTextReady(input, startedAt, deadlineOverride, singleAttempt);
+  if (input.signal?.aborted || getSTTPolishMode(env) === "off" || !input.cleanedText.trim() || getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT) return polishTranscriptionTextReady(input, startedAt, deadlineOverride, singleAttempt);
   const { withSTTPolishServer } = await import("./stt-polish-server");
   const budget = deadlineOverride ? Math.max(1, deadlineOverride - performance.now()) : getSTTPolishTimeoutMs(env, input.rawText.length > input.cleanedText.length ? input.rawText : input.cleanedText);
   const deadline = deadlineOverride ?? startedAt + budget;
+  const waiter = new AbortController();
+  const polishSignal = input.signal ? AbortSignal.any([input.signal, waiter.signal]) : waiter.signal;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
-      withSTTPolishServer(confirm => polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt, confirm), { env, polishDeadline: deadline }),
+      withSTTPolishServer((confirm, _probe, launchCancelled) =>
+        polishTranscriptionTextReady(input, startedAt, deadline, singleAttempt, { confirm, launchCancelled }),
+        { env, polishDeadline: deadline, polishSignal }),
       new Promise<STTPolishResult>(resolve => {
         timer = setTimeout(() => {
           const mode = getSTTPolishMode(env);
@@ -2890,10 +2983,11 @@ async function polishTranscriptionTextWithinBudget(input: STTPolishInput, starte
         }, budget);
       }),
     ]);
-  } finally { clearTimeout(timer); }
+  } finally { clearTimeout(timer); waiter.abort(); }
 }
 
-async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number, singleAttempt = false, confirmGeneration?: () => void): Promise<STTPolishResult> {
+async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = performance.now(), deadlineOverride?: number,
+  singleAttempt = false, managed?: { confirm: () => void; launchCancelled?: boolean }): Promise<STTPolishResult> {
   const env = input.env ?? processingEnv();
   const mode = getSTTPolishMode(env);
   const surface = input.surface ?? "dictation";
@@ -2932,6 +3026,10 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
   if (mode === "off" || !input.cleanedText.trim()) {
     return buildResult(input.cleanedText, null, "skipped");
   }
+  if (input.signal?.aborted) return buildResult(input.cleanedText, null, "failed", "Polish cancelled");
+  // A vetoed launch has no endpoint to probe. Keep the same text fallback
+  // without reporting a transport failure that would restart the server.
+  if (managed?.launchCancelled) return buildResult(buildFallbackText(), null, "failed", "Polish launch cancelled");
 
   const commands = input.dictionaryCommands ?? getSTTDictionaryCommands(env);
   const salvage = (result: STTPolishResult) =>
@@ -2950,6 +3048,7 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
       endpoint,
       Math.min(getSTTPolishHealthTimeoutMs(env), remainingMs()),
     );
+    if (input.signal?.aborted) return buildResult(input.cleanedText, null, "failed", "Polish cancelled");
     if (!health.ok) {
       const result = buildResult(
         buildFallbackText(),
@@ -2970,8 +3069,9 @@ async function polishTranscriptionTextReady(input: STTPolishInput, startedAt = p
         input.cleanedText,
         env,
         remainingMs(),
+        { attempt: 1, pause: mode === "on" ? input.pause : undefined },
       );
-      confirmGeneration?.();
+      managed?.confirm();
       const result = applyPolishCandidate(
         input.cleanedText,
         polishedText,

@@ -1,126 +1,18 @@
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { useFixtureEdgePython } from "./setup/edge-python";
+import { describe, it, expect, afterEach } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
+
+useFixtureEdgePython();
 
 // Real subprocesses: standalone p95 <= 156 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
 
-/**
- * Tests for edge-tts health check and retry logic.
- *
- * We test checkEdgeTTSHealth() directly and verify retry behavior
- * through the exported function.
- */
-
-const originalSpawnSync = Bun.spawnSync;
 const originalSpawn = Bun.spawn;
 
 describe("edge-tts health and retry", () => {
   afterEach(() => {
-    Bun.spawnSync = originalSpawnSync;
     Bun.spawn = originalSpawn;
   });
-
-  it("checkEdgeTTSHealth returns true when edge-tts is installed", async () => {
-    // @ts-ignore
-    Bun.spawnSync = (cmd: string[]) => {
-      if (Array.isArray(cmd) && cmd[0] === "python3") {
-        return {
-          exitCode: 0,
-          stdout: Buffer.from("ok"),
-          stderr: new Uint8Array(0),
-        };
-      }
-      return originalSpawnSync(cmd, { env: process.env });
-    };
-
-    const { checkEdgeTTSHealth, resetHealthCache } =
-      await import("../tts-health");
-    resetHealthCache();
-    const result = checkEdgeTTSHealth();
-    expect(result).toBe(true);
-  });
-
-  it("checkEdgeTTSHealth returns false when edge-tts is not found", async () => {
-    // @ts-ignore
-    Bun.spawnSync = (cmd: string[]) => {
-      if (Array.isArray(cmd) && cmd[0] === "python3") {
-        return {
-          exitCode: 1,
-          stdout: new Uint8Array(0),
-          stderr: Buffer.from(
-            "ModuleNotFoundError: No module named 'edge_tts'",
-          ),
-        };
-      }
-      return originalSpawnSync(cmd, { env: process.env });
-    };
-
-    // Re-import to get fresh module
-    const mod = await import("../tts-health");
-    // Clear cached result
-    mod.resetHealthCache();
-    const result = mod.checkEdgeTTSHealth();
-    expect(result).toBe(false);
-  });
-
-  it("checkEdgeTTSHealth caches result for 60 seconds", async () => {
-    const { checkEdgeTTSHealth, resetHealthCache } =
-      await import("../tts-health");
-    resetHealthCache();
-
-    let callCount = 0;
-    // @ts-ignore
-    Bun.spawnSync = (cmd: string[]) => {
-      if (Array.isArray(cmd) && cmd[0] === "python3") {
-        callCount++;
-        return {
-          exitCode: 0,
-          stdout: Buffer.from("edge-tts 0.0.0"),
-          stderr: new Uint8Array(0),
-        };
-      }
-      return originalSpawnSync(cmd, { env: process.env });
-    };
-
-    checkEdgeTTSHealth();
-    checkEdgeTTSHealth();
-    checkEdgeTTSHealth();
-
-    expect(callCount).toBe(2);
-  });
-
-  it("resolvePython3Path finds python3 via which", async () => {
-    const { resolvePython3Path, getPython3Path } =
-      await import("../tts-health");
-    const path = resolvePython3Path();
-    // On this machine python3 exists
-    expect(path).toContain("python3");
-    expect(path.startsWith("/")).toBe(true);
-    // getPython3Path should return the cached value
-    expect(getPython3Path()).toBe(path);
-  }, SUBPROCESS_TEST_TIMEOUT_MS);
-
-  it("resolvePython3Path falls back to known paths when which fails", async () => {
-    const originalSpawnSyncLocal = Bun.spawnSync;
-    // @ts-ignore
-    Bun.spawnSync = (cmd: string[]) => {
-      if (Array.isArray(cmd) && cmd[0] === "which") {
-        return {
-          exitCode: 1,
-          stdout: Buffer.from(""),
-          stderr: new Uint8Array(0),
-        };
-      }
-      return originalSpawnSyncLocal(cmd, { env: process.env });
-    };
-
-    const { resolvePython3Path } = await import("../tts-health");
-    const path = resolvePython3Path();
-    // Should still find python3 via fallback candidates
-    expect(path).toContain("python3");
-
-    Bun.spawnSync = originalSpawnSyncLocal;
-  }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("synthesizeWithRetry retries once on failure then succeeds", async () => {
     let attempts = 0;

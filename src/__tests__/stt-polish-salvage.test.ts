@@ -2,6 +2,7 @@
 // guards accept; only the failing span falls back to its own text. Synthetic
 // text only.
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { cleanupTranscriptionText } from "../stt-cleanup";
 import { polishTranscriptionText, salvageRejectedPolish, type STTPolishResult } from "../stt-polish";
 import { polishLongTake } from "../stt-polish-chunks";
 import { salvageCuts, salvageSpans } from "../stt-polish-salvage";
@@ -68,6 +69,52 @@ const head = "So we start the review today and then we ship it.";
 const headPolished = "So we start the review today, and then we ship it.";
 const tail = "After that we write the notes and send them out.";
 const tailPolished = "After that, we write the notes and send them out.";
+
+describe("literal case in polish", () => {
+  test("keeps the unquoted workflow path from cleanup through acceptance", async () => {
+    const raw = "Read .github/workflows/publish.yml today.";
+    const cleaned = cleanupTranscriptionText(raw, env);
+    expect(cleaned).toBe(raw);
+    const reply = "Read .GitHub/workflows/publish.yml today.";
+    const result = await polish(cleaned, reply);
+    expect(posts).toBe(1);
+    expect(result.polishedText).toBe(reply);
+    expect([result.status, result.text]).toEqual(["rejected", raw]);
+  });
+
+  for (const [literal, edit] of [
+    ["github/docs", "GitHub/docs"],
+    ["src/github", "src/GitHub"],
+    ["src\\github", "src\\GitHub"],
+    [".github", ".GitHub"],
+    ["@github", "@GitHub"],
+    ["github@example.org", "GitHub@example.org"],
+    ["dev@github.example", "dev@GitHub.example"],
+    ["github+work@example.org", "GitHub+work@example.org"],
+    ["github.md", "GitHub.md"],
+    ["notes.txt", "Notes.TXT"],
+    ["docs/api", "Docs/API"],
+  ]) {
+    test(`keeps ${literal} and the good comma in one request`, async () => {
+      const result = await polish(`First read ${literal} today.`, `First, read ${edit} today.`);
+      expect(posts).toBe(1);
+      expect([result.status, result.text]).toEqual(["applied", `First, read ${literal} today.`]);
+    });
+  }
+
+  test("only capitalizes the prose occurrence, even beside an existing GitHub", async () => {
+    const result = await polish("Open GitHub and compare .github/config with github.",
+      "Open GitHub and compare .GitHub/config with GitHub.");
+    expect(posts).toBe(1);
+    expect([result.status, result.text]).toEqual(["applied", "Open GitHub and compare .github/config with GitHub."]);
+  });
+
+  test("salvage preserves a path's initial letter and keeps the good sentence", async () => {
+    const result = await polish(`Read src/docs today. Keep both words. ${tail}`,
+      `Read src/Docs today. Keep words. ${tailPolished}`);
+    expect([result.status, result.text]).toEqual(["partial", `Read src/docs today. Keep both words. ${tailPolished}`]);
+  });
+});
 
 describe("whole reply case", () => {
   for (const [source, edit, expected] of [
@@ -413,6 +460,15 @@ describe("cleaned forms win", () => {
     const result = await polish("mA flows through the wire", "Er, mA flows through the wire.");
     expect(result.text).toBe("mA flows through the wire.");
   });
+  test("a fullwidth MW cannot replace mW during salvage, but independent punctuation survives", async () => {
+    const result = await polish(
+      `Use mW for this reading. Send the blue case. ${tail}`,
+      `Use ＭＷ for this reading. Send the gold case. ${tailPolished}`,
+    );
+    expect(result.status).toBe("partial");
+    expect(result.text).toBe(`Use mW for this reading. Send the blue case. ${tailPolished}`);
+  });
+
   test("a salvaged span keeps mW too", async () => {
     const result = await polish("mW is the unit we use here so keep it. Send the blue case.", "Um, mW is the unit we use here, so keep it. Send the gold case.");
     expect(result.status).toBe("partial");

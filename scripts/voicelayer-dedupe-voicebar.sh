@@ -6,7 +6,7 @@
 # several running processes/LaunchAgents respawning them. Only ONE of them holds
 # the macOS TCC grants (Microphone / Accessibility / Input Monitoring). This
 # script finds every copy, identifies the Developer-ID canonical one, quits the
-# strays, backs up (never hard-deletes) the stray bundles, removes stray
+# strays, backs up the stray bundles, removes stray
 # LaunchAgents/login-items, and pins a single /Applications/VoiceBar.app + single
 # com.voicelayer.voicebar LaunchAgent.
 #
@@ -17,7 +17,7 @@
 #
 # SAFE BY DEFAULT: runs in inventory/dry-run mode and changes nothing unless you
 # pass --apply. Even with --apply, stray bundles are MOVED to a timestamped
-# backup dir, not deleted.
+# backup dir before bounded retention runs.
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/update-gate.sh"
 
@@ -45,9 +45,11 @@ for arg in "$@"; do
       cat <<EOF
 Usage: voicelayer-dedupe-voicebar.sh [--dry-run|--apply] [--no-stop] [--no-relaunch]
 
-  --dry-run   (default) inventory only; print what WOULD change, change nothing.
+  --dry-run   (default) list planned changes and backup removals with reasons.
   --apply     perform the cleanup. Stray bundles are moved to:
-              $BACKUP_DIR/<timestamp>/  (not deleted).
+              $BACKUP_DIR/<timestamp>/
+              Cached, SHA-verified published matches go immediately.
+              Other copies stay 7 days. Saved LaunchAgents stay.
   --no-stop   leave running VoiceBar processes alone while repairing disk state.
   --no-relaunch
               defer relaunch so a caller can finish postflight repairs first.
@@ -131,7 +133,7 @@ if ! bundle_inventory="$(
 fi
 while IFS= read -r b; do
   # Retained test fixtures are never install sources or stray bundles to move.
-  [[ "$b" == */.test-tmp/* ]] && continue
+  [[ "$b" == */.test-tmp/* || "$b" == "$BACKUP_DIR"/* ]] && continue
   [[ -d "$b" ]] || continue
   if voicebar_bundle_identity "$b"; then
     BUNDLES+=("$b")
@@ -208,12 +210,25 @@ fi
 sect "6. Plan / Apply  (mode: $([[ $APPLY -eq 1 ]] && echo APPLY || echo DRY-RUN))"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 DEST_BACKUP="$BACKUP_DIR/$STAMP"
+declare -a planned_apps=()
 
 # 6a. The gate already drained and controlled-quit its verified participant.
 # Never signal or force-stop an instance that appeared after that authorization.
 log "-- controlled quit is owned by the update gate"
 
 # 6b. Bootout + back up stray LaunchAgents that don't point at the canonical app
+# Booting out the shared label could stop the user's canonical service.
+# Report the conflicting definition before making any changes.
+user_agent="$HOME_DIR/Library/LaunchAgents/$LABEL.plist"
+for f in "${AGENT_FILES[@]:-}"; do
+  if [[ "$f" != "$user_agent" && "${f##*/}" == "$LABEL.plist" && -f "$user_agent" ]] &&
+      [[ "$(agent_target "$f" || true)" == "$CANONICAL_APP/Contents/MacOS/VoiceBar" ]] &&
+      [[ "$(agent_target "$user_agent" || true)" == "$CANONICAL_APP/Contents/MacOS/VoiceBar" ]]; then
+    log "Unresolved duplicate LaunchAgent: $f conflicts with $user_agent" >&2
+    printf 'Ask an administrator to remove the duplicate, then retry the update: sudo rm %q\n' "$f" >&2
+    exit 1
+  fi
+done
 log "-- prune duplicate VoiceBar LaunchAgents (preserve $LABEL and TTS services)"
 for f in "${AGENT_FILES[@]:-}"; do
   [[ -n "$f" ]] || continue
@@ -238,6 +253,7 @@ if [[ "$CANON_SOURCE" != "$CANONICAL_APP" ]]; then
   log "-- install canonical app to $CANONICAL_APP"
   if [[ -d "$CANONICAL_APP" ]]; then
     run mkdir -p "$DEST_BACKUP/Applications"
+    if [[ "$APPLY" -eq 0 ]]; then planned_apps+=("$CANONICAL_APP"); fi
     run mv "$CANONICAL_APP" "$DEST_BACKUP/Applications/VoiceBar.app.was-$STAMP"
   fi
   run cp -R "$CANON_SOURCE" "$CANONICAL_APP"
@@ -258,6 +274,7 @@ for b in "${BUNDLES[@]:-}"; do
   [[ "$b" == "$CANONICAL_APP" ]] && continue
   [[ "$b" == "$CANON_SOURCE" ]] && { log "  (was source, now copied to canonical; backing up original) $b"; }
   run mkdir -p "$DEST_BACKUP/bundles"
+  if [[ "$APPLY" -eq 0 ]]; then planned_apps+=("$b"); fi
   run mv "$b" "$DEST_BACKUP/bundles/$(echo "$b" | tr '/ ' '__')" || true
 done
 
@@ -280,6 +297,28 @@ fi
 # The --reload installer path above bootstraps and kickstarts the repaired job,
 # so no second relaunch is needed here.
 
+# Only after successful repair and recovery-target selection. No brew fetch,
+# Report individual backup failures after printing the repair result.
+cleanup_status=0
+if [[ ! -L "$HOME_DIR/.voicelayer" && ! -L "$BACKUP_DIR" &&
+      ( -d "$BACKUP_DIR" || "${#planned_apps[@]}" -gt 0 ) ]]; then
+  if [[ "$OSTYPE" == darwin* && "$(command -v python3 || true)" -ef /usr/bin/python3 ]] &&
+     ! xcode-select -p >/dev/null 2>&1; then
+    log "Skipping backup cleanup (Apple developer tools unavailable)."
+  else
+    brew_bin="$(source "$SCRIPT_DIR/lib/brew-cask-sync.sh" && bcs_brew_bin)" || brew_bin=""
+    python3 -I -B "$SCRIPT_DIR/lib/voicebar-backup-retention.py" "$APPLY" "$brew_bin" "${planned_apps[@]:-}" || {
+      # Status 3 means the scan finished with a named failure. A missing
+      # helper or deadline remains a best-effort warning.
+      if [[ $? -eq 3 ]]; then
+        cleanup_status=3
+      else
+        echo "Warning: VoiceBar backup cleanup failed or timed out; continuing." >&2
+      fi
+    }
+  fi
+fi
+
 sect "7. Result"
 if [[ "$APPLY" -eq 1 ]]; then
   log "Backups (if any) in: $DEST_BACKUP"
@@ -289,3 +328,4 @@ if [[ "$APPLY" -eq 1 ]]; then
 else
   log "DRY-RUN complete. Re-run with --apply to execute. Nothing was changed."
 fi
+exit "$cleanup_status"

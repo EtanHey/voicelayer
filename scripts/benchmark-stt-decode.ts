@@ -80,7 +80,7 @@ function parseArgs(argv: string[]): CliOptions {
   return options;
 }
 
-function requiredValue(argv: string[], index: number, flag: string): string {
+export function requiredValue(argv: string[], index: number, flag: string): string {
   const value = argv[index];
   if (!value) throw new Error(`${flag} requires a value`);
   return value;
@@ -129,7 +129,7 @@ export function findDefaultAudio(
 }
 
 
-function resolveBinary(name: string, candidates: string[]): string {
+export function resolveBinary(name: string, candidates: string[]): string {
   const which = Bun.spawnSync(["which", name]);
   if (which.exitCode === 0) {
     const path = which.stdout.toString().trim();
@@ -143,7 +143,7 @@ function resolveBinary(name: string, candidates: string[]): string {
   throw new Error(`${name} not found`);
 }
 
-function resolveModel(): string {
+export function resolveModel(): string {
   const envModel = process.env.QA_VOICE_WHISPER_MODEL;
   if (envModel && existsSync(envModel)) return envModel;
 
@@ -162,7 +162,7 @@ function resolveModel(): string {
   throw new Error("No whisper model found");
 }
 
-function buildWhisperEnv(): Record<string, string> {
+export function buildWhisperEnv(): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) {
     if (typeof value === "string") env[key] = value;
@@ -192,7 +192,7 @@ function resolveOptionalBinary(name: string, candidates: string[]): string | nul
   }
 }
 
-async function readStream(stream: ReadableStream<Uint8Array> | null): Promise<string> {
+export async function readStream(stream: ReadableStream<Uint8Array> | null): Promise<string> {
   if (!stream) return "";
   const chunks: Uint8Array[] = [];
   const reader = stream.getReader();
@@ -204,7 +204,7 @@ async function readStream(stream: ReadableStream<Uint8Array> | null): Promise<st
   return Buffer.concat(chunks).toString("utf8");
 }
 
-async function waitForHealthy(port: number, timeoutMs = 60_000): Promise<void> {
+export async function waitForHealthy(port: number, timeoutMs = 60_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     try {

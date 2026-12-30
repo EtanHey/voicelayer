@@ -10,29 +10,23 @@
 
 import { settleRecordingJobs } from "./setup/recording-jobs-fixture";
 import { hasF5Capture } from "../tts";
-import { it, expect, spyOn, beforeEach, afterEach, mock } from "bun:test";
-import { TEST_TMP } from "./setup/test-tmp";
+import { it, expect, spyOn, beforeEach, afterEach } from "bun:test";
 // AIDEV-NOTE: R-014 — this file can reach the microphone, the recorder
 // device probe, or files the resident VoiceBar reads. `describe` is the
 // live-host guard, so the suite skips loudly rather than racing the live app.
 import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { writeFileSync, unlinkSync, existsSync } from "fs";
 import * as socketClient from "../socket-client";
-import * as actualPaths from "../paths";
 import * as recordingState from "../recording-state";
-import { LOCK_FILE } from "../paths";
+// The preload isolates these files. Replacing paths after input loads can
+// leave its broadcast binding disconnected from the test's spy on Bun 1.5.
+import {
+  LOCK_FILE,
+  TTS_DISABLED_FILE as TEST_TTS_DISABLED_FILE,
+  MIC_DISABLED_FILE as TEST_MIC_DISABLED_FILE,
+  VOICE_DISABLED_FILE as TEST_VOICE_DISABLED_FILE,
+} from "../paths";
 import { handleSocketCommand } from "../socket-handlers";
-
-const TEST_TTS_DISABLED_FILE = `${TEST_TMP}/voicelayer-error-recovery-${process.pid}-tts-disabled`;
-const TEST_MIC_DISABLED_FILE = `${TEST_TMP}/voicelayer-error-recovery-${process.pid}-mic-disabled`;
-const TEST_VOICE_DISABLED_FILE = `${TEST_TMP}/voicelayer-error-recovery-${process.pid}-voice-disabled`;
-
-mock.module("../paths", () => ({
-  ...actualPaths,
-  TTS_DISABLED_FILE: TEST_TTS_DISABLED_FILE,
-  MIC_DISABLED_FILE: TEST_MIC_DISABLED_FILE,
-  VOICE_DISABLED_FILE: TEST_VOICE_DISABLED_FILE,
-}));
 
 // Override Bun.spawnSync to simulate sox not found
 // Must block both `which rec` AND direct path probes (resolveBinary pattern)

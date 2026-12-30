@@ -957,20 +957,30 @@ final class VoiceStatePasteTests: XCTestCase {
         XCTAssertEqual(state.mode, .idle)
     }
 
+    @MainActor
     func testUnsnoozeClearsPasteFlowEnvelopeAndRequestsPanelRelayout() async {
-        let state = VoiceState()
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] },
+            recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] },
+            recentTranscriptionEntriesSaver: { _ in }
+        )
         state.snooze()
         XCTAssertTrue(state.keepsPasteFlowEnvelope)
-        var relayoutCount = 0
-        state.onPanelLayoutChange = {
-            relayoutCount += 1
+        // Snooze notifications resolve the handler when the main queue delivers them.
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        let relayout = expectation(description: "Unsnooze requests panel layout")
+        state.onPanelLayoutChange = { [weak state] in
+            state?.onPanelLayoutChange = nil
+            relayout.fulfill()
         }
 
         state.unsnooze()
-        try? await Task.sleep(for: .milliseconds(30))
 
         XCTAssertFalse(state.keepsPasteFlowEnvelope)
-        XCTAssertGreaterThanOrEqual(relayoutCount, 1)
+        await fulfillment(of: [relayout], timeout: 1)
     }
 
     func testModalInteractionSuppressesIdleCollapseAndRestoresExpandedState() async {

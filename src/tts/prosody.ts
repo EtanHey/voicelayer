@@ -141,7 +141,7 @@ export interface ProsodyInput {
 
 const TERMINAL = /[.!?…。！？]["'”’)\]]*$/u;
 const WORD = /[\p{L}\p{N}]/u;
-const MARKER = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]*)?/;
+const MARKER = /^[ \t]*(?:[-+*]|\d+[.)])[ \t]+(?:\[[ xX]\](?!\(|\[[^\]]*\])[ \t]*)?/;
 const LABEL = /^(\*\*|__)([^*_\n]*?\S)\1(:?)(?=[ \t]+\S)/;
 const BOLD_LINE = /^[ \t]*(\*\*|__)(?=\S)[^\n]*?\S\1[ \t]*$/;
 const PARENTHETICAL = /(?<=\s)\((?=[^()\n]*\p{L})[^()\n]*?\S\s[^()\n]*?\)[.,;:!?]*(?=\s|$)/gu;

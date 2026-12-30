@@ -1,6 +1,6 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
-import { describe, expect, it, spyOn } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
 import { chmod } from "node:fs/promises";
@@ -10,6 +10,7 @@ import {
   onSTTPolishServerStatus,
   recoverDefaultSTTPolishServerAfterFailure,
   resetSTTPolishServerManagerForTests,
+  setPolishRssProbeForTests,
   stopSTTPolishServerAndWait,
   stopSTTPolishServerForShutdown,
   type EnsureSTTPolishServerOptions,
@@ -17,6 +18,9 @@ import {
 
 describe("stt-polish-server", () => {
   useFakePolishProbe();
+  // A fixture PID must never reach the host's process footprint reader.
+  beforeEach(() => setPolishRssProbeForTests(async () => null));
+  afterEach(() => setPolishRssProbeForTests(null));
 
   it.each(["space", "length"])("uses the interpreter from pip's %s wrapper", async kind => {
     const root = join(import.meta.dir, "../../.build.noindex");
@@ -502,6 +506,127 @@ launcher.main()
       "transcription.polish_server_ready",
     ]);
     expect(events[1].payload).toMatchObject({ pid: 456, port: 54321 });
+  });
+
+  describe("legacy polish exit", () => {
+    const pid = 7_070_870;
+    function fixture(exitAt = Infinity) {
+      resetSTTPolishServerManagerForTests();
+      let now = 0, scans = 0;
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
+      const signals: Array<[number, NodeJS.Signals | undefined]> = [];
+      const spawns: Array<{ alive: boolean; port: string }> = [];
+      const events: Array<{ type: string; alive: boolean; pids: unknown }> = [];
+      const alive = () => now < exitAt;
+      const options: EnsureSTTPolishServerOptions = {
+        env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
+        isResidentStack: () => true,
+        findBinary: () => "/fixture/mlx_lm.server",
+        // The old listener disappears on TERM, even if its process keeps the model.
+        findStalePortOwnerPids: () => ++scans === 1 ? [0, 1, process.pid, pid, pid] : [],
+        killProcess: (id, signal) => { signals.push([id, signal]); },
+        isProcessAlive: id => id === pid && alive(),
+        stopExitTimeoutMs: 725,
+        sleep: async ms => {
+          if (ms <= 0 || now + ms > 725) throw new Error("Legacy exit wait exceeded its budget");
+          now += ms;
+        },
+        spawn: args => {
+          spawns.push({ alive: alive(), port: args[args.indexOf("--port") + 1] });
+          return { pid: 456, stdout: new Response("54321\n").body, exited: new Promise(() => {}) };
+        },
+        isEndpointReady: async () => true,
+        appendEvent: (type, payload) => events.push({ type, alive: alive(), pids: payload.pids }),
+        log: () => {},
+      };
+      return {
+        options, signals, events, spawns, scans: () => scans, elapsed: () => now,
+        exit: () => { exitAt = now; },
+        reset: () => { clock.mockRestore(); resetSTTPolishServerManagerForTests(); },
+      };
+    }
+
+    it("waits for a delayed exit before reporting cleanup or starting one private child", async () => {
+      const f = fixture(650);
+      try {
+        const first = ensureSTTPolishServer(f.options);
+        const joined = ensureSTTPolishServer({ ...f.options, forceRestart: true });
+        expect(await first).toEqual({ status: "ready", pid: 456 });
+        expect(await joined).toEqual({ status: "ready", pid: 456 });
+        expect(f.spawns).toEqual([{ alive: false, port: "0" }]);
+        expect(f.events[0]).toEqual({ type: "transcription.polish_server_stale_owner_reaped", alive: false, pids: [pid] });
+        expect(f.elapsed()).toBeGreaterThanOrEqual(650);
+        expect(f.elapsed()).toBeLessThanOrEqual(725);
+        expect(f.signals).toEqual([[pid, "SIGTERM"]]);
+        expect(f.scans()).toBe(1);
+      } finally { f.reset(); }
+    });
+
+    it("reports a survivor at the deadline and blocks retries until its eventual exit", async () => {
+      const f = fixture();
+      try {
+        const result = await ensureSTTPolishServer(f.options);
+        expect(f.spawns).toEqual([]);
+        expect(result).toMatchObject({ status: "launch-failed", error: expect.stringContaining("unconfirmed") });
+        expect(f.elapsed()).toBe(725);
+        expect(f.events).toEqual([{ type: "transcription.polish_server_stale_owner_unconfirmed", alive: true, pids: [pid] }]);
+        await stopSTTPolishServerAndWait();
+        expect(await ensureSTTPolishServer({ ...f.options, forceRestart: true })).toEqual(result);
+        expect(f.spawns).toEqual([]);
+        expect(f.elapsed()).toBe(725);
+        f.exit();
+        expect(await ensureSTTPolishServer(f.options)).toEqual({ status: "ready", pid: 456 });
+        expect(f.spawns).toEqual([{ alive: false, port: "0" }]);
+        expect(f.events.filter(e => e.type.endsWith("_reaped"))).toEqual([
+          { type: "transcription.polish_server_stale_owner_reaped", alive: false, pids: [pid] },
+        ]);
+        expect(f.scans()).toBe(1);
+        expect(f.signals).toEqual([[pid, "SIGTERM"]]);
+      } finally { f.reset(); }
+    });
+
+    it("keeps a failed TERM separate from a second owner's confirmed exit", async () => {
+      const f = fixture();
+      try {
+        const result = await ensureSTTPolishServer({
+          ...f.options,
+          findStalePortOwnerPids: () => [pid, pid + 1],
+          killProcess: (id, signal) => {
+            f.signals.push([id, signal]);
+            if (id === pid) throw new Error("TERM failed");
+          },
+        });
+        expect(result.status).toBe("launch-failed");
+        expect(f.spawns).toEqual([]);
+        expect(f.signals).toEqual([[pid, "SIGTERM"], [pid + 1, "SIGTERM"]]);
+        expect(f.events.map(e => [e.type, e.pids])).toEqual([
+          ["transcription.polish_server_stale_owner_reaped", [pid + 1]],
+          ["transcription.polish_server_stale_owner_unconfirmed", [pid]],
+        ]);
+      } finally { f.reset(); }
+    });
+
+    it("cancels before launcher preparation if polish turns off during the exit wait", async () => {
+      const f = fixture();
+      const statuses: string[] = [];
+      const off = onSTTPolishServerStatus(status => statuses.push(status.status));
+      let prepared = false;
+      try {
+        const result = await ensureSTTPolishServer({
+          ...f.options,
+          sleep: async ms => { await f.options.sleep!(ms); await stopSTTPolishServerAndWait(); },
+          probeCacheCaps: async () => { prepared = true; return true; },
+        });
+        expect(result).toEqual({ status: "disabled" });
+        expect(prepared).toBe(false);
+        expect(statuses).toEqual([]);
+        expect(f.spawns).toEqual([]);
+        expect(f.events).toEqual([]);
+        expect(await ensureSTTPolishServer(f.options)).toMatchObject({ status: "launch-failed" });
+        expect(f.signals).toEqual([[pid, "SIGTERM"]]);
+        expect(f.spawns).toEqual([]);
+      } finally { off(); f.reset(); }
+    });
   });
 
   it("stops a confirmed legacy child once before the first private launch", async () => {

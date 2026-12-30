@@ -436,6 +436,23 @@ describe("rules-engine", () => {
 
   // --- Stage 3: Case formatting commands ---
   describe("case formatting", () => {
+    it("keeps a name and its following instruction separate across filler commas", () => {
+      const result = applyRules("Use camel case created at, um, do not change the type.");
+      expect(result.split(", ")).toEqual(["Use createdAt", "do not change the type."]);
+    });
+
+    it("cleans fillers normally outside an active casing command", () => {
+      expect(applyRules("Use camel case field id, meet at, um, noon.")).toBe("Use fieldId, meet at noon.");
+      expect(applyRules("Use camel um case created at, um, noon.")).toBe("Use camel case created at noon.");
+      expect(applyRules("Use camel case created at, um, noon.", { disabledStages: new Set(["caseFormatting"]) }))
+        .toBe("Use camel case created at noon.");
+    });
+
+    it("does not add a delimiter inside a name or after the last word", () => {
+      expect(applyRules("Use camel case updated um at.")).toBe("Use updatedAt.");
+      expect(applyRules("Use camel case updated at, um")).toBe("Use updatedAt");
+    });
+
     it("camel case", () => {
       // Case commands produce their own casing — auto-cap doesn't override
       // because the result starts with lowercase, but auto-cap capitalizes first char

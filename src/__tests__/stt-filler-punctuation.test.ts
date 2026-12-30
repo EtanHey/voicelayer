@@ -68,6 +68,17 @@ export const TABLE: Record<string, Case[]> = {
     ["We closed the shop, um.", "We closed the shop."],
     ["Is the shop closed, um?", "Is the shop closed?"],
   ],
+  "a filler cannot extend a casing command into the next instruction": [
+    ["Use camel case created at, um, do not change the type.", "Use createdAt, do not change the type.", "Use createdAtDoNotChangeTheType."],
+    ["Use snake case sent to, uh keep both fields.", "Use sent_to, keep both fields.", "Use sent_to_keep_both_fields."],
+    ["Use Pascal Case valid from um, leave it alone.", "Use ValidFrom, leave it alone.", "Use ValidFromLeaveItAlone."],
+    ["Use kebab case paid for, um, er, save a copy.", "Use paid-for, save a copy.", "Use paid-for-save-a-copy."],
+    ["Use all caps section a, um, keep this line.", "Use SECTION A, keep this line.", "Use SECTION A KEEP THIS LINE."],
+    ["Use camel case created at; um, keep the, uh, old value.", "Use createdAt; keep the old value."],
+    ["Use camel case created at. Um, keep the, uh, old value.", "Use createdAt. Keep the old value."],
+    ["Use camel case created at, um; keep it.", "Use createdAt; keep it."],
+    ["Use camel case created at, um. Keep it.", "Use createdAt. Keep it."],
+  ],
   "a restart keeps its mark": [
     ["Take the, um, the early train.", "Take the, the early train."],
     ["Take the, um, a later train.", "Take the, a later train."],
@@ -213,7 +224,7 @@ describe("the marks around a removed filler", () => {
   });
 
   // Random speech with a fixed seed. The old removal is main's from before w130; the stages after it are today's.
-  describe("against the old removal", () => {
+  describe("filler boundaries in commands, lists and prose", () => {
     const old = (text: string) => {
       let left = text.replace(/,\s*[Ee]r\s*,/gu, ",");
       const opening = /^\s*(?:um|uh|er)\b(?:,|\.(?=\s|$|(?:um|uh|er)\b))?(?![.…\p{Pd}])\s*/iu;
@@ -246,19 +257,40 @@ describe("the marks around a removed filler", () => {
     const pick = <T,>(from: readonly T[]) => from[next(from.length)]!;
     const fillers = (marks: string[]) => Array.from({ length: 1 + next(3) }, () => pick(["um", "uh", "er"]) + pick(marks)).join(" ");
 
-    it("keeps every list with the same items", () => {
+    // These generators put a single optional mark on each word and a space
+    // after every filler. Rank those marks independently of the rules engine.
+    const withoutFillers = (said: string) => said.replace(
+      /(^|[.,:\n]? )(?:(?:um|uh|er)[,.?]? )+/gu,
+      (run, prefix) => {
+        // Leading commas and periods have no preceding word to attach to.
+        if (!prefix) return run.includes("?") ? "? " : "";
+        if (run.includes("\n")) return "\n";
+        const mark = run.match(/[.?]/u)?.[0] ?? run.match(/:/u)?.[0] ?? run.match(/,/u)?.[0];
+        return mark ? mark + " " : "\u200A";
+      },
+    );
+
+    function* listExamples(marks: string[]) {
       seed = 11;
-      let lists = 0;
       for (let i = 0; i < 4000; i++) {
         const [one, two] = pick([["Step one", "step two"], ["first", "Second"], ["number one", "number two"], ["One", "two"], ["1", "2"]]);
-        const run = () => next(3) ? `${fillers(["", ",", ",", ".", "?"])} ` : "", end = () => pick([",", ",", ".", ":", ""]);
-        const said = `${pick(["", "My goals are, ", "I need to ", "Here is the plan. "])}${run()}${one}${end()} ${run()}find the key${pick([".", ","])} ${run()}${two}${end()} ${run()}open the door.`;
-        const before = rows(old(said));
-        if (before.length < 2) continue;
-        lists++;
+        const run = () => next(3) ? `${fillers(marks)} ` : "", end = () => pick([",", ",", ".", ":", ""]);
+        yield `${pick(["", "My goals are, ", "I need to ", "Here is the plan. "])}${run()}${one}${end()} ${run()}find the key${pick([".", ","])} ${run()}${two}${end()} ${run()}open the door.`;
+      }
+    }
+
+    it("keeps every list with the same items at the strongest boundary (seed 11)", () => {
+      let lists = 0;
+      for (const said of listExamples(["", ",", ",", ".", "?"])) {
+        const before = rows(applyRules(withoutFillers(said)));
+        if (before.length >= 2) lists++;
         expect({ said, items: rows(applyRules(said)) }).toEqual({ said, items: before });
       }
       expect(lists).toBeGreaterThan(900);
+    });
+
+    it("keeps two unfilled counts as prose when the first ends in a stop", () => {
+      expect(rows(applyRules("Here is the plan. One. Find the key, two, open the door."))).toEqual([]);
     });
 
     it("makes no list out of prose", () => {
@@ -270,8 +302,8 @@ describe("the marks around a removed filler", () => {
         "It costs~ one~ The big box costs~ two~ with the lid.", "We run version~ one~ They run version~ two~ on the server.", "How many tickets?~ One~ Make that~ two~ actually."];
       for (let i = 0; i < 4000; i++) {
         const said = pick(frames).replace(/~/gu, () => pick(["", ",", ",", ",\n"]) + (next(4) ? ` ${fillers(["", ",", ",", "."])}` : ""));
-        const before = rows(old(said)).length, now = rows(applyRules(said)).length;
-        expect({ said, before, now, right: before < 2 ? now < 2 : now >= before }).toEqual({ said, before, now, right: true });
+        const before = rows(applyRules(withoutFillers(said)));
+        expect({ said, items: rows(applyRules(said)) }).toEqual({ said, items: before });
       }
     });
   });

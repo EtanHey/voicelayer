@@ -4,10 +4,12 @@ import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { STOP_FILE, CANCEL_FILE, getRecordingsArchiveRoot } from "../paths";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { readdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import * as input from "../input";
+import * as paths from "../paths";
 import * as tts from "../tts";
 import * as stt from "../stt";
+import * as sttPolish from "../stt-polish";
 import * as socket from "../socket-client";
 import { handleSocketCommand } from "../socket-handlers";
 import { getEffectiveRecordingState, setRecordingState } from "../recording-state";
@@ -163,6 +165,164 @@ describe("recording job runtime (isolated fake recorder, never real mic)", () =>
       expect(finished.every(row => typeof row.recorder_pid === "number")).toBe(true);
     });
   }
+
+  for (const scenario of ["cancel too-quiet", "cancel saved text", "cancel late empty result", "backend failure", "cancel during finalization"] as const) {
+    it.each(["archive", "latest"] as const)(`History %s retry: ${scenario}`, async entry => {
+      const id = randomUUID();
+      const archive = join(getRecordingsArchiveRoot(), id);
+      mkdirSync(archive, { recursive: true });
+      const audio = join(archive, "audio.wav");
+      const metadata = join(archive, "metadata.json");
+      const transcript = join(archive, "voicelayer-transcript.txt");
+      const wav = input.createWavBuffer(new Uint8Array(32000));
+      const saved = scenario === "cancel saved text" ? "Keep these words." : null;
+      const before = JSON.stringify({
+        source: "voicebar", mode: "vad",
+        ...(saved ? { transcription_status: "transcribed", voicelayer_transcript_chars: saved.length }
+          : { transcription_status: "captured", not_transcribed_reason: "too-quiet", input_dbfs: -64 }),
+      });
+      writeFileSync(audio, wav);
+      writeFileSync(metadata, before);
+      if (saved) writeFileSync(transcript, saved);
+      const retained = join(archive, "retained.wav");
+      const link = join(archive, "retained.metadata.json");
+      if (entry === "latest") {
+        spies.push(spyOn(paths, "retainedRecordingFilePath").mockReturnValue(retained));
+        spies.push(spyOn(paths, "retainedRecordingMetadataFilePath").mockReturnValue(link));
+        input.retainLastCaptureForRecovery(wav, "dictation");
+        input.linkRetainedCaptureToArchive(audio);
+      }
+      const linkBefore = entry === "latest" ? readFileSync(link, "utf8") : null;
+
+      const events: SocketEvent[] = [];
+      spies.push(spyOn(socket, "broadcast").mockImplementation(event => { events.push(event); }));
+      const entered = deferred<AbortSignal>();
+      const duringFinalization = scenario === "cancel during finalization";
+      const finalizing = deferred<void>(), finish = deferred<void>();
+      const polish = spyOn(sttPolish, "polishTranscriptionText").mockImplementation(async ({ cleanedText }) => {
+        if (duringFinalization) {
+          finalizing.resolve();
+          await finish.promise;
+        }
+        return { inputText: cleanedText, text: cleanedText, polishedText: null, surface: "dictation",
+          mode: "off", status: "skipped", changed: false, retried: false, latencyMs: 0, polished: false };
+      });
+      spies.push(polish);
+      let decodedPath: string | undefined;
+      spies.push(spyOn(stt, "getBackend").mockResolvedValue({
+        name: "synthetic", isAvailable: async () => true,
+        transcribe: async (path, options) => {
+          decodedPath = path;
+          const signal = options?.signal;
+          if (!signal) throw new Error("History decode missing its job signal");
+          entered.resolve(signal);
+          if (scenario === "backend failure") {
+            // A backend can abort independently of the History owner.
+            throw Object.assign(new Error("synthetic decoder stopped"), { name: "AbortError" });
+          }
+          if (!duringFinalization) {
+            await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+          }
+          if (scenario === "cancel late empty result" || duringFinalization) {
+            return { text: "", backend: "synthetic", durationMs: 1000, attemptEvidence: {
+              status: "EMPTY_RESPONSE", gateRemoval: { gate: "cjk-outro", removedSpans: 1, rawCharacters: 8 },
+            } };
+          }
+          throw signal.reason;
+        },
+      }));
+
+      const job = runHistoryTranscription(id, () => entry === "latest"
+        ? input.retranscribeLastCapture() : input.retranscribeRecordingCapture(audio));
+      const signal = await entered.promise;
+      if (duringFinalization) await finalizing.promise;
+      expect(signal.aborted).toBe(false);
+      if (scenario !== "backend failure") {
+        const ack = await handleSocketCommand({ cmd: "cancel", take_id: id });
+        finish.resolve();
+        expect(ack).toMatchObject({ outcome: "accept" });
+        expect(signal.aborted).toBe(true);
+      }
+      const [outcome] = await Promise.allSettled([job]);
+      expect(recordingJobsSnapshot()).toMatchObject({ recording_jobs: [], processing_count: 0 });
+      expect(getEffectiveRecordingState()).toBe("idle");
+      expect(decodedPath).toBe(audio);
+      if (entry === "latest") {
+        expect(readFileSync(retained).equals(wav)).toBe(true);
+        expect(readFileSync(link, "utf8")).toBe(linkBefore);
+      }
+      expect(readFileSync(audio).equals(wav)).toBe(true);
+      expect(existsSync(transcript) ? readFileSync(transcript, "utf8") : null).toBe(saved);
+      expect(events.filter(e => e.type === "transcription")).toEqual([]);
+      const errors = events.filter(e => e.type === "error");
+      const updates = events.filter(e => e.type === "archive_metadata_updated");
+      if (scenario === "backend failure") {
+        expect(outcome).toMatchObject({ status: "rejected" });
+        if (entry === "archive") {
+          expect(JSON.parse(readFileSync(metadata, "utf8"))).toMatchObject({
+            not_transcribed_reason: "transcription-failed", not_transcribed_detail: "synthetic decoder stopped",
+          });
+          expect(updates).toEqual([expect.objectContaining({ recording_path: audio, take_id: id, job_kind: "history" })]);
+        } else {
+          expect(readFileSync(metadata, "utf8")).toBe(before);
+          expect(updates).toEqual([]);
+        }
+        expect(errors).toEqual([expect.objectContaining({
+          take_id: id, job_kind: "history", recoverable: true, message: expect.stringContaining("synthetic decoder stopped"),
+        })]);
+      } else {
+        expect({ metadata: readFileSync(metadata, "utf8"), errors, updates }).toEqual({ metadata: before, errors: [], updates: [] });
+        expect(outcome).toEqual({ status: "fulfilled", value: null });
+      }
+      expect(polish).toHaveBeenCalledTimes(duringFinalization ? 1 : 0);
+    });
+  }
+
+  it.each(["backend startup", "decoder read"])("Latest retains its audio and surface across F5 during %s", async pause => {
+    const dir = join(getRecordingsArchiveRoot(), randomUUID());
+    mkdirSync(dir, { recursive: true });
+    const retained = join(dir, "retained.wav"), metadata = join(dir, "retained.metadata.json");
+    spies.push(spyOn(paths, "retainedRecordingFilePath").mockReturnValue(retained));
+    spies.push(spyOn(paths, "retainedRecordingMetadataFilePath").mockReturnValue(metadata));
+    spies.push(spyOn(socket, "broadcast").mockImplementation(() => {}));
+    const a = input.createWavBuffer(Buffer.alloc(32000, 1));
+    const b = input.createWavBuffer(Buffer.alloc(32000, 2));
+    const entered = deferred<void>(), ready = deferred<void>();
+    let decoderPath = "", decodedA = false;
+    const polish = spyOn(sttPolish, "polishTranscriptionText").mockImplementation(async ({ cleanedText, surface }) => ({
+      inputText: cleanedText, text: cleanedText, polishedText: null, surface: surface ?? "dictation",
+      mode: "off", status: "skipped", changed: false, retried: false, latencyMs: 0, polished: false,
+    }));
+    spies.push(polish);
+    spies.push(spyOn(stt, "getBackend").mockImplementation(async () => {
+      if (pause === "backend startup") { entered.resolve(); await ready.promise; }
+      return {
+        name: "synthetic", isAvailable: async () => true,
+        transcribe: async path => {
+          if (pause === "decoder read") { entered.resolve(); await ready.promise; }
+          decoderPath = path;
+          decodedA = readFileSync(path).equals(a);
+          return { text: "Original words.", backend: "synthetic", durationMs: 1000 };
+        },
+      };
+    }));
+    input.retainLastCaptureForRecovery(a, "voice_ask");
+    const retry = runHistoryTranscription(randomUUID(), () => input.retranscribeLastCapture());
+    await entered.promise;
+    const live = runBarCapture(randomUUID(), async () => {
+      input.retainLastCaptureForRecovery(b, "dictation");
+      ready.resolve();
+      return finishBarCapture(Promise.resolve(), "synthetic-b.wav", async () => null);
+    });
+    const [words] = await Promise.all([retry, live]);
+    expect(words).toBe("Original words.");
+    expect(readFileSync(retained).equals(b)).toBe(true);
+    expect(JSON.parse(readFileSync(metadata, "utf8")).polish_surface).toBe("dictation");
+    expect({ decodedA, surfaces: polish.mock.calls.map(([args]) => args.surface) })
+      .toEqual({ decodedA: true, surfaces: ["voice_ask"] });
+    expect(decoderPath).not.toBe(retained);
+    expect(existsSync(decoderPath)).toBe(false);
+  });
 
   it("keeps a running 3:03 History retranscription alive through socket F5 capture and its cancellation", async () => {
     const events: SocketEvent[] = [];

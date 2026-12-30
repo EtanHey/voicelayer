@@ -210,11 +210,23 @@ async function createPageHarness(options: {
     "window",
     "SpeechSynthesisUtterance",
     "URL",
-    `${executableScript}\nreturn { loadNext, showLegFailure, endSession };`,
+    `${executableScript}
+    return {
+      loadNext, showLegFailure, endSession,
+      armRecorder(create) {
+        sessionActive = true;
+        createTurnRecorder = create;
+        sleep = async () => {};
+      },
+      handleVadFrame, finishAndProcessTurn
+    };`,
   )(document, fetchImpl, window, SpeechSynthesisUtteranceStub, urlStub) as {
     loadNext: (play: boolean) => Promise<void>;
     showLegFailure: (message: string) => void;
     endSession: () => Promise<void>;
+    armRecorder: (create: () => unknown) => void;
+    handleVadFrame: (speech: boolean) => void;
+    finishAndProcessTurn: () => Promise<void>;
   };
 
   return { api, fetchCalls, nodes, node: getNode, speechCalls };
@@ -591,6 +603,30 @@ describe("VoiceReview natural conversation redesign", () => {
     expect(finishTurn.indexOf("flushingTurn = false;")).toBeLessThan(
       finishTurn.indexOf("await processTurnBlob(blob);"),
     );
+
+    const { api } = await createPageHarness({});
+    let starts = 0;
+    let release!: () => void;
+    const stopping = Promise.withResolvers<void>();
+    api.armRecorder(() => ({
+      state: "inactive",
+      start(this: { state: string }) { this.state = "recording"; starts++; },
+      addEventListener(event: string, listener: () => void) {
+        if (event === "stop") release = listener;
+      },
+      stop(this: { state: string }) { this.state = "inactive"; stopping.resolve(); },
+    }));
+    api.handleVadFrame(true);
+    expect(starts).toBe(1);
+    const finishing = api.finishAndProcessTurn();
+    await stopping.promise;
+    api.handleVadFrame(true);
+    const startsWhileFlushing = starts;
+    release();
+    await finishing;
+    expect(startsWhileFlushing).toBe(1);
+    api.handleVadFrame(true);
+    expect(starts).toBe(2);
   });
 
   it("serves a simple chat column with collapsed evidence and no prior/current turn label soup", async () => {

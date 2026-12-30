@@ -34,6 +34,11 @@ const letters = (text: string) => text.replace(/[^\p{L}\p{M}\p{N}]/gu, "").toLow
 const texts = (plan: ProsodyPlan) => plan.segments.map((s) => s.text);
 const pauses = (plan: ProsodyPlan) => plan.segments.map((s) => s.pauseMs);
 
+it("counts a leading link label but excludes a checked task marker", () => {
+  const plan = speakPlan("- [x](#) one two three four five\n- [x] one two three four five\n- end");
+  expect(pauses(plan)).toEqual([PAUSE.longItem, PAUSE.shortItem, 0]);
+});
+
 describe("R-ONE clone list numbers", () => {
   const releaseNotes = "## Release notes\n\n**Fixed:** the pill no longer jumps.\n\n1. First item.\n2. Second item.\n";
   const punctuationCases = [

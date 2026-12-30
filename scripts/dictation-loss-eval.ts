@@ -13,7 +13,7 @@ import { z } from "zod";
 import { alignLoss, lossWords, stageEdges, LOSS_CLASSES, referenceComparisons, referenceSkipReason, eligibleReplayEdges, summarizePolishReplays, type PolishReplayEvidence } from "../src/dictation-loss-eval";
 import { compareTranscriptToReference } from "../src/stt-decode-benchmark";
 
-const Metadata = z.object({ transcription_status: z.string().optional(), backend: z.string().optional(),
+const Metadata = z.object({ transcription_status: z.string().optional(), backend: z.string().nullish(),
   duration_ms: z.number().optional(), transcribed_duration_ms: z.number().optional(),
   last_stt_gate_removal: z.unknown().optional() }).passthrough();
 const Native = z.object({ text: z.string(), last_token_end_s: z.number().nullable(), input_frames: z.number(),
@@ -91,11 +91,105 @@ function args(argv: string[]) {
     vocabulary: values.get("vocabulary"), settings: values.get("processing-settings"), attempts: values.get("attempts"), journal: values.get("journal"), manifest: values.get("manifest") };
 }
 function save(path: string, value: unknown) { writeFileSync(path, JSON.stringify(value, null, 2) + "\n", { mode: 0o600 }); }
+const Original = z.object({
+  inputSha256: z.string().nullable().optional(), stage: z.string().optional(), errorType: z.string().nullish(),
+  parakeet: Native.nullable().optional(),
+  whisper: z.object({ text: z.string(), backend: z.string().optional() }).passthrough().nullish(),
+  deliveryText: z.string().optional(),
+}).passthrough();
+type Take = { id: string; dir: string };
+type Decode = z.infer<typeof CachedDecode>;
+
+function replaySource(backend: string | null | undefined, decoded: Decode, originals: z.infer<typeof Original>[]) {
+  if (!backend) return null;
+  if (/^parakeet-resident(?:\+coverage-unavailable|\+(?:uncovered-internal|uncovered-tail|accounting-gap-silence)\+kept-native)?$/.test(backend)) {
+    if (decoded.nativeError !== null || !decoded.native?.text.trim()) return null;
+    return { raw: decoded.native.text, inputText: decoded.native.text, source: "parakeet-raw",
+      rawKind: "same-backend Parakeet re-decode", pipelineInput: "same-backend Parakeet re-decode" };
+  }
+  // Only known fallback chains establish the terminal recognizer. Server
+  // output cannot be reconstructed from an independent whisper.cpp run.
+  const fallback = /^parakeet-resident\+fallback-[a-z-]+->(.+?)\+(?:qualified-fallback|zero-pcm-empty)$/.exec(backend);
+  const target = fallback?.[1] ?? backend;
+  const cli = /^(?:whisper-server\+fallback-(?:timeout|empty-response|server-error|whisper-startup-failed)->)?whisper\.cpp(?:\+outro)?(?:\+caption)?$/.test(target);
+  const server = /^whisper-server(?:\+(?:chunks|witness|head|head-cli|clean|outro|caption))*$/.test(target);
+  if (!cli && !(fallback && server)) return null;
+  const original = fallback && originals.find(o =>
+    o.stage === "fallback-terminal" && !o.errorType && o.whisper?.backend === target)?.whisper;
+  const inputText = original?.text ?? (cli ? decoded.gated : "");
+  if (!inputText.trim()) return null;
+  return { raw: original?.text ?? decoded.reference, inputText,
+    source: original ? "original-post-gate-whisper" : "reference-raw",
+    rawKind: (original ? "original post-gate Whisper" : "independent whisper.cpp re-decode") +
+      (decoded.native ? "; Parakeet is a different engine" : ""),
+    pipelineInput: original ? "hash-matched original post-gate Whisper" : "independent gated whisper.cpp stand-in" };
+}
+
+export async function evaluateRange(takes: Take[], originals: { path: string; value: z.infer<typeof Original> }[],
+  decode: (take: Take, audio: string, hash: string) => Promise<
+    { skipped: string; decodeCachePath: string } |
+    { decoded: Decode; archiveDurationMs: number; tailEnergy: ReturnType<typeof import("../src/stt-outro-gate").measureSpan> }>,
+  dictionaryFor: (text: string) => string, paragraphs: (text: string) => string) {
+  const results = [];
+  for (const take of takes) {
+    const metadata = Metadata.parse(JSON.parse(readFileSync(join(take.dir, "metadata.json"), "utf8")));
+    const finalPath = join(take.dir, "voicelayer-transcript.txt"), audio = join(take.dir, "audio.wav");
+    if (metadata.transcription_status !== "transcribed" || !existsSync(finalPath) || !existsSync(audio)) {
+      results.push({ id: take.id, skipped: metadata.transcription_status ?? "no transcription status", metadata }); continue;
+    }
+    const archived = readFileSync(finalPath, "utf8"), hash = createHash("sha256").update(readFileSync(audio)).digest("hex");
+    const result = await decode(take, audio, hash);
+    if ("skipped" in result) { results.push({ id: take.id, metadata, ...result }); continue; }
+    const { decoded, archiveDurationMs, tailEnergy } = result;
+    const matched = originals.filter(o => o.value.inputSha256 === hash);
+    const selection = replaySource(metadata.backend, decoded, matched.map(o => o.value));
+    if (!selection) {
+      results.push({ id: take.id, metadata, skipped: "no matching backend decode", ...decoded, originalBoundaries: matched });
+      continue;
+    }
+    const { raw, source, inputText, rawKind, pipelineInput } = selection;
+    // Candidate seams only: segment starts near known 28s chunk advances, never interpolated word times.
+    let referenceWords = 0;
+    const seamCandidates = decoded.segments.flatMap(segment => {
+      const index = referenceWords; referenceWords += lossWords(segment.text).length;
+      const boundaryS = Math.round(segment.startS / 28) * 28;
+      return boundaryS > 0 && Math.abs(segment.startS - boundaryS) <= 2
+        ? [{ index, segmentStartS: segment.startS, boundaryS, evidence: "reference-only chance-noise/counterfactual; not product seam timing" }] : [];
+    });
+    const replays: Replay[] = [];
+    results.push({ id: take.id, metadata, archived, ...decoded, replays,
+      ...(source === "parakeet-raw" ? { tailEnergy, tailStartS: decoded.native?.last_token_end_s }
+        : { alternateParakeetTiming: { tailEnergy, tailStartS: decoded.native?.last_token_end_s } }),
+      audioDurationS: archiveDurationMs / 1000,
+      sttInputWindow: { replayed: false, archiveDurationMs,
+        recordedLiveInputMs: metadata.transcribed_duration_ms ?? null,
+        limit: "Full archived WAV replay. Live PTT can trim to last Silero speech +3s or a physical-press cutoff; capture boundary state was not archived." },
+      originalBoundaries: matched,
+      raw, rawKind, pipelineInput, inputText,
+      backendSelectionEdge: stageEdges([{ name: source, text: raw }, { name: "backend-output", text: inputText }])[0],
+      referenceComparison: { ...compareTranscriptToReference(archived, decoded.gated), source: "gated-independent-reference-hypothesis" },
+      ...referenceComparisons({ ungated: decoded.reference, gated: decoded.gated, raw, finalText: archived, seamWords: seamCandidates.map(s => s.index) }),
+      seamCandidates, rawVsFinal: alignLoss(raw, archived),
+      gateEdges: stageEdges([{ name: "reference-raw", text: decoded.reference }, { name: "outro", text: decoded.outro }, { name: "caption", text: decoded.gated }]),
+    });
+    console.log(`Decoded ${take.id}`);
+  }
+  for (const take of results) if ("inputText" in take) {
+    const dictionary = dictionaryFor(take.inputText);
+    Object.assign(take, { deterministicReplay: stageEdges([{ name: "backend-output", text: take.inputText },
+      { name: "dictionary_rules", text: dictionary }, { name: "paragraph-only", text: paragraphs(dictionary) }]) });
+  }
+  return results;
+}
+
 async function main() {
   const options = args(process.argv.slice(2));
   const decodeIdentity = createHash("sha256").update(JSON.stringify({ version: 1, python: options.python, parakeet: options.parakeet,
     whisper: options.whisper, assets: [options.whisper, join(options.parakeet, "model.safetensors"), join(options.parakeet, "config.json")]
       .map(path => ({ path, bytes: statSync(path).size, mtimeMs: statSync(path).mtimeMs })), worker: readFileSync(join(import.meta.dir, "../src/parakeet-worker.py"), "utf8"),
+    tokenizer: createHash("sha256").update(readFileSync(join(options.parakeet, "tokenizer.model"))).digest("hex"),
+    mergeBridge: readFileSync(join(import.meta.dir, "../src/parakeet_merge_bridge.py"), "utf8"),
+    decoder: readFileSync(join(import.meta.dir, "../src/parakeet_decode.py"), "utf8"),
     reference: "whisper.cpp-large-v3-turbo-auto-default-best5-beam5-no-prompt" })).digest("hex");
   if (getPriority() < 15) throw new Error("Run with nice -n 15 (children inherit low priority)");
   const output = validateOutputPath(options.output, options.archive);
@@ -146,21 +240,12 @@ async function main() {
   const takes = selectFrozenTakes(discovered, manifest);
   if (!takes.some(t => t.id === options.start)) throw new Error("Start id not found; refusing partial scope");
   const originals = options.attempts ? readdirSync(options.attempts).filter(p => p.endsWith(".json")).map(p => ({
-    path: join(options.attempts!, p), value: z.object({ inputSha256: z.string().nullable().optional(), stage: z.string().optional(),
-      parakeet: Native.nullable().optional(), whisper: z.object({ text: z.string() }).passthrough().nullable().optional(),
-      deliveryText: z.string().optional() }).passthrough().parse(JSON.parse(readFileSync(join(options.attempts!, p), "utf8"))) })) : [];
+    path: join(options.attempts!, p), value: Original.parse(JSON.parse(readFileSync(join(options.attempts!, p), "utf8"))) })) : [];
   const { Database } = await import("bun:sqlite");
   const journal = options.journal ? new Database(options.journal, { readonly: true }) : null;
   const events = journal?.query("SELECT ts, payload_json FROM events WHERE type='transcription.polish' AND ts >= ? ORDER BY ts").all(options.start.slice(0,10) + "T" + options.start.slice(11,19).replaceAll("-", ":")) ?? [];
   journal?.close();
-  const results = [];
-  for (const take of takes) {
-    const metadata = Metadata.parse(JSON.parse(readFileSync(join(take.dir, "metadata.json"), "utf8")));
-    const finalPath = join(take.dir, "voicelayer-transcript.txt"), audio = join(take.dir, "audio.wav");
-    if (metadata.transcription_status !== "transcribed" || !existsSync(finalPath) || !existsSync(audio)) {
-      results.push({ id: take.id, skipped: metadata.transcription_status ?? "no transcription status", metadata }); continue;
-    }
-    const archived = readFileSync(finalPath, "utf8"), hash = createHash("sha256").update(readFileSync(audio)).digest("hex");
+  const results = await evaluateRange(takes, originals, async (take, audio, hash) => {
     async function nativeDecode() {
       await waitForIdle();
       const proc = Bun.spawn(["nice", "-n", "15", options.python, "-u", join(import.meta.dir, "../src/parakeet-worker.py"),
@@ -197,7 +282,7 @@ async function main() {
       save(cachePath, decoded);
     }
     const emptyReason = referenceSkipReason(decoded.reference);
-    if (emptyReason) { results.push({ id: take.id, skipped: emptyReason, metadata, decodeCachePath: cachePath }); continue; }
+    if (emptyReason) return { skipped: emptyReason, decodeCachePath: cachePath };
     const wav = new Uint8Array(readFileSync(audio)), windows = measureWavWindows(wav);
     await waitForIdle();
     const info = parseWavAudioInfo(wav); if (!info) throw new Error("Invalid archive WAV");
@@ -214,41 +299,8 @@ async function main() {
     const end = decoded.native?.last_token_end_s;
     const duration = decoded.native ? decoded.native.input_frames / 16000 : 0;
     const tailEnergy = windows && end != null && end < duration ? measureSpan(windows, end, duration) : null;
-    // Candidate seams only: segment starts near known 28s chunk advances, never interpolated word times.
-    let referenceWords = 0;
-    const seamCandidates = decoded.segments.flatMap(segment => {
-      const index = referenceWords; referenceWords += lossWords(segment.text).length;
-      const boundaryS = Math.round(segment.startS / 28) * 28;
-      return boundaryS > 0 && Math.abs(segment.startS - boundaryS) <= 2
-        ? [{ index, segmentStartS: segment.startS, boundaryS, evidence: "reference-only chance-noise/counterfactual; not product seam timing" }] : [];
-    });
-    const fallback = metadata.backend?.includes("fallback") ?? false;
-    const raw = decoded.native?.text ?? decoded.reference;
-    const matched = originals.filter(o => o.value.inputSha256 === hash);
-    const originalFallback = matched.find(o => o.value.stage === "fallback-terminal")?.value.whisper?.text;
-    const replays: Replay[] = [];
-    results.push({ id: take.id, metadata, archived, ...decoded, tailEnergy, tailStartS: end, audioDurationS: duration, replays,
-      sttInputWindow: { replayed: false, archiveDurationMs: info.dataSize / info.sampleRate / 2 * 1000,
-        recordedLiveInputMs: metadata.transcribed_duration_ms ?? null,
-        limit: "Full archived WAV replay. Live PTT can trim to last Silero speech +3s or a physical-press cutoff; capture boundary state was not archived." },
-      originalBoundaries: matched,
-      rawKind: decoded.native ? "same-backend re-decode; historical boundaries listed separately" : "reference-raw stand-in",
-      pipelineInput: fallback ? originalFallback ? "hash-matched original post-gate Whisper" : "independent Whisper stand-in for historical fallback" : decoded.native ? "same-backend re-decode" : "reference-raw stand-in",
-      inputText: fallback ? originalFallback ?? decoded.gated : raw,
-      backendSelectionEdge: stageEdges([{ name: "parakeet-raw", text: raw },
-        { name: fallback ? "fallback-selection" : "backend-output", text: fallback ? originalFallback ?? decoded.gated : raw }])[0],
-      referenceComparison: { ...compareTranscriptToReference(archived, decoded.gated), source: "gated-independent-reference-hypothesis" },
-      ...referenceComparisons({ ungated: decoded.reference, gated: decoded.gated, raw, finalText: archived, seamWords: seamCandidates.map(s => s.index) }),
-      seamCandidates, rawVsFinal: alignLoss(raw, archived),
-      gateEdges: stageEdges([{ name: "reference-raw", text: decoded.reference }, { name: "outro", text: decoded.outro }, { name: "caption", text: decoded.gated }]),
-    });
-    console.log(`Decoded ${take.id}`);
-  }
-  for (const take of results) if ("inputText" in take) {
-    const dictionary = finalizeTranscriptionText(take.inputText, config);
-    Object.assign(take, { deterministicReplay: stageEdges([{ name: "backend-output", text: take.inputText },
-      { name: "dictionary_rules", text: dictionary }, { name: "paragraph-only", text: applyCoherentParagraphFallback(dictionary) }]) });
-  }
+    return { decoded, tailEnergy, archiveDurationMs: info.dataSize / info.sampleRate / 2 * 1000 };
+  }, text => finalizeTranscriptionText(text, config), applyCoherentParagraphFallback);
   save(join(output, "eval.json"), { base: "870b16170907bf49862027e240771059d9bd8afe", options, events, results, replay: "pending" });
   // A new server binds an OS-assigned private port; never adopt or call a resident endpoint.
   await waitForIdle();
@@ -282,7 +334,7 @@ async function main() {
           { name: "polish", text: polish.text }, { name: "paragraphs", text: paragraphs }];
         take.replays.push({ status: polish.status, reason: polish.reason ?? null, failureKind: polish.failureKind ?? null,
           candidateText: polish.polishedText, candidateEdits: polish.polishedText === null ? null : alignLoss(cleaned, polish.polishedText), reproducesArchive: paragraphs === take.archived,
-          stages, rawVsStages: stages.map(stage => ({ stage: stage.name, edits: alignLoss(take.native?.text ?? take.reference, stage.text) })),
+          stages, rawVsStages: stages.map(stage => ({ stage: stage.name, edits: alignLoss(take.raw, stage.text) })),
           edges: stageEdges(stages) });
       }
     }
@@ -295,16 +347,16 @@ async function main() {
   save(join(output, "eval.json"), report);
   const lines = ["# Dictation loss eval", "", "Status: measurement only; original raw exists only for hash-matched retained fallback boundaries. No human-verified reference. Decode disagreements are candidates.",
     "", `Base: ${report.base}. Snapshot: ${report.generatedAt}. Independent reference: large-v3-turbo, accurate, no vocabulary prompt.`,
-    "", "Gates precede dictionary/polish. Reference gate edges are counterfactual on ordinary Parakeet takes. Fallback uses hash-matched original post-gate Whisper when available; otherwise a labelled reference stand-in.",
+    "", "Gates precede dictionary/polish. Reference gate edges are counterfactual on ordinary Parakeet takes. Whisper uses a matching retained fallback or gated whisper.cpp stand-in. Alternate Parakeet decodes stay separate. Unmatched engines are skipped.",
     "Idle guard: native socket connectivity plus the daemon-published recording-state file and owner PID liveness; native socket has no health reply.",
     "Full archive WAVs are decoded. Live PTT can trim to last Silero speech +3s on silence expiry or a physical-press cutoff; exact capture state was not archived, so this input stage is NOT replayed. Metadata input durations are recorded per take.",
-    "Energy after the last token is an acoustic heuristic, not proof of speech. Seam rows are chance-noise/counterfactual, not product timing or headline evidence.",
+    "Tail energy and last-token timing belong only to the Parakeet decode. Energy is an acoustic heuristic, not proof of speech. Seam rows are chance-noise/counterfactual, not product timing or headline evidence.",
     "Reference gate replay is counterfactual: historical explicitLanguage is omitted; the isolated CLI's internal speech probe is unavailable and the offline replay compensates for English closers, not historical CJK gating.",
     "Admission is TOCTOU: a dictation starting during inference is not paused; only the low process priority protects it.",
     `Polish applied coverage: ${polishSummary.applied}/${polishSummary.total} observed; planned=${polishSummary.planned}, not-attempted=${polishSummary.notAttempted}; statuses=${JSON.stringify(polishSummary.statuses)}; failures=${JSON.stringify(polishSummary.failures)}. Only applied polish edges enter edit totals. Zero applied observations mean unknown, not zero loss.`,
     "Polish is replayed twice; paragraph replay uses the text-only fallback (original pause-map context unavailable). Token deletions can be alias joins or command formatting; they are not all speech losses.", "", `Polish blocker: ${polishBlocker ?? "none"}.`, "",
     "| Take | Status/backend | Gated reference vs raw | Gated reference vs final | Raw vs final | Polish statuses | Archive matches |", "|---|---|---:|---:|---:|---|---|",
-    ...results.map(t => "skipped" in t ? `| ${t.id} | SKIP: ${t.skipped} | — | — | — | — | — |` : `| ${t.id} | ${t.metadata.backend} | ${t.referenceGatedVsRaw.length} | ${t.referenceVsFinal.length} | ${t.rawVsFinal.length} | ${t.replays.map(r => r.failureKind ? r.status + "/" + r.failureKind : r.status).join(", ")} | ${t.replays.filter(r => r.reproducesArchive).length}/2 |`), "",
+    ...results.map(t => "skipped" in t ? `| ${t.id} | SKIP: ${t.skipped} (${t.metadata.backend ?? "unknown"}) | — | — | — | — | — |` : `| ${t.id} | ${t.metadata.backend} (${t.rawKind}) | ${t.referenceGatedVsRaw.length} | ${t.referenceVsFinal.length} | ${t.rawVsFinal.length} | ${t.replays.map(r => r.failureKind ? r.status + "/" + r.failureKind : r.status).join(", ")} | ${t.replays.filter(r => r.reproducesArchive).length}/2 |`), "",
     "## Candidate class totals (multi-label; substitutions separated from deletions)", "", "| Comparison | Class | Deleted | Substituted |", "|---|---|---:|---:|"];
   const comparisons = new Map<string, ReturnType<typeof alignLoss>>();
   for (const take of results) if ("rawVsFinal" in take) {

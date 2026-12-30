@@ -29,7 +29,7 @@ test.each(["on", "off"])("launch requests share one credential with copy-ahead %
           refusedBytes += (await request.arrayBuffer()).byteLength;
           return new Response(null, { status: 403 });
         }
-        calls.push(request.method === "GET" ? "models" : (await request.json()).max_tokens === 1 ? "warm" : "take");
+        calls.push(request.method === "GET" ? new URL(request.url).pathname : (await request.json()).max_tokens === 1 ? "warm" : "take");
       }
       return Response.json({ choices: [{ message: { content: "Keep every word." } }] });
     },
@@ -55,7 +55,6 @@ test.each(["on", "off"])("launch requests share one credential with copy-ahead %
     const text = "keep every word";
     const take = () => polishTranscriptionText({ rawText: text, cleanedText: text, env });
     expect((await take()).text).toBe("Keep every word.");
-    expect(calls).toEqual(["models", "warm", "models", "take"]);
     expect(logs.every(line => !line.includes(credential))).toBe(true);
     ready = false;
     expect(await take()).toMatchObject({ text, polished: false });
@@ -64,7 +63,15 @@ test.each(["on", "off"])("launch requests share one credential with copy-ahead %
     const custom = { ...env, QA_VOICE_STT_POLISH_ENDPOINT: new URL("/custom/chat/completions", listener.url).href };
     expect((await warmPolishEndpoint(custom)).status).toBe("warmed");
     expect(calls.slice(4)).toEqual(["custom", "custom"]);
+    ready = true;
+    // Even a configured URL pointing at the registered port is a custom request.
+    const direct = { ...env, QA_VOICE_STT_POLISH_ENDPOINT: new URL("/v1/chat/completions", listener.url).href };
+    expect((await warmPolishEndpoint(direct)).status).toBe("warmed");
+    expect(calls.slice(6)).toEqual(["/v1/models", "warm"]);
     expect(polishHttpOptions(DEFAULT_POLISH_ENDPOINT).redirect).toBe("error");
+    await listener.stop(true);
+    expect(await take()).toMatchObject({ text, polished: false, status: "failed", failureKind: "connection-refused" });
+    expect(calls.slice(0, 4)).toEqual(["/health", "warm", "/health", "take"]);
   } finally {
     network.mockRestore();
     resetSTTPolishServerManagerForTests();

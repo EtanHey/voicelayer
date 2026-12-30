@@ -125,111 +125,38 @@ final class SettingsViewTests: XCTestCase {
         XCTAssertEqual(newTermText, "")
     }
 
-    func testRenameTermUpdatesLocalEntriesImmediatelyAndPreservesVariants() {
-        var localEntries = [
-            STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair", "voice layer"]),
-        ]
-        var editText = "  VoiceBar  "
-        var removedTerms: [String] = []
-        var addedTerms: [String] = []
-        var addedAliases: [(correct: String, wrong: String)] = []
-
-        SettingsDictionaryMutations.renameTerm(
-            "VoiceLayer",
-            editText: &editText,
-            localEntries: &localEntries,
-            onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { removedTerms.append($0) },
-            onAddVocabularyAlias: { correct, wrong in addedAliases.append((correct, wrong)) }
+    private func checkRename(_ spelling: String, target: String?, merging: Bool = false) {
+        let source = STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair", "voice layer"])
+        var entries = [source]
+        if merging { entries.append(STTDictionaryEntry(canonical: "VoiceBar", variants: ["voice bar"])) }
+        let before = entries
+        var requests: [DictionaryTermEdit] = []
+        let saved = SettingsDictionaryMutations.apply(
+            DictionaryTermEdit(original: source, correct: spelling), localEntries: &entries,
+            onAddPromptTerm: { _ in XCTFail("separate add") },
+            onRenamePromptTerm: { requests.append($0) },
+            onAddVocabularyAlias: { _, _ in XCTFail("separate alias") },
+            onRemoveVocabularyAlias: { _ in XCTFail("separate removal") }
         )
+        XCTAssertEqual(entries, before)
+        XCTAssertEqual(saved, target ?? source.canonical)
+        XCTAssertEqual(requests, target.map { [DictionaryTermEdit(original: source, correct: $0)] } ?? [])
+    }
 
-        XCTAssertEqual(addedTerms, ["VoiceBar"])
-        XCTAssertEqual(removedTerms, ["VoiceLayer"])
-        XCTAssertEqual(addedAliases.map(\.correct), ["VoiceBar", "VoiceBar"])
-        XCTAssertEqual(addedAliases.map(\.wrong), ["voice lair", "voice layer"])
-        XCTAssertEqual(
-            localEntries,
-            [STTDictionaryEntry(canonical: "VoiceBar", variants: ["voice lair", "voice layer"])]
-        )
-        XCTAssertEqual(editText, "")
+    func testRenameTermWaitsForStoreAndPreservesVariants() {
+        checkRename("  VoiceBar  ", target: "VoiceBar")
     }
 
     func testRenameTermUnchangedDoesNotRemoveEntry() {
-        var localEntries = [
-            STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair"]),
-        ]
-        var editText = "  VoiceLayer  "
-        var removedTerms: [String] = []
-        var addedTerms: [String] = []
-        var addedAliases: [(correct: String, wrong: String)] = []
-
-        SettingsDictionaryMutations.renameTerm(
-            "VoiceLayer",
-            editText: &editText,
-            localEntries: &localEntries,
-            onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { removedTerms.append($0) },
-            onAddVocabularyAlias: { correct, wrong in addedAliases.append((correct, wrong)) }
-        )
-
-        XCTAssertTrue(addedTerms.isEmpty)
-        XCTAssertTrue(removedTerms.isEmpty)
-        XCTAssertTrue(addedAliases.isEmpty)
-        XCTAssertEqual(localEntries, [STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair"])])
-        XCTAssertEqual(editText, "")
+        checkRename("  VoiceLayer  ", target: nil)
     }
 
     func testRenameTermCaseOnlyDoesNotRemoveEntry() {
-        var localEntries = [
-            STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair"]),
-        ]
-        var editText = "voicelayer"
-        var removedTerms: [String] = []
-        var addedTerms: [String] = []
-
-        SettingsDictionaryMutations.renameTerm(
-            "VoiceLayer",
-            editText: &editText,
-            localEntries: &localEntries,
-            onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { removedTerms.append($0) },
-            onAddVocabularyAlias: { _, _ in }
-        )
-
-        XCTAssertTrue(addedTerms.isEmpty)
-        XCTAssertTrue(removedTerms.isEmpty)
-        XCTAssertEqual(localEntries, [STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair"])])
-        XCTAssertEqual(editText, "")
+        checkRename("voicelayer", target: nil)
     }
 
     func testRenameTermToExistingCanonicalMergesVariants() {
-        var localEntries = [
-            STTDictionaryEntry(canonical: "VoiceLayer", variants: ["voice lair", "voice layer"]),
-            STTDictionaryEntry(canonical: "VoiceBar", variants: ["voice bar"]),
-        ]
-        var editText = "VoiceBar"
-        var removedTerms: [String] = []
-        var addedTerms: [String] = []
-        var addedAliases: [(correct: String, wrong: String)] = []
-
-        SettingsDictionaryMutations.renameTerm(
-            "VoiceLayer",
-            editText: &editText,
-            localEntries: &localEntries,
-            onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { removedTerms.append($0) },
-            onAddVocabularyAlias: { correct, wrong in addedAliases.append((correct, wrong)) }
-        )
-
-        XCTAssertTrue(addedTerms.isEmpty)
-        XCTAssertEqual(removedTerms, ["VoiceLayer"])
-        XCTAssertEqual(addedAliases.map(\.correct), ["VoiceBar", "VoiceBar"])
-        XCTAssertEqual(addedAliases.map(\.wrong), ["voice lair", "voice layer"])
-        XCTAssertEqual(
-            localEntries,
-            [STTDictionaryEntry(canonical: "VoiceBar", variants: ["voice bar", "voice lair", "voice layer"])]
-        )
-        XCTAssertEqual(editText, "")
+        checkRename("VoiceBar", target: "VoiceBar", merging: true)
     }
 
     func testDictionaryReconcilesIdleLocalEntriesFromVocabularySnapshot() throws {

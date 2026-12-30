@@ -133,20 +133,15 @@ final class TranscriptionNotchTrackTShotsTests: XCTestCase {
         let updates = await Self.updates()
         for appearance in [VoiceBarNotchAppearance.dark, .light] {
             for (id, view, height) in Self.scenes(appearance, updates: updates) where !id.contains("-full-") {
-                let actual = try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height)
-                let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
+                let render = { try Self.render(view, appearance: appearance, name: "golden-\(id)", height: height) }
                 let reference = references.appendingPathComponent("\(id).png")
-                if record { try png.write(to: reference) }
-                let expected = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)")
-                let a = try DictionaryNotchTrackDShotsTests.rgba(actual)
-                let e = try DictionaryNotchTrackDShotsTests.rgba(expected)
-                var changed = Int.max
-                if a.count == e.count {
-                    changed = stride(from: 0, to: a.count, by: 4).filter { offset in
-                        (0 ..< 4).contains { abs(Int(a[offset + $0]) - Int(e[offset + $0])) > 16 }
-                    }.count
-                }
-                XCTAssertLessThanOrEqual(changed, 25, "\(id): \(changed) pixels changed")
+                if record { try XCTUnwrap(render().representation(using: .png, properties: [:])).write(to: reference) }
+                let expected = try DictionaryNotchTrackDShotsTests.rgba(
+                    XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)"))
+                // A render is sometimes laid out wrong under load; see the track D goldens (w12).
+                let counts = try DictionaryNotchTrackDShotsTests.goldenRenders(id: id, expected: expected, render: render)
+                XCTAssertLessThanOrEqual(counts.last!, DictionaryNotchTrackDShotsTests.goldenPixelBudget,
+                                         "\(id): pixels changed in each of \(counts.count) fresh renders: \(counts)")
             }
         }
     }

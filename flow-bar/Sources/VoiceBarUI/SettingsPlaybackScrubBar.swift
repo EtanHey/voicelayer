@@ -136,12 +136,21 @@ struct SettingsPlaybackScrubBar: View {
     /// growing label never clips and the track keeps its length when the total turns final. A read that grows
     /// past an hour widens the slots once, when its clock format changes.
     static func teleprompterLabelWidth(for duration: TimeInterval) -> CGFloat {
-        let widestTotal = switch duration {
-        case ..<3600: "59:59"
-        case ..<36000: "9:59:59"
-        default: "99:59:59"
+        switch duration {
+        case ..<3600: minuteSlotWidth
+        case ..<36000: singleHourSlotWidth
+        default: doubleHourSlotWidth
         }
-        return ceil(teleprompterTextWidth(widestTotal, size: 10) + teleprompterTextWidth(" \(growingNote)", size: 9)) + 2
+    }
+
+    // Measure each fixed format only on first use, sharing the suffix across formats.
+    private static let growingNoteWidth = teleprompterTextWidth(" \(growingNote)", size: 9)
+    private static let minuteSlotWidth = slotWidth("59:59")
+    private static let singleHourSlotWidth = slotWidth("9:59:59")
+    private static let doubleHourSlotWidth = slotWidth("99:59:59")
+
+    private static func slotWidth(_ clock: String) -> CGFloat {
+        ceil(teleprompterTextWidth(clock, size: 10) + growingNoteWidth) + 2
     }
 
     /// Matches `.system(size:design: .monospaced)`, the labels' font.

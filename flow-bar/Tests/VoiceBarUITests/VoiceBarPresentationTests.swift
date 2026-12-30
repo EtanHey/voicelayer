@@ -183,7 +183,7 @@ final class VoiceBarPresentationTests: XCTestCase {
         func resolvedPresentation(note: String?) -> VoiceBarNotchPresentation {
             let status = VoiceBarPresentation.liveStatusText(mode: state.mode, transcript: state.transcript,
                 confirmationText: state.confirmationText, hotkeyPhase: state.hotkeyPhase,
-                hotkeyEnabled: state.hotkeyEnabled, errorMessage: nil, commandModeState: nil, activeClipMarker: nil)
+                hotkeyEnabled: state.hotkeyEnabled, errorMessage: nil, activeClipMarker: nil)
             return VoiceBarPresentation.notchPresentation(from: VoiceBarNotchOperationalInput(
                 mode: state.mode, hotkeyPhase: state.hotkeyPhase, statusText: status, transientNote: note))
         }
@@ -481,14 +481,6 @@ final class VoiceBarPresentationTests: XCTestCase {
             VoiceBarNotchOperationalInput(mode: .idle, confirmationText: "Pasted"),
             VoiceBarNotchOperationalInput(
                 mode: .idle,
-                commandModeState: CommandModeState(
-                    phase: .applying,
-                    operation: "replace_selection",
-                    prompt: "Rewrite"
-                )
-            ),
-            VoiceBarNotchOperationalInput(
-                mode: .idle,
                 activeClipMarker: ClipMarkerState(
                     id: "clip-1",
                     label: "Action item",
@@ -773,7 +765,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: nil,
                 transcribingStatusText: nil,
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Transcribing…"
@@ -790,7 +781,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: nil,
                 transcribingStatusText: "   \n",
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Transcribing…"
@@ -807,7 +797,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: nil,
                 transcribingStatusText: "Loading speech model",
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Loading transcription model"
@@ -824,7 +813,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: nil,
                 transcribingStatusText: nil,
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Disconnected"
@@ -841,7 +829,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: " busy ",
                 transcribingStatusText: nil,
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Busy"
@@ -862,7 +849,6 @@ final class VoiceBarPresentationTests: XCTestCase {
             VoiceBarPresentation.transcriptPreviewText(
                 mode: .idle,
                 confirmationText: " Copied ",
-                commandModeState: nil,
                 activeClipMarker: nil
             ),
             "Copied"
@@ -872,7 +858,6 @@ final class VoiceBarPresentationTests: XCTestCase {
             VoiceBarPresentation.transcriptPreviewText(
                 mode: .transcribing,
                 confirmationText: "Copied",
-                commandModeState: nil,
                 activeClipMarker: nil
             )
         )
@@ -881,20 +866,6 @@ final class VoiceBarPresentationTests: XCTestCase {
             VoiceBarPresentation.transcriptPreviewText(
                 mode: .idle,
                 confirmationText: "Copied",
-                commandModeState: CommandModeState(
-                    phase: .done,
-                    operation: "replace_selection",
-                    prompt: nil
-                ),
-                activeClipMarker: nil
-            )
-        )
-
-        XCTAssertNil(
-            VoiceBarPresentation.transcriptPreviewText(
-                mode: .idle,
-                confirmationText: "Copied",
-                commandModeState: nil,
                 activeClipMarker: ClipMarkerState(
                     id: "clip-1",
                     label: "Action item",
@@ -933,26 +904,6 @@ final class VoiceBarPresentationTests: XCTestCase {
                 hotkeyEnabled: true,
                 errorMessage: nil,
                 transcribingStatusText: nil,
-                commandModeState: CommandModeState(
-                    phase: .applying,
-                    operation: "replace_selection",
-                    prompt: "Rewrite selection"
-                ),
-                activeClipMarker: nil
-            ),
-            "Command: Rewrite selection"
-        )
-
-        XCTAssertEqual(
-            VoiceBarPresentation.liveStatusText(
-                mode: .idle,
-                transcript: "",
-                confirmationText: nil,
-                hotkeyPhase: .idle,
-                hotkeyEnabled: true,
-                errorMessage: nil,
-                transcribingStatusText: nil,
-                commandModeState: nil,
                 activeClipMarker: ClipMarkerState(
                     id: "clip-1",
                     label: "Action item",

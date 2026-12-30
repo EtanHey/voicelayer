@@ -24,6 +24,133 @@ final class HotkeyTapThreadTests: XCTestCase {
         return hotkeyCallback(OpaquePointer(pointer), type: type, event: event, userInfo: pointer) == nil
     }
 
+    private func deliver(_ type: CGEventType, to ctx: TapContext) throws {
+        let event: CGEvent
+        if type == .keyDown || type == .keyUp {
+            event = try XCTUnwrap(CGEvent(keyboardEventSource: nil, virtualKey: 96, keyDown: type == .keyDown))
+            event.flags = []
+        } else {
+            event = try XCTUnwrap(CGEvent(source: nil))
+            if type == .otherMouseDown || type == .otherMouseUp {
+                event.type = type
+                event.setIntegerValueField(.mouseEventButtonNumber, value: 4)
+            }
+        }
+        _ = invoke(ctx, type: type, event: event)
+        // Drain even when the callback ignored the edge and queued no action.
+        let drained = expectation(description: "main processed the tap edge")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+    }
+
+    private func beginHold(_ down: CGEventType, gesture: GestureStateMachine) throws -> TapContext {
+        let ctx = TapContext(
+            gesture: gesture, keycodes: HotkeyManager.defaultTargetKeycodes,
+            mouseButtons: HotkeyManager.defaultTargetMouseButtons,
+            enterMouseButtons: HotkeyManager.defaultEnterMouseButtons, modifierMode: false,
+            onKeyDown: gesture.handleKeyDown, onKeyUp: gesture.handleKeyUp,
+            onMouseDown: gesture.handleMouseButtonDown, onMouseUp: gesture.handleMouseButtonUp,
+            onCancel: {}, onPasteLastTranscript: {}, shouldHandleEscape: { false },
+            returnPoster: HotkeyReturnKeyPoster(post: { _ in })
+        )
+        var timer: DispatchWorkItem?
+        gesture.schedule = { delay, work in
+            if delay == GestureStateMachine.holdThresholdMs { timer = work }
+        }
+        try deliver(down, to: ctx)
+        XCTAssertEqual(gesture.state, .pressing)
+        try XCTUnwrap(timer).perform()
+        XCTAssertEqual(gesture.state, .holding)
+        // The synthetic hold skipped more than the tap's 10 ms duplicate window.
+        ctx.debounceState.lastProcessedKeyDownTime = nil
+        return ctx
+    }
+
+    func testForwardClickDuringF5HoldStopsOnlyOnF5Release() throws {
+        let gesture = GestureStateMachine()
+        var edges: [String] = []
+        gesture.onHoldStart = { edges.append("start") }
+        gesture.onHoldEnd = { edges.append("stop") }
+        let ctx = try beginHold(.keyDown, gesture: gesture)
+
+        try deliver(.otherMouseDown, to: ctx)
+        try deliver(.otherMouseUp, to: ctx)
+        XCTAssertEqual(edges, ["start"])
+        XCTAssertEqual(gesture.state, .holding)
+
+        try deliver(.keyUp, to: ctx)
+        XCTAssertEqual(edges, ["start", "stop"])
+        XCTAssertEqual(gesture.state, .idle)
+    }
+
+    func testMouseHoldStopsOnceOnReleaseAfterTapTimeoutRecovery() throws {
+        let gesture = GestureStateMachine()
+        var edges: [String] = []
+        gesture.onHoldStart = { edges.append("start") }
+        gesture.onHoldEnd = { edges.append("stop") }
+        let ctx = try beginHold(.otherMouseDown, gesture: gesture)
+        var retry: (() -> Void)?
+        var reenables = 0
+        ctx.scheduleRecovery = { _, recover in retry = recover }
+        ctx.reenableTap = { reenables += 1 }
+
+        try deliver(.tapDisabledByTimeout, to: ctx)
+        try XCTUnwrap(retry)()
+        XCTAssertEqual(reenables, 1)
+        XCTAssertEqual(edges, ["start"])
+        XCTAssertEqual(gesture.state, .holding)
+
+        try deliver(.otherMouseUp, to: ctx)
+        XCTAssertEqual(edges, ["start", "stop"])
+        XCTAssertEqual(gesture.state, .idle)
+    }
+
+    func testRecoveredMouseHoldEndsOnceWhenReleaseWasMissed() throws {
+        let gesture = GestureStateMachine()
+        var stops = 0
+        gesture.onHoldEnd = { stops += 1 }
+        let ctx = try beginHold(.otherMouseDown, gesture: gesture)
+        ctx.scheduleRecovery = { _, recover in recover() }
+        ctx.reenableTap = {}
+        ctx.mouseButtonDown = { button in
+            XCTAssertEqual(button, 4)
+            return false
+        }
+        try deliver(.tapDisabledByTimeout, to: ctx)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(gesture.state, .idle)
+        try deliver(.otherMouseUp, to: ctx)
+        XCTAssertEqual(stops, 1)
+    }
+
+    func testInterruptedMouseHoldRejectsOtherReleasesUntilOwnerIsUp() throws {
+        let gesture = GestureStateMachine()
+        var stops = 0
+        gesture.onHoldEnd = { stops += 1 }
+        let ctx = try beginHold(.otherMouseDown, gesture: gesture)
+        ctx.scheduleRecovery = { _, recover in recover() }
+        ctx.reenableTap = {}
+        ctx.mouseButtonDown = { _ in true }
+        try deliver(.tapDisabledByTimeout, to: ctx)
+        ctx.mouseButtonDown = { _ in nil }
+        try deliver(.tapDisabledByUserInput, to: ctx)
+        XCTAssertFalse(ctx.hasPendingPress)
+        let other = try XCTUnwrap(CGEvent(source: nil))
+        for type: CGEventType in [.otherMouseDown, .otherMouseUp] {
+            other.type = type
+            other.setIntegerValueField(.mouseEventButtonNumber, value: 5)
+            XCTAssertTrue(invoke(ctx, type: type, event: other))
+        }
+        XCTAssertEqual(ctx.mouseDictationPresses.interruptedOwner, 4)
+        try deliver(.keyDown, to: ctx)
+        try deliver(.keyUp, to: ctx)
+        XCTAssertEqual(gesture.state, .holding)
+        XCTAssertEqual(stops, 0)
+        try deliver(.otherMouseUp, to: ctx)
+        XCTAssertEqual(stops, 1)
+        XCTAssertEqual(gesture.state, .idle)
+    }
+
     /// Runs the real C callback on the production run-loop thread while main is
     /// asleep for two seconds. No event is posted; Return and audio are replaced.
     func testCallbackReturnsWithinFiveMillisecondsWhileMainIsBlockedForTwoSeconds() throws {

@@ -23,7 +23,7 @@ import * as fsModule from "fs";
 import * as recognizerState from "../recognizer-state";
 import * as recognizerWake from "../recognizer-wake";
 import { tmpdir } from "os";
-import { join } from "path";
+import { basename, dirname, join } from "path";
 import {
   clearCancelSignal,
   hasCancelSignal,
@@ -51,8 +51,9 @@ let vadMode: "silence" | "throw" = "silence";
 let onVadCall: (() => void) | null = null;
 let vadCallCount = 0;
 let vadProbabilityForCall: ((call: number) => number) | null = null;
-let backendMode: "ok" | "throw-on-get" | "hang" = "ok";
+let backendMode: "ok" | "throw-on-get" | "hang" | "hang-then-abort" = "ok";
 let backendTranscribeCalls = 0;
+let workingFile: string | undefined;
 let backendTranscribedDataSize: number | undefined;
 let backendTranscribedFileBytes: number | undefined;
 let backendTranscribedWav: Uint8Array | undefined;
@@ -289,6 +290,7 @@ function installFakeRecorder(chunks: Uint8Array[], keepStdoutOpen: boolean, befo
   return {
     waitForSpawn: () => waitUntil(() => spawned, "fake recorder spawn"),
     push: (chunk: Uint8Array) => stdoutController!.enqueue(chunk),
+    fail: () => stdoutController!.error(new Error("synthetic stream failure")),
     /** The recorder exiting on its own: stdout EOF before our teardown. */
     end: () => stdoutController!.close(),
   };
@@ -711,7 +713,9 @@ describe("input recording durability", () => {
       const jumps = samples.slice(1).map((value, i) => value - samples[i]).filter(step => step !== 1);
       expect(jumps).toHaveLength(1);
       const [span] = JSON.parse(readFileSync(join(archivePath, "metadata.json"), "utf8")).paused_spans;
-      expect(jumps[0] - 1).toBe(span.dropped_ms * 16); // the jump skips exactly the dropped samples
+      const droppedBytes = (40 - 10 - TAIL_CHUNKS) * VAD_CHUNK_BYTES + 350;
+      expect(jumps[0] - 1).toBe(droppedBytes / 2);
+      expect(span.dropped_ms).toBe(Math.round(droppedBytes / 32));
       expect(span.audio_offset_ms).toBe(((10 + TAIL_CHUNKS) * VAD_CHUNK_BYTES) / 32);
       expect(samples[samples.length - 1]).toBeLessThanOrEqual(1000 + totalSamples - 1);
       expect(readFileSync(retainedPath)).toEqual(archived);
@@ -720,6 +724,51 @@ describe("input recording durability", () => {
       await recording.catch(() => null);
     }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
+
+  for (const mode of ["no pause", "inside tail", "one pause", "two pauses"]) {
+    it(`PAUSE9: split native reads preserve exact PCM with ${mode}`, async () => {
+      const { recordToBuffer, setRecordingPaused } = await import("../input");
+      const recorder = installFakeRecorder([], true);
+      const recording = recordToBuffer(4000, "thoughtful", true);
+      const expected: Uint8Array[] = [];
+      const pauses = mode === "two pauses" ? 2 : mode === "no pause" ? 0 : 1;
+      try {
+        await recorder.waitForSpawn();
+        for (let i = 0; i <= pauses; i++) {
+          const active = makePcmChunk(1200 + i);
+          expected.push(active);
+          recorder.push(active.slice(0, 351));
+          await Bun.sleep(1); // Let the pipe reader consume the partial write before the command.
+          if (i < pauses) expect(setRecordingPaused(true).outcome).toBe("accept");
+          if (i < pauses && mode === "inside tail") {
+            recorder.push(active.slice(351, 701));
+            await Bun.sleep(1);
+            expect(setRecordingPaused(false).outcome).toBe("accept");
+            recorder.push(active.slice(701));
+            continue;
+          }
+          const tail = chunksOf(1500 + i, TAIL_CHUNKS - 1);
+          expected.push(...tail);
+          recorder.push(concatPcm([active.slice(351), ...tail]));
+          if (i === pauses) break;
+
+          const aside = makePcmChunk(3333);
+          const split = 512 + i; // Second resume bisects a PCM16 sample.
+          recorder.push(aside.slice(0, split));
+          await Bun.sleep(1);
+          expect(setRecordingPaused(false).outcome).toBe("accept");
+          if (split % 2) recorder.push(aside.slice(split, split + 1));
+        }
+        writeFileSync(STOP_FILE, "stop");
+        const pcm = (await recording)!;
+        expect(new Int16Array(pcm.buffer, pcm.byteOffset, pcm.byteLength / 2).filter(s => s === 3333).length).toBe(0);
+        expect(pcm).toEqual(concatPcm(expected));
+      } finally {
+        writeFileSync(STOP_FILE, "stop");
+        await recording.catch(() => null);
+      }
+    });
+  }
 
   it("PAUSE4: pause is refused for VAD captures and is a no-op when idle", async () => {
     const { recordToBuffer } = await import("../input");
@@ -760,6 +809,7 @@ describe("input recording durability", () => {
     vadProbabilityForCall = null;
     backendMode = "ok";
     backendTranscribeCalls = 0;
+    workingFile = undefined;
     backendTranscribedDataSize = undefined;
     backendTranscribedFileBytes = undefined;
     backendTranscribedWav = undefined;
@@ -788,13 +838,17 @@ describe("input recording durability", () => {
         isAvailable: async () => true,
         transcribe: async (path: string) => {
           backendTranscribeCalls++;
+          workingFile = path;
           backendTranscribedDataSize = readWavDataSize(path);
           backendTranscribedWav = readFileSync(path);
           backendTranscribedFileBytes = backendTranscribedWav.byteLength;
-          if (backendMode === "hang") {
+          if (backendMode === "hang" || backendMode === "hang-then-abort") {
             await new Promise<void>((resolve) => {
               finishHangingTranscription = resolve;
             });
+            if (backendMode === "hang-then-abort") {
+              throw new DOMException("Ask backend aborted", "AbortError");
+            }
           }
           return {
             text: backendText,
@@ -874,6 +928,64 @@ describe("input recording durability", () => {
       await recording;
     } finally { settingsSpy.mockRestore(); }
   });
+
+  it("keeps every stop-drain sample while the wake journal is locked and logs once", async () => {
+    const { Database } = await import("bun:sqlite");
+    const { waitForInput } = await import("../input");
+    const journal = join(process.env.VOICELAYER_TEST_RUN_ROOT!, "orc");
+    expect(process.env.VOICELAYER_CONTROL_LAYER_BASE).toBe(journal);
+    mkdirSync(journal, { recursive: true });
+    const db = new Database(join(journal, "fleet-journal.db"));
+    db.exec("PRAGMA journal_mode=WAL");
+    const load = Promise.withResolvers<void>();
+    const start = recognizerWake.wakeRecognizerAtRecordingStart;
+    let wake: recognizerWake.RecognizerWake | undefined;
+    const wakeSpy = spyOn(recognizerWake, "wakeRecognizerAtRecordingStart").mockImplementation(() =>
+      wake = start({ engine: () => "whisper", whisperAsleep: () => true, loadWhisper: () => load.promise }));
+    const lines: string[] = [];
+    const log = spyOn(console, "error").mockImplementation(line => { lines.push(String(line)); });
+    const clock = installRecordingClock();
+    const speech = pcmWithConstantSample(1500, 960), tail = pcmWithConstantSample(1502, 240);
+    const recorder = installFakeRecorder([speech], true);
+    vadProbabilityForCall = () => 0.95;
+    const abort = new AbortController();
+    let archive = "";
+    const recording = waitForInput(4000, "thoughtful", true, {
+      signal: abort.signal, archiveSource: "voicebar", onArchiveCreated: path => { archive = path; },
+    });
+    try {
+      await waitUntil(() => !!wake && vadCallCount >= 30, "wake and pre-stop speech");
+      writeFileSync(STOP_FILE, "stop");
+      clock.advance(50);
+      expect(existsSync(STOP_FILE)).toBe(false);
+      db.exec("BEGIN IMMEDIATE");
+      const started = performance.now();
+      load.resolve();
+      await wake!.settled;
+      // The stop poll gets the first turn before the queued pipe read resumes.
+      recorder.push(tail);
+      clock.advance(Math.max(50, Math.floor(performance.now() - started)));
+      db.exec("ROLLBACK");
+      await Bun.sleep(0);
+      clock.advance(250);
+      await recording;
+      const expected = Buffer.from(makeWav(concatPcm([speech, tail])));
+      expect(readWavDataSize(join(archive, "audio.wav")) / 2).toBe(19_200);
+      expect(readFileSync(join(archive, "audio.wav"))).toEqual(expected);
+      expect(backendTranscribedWav).toEqual(expected);
+      const rows = lines.filter(line => line.includes('"event":"recognizer_wake"'));
+      expect(rows).toHaveLength(1);
+      expect(JSON.parse(rows[0]!.slice("[voicelayer] ".length))).toMatchObject({
+        engine: "whisper", status: "loaded", before_capture_end: true, error: null,
+      });
+    } finally {
+      db.close();
+      load.resolve();
+      abort.abort();
+      await recording.catch(() => {});
+      clock.restore(); wakeSpy.mockRestore(); log.mockRestore();
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("ends the wake-up with the capture, and starts none when the recorder delivers nothing", async () => {
     const { waitForInput } = await import("../input");
@@ -1070,7 +1182,10 @@ describe("input recording durability", () => {
     const metadata = audioPath.replace("audio.wav", "metadata.json");
     rmSync(metadata, { recursive: true });
     writeFileSync(metadata, `invalid ${backendText}`);
-    input.updateArchivedTranscript(audioPath, backendText, { backend: "fake-stt", languageMode: "auto" });
+    expect(() => input.updateArchivedTranscript(audioPath, "Replacement.", {
+      backend: "fake-stt", languageMode: "auto",
+    })).toThrow("invalid-metadata");
+    expect(readFileSync(metadata, "utf8")).toBe(`invalid ${backendText}`);
     expect(readFileSync(audioPath.replace("audio.wav", "voicelayer-transcript.txt"), "utf8")).toBe(backendText);
   });
 
@@ -1599,6 +1714,39 @@ describe("input recording durability", () => {
     } finally {
       firstVad.resolve(0.95); abort.abort(); await recording.catch(() => null); clock.restore();
     }
+  });
+
+  it("live take cancellation reaches the decode and keeps the complete archive", async () => {
+    const { waitForInput } = await import("../input");
+    const jobs = await import("../recording-jobs");
+    const id = crypto.randomUUID(), entered = Promise.withResolvers<AbortSignal | undefined>();
+    const release = Promise.withResolvers<void>();
+    installFakeRecorder(Array.from({ length: 24 }, () => makePcmChunk(1800)), true);
+    vadProcessSpy!.mockResolvedValue(0.95);
+    getBackendSpy!.mockResolvedValue({
+      name: "fixture", transcribe: async (_path: string, options?: stt.STTTranscribeOptions) => {
+        entered.resolve(options?.signal);
+        await release.promise;
+        options?.signal?.throwIfAborted();
+        return { text: "unwanted", backend: "fixture", durationMs: 0 };
+      },
+    });
+    let archive: string | undefined;
+    const job = jobs.runBarCapture(id, () => waitForInput(2_000, "standard", true, {
+      archiveSource: "voicebar", onArchiveCreated: path => { archive = path; },
+    }), { expectsAck: false });
+    await stopPushToEndOnceCaptured(24 * VAD_CHUNK_BYTES);
+    const signal = await entered.promise;
+    const audio = join(archive!, "audio.wav"), before = readFileSync(audio);
+    const cancelled = jobs.cancelRecordingJob(id);
+    release.resolve();
+    expect(await job).toBeNull();
+    expect(cancelled).toBe("job");
+    expect(signal?.aborted).toBe(true);
+    expect(readFileSync(audio)).toEqual(before);
+    expectValidRetainedWav(audio, 24 * VAD_CHUNK_BYTES);
+    expect(JSON.parse(readFileSync(join(archive!, "metadata.json"), "utf8")).transcription_status).toBe("cancelled");
+    expect(broadcasts.some(event => event.type === "transcription" || event.type === "error")).toBe(false);
   });
 
   it("F7 bounded delivery ACK persists unverified delivery alongside the full archived transcript", async () => {
@@ -2814,6 +2962,57 @@ describe("input recording durability", () => {
     });
   });
 
+  it("a sole Whisper timeout leaves retryable History audio and delivers the next take", async () => {
+    const input = await import("../input");
+    const jobs = await import("../recording-jobs");
+    let entered = false;
+    const expire = Promise.withResolvers<void>();
+    const failure = new stt.WhisperCliError({ stdout: "partial", stderr: "", exitCode: 1 }, "timed out");
+    let signal: AbortSignal | undefined;
+    getBackendSpy!.mockResolvedValueOnce({
+      name: "whisper.cpp", isAvailable: async () => true,
+      transcribe: async (_path: string, options?: stt.STTTranscribeOptions) => {
+        signal = options?.signal;
+        entered = true;
+        await expire.promise;
+        throw failure;
+      },
+    });
+    vadProcessSpy!.mockResolvedValue(0.95);
+    const chunks = Array.from({ length: 24 }, () => makePcmChunk(1800));
+    installFakeRecorder(chunks, false);
+    const first = jobs.runBarCapture(crypto.randomUUID(), () =>
+      input.waitForInput(2_000, "standard", true, { archiveSource: "voicebar" }), { expectsAck: false });
+    void first.catch(() => {});
+    const nextID = crypto.randomUUID();
+    try {
+      await stopPushToEndOnceCaptured(chunks.length * VAD_CHUNK_BYTES);
+      await waitUntil(() => entered, "sole Whisper decode started", 3000);
+      expect(signal).toBeInstanceOf(AbortSignal);
+      const [archive] = capturedVoiceBarAudio();
+      const next = jobs.runBarCapture(nextID, () => jobs.finishBarCapture(Promise.resolve(), "next.wav", async () => {
+        await jobs.deliverInputTranscription({ type: "transcription", text: "Next take." });
+        return "Next take.";
+      }), { expectsAck: false });
+      await waitUntil(() => jobs.recordingJobsSnapshot().recording_jobs.some(
+        job => job.take_id === nextID && job.phase === "queued"), "next take queued behind Whisper");
+      expire.resolve();
+      await expect(first).rejects.toThrow("whisper-cpp timed out");
+      expect(await next).toBe("Next take.");
+      expect(broadcasts.filter(event => event.type === "transcription").map(event => event.text)).toEqual(["Next take."]);
+      expect(readFileSync(archive).subarray(44)).toEqual(Buffer.concat(chunks));
+      expect(voiceBarArchiveMetadata(archive)).toMatchObject({
+        transcription_status: "captured", not_transcribed_reason: "transcription-failed",
+        not_transcribed_detail: "whisper-cpp timed out. Try Re-transcribe in History.",
+      });
+      await expect(input.retranscribeRecordingCapture(archive)).resolves.toBe("Retained transcript.");
+      expect(voiceBarArchiveMetadata(archive)).not.toHaveProperty("not_transcribed_reason");
+    } finally {
+      expire.resolve();
+      await first.catch(() => {});
+    }
+  }, 10_000);
+
   it("NOTX1 records the STT failure reason and a later re-transcribe clears it", async () => {
     vadProcessSpy!.mockResolvedValue(0.95);
     installFakeRecorder(Array.from({ length: 24 }, () => makePcmChunk(1800)), false);
@@ -3358,6 +3557,34 @@ describe("input recording durability", () => {
       else process.env.QA_VOICE_CHUNKED_STT = previous;
     }
   };
+  it("chunked PTT sends the final voiced partial block to the decoder exactly once", async () => {
+    await withChunking(true, async () => {
+      vadProbabilityForCall = () => 0.95;
+      const blocks = liveChunks(40);
+      const tail = liveChunks(1)[0]!.slice(0, 257 * 2);
+      const expected = Buffer.concat([...blocks, tail]);
+      installFakeRecorder([...blocks, tail], true);
+      const { waitForInput } = await import("../input");
+      let archivePath = "";
+      const pending = waitForInput(4000, "standard", true, {
+        archiveSource: "voicebar", onArchiveCreated: path => { archivePath = path; },
+      });
+      try {
+        await waitUntil(() => vadCallCount >= blocks.length, "full blocks processed");
+        writeFileSync(STOP_FILE, "stop");
+        await pending;
+        expect(readFileSync(join(archivePath, "audio.wav")).subarray(44)).toEqual(expected);
+        expect(backendTranscribeCalls).toBe(1);
+        expect(backendTranscribedDataSize).toBe(expected.length);
+        expect(backendTranscribedWav!.subarray(44)).toEqual(expected);
+      } finally {
+        writeFileSync(STOP_FILE, "stop");
+        await pending.catch(() => null);
+        clearStopSignal();
+      }
+    });
+  });
+
   for (const chunked of [false, true]) {
     for (const ending of ["confirmed report", "unconfirmed report", "recorder EOF", "no-event control"] as const) {
       it(`MICDROP3 R1 long tail past the PTT trimmer, chunked=${chunked}, ${ending}: exact bytes in archive, recovery and backend`, async () => {
@@ -3548,6 +3775,103 @@ describe("input recording durability", () => {
     expect(captureState.micDisconnect).toBeUndefined();
   });
 
+  for (const setup of ["missing media", "writable state", "writable media", "readable media"]) {
+    it(`private media resumes dictation with ${setup}`, async () => {
+      const { waitForInput } = await import("../input");
+      const dir = dirname(paths.recordingFilePath(process.pid, 0));
+      expect(dir).toStartWith(process.env.VOICELAYER_TEST_RUN_ROOT! + "/");
+      const saved = dir + "-original";
+      const stateMode = fsModule.statSync(paths.STATE_DIR).mode & 0o777;
+      const mediaMode = fsModule.statSync(dir).mode & 0o777;
+      vadProcessSpy!.mockResolvedValue(0.95);
+      installFakeRecorder(liveChunks(24), false);
+      if (setup === "missing media") renameSync(dir, saved);
+      else if (setup === "writable state") fsModule.chmodSync(paths.STATE_DIR, 0o777);
+      else fsModule.chmodSync(dir, setup === "writable media" ? 0o777 : 0o755);
+      try {
+        const pending = waitForInput(2_000, "standard", true, { archiveSource: "voicebar" });
+        void pending.catch(() => null);
+        await stopPushToEndOnceCaptured(24 * VAD_CHUNK_BYTES);
+        expect(await pending).toBe("Retained transcript.");
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(backendTranscribeCalls).toBe(1);
+        expect(fsModule.statSync(paths.STATE_DIR).mode & 0o022).toBe(0);
+        expect(fsModule.statSync(dir).mode & 0o777).toBe(0o700);
+        const [archived] = capturedVoiceBarAudio();
+        const preserved = readFileSync(archived);
+        if (setup === "missing media") {
+          const past = new Date(Date.now() - 4 * 86400000);
+          fsModule.utimesSync(archived, past, past);
+          paths.sweepDecoderCopies();
+          expect(readFileSync(archived)).toEqual(preserved);
+        }
+        expect(readFileSync(retainedPath)).toEqual(preserved);
+      } finally {
+        fsModule.chmodSync(paths.STATE_DIR, stateMode);
+        if (setup === "missing media") {
+          if (existsSync(dir)) fsModule.rmdirSync(dir);
+          renameSync(saved, dir);
+        } else fsModule.chmodSync(dir, mediaMode);
+      }
+    });
+  }
+
+  it("private media keeps the decoder copy owner-only", async () => {
+    vadProcessSpy!.mockResolvedValue(0.95);
+    backendMode = "hang";
+    installFakeRecorder(liveChunks(24), false);
+    const { waitForInput } = await import("../input");
+    const mask = process.umask(0);
+    const pending = waitForInput(2_000, "standard", true, { archiveSource: "voicebar" });
+    const settled = pending.catch(error => error);
+    try {
+      await stopPushToEndOnceCaptured(24 * VAD_CHUNK_BYTES);
+      await waitUntil(() => !!finishHangingTranscription, "decoder copy");
+      expect(fsModule.lstatSync(workingFile!).mode & 0o777).toBe(0o600);
+      expect(workingFile).toStartWith(paths.STATE_DIR + "/");
+    } finally {
+      process.umask(mask);
+      finishHangingTranscription?.();
+      await settled;
+      await new Promise<void>(resolve => setImmediate(resolve));
+    }
+    expect(existsSync(workingFile!)).toBe(false);
+  });
+
+  for (const linked of ["folder", "file"]) {
+    it(`private media keeps archive and recovery when the decoder ${linked} is unavailable`, async () => {
+      const { waitForInput } = await import("../input");
+      vadProcessSpy!.mockResolvedValue(0.95);
+      installFakeRecorder(liveChunks(24), false);
+      const dir = dirname(paths.recordingFilePath(process.pid, 0));
+      expect(dir).toStartWith(paths.STATE_DIR + "/");
+      const target = join(tmpRoot, "original");
+      writeFileSync(target, "preserve");
+      const link = linked === "folder" ? dir : join(dir, "copy.wav");
+      const saved = dir + "-saved";
+      if (linked === "folder") renameSync(dir, saved);
+      symlinkSync(linked === "folder" ? tmpRoot : target, link);
+      const name = linked === "file" ? spyOn(paths, "recordingFilePath").mockReturnValue(link) : undefined;
+      try {
+        const pending = waitForInput(2_000, "standard", true, { archiveSource: "voicebar" });
+        void pending.catch(() => null);
+        await stopPushToEndOnceCaptured(24 * VAD_CHUNK_BYTES);
+        await expect(pending).rejects.toThrow("Audio kept for retry");
+        expect(backendTranscribeCalls).toBe(0);
+        expect(broadcasts.some(e => e.type === "error" && e.recoverable && e.message.includes("Audio kept"))).toBe(true);
+        const [archived] = capturedVoiceBarAudio();
+        expectValidRetainedWav(archived, 24 * VAD_CHUNK_BYTES);
+        expect(readFileSync(archived)).toEqual(readFileSync(retainedPath));
+        expect(fsModule.lstatSync(link).isSymbolicLink()).toBe(true);
+        expect(readFileSync(target, "utf8")).toBe("preserve");
+      } finally {
+        name?.mockRestore();
+        fsModule.unlinkSync(link);
+        if (linked === "folder") renameSync(saved, dir);
+      }
+    });
+  }
+
   it("permanently archives failed VoiceBar STT before another capture overwrites recovery", async () => {
     vadProcessSpy!.mockResolvedValue(0.95);
     const chunks = Array.from({ length: 24 }, () => makePcmChunk(1800));
@@ -3618,6 +3942,23 @@ describe("input recording durability", () => {
 
   // c8-M3: a recorder that reports CoreAudio overruns leaves that fact on the take.
   const OVERRUN = "rec WARN coreaudio: coreaudio: unhandled buffer overrun.  Data discarded.\n";
+  for (const afterMs of [undefined, 400]) {
+    it(`archive recovery keeps overruns on stream failure (delay ${afterMs ?? 0})`, async () => {
+      vadProcessSpy!.mockResolvedValue(0.95);
+      const recorder = installFakeRecorder(liveChunks(24), true, undefined, { writes: [OVERRUN], afterMs });
+      const { waitForInput } = await import("../input");
+      const pending = waitForInput(2_000, "standard", true, { archiveSource: "voicebar" });
+      await waitUntil(() => existsSync(retainedPath) && readWavDataSize(retainedPath) === 24 * VAD_CHUNK_BYTES, "PCM retained");
+      recorder.fail();
+      await expect(pending).rejects.toThrow("synthetic stream failure");
+      const [audio] = capturedVoiceBarAudio();
+      expect(readWavDataSize(audio)).toBe(24 * VAD_CHUNK_BYTES);
+      const metadata = () => voiceBarArchiveMetadata(audio);
+      if (afterMs) await waitUntil(() => !!metadata().capture_overruns, "late overrun", 1500);
+      expect(metadata().capture_overruns).toEqual({ count: 1 });
+      expect(metadata().capture_overrun_note).toContain("dropped audio");
+    });
+  }
   for (const timing of ["during the take", "after the row exists"] as const) {
     it(`c8-M3 records recorder overruns in the archive (${timing}) and says audio was dropped`, async () => {
       vadProcessSpy!.mockResolvedValue(0.95);
@@ -4468,6 +4809,146 @@ describe("input recording durability", () => {
     expect(metadata.processing_duration_ms).not.toBe(53700);
   });
 
+  it("offers a retained-only latest result for copy without claiming an archive or a paste", async () => {
+    const { retainLastCaptureForRecovery } = await import("../input");
+    const { handleSocketCommand } = await import("../socket-handlers");
+    const { setRecordingState } = await import("../recording-state");
+    const wav = Buffer.from(makeWav(makePcmChunk(1800)));
+    retainLastCaptureForRecovery(wav, "dictation");
+    setRecordingState("idle");
+    const id = "retained-only-copy";
+    backendText = "Keep these words.";
+    expect(await handleSocketCommand({ cmd: "retranscribe_last", id })).toMatchObject({ outcome: "accept" });
+    await waitUntil(() => broadcasts.some(e => e.state === "idle" && e.recording_jobs?.length === 0), "latest settled");
+    expect(readFileSync(retainedPath)).toEqual(wav);
+    expect(broadcasts.filter(e => e.type === "error" || e.type === "archive_metadata_updated")).toEqual([]);
+    const finals = broadcasts.filter(e => e.type === "transcription");
+    expect(finals).toHaveLength(1);
+    const final = JSON.parse(JSON.stringify(finals[0]));
+    expect(final).toMatchObject({ take_id: id, job_kind: "history", text: backendText });
+    expect(final.recording_path).toBeUndefined();
+    expect(final.recording_created_at).toBeUndefined();
+    expect(final.recording_is_latest).toBeUndefined();
+    expect(final.delivery_id).toBeUndefined();
+    expect(final.dictation_receipt).toBeUndefined();
+    expect(final.unsaved_recovery).toEqual({});
+  });
+
+  it.each(["empty", "previous", "saved"])("retranscribe_last History job delivers one result for %s archive", async mode => {
+    const { linkRetainedCaptureToArchive } = await import("../input");
+    const { handleSocketCommand } = await import("../socket-handlers");
+    const { parseCommand } = await import("../socket-protocol");
+    const { setRecordingState } = await import("../recording-state");
+    const id = `recover-${mode}`;
+    const createdAt = "2026-06-25T10:11:12.000Z";
+    const dir = join(process.env.QA_VOICE_RECORDINGS_DIR!, "2026-06-25", "2026-06-25T10-11-12-000Z-abcd1234");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const audio = join(dir, "audio.wav");
+    const metadata = join(dir, "metadata.json");
+    const transcript = join(dir, "voicelayer-transcript.txt");
+    const wav = Buffer.from(makeWav(makePcmChunk()));
+    const previous = JSON.stringify({
+      source: "voicebar", created_at: createdAt, mode: "ptt",
+      ...(mode === "previous" ? { transcription_status: "transcribed", voicelayer_transcript_chars: 9 }
+        : { transcription_status: "captured", not_transcribed_reason: "silent-input" }),
+    });
+    writeFileSync(audio, wav);
+    writeFileSync(retainedPath, wav);
+    writeFileSync(metadata, previous);
+    if (mode === "previous") writeFileSync(transcript, "Old text.");
+    linkRetainedCaptureToArchive(audio);
+    setRecordingState("idle");
+    const expected = "Keep these words.";
+    backendText = expected;
+    const rename = fsModule.renameSync;
+    let textAtFault: string | undefined;
+    const spy = spyOn(fsModule, "renameSync").mockImplementation((from, to) => {
+      if (to === metadata && mode !== "saved") {
+        textAtFault = readFileSync(transcript, "utf8");
+        throw new Error(`synthetic failure ${metadata} ${textAtFault}`);
+      }
+      rename(from, to);
+    });
+    const log = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const command = parseCommand(JSON.stringify({ cmd: "retranscribe_last", id }));
+      expect(await handleSocketCommand(command!)).toMatchObject({ command: "retranscribe_last", id, outcome: "accept" });
+      await waitUntil(() => broadcasts.some(e => e.state === "idle" && e.recording_jobs?.length === 0), "History job settlement");
+      const diagnostics = log.mock.calls.flat().join("\n");
+      expect(diagnostics).not.toContain(expected);
+      expect(diagnostics).not.toContain(tmpRoot);
+    } finally { log.mockRestore(); spy.mockRestore(); }
+
+    expect(backendTranscribeCalls).toBe(1);
+    expect(readFileSync(audio)).toEqual(wav);
+    expect(readFileSync(retainedPath)).toEqual(wav);
+    const finals = broadcasts.filter(e => e.type === "transcription");
+    expect(finals).toHaveLength(1);
+    const final = finals[0];
+    expect(final).toMatchObject({ job_kind: "history", take_id: id, text: expected });
+    expect(final.delivery_id).toBeUndefined();
+    expect(final.dictation_receipt).toBeUndefined();
+    expect(broadcasts.indexOf(final)).toBeLessThan(broadcasts.findIndex(e => e.recording_jobs?.length === 0));
+    const errors = broadcasts.filter(e => e.type === "error");
+    if (mode === "saved") {
+      expect(errors).toHaveLength(0);
+      expect(final).toMatchObject({ recording_path: audio, recording_created_at: createdAt, recording_is_latest: true });
+      expect(final.unsaved_recovery).toBeUndefined();
+      expect(readFileSync(transcript, "utf8")).toBe(expected);
+      expect(JSON.parse(readFileSync(metadata, "utf8")).transcription_status).toBe("transcribed");
+      return;
+    }
+    expect(textAtFault).toBe(expected);
+    expect(readFileSync(metadata, "utf8")).toBe(previous);
+    if (mode === "previous") expect(readFileSync(transcript, "utf8")).toBe("Old text.");
+    else expect(existsSync(transcript)).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toMatchObject({ job_kind: "history", take_id: id, recoverable: true });
+    expect(errors[0].message).toContain("archive finalization failed");
+    expect(errors[0].message).not.toContain(tmpRoot);
+    expect(errors[0].message).not.toContain(expected);
+    expect(broadcasts.indexOf(errors[0])).toBeLessThan(broadcasts.indexOf(final));
+    expect(metadataUpdates()).toHaveLength(0);
+    expect(final.recording_path).toBeUndefined();
+    expect(final.recording_created_at).toBeUndefined();
+    expect(final.recording_is_latest).toBeUndefined();
+    expect(final.unsaved_recovery).toEqual({ created_at: createdAt });
+  });
+
+  it.each(["legacy", "rename failure"])("retained recovery delivers once on %s", async mode => {
+    const expected = "Retained transcript.";
+    const audio = await silentVoiceBarArchive();
+    const metadata = join(dirname(audio), "metadata.json");
+    const transcript = join(dirname(audio), "voicelayer-transcript.txt");
+    const previous = readFileSync(metadata);
+    if (mode === "legacy") renameSync(metadata, metadata + ".saved");
+    broadcasts = [];
+    const { retranscribeLastCapture } = await import("../input");
+    const rename = fsModule.renameSync;
+    const spy = spyOn(fsModule, "renameSync").mockImplementation((from, to) => {
+      if (to === metadata) throw new Error("metadata unavailable");
+      rename(from, to);
+    });
+    try {
+      await expect(retranscribeLastCapture()).resolves.toBe(expected);
+    } finally { spy.mockRestore(); }
+    const finals = broadcasts.filter(event => event.type === "transcription");
+    expect(finals).toHaveLength(1);
+    expect(finals[0].text).toBe(expected);
+    if (mode === "legacy") {
+      expect(readFileSync(transcript, "utf8")).toBe(expected);
+      expect(finals[0].recording_path).toBe(audio);
+      expect(existsSync(metadata)).toBe(false);
+    } else {
+      expect(finals[0].recording_path).toBeUndefined();
+      expect(broadcasts).toContainEqual(expect.objectContaining({
+        type: "error", recoverable: true, message: expect.stringContaining("archive finalization failed"),
+      }));
+      expect(readFileSync(metadata)).toEqual(previous);
+      expect(existsSync(transcript)).toBe(false);
+    }
+  });
+
   it("retranscribeLastCapture updates the linked archive transcript and broadcasts recording_path", async () => {
     const archiveDir = join(
       process.env.QA_VOICE_RECORDINGS_DIR!,
@@ -4758,6 +5239,9 @@ describe("input recording durability", () => {
     );
     expect(backendTranscribedDataSize).toBe(16000 * 2 * 11);
     expect(readWavDataSize(retainedPath)).toBe(16000 * 2 * 11);
+    const finals = broadcasts.filter(event => event.type === "transcription");
+    expect(finals).toHaveLength(1);
+    expect(finals[0].unsaved_recovery).toBeUndefined();
   });
 
   it("linkRetainedCaptureToArchive does not throw when the retained WAV cannot be read", async () => {
@@ -4809,6 +5293,73 @@ describe("input recording durability", () => {
     expect(backendTranscribeCalls).toBe(0);
     expect(readFileSync(transcriptPath, "utf8")).toBe("Old riff transcript.");
   });
+
+  it.each(["replacement", "legacy link", "filtered result", "new retained take"])(
+    "linked Latest retry protects both takes during decode: %s", async scenario => {
+      const input = await import("../input");
+      const { runHistoryTranscription } = await import("../recording-jobs");
+      const dir = join(process.env.QA_VOICE_RECORDINGS_DIR!, "2026-06-25", "2026-06-25T10-11-12-000Z-abcd1234");
+      mkdirSync(dir, { recursive: true });
+      const audio = join(dir, "audio.wav"), meta = join(dir, "metadata.json");
+      const transcript = join(dir, "voicelayer-transcript.txt");
+      const a = Buffer.from(makeWav(makePcmChunk(1800))), b = Buffer.from(makeWav(makePcmChunk(600)));
+      writeFileSync(audio, a);
+      writeFileSync(meta, JSON.stringify({ source: "voicebar", mode: "vad" }));
+      input.retainLastCaptureForRecovery(a, "dictation");
+      input.linkRetainedCaptureToArchive(audio);
+      if (scenario === "legacy link") {
+        const link = `${retainedPath}.metadata.json`;
+        const metadata = JSON.parse(readFileSync(link, "utf8"));
+        delete metadata.archive_audio_sha256;
+        writeFileSync(link, JSON.stringify(metadata));
+      }
+      backendMode = "hang";
+      backendText = scenario === "filtered result" ? "" : "Words from A.";
+      if (!backendText) {
+        backendAttemptEvidence = { status: "EMPTY_RESPONSE", gateRemoval: { gate: "cjk-outro", removedSpans: 1, rawCharacters: 16 } };
+      }
+      const id = `linked-latest-${scenario.replaceAll(" ", "-")}`;
+      const job = runHistoryTranscription(id, () => input.retranscribeLastCapture());
+      await waitUntil(() => !!finishHangingTranscription, "A decoded");
+      const saved = "Only copy of B.";
+      const before = JSON.stringify({
+        source: "voicebar", mode: "vad", transcription_status: "transcribed", created_at: "2026-06-26T10:11:12.000Z",
+        voicelayer_transcript_chars: saved.length, audio_sha256: createHash("sha256").update(b).digest("hex"),
+      });
+      if (scenario === "new retained take") {
+        input.retainLastCaptureForRecovery(b, "dictation");
+      } else {
+        writeFileSync(audio, b);
+        writeFileSync(meta, before);
+        writeFileSync(transcript, saved);
+      }
+      finishHangingTranscription!();
+      expect(await job).toBe(backendText || null);
+      expect(backendTranscribedWav).toEqual(a);
+      const finals = broadcasts.filter(e => e.type === "transcription");
+      if (scenario === "new retained take") {
+        expect(readFileSync(retainedPath)).toEqual(b);
+        expect(readFileSync(audio)).toEqual(a);
+        expect(readFileSync(transcript, "utf8")).toBe(backendText);
+        expect(finals).toEqual([expect.objectContaining({ recording_path: audio, text: backendText })]);
+        expect(finals[0].unsaved_recovery).toBeUndefined();
+        return;
+      }
+      expect(readFileSync(retainedPath)).toEqual(a);
+      expect(readFileSync(audio)).toEqual(b);
+      expect([readFileSync(meta, "utf8"), readFileSync(transcript, "utf8")]).toEqual([before, saved]);
+      expect(metadataUpdates()).toEqual([]);
+      expect(finals).toHaveLength(backendText ? 1 : 0);
+      if (backendText) {
+        expect(finals[0]).toMatchObject({ take_id: id, job_kind: "history", text: backendText });
+        expect(finals[0].unsaved_recovery).toEqual({});
+        expect(finals[0].recording_path).toBeUndefined();
+        expect(finals[0].recording_created_at).toBeUndefined();
+        expect(finals[0].recording_is_latest).toBeUndefined();
+        expect(finals[0].delivery_id).toBeUndefined();
+      }
+    },
+  );
 
   it("retranscribeLastCapture refuses an archive whose audio no longer matches the retained capture", async () => {
     const archiveDir = join(
@@ -4985,6 +5536,121 @@ describe("input recording durability", () => {
       };
     }
 
+    it.each(["success", "rename", "partial", "collision"])("archive backup without links handles %s", async mode => {
+      const { updateArchivedTranscript } = await import("../input");
+      const { archiveDir } = writeAskArchive();
+      const metadata = join(archiveDir, "metadata.json");
+      const transcript = join(archiveDir, "voicelayer-transcript.txt");
+      const before = [readFileSync(transcript), readFileSync(metadata)];
+      const names = readdirSync(archiveDir).sort();
+      const write = fsModule.writeFileSync;
+      const rename = fsModule.renameSync;
+      let collision = "";
+      const links = spyOn(fsModule, "linkSync").mockImplementation((from, to) => {
+        if (mode === "collision" && from === metadata) {
+          collision = String(to);
+          write(collision, "unrelated", { flag: "wx" });
+        }
+        throw Object.assign(new Error("no links"), { code: "ENOTSUP" });
+      });
+      const writes = spyOn(fsModule, "writeFileSync").mockImplementation((path, data, options) => {
+        if (mode === "partial" && typeof path === "number" && data instanceof Uint8Array && before[1].equals(data)) {
+          write(path, data.subarray(0, 10));
+          throw new Error("partial backup");
+        }
+        write(path, data, options);
+      });
+      const renames = spyOn(fsModule, "renameSync").mockImplementation((from, to) => {
+        if (mode === "rename" && to === metadata) throw new Error("metadata rename");
+        rename(from, to);
+      });
+      const save = () => updateArchivedTranscript(join(archiveDir, "audio.wav"), "New words.", {
+        backend: "fixture", languageMode: "auto",
+      });
+      try {
+        if (mode === "success") save();
+        else expect(save).toThrow(mode === "rename" ? "metadata rename" : mode === "partial" ? "partial backup" : "EEXIST");
+        expect(links).toHaveBeenCalledTimes(2);
+        if (mode === "partial" || mode === "collision") expect(renames).not.toHaveBeenCalled();
+      } finally { links.mockRestore(); writes.mockRestore(); renames.mockRestore(); }
+      if (mode === "success") {
+        expect(readFileSync(transcript, "utf8")).toBe("New words.");
+        expect(JSON.parse(readFileSync(metadata, "utf8")).backend).toBe("fixture");
+      } else expect([readFileSync(transcript), readFileSync(metadata)]).toEqual(before);
+      if (collision) expect(readFileSync(collision, "utf8")).toBe("unrelated");
+      expect(readdirSync(archiveDir).filter(name => name !== basename(collision)).sort()).toEqual(names);
+    });
+
+    for (const kind of ["Ask", "History", "History with saved text"]) {
+      it(`archive recovery preserves ${kind} on metadata rename failure`, async () => {
+        const input = await import("../input");
+        const dir = kind === "Ask" ? writeAskArchive({ transcript: null }).archiveDir : dirname(await silentVoiceBarArchive());
+        const audio = join(dir, "audio.wav");
+        const metadata = join(dir, "metadata.json");
+        const transcript = join(dir, "voicelayer-transcript.txt");
+        if (kind === "History with saved text") {
+          writeFileSync(transcript, "Previous.");
+          writeFileSync(metadata, JSON.stringify({
+            ...voiceBarArchiveMetadata(audio), transcription_status: "transcribed",
+            backend: "old-stt", voicelayer_transcript_chars: 9,
+          }));
+        }
+        const snapshot = () => [readFileSync(audio), readFileSync(metadata), existsSync(transcript) ? readFileSync(transcript) : null];
+        const before = snapshot();
+        const rename = fsModule.renameSync;
+        let injected = false;
+        const spy = spyOn(fsModule, "renameSync").mockImplementation((from, to) => {
+          if (to === metadata && ["fixture", "fake-stt"].includes(JSON.parse(readFileSync(from, "utf8")).backend)) {
+            injected = true;
+            throw new Error("synthetic metadata rename");
+          }
+          rename(from, to);
+        });
+        let failure: unknown;
+        try {
+          if (kind === "Ask") input.finalizeVoiceAskArchive(dir, { transcript: "Synthetic answer.", backend: "fixture" });
+          else await input.retranscribeRecordingCapture(audio);
+        } catch (error) { failure = error; }
+        finally { spy.mockRestore(); }
+        expect(injected).toBe(true);
+        expect(snapshot()).toEqual(before);
+        expect(String(failure)).toContain("synthetic metadata rename");
+        expect(broadcasts.some(e => e.type === "transcription")).toBe(false);
+      });
+    }
+
+    it.each(["voice_ask", "voicebar"] as const)("archive recovery removes a partial %s decoder WAV on ENOSPC", async source => {
+      const audio = makePttWavWithLongQuietTail();
+      const audioPath = source === "voice_ask"
+        ? join(writeAskArchive({ audio }).archiveDir, "audio.wav")
+        : await silentVoiceBarArchive();
+      if (source === "voicebar") writeFileSync(audioPath, audio);
+      const metadataPath = join(dirname(audioPath), "metadata.json");
+      const previous = readFileSync(metadataPath);
+      const { retranscribeRecordingCapture } = await import("../input");
+      const media = dirname(paths.recordingFilePath(1, 1));
+      paths.requireMediaDirectory();
+      const copies = () => readdirSync(media).filter(name => name.startsWith("voicelayer-recording-")).sort();
+      const before = copies();
+      const write = fsModule.writeFileSync;
+      let injected = false;
+      const spy = spyOn(fsModule, "writeFileSync").mockImplementation((path, data, options) => {
+        if (data instanceof Uint8Array && Buffer.from(data.subarray(0, 4)).toString() === "RIFF") {
+          write(path, data.subarray(0, 12), options);
+          injected = true;
+          throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+        }
+        write(path, data, options);
+      });
+      try {
+        await expect(retranscribeRecordingCapture(audioPath)).rejects.toThrow("private transcription copy");
+      } finally { spy.mockRestore(); }
+      expect(readFileSync(audioPath).equals(audio)).toBe(true);
+      expect(injected).toBe(true);
+      expect(copies()).toEqual(before);
+      expect(readFileSync(metadataPath).equals(previous)).toBe(true);
+    });
+
     it("successful Ask re-transcribe clears the previous gate-removal note from History", async () => {
       const archive = writeAskArchive();
       const capturedBuild = { version: "2.2.0", git_commit: "c".repeat(40), build_time_utc: "2026-11-01T00:00:00Z", source: "VoiceBar.Info.plist" };
@@ -5132,6 +5798,42 @@ describe("input recording durability", () => {
         ),
       });
     });
+
+    for (const outcome of ["empty", "words", "cancelled abort", "independent abort"]) {
+      it(`Ask History retry: ${outcome} preserves the saved answer`, async () => {
+        const { runHistoryTranscription, cancelRecordingJob, recordingJobsSnapshot } = await import("../recording-jobs");
+        const { retranscribeRecordingCapture } = await import("../input");
+        const { archiveDir, audio, transcript } = writeAskArchive();
+        const audioPath = join(archiveDir, "audio.wav");
+        const metadata = join(archiveDir, "metadata.json");
+        const before = readFileSync(metadata, "utf8");
+        const id = `ask-history-${outcome.replace(" ", "-")}`;
+        backendMode = outcome.endsWith("abort") ? "hang-then-abort" : "hang";
+        backendText = outcome === "empty" ? "" : "Late Ask words.";
+        if (!backendText) {
+          backendAttemptEvidence = { status: "EMPTY_RESPONSE", gateRemoval: { gate: "cjk-outro", removedSpans: 1, rawCharacters: 16 } };
+        }
+        const work = runHistoryTranscription(id, () => retranscribeRecordingCapture(audioPath));
+        await waitUntil(() => finishHangingTranscription !== undefined, "Ask History decode");
+        const cancelled = outcome !== "independent abort";
+        if (cancelled) expect(cancelRecordingJob(id)).toBe("job");
+        finishHangingTranscription!();
+        const [result] = await Promise.allSettled([work]);
+        const effects = broadcasts.filter(event =>
+          ["archive_metadata_updated", "transcription", "error"].includes(event.type));
+        expect(recordingJobsSnapshot().recording_jobs).toEqual([]);
+        expect(readFileSync(audioPath)).toEqual(audio);
+        expect(readFileSync(join(archiveDir, "voicelayer-transcript.txt"), "utf8")).toBe(transcript);
+        if (cancelled) {
+          expect({ result, metadata: readFileSync(metadata, "utf8"), effects })
+            .toEqual({ result: { status: "fulfilled", value: null }, metadata: before, effects: [] });
+        } else {
+          expect(result).toMatchObject({ status: "rejected", reason: { name: "AbortError", message: "Ask backend aborted" } });
+          expect(effects).toEqual([expect.objectContaining({ type: "error", take_id: id, message: "Ask backend aborted", recoverable: true })]);
+          expect(readFileSync(metadata, "utf8")).toBe(before);
+        }
+      });
+    }
 
     it("blocks voice_speak while exact-path History retranscription is pending", async () => {
       const archive = writeAskArchive();
@@ -5787,16 +6489,11 @@ describe("input recording durability", () => {
         fsModule,
         "writeFileSync",
       ).mockImplementation(
-        ((path: any, ...args: any[]) => {
-          if (
-            typeof path === "string" &&
-            // AIDEV-NOTE: R-014 — the working copy follows the (now overridable)
-            // ephemeral root, so match on paths.TMP_ROOT, not a literal /tmp.
-            path.startsWith(`${paths.TMP_ROOT}/voicelayer-recording-`)
-          ) {
+        ((path, data, options) => {
+          if (typeof path === "number" && data instanceof Uint8Array && Buffer.from(data).equals(archive.audio)) {
             throw new Error("injected working-copy write failure");
           }
-          return (originalWrite as any)(path, ...args);
+          return originalWrite(path, data, options);
         }) as typeof fsModule.writeFileSync,
       );
       const { retranscribeVoiceAskArchive } = await import("../input");
@@ -5806,7 +6503,7 @@ describe("input recording durability", () => {
 
       try {
         await expect(retranscribeVoiceAskArchive(archive.id)).rejects.toThrow(
-          "injected working-copy write failure",
+          "Cannot prepare private transcription copy",
         );
       } finally {
         workingCopyWriteSpy.mockRestore();

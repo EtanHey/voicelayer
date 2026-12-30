@@ -68,9 +68,9 @@ The think log is a simple markdown file:
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `QA_VOICE_THINK_FILE` | `/tmp/voicelayer-thinking.md` | Path to the thinking log |
+| `QA_VOICE_THINK_FILE` | `~/.local/state/voicelayer/media/voicelayer-thinking.md` | Path to the thinking log |
 
-To persist the log across reboots, set `QA_VOICE_THINK_FILE` to a non-`/tmp` path:
+The default log persists across reboots. To keep it in another folder, set `QA_VOICE_THINK_FILE` to an absolute path in an existing folder you own.
 
 ```json
 {
@@ -92,8 +92,8 @@ Open the think file in a split-screen editor while your Claude Code session runs
 
 ```bash
 # Watch for updates in real-time
-tail -f /tmp/voicelayer-thinking.md
+tail -f ~/.local/state/voicelayer/media/voicelayer-thinking.md
 
 # Or open in your editor's split pane
-code /tmp/voicelayer-thinking.md
+code ~/.local/state/voicelayer/media/voicelayer-thinking.md
 ```

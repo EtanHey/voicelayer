@@ -667,20 +667,18 @@ export function cleanupTranscriptionText(
     // Speech repetitions, stutters and retractions remain preserved.
   };
   // A text-only duplicate can be a real restart ("I I", "the the").
-  const normalized = applyRules(trimmed, rulesConfig, cleaned => normalizeCanonicalTerms(
-    normalizeConversationalOne(cleaned),
-    buildCanonicalTermPatterns({
-      ...aliases,
-      ...Object.fromEntries((snapshot?.entries ?? []).filter((entry) => entry.cleanup_spelling).map((entry) => [entry.canonical, entry.cleanup_spelling!])),
-    }),
-  ));
-  const pathNormalized = normalizePathTokens(normalized, commands);
-  const sentenceCased = normalizeSentenceStarts(pathNormalized);
-  // Must run LAST: after the canonical-term pass folds "voice layer Codex"
-  // into the camelCase agent token, and after auto-cap/sentence-start so the
-  // re-emitted lowercase flags are never re-uppercased downstream.
-  const flagNormalized = normalizeAgentSpawnFlags(sentenceCased);
-  return isMeaningfulTranscription(flagNormalized) ? flagNormalized : "";
+  const terms = buildCanonicalTermPatterns({
+    ...aliases,
+    ...Object.fromEntries((snapshot?.entries ?? []).filter((entry) => entry.cleanup_spelling).map((entry) => [entry.canonical, entry.cleanup_spelling!])),
+  });
+  return applyRules(trimmed, rulesConfig,
+    cleaned => normalizeCanonicalTerms(normalizeConversationalOne(cleaned), terms),
+    normalized => {
+      // Resolve paths and agent flags before even a verified filler comma can go.
+      const sentenceCased = normalizeSentenceStarts(normalizePathTokens(normalized, commands));
+      const flags = normalizeAgentSpawnFlags(sentenceCased);
+      return isMeaningfulTranscription(flags) ? flags : "";
+    });
 }
 
 function isAggressiveFillerRemovalEnabled(env: STTCleanupEnv): boolean {
@@ -720,7 +718,7 @@ function normalizeAgentSpawnFlags(text: string): string {
 
 function normalizeConversationalOne(text: string): string {
   return text
-    .replace(/\b1(?=\s+more\b)/giu, "one")
+    .replace(/(?<!\d\.)\b1(?=\s+more\b)/giu, "one")
     .replace(/\b(other)\s+1\b/giu, "$1 one");
 }
 
@@ -767,9 +765,16 @@ export function normalizePathTokens(text: string, commands: ReadonlySet<string> 
     (_match, preposition: string) => `${preposition} `,
   );
 
-  result = result.replace(/~\s*\/[^,;!?]*/gu, (match) =>
-    joinPathSeparators(match, commands).toLowerCase(),
-  );
+  result = result.replace(/~\s*\/[^,;!?]*/gu, (match) => {
+    // A dash alone may still be a path join. Require a command cue and
+    // a following option before protecting the prose and command verbatim.
+    const cue = match.search(/\s(?:run|execute|git|rg|grep)\s/iu);
+    if (cue >= 0 && /\s--?[A-Za-z]/u.test(match.slice(cue))) {
+      const end = match.search(/(?<![\/\s-])\s+(?=[^\s\/-])/u);
+      if (end >= 0) return joinPathSeparators(match.slice(0, end), commands).toLowerCase() + match.slice(end);
+    }
+    return joinPathSeparators(match, commands).toLowerCase();
+  });
 
   result = replacePathTokenSpans(result, (match) => {
       if (/^\/[A-Za-z0-9-]+$/u.test(match.trim())) return match;

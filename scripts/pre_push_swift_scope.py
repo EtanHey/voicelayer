@@ -47,8 +47,10 @@ REACHES_SWIFT = frozenset({
     "scripts/verify-notch-teleprompter-dismissal.sh",
     "tests/fixtures/e2e-2.4/",
     # Run by the clone engine fixture (Fixtures/clone-engine-fake.py).
+    "src/mlx_start.py",
     "src/tts_clone_runtime.py",
     "src/tts_daemon.py",
+    "src/tts_stream.py",
     # Run through `bun -e` by a Swift test, with everything these files import.
     "src/abort.ts",
     "src/bun-test-process.ts",

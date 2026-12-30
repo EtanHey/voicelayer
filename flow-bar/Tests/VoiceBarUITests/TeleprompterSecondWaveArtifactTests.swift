@@ -87,7 +87,6 @@ final class TeleprompterSecondWaveArtifactTests: XCTestCase {
                 hotkeyPhase: state.hotkeyPhase,
                 hotkeyEnabled: state.hotkeyEnabled,
                 errorMessage: state.errorMessage,
-                commandModeState: state.commandModeState,
                 activeClipMarker: state.activeClipMarker
             ),
             "Copied"

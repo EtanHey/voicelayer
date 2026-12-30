@@ -1,5 +1,7 @@
 # M1 Pro Homebrew VoiceBar Runbook
 
+> Written for version 2.2.7.
+
 Use this when bringing the M1 Pro onto the same VoiceLayer/VoiceBar line and
 personal voice settings as this Mac.
 
@@ -113,16 +115,15 @@ done
 
 ## 3. Install Or Upgrade With Homebrew
 
-**One command, from any starting state:**
+**When the CLI is installed**
 
 ```bash
 voicelayer update
 ```
 
-That is the whole procedure. It is idempotent — running it twice is a no-op — and it is correct
-whether the Mac has a clean registration, a stale one, an unmanaged hand-placed bundle, or nothing
-at all. It refreshes the tap explicitly, detects drift, repairs it without sudo, and ends by
-printing a green summary (or failing loudly).
+The updater refreshes the tap and checks registration against disk. A repeat
+run can acquire another lease and restart VoiceBar. If legacy bootstrap is
+required, follow the supervised instructions in a local terminal on the M1.
 
 If `voicelayer` is not installed yet, bootstrap it once:
 
@@ -183,9 +184,7 @@ actually worked on 2026-08-19:
 bash flow-bar/build-app.sh --install-path "$PWD/.build.noindex/VoiceBar-dev.app"
 ```
 
-Deliberately swapping the resident app to test a branch build (the lifecycle in `AGENTS.md`) is
-still possible with `VOICEBAR_ALLOW_BREW_MANAGED_INSTALL=1`; it warns that brew's ledger is now
-stale and tells you to run `voicelayer update` to put the Mac back.
+Keep the resident app under Homebrew control. Use `voicelayer update` to reconcile registration and disk.
 
 Verify the tap line before proceeding:
 
@@ -271,8 +270,9 @@ Then verify the real user path:
 1. `voice_speak("M1 VoiceLayer verify")` produces audible speech on the M1.
 2. F5 -> speak -> paste works into a focused text field.
 3. A cloned voice such as `theo-n4a` renders from the synced voice profiles.
-4. Agent MCP config connects through `socat STDIO UNIX-CONNECT:/tmp/voicelayer-mcp.sock`
-   with exactly two socat addresses and no trailing `-`.
+4. With VoiceBar’s daemon already listening, verify the [MCP bridge](architecture.md).
+   The fallback `socat STDIO UNIX-CONNECT:/tmp/voicelayer-mcp.sock` also
+   needs a listener and does not reconnect.
 
 The M1 is green only after all four runtime checks pass.
 

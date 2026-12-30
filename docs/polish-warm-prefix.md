@@ -6,8 +6,12 @@ Prefix warming defaults on. With polish and its recording-start warm-up enabled,
 
 ## Managed launch
 
-On macOS 15+, Parakeet and managed copy-ahead polish (MLX-LM 0.31.3 with MLX 0.31.2) request GPU residency for ten minutes after load or priming and after each use. Set `VOICELAYER_STT_HOLD_MEMORY=0` to disable both holds.
+On macOS 15+, Parakeet and managed copy-ahead polish (MLX-LM 0.31.3 with MLX 0.31.2 or 0.32.0) request GPU residency for ten minutes after load or priming and after each use. Set `VOICELAYER_STT_HOLD_MEMORY=0` to disable both holds.
 Allow roughly 5 GiB combined. Each requests active bytes plus 64 MiB, capped at one eighth of Metal’s recommended working set. Parking and idle unload still take precedence.
+
+After a warning releases polish, the daemon waits six minutes from the latest warning, beyond the five-minute window for repeated warnings. It remembers a boot or return during that wait. Critical pressure cancels recovery. When a background start is due, the daemon checks the current macOS pressure level asynchronously. Any level other than 1 defers the start for another minute. An unreadable level permits the start after the quiet interval. A recovery prime leaves GPU memory unwired until the first real request starts the ten-minute hold.
+
+Parakeet uses MLX Metal 0.32.4 or later to renew residency every 1.5 seconds. The native thread stays alive with the device and skips empty sets once the worker restores the default zero wired limit. Older or unidentified runtimes and managed polish use a half-second Python heartbeat during the hold.
 
 When the daemon starts with someone present, and on return from away, it starts the local polish server in the background alongside the recognizer. A take shares that launch. The launcher binds a system-assigned loopback port and reports it to the daemon over a pipe. The daemon sends managed requests only to that child, which exits when its input pipe closes. Maintenance leaves F5 free and does not move the voice activity clock. Boot while away skips this work. Model polish off, a custom endpoint or socket, `VOICELAYER_STT_POLISH_WARMUP=0` and Unload when idle all disable the early start. A refusal leaves only that step due for retry. A failed launch waits for demand or a new return. Parking or switching polish off cancels a pending start.
 

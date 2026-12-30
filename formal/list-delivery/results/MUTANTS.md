@@ -6,6 +6,7 @@
 | ExactlyOneOutcome | NoQuitReceipt, PartialPosted, TwoReceipts, PartialUnsupported |
 | MainNeverWaits | MainWait |
 | NoAXAfterExpiry | LateAX, LateRead |
+| NoBlindBatch | LeadInFallback |
 | NoLostCharacter | DropUnknown, ForeignRead, PreBreak |
 | NoPostToChangedApp | BatchUnguarded, CheckAwaitPost, FallbackUnguarded, FirstUnguarded |
 | NoSegmentWithoutFreshCheck | AgedCheck, Stale |

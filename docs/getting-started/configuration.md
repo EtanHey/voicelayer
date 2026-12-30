@@ -71,7 +71,7 @@ Silence detection is configured per-call via the `silence_mode` parameter on `vo
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `QA_VOICE_THINK_FILE` | `/tmp/voicelayer-thinking.md` | Path for the think mode markdown log |
+| `QA_VOICE_THINK_FILE` | `~/.local/state/voicelayer/media/voicelayer-thinking.md` | Path for the think mode markdown log |
 
 ## Per-Mode Speech Rates
 
@@ -129,12 +129,14 @@ You can override per-call by passing the `rate` parameter to any TTS tool.
 
 ## File Paths
 
-VoiceLayer uses `/tmp` for all runtime files:
+VoiceLayer keeps decoder copies, replay audio and notes in the `media` folder under `VOICELAYER_STATE_DIR` (default `~/.local/state/voicelayer`). The replay list starts empty after this update. Earlier files stay in place.
 
 | File | Purpose |
 |------|---------|
 | `/tmp/voicelayer-session.lock` | Session booking lockfile |
 | `/tmp/voicelayer-stop` | User stop signal (touch to end) |
 | `/tmp/voicelayer-tts-*.mp3` | Temporary TTS audio (auto-cleaned) |
-| `/tmp/voicelayer-recording-*.wav` | Temporary recording (auto-cleaned) |
-| `/tmp/voicelayer-thinking.md` | Think mode log (persistent until cleared) |
+| `~/.local/state/voicelayer/media/voicelayer-recording-*.wav` | Temporary decoder copies. At startup the daemon removes copies older than three days. |
+| `~/.local/state/voicelayer/media/voicelayer-history.json` | Replay list for the last 20 entries |
+| `~/.local/state/voicelayer/media/voicelayer-history-*.mp3` | Replay audio |
+| `~/.local/state/voicelayer/media/voicelayer-thinking.md` | Think mode log (persistent until cleared) |

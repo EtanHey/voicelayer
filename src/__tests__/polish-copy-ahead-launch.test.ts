@@ -261,8 +261,9 @@ if "--help" in sys.argv:
       expect(crashes()).toBe(1);
     });
 
-    it.each(["report", "wait", "probe", "cancel", "shutdown", "stock exits"])("handles a crash at the startup deadline: %s", async phase => {
+    it.each(["report", "wait", "probe", "cancel", "shutdown", "stock exits", "pressure recovery"])("handles a crash at the startup deadline: %s", async phase => {
       const { commands, credentials, options, crashNow } = await manager(() => false);
+      if (phase === "pressure recovery") options.pressure = { allowed: () => true, recoveryMs: 360_000 };
       const stockReady = Promise.withResolvers<boolean>();
       let now = Date.now();
       const clock = spyOn(Date, "now").mockImplementation(() => now);
@@ -299,6 +300,10 @@ if "--help" in sys.argv:
         }
         // The first caller timed out even though the replacement is still held.
         expect(result.status).toBe("timeout");
+        if (phase === "pressure recovery") {
+          expect(commands).toEqual([true]);
+          return;
+        }
         expect(commands).toEqual([true, false]);
         const joined = ensureSTTPolishServer(options);
         if (phase === "stock exits") {

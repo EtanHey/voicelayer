@@ -18,3 +18,9 @@ export function withChildFixtureEnv<T>(env: NodeJS.ProcessEnv, spawn: () => T): 
     }
   }
 }
+
+/** Put saved values back into the one real environment. Never assign a copy to process.env itself. */
+export function restoreEnv(saved: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) if (!(key in saved)) delete process.env[key];
+  Object.assign(process.env, saved);
+}

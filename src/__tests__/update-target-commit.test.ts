@@ -4,10 +4,11 @@
 // Safety: every spawn gets a strict fake `brew`, both first on PATH and as
 // BREW_CASK_SYNC_BREW_BIN; any verb not allowed below is logged and fails.
 import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
+import { fixtureGitEnv } from "./setup/git-env";
 
 const script = join(import.meta.dir, "../../scripts/voicelayer-update.sh");
 const TARGET = "1d74e66e8" + "c".repeat(31);
@@ -333,24 +334,270 @@ test("dry run warns that a different explicit target would be refused", () => {
   expect(stdout).toContain("a real run would refuse");
 });
 
-test("checkout build without a target refuses with the exact next step, before the gate", () => {
+function checkout() {
   const root = mkdtempSync(join(bundleFixtureRoot(), "update-target-checkout-"));
   roots.push(root);
-  const calls = join(root, "calls");
+  const remote = join(root, "remote"), local = join(root, "checkout");
+  const calls = join(root, "calls"), harness = join(root, "update.sh");
   writeFileSync(calls, "");
   const { bin, brew } = strictBrew(root);
-  const body = `source "$1"
+  const isolated = fixtureGitEnv();
+  const env = {
+    ...isolated, HOME: root, PATH: `${bin}:${isolated.PATH}`, BREW_CASK_SYNC_BREW_BIN: brew,
+    GIT_ALLOW_PROTOCOL: "file", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+    GIT_AUTHOR_DATE: "2025-01-01T00:00:00Z", GIT_COMMITTER_DATE: "2025-01-01T00:00:00Z",
+    CALLS: calls, REMOTE: remote, CHECKOUT: local, UPDATER: script,
+    GIT_AUTHOR_NAME: "Fixture", GIT_AUTHOR_EMAIL: "fixture@example.invalid",
+    GIT_COMMITTER_NAME: "Fixture", GIT_COMMITTER_EMAIL: "fixture@example.invalid",
+    VOICELAYER_UPDATE_TEST_BREW_CASK_INSTALLED: "0", VOICELAYER_UPDATE_TEST_INSTALL_TYPE: "",
+    VOICELAYER_INSTALL_OPERATION: "", VOICELAYER_UPDATE_DRY_RUN_COMMANDS: "0",
+    VOICELAYER_UPDATE_PINNED_OFFER: "", VOICELAYER_SUPERVISED_BOOTSTRAP: "", VOICELAYER_GATE_RESTORE_APP: "",
+  };
+  function git(dir: string, ...args: string[]) {
+    // isolation-exempt: fixtureGitEnv preserves preload isolation and removes inherited Git repository selectors
+    const r = Bun.spawnSync(["git", "-C", dir, ...args], { env, stderr: "pipe" });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    return r.stdout.toString().trim();
+  }
+  const commit = (dir: string, message: string) => git(dir, "commit", "--allow-empty", "-qm", message);
+  const head = (dir: string) => git(dir, "rev-parse", "HEAD");
+  git(root, "init", "-q", "-b", "main", remote);
+  writeFileSync(join(remote, "tracked.txt"), "initial");
+  git(remote, "add", "tracked.txt");
+  commit(remote, "initial");
+  git(root, "clone", "-q", remote, local);
+  // Re-enter in a fresh shell as the gate does. Only Git runs for real.
+  writeFileSync(harness, `source "$UPDATER"
+PACKAGE_ROOT="$CHECKOUT"
 print_plan() { :; }; validate_args() { :; }; ensure_command() { :; }
-detect_install_type() { echo git-checkout; }; voicebar_app_update_mode() { echo local-build; }
-vl_update_gate() { echo gate >> "$CALLS"; exit 0; }
-main`;
-  const r = Bun.spawnSync(["bash", "-c", body, "_", script], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, BREW_CASK_SYNC_BREW_BIN: brew, CALLS: calls,
-      VOICELAYER_UPDATE_TARGET_SHA: "", VOICELAYER_INSTALL_OPERATION: "", VOICELAYER_UPDATE_DRY_RUN_COMMANDS: "0" },
-    stdout: "pipe", stderr: "pipe" });
-  expect(r.exitCode).not.toBe(0);
-  expect(r.stderr.toString()).toContain("rev-parse @{u}");
-  expect(readFileSync(calls, "utf8")).toBe("");
+vl_update_gate() {
+  [[ -z "$VOICELAYER_INSTALL_OPERATION" ]] || return 0
+  echo "gate $VOICELAYER_UPDATE_TARGET_SHA $(git -C "$CHECKOUT" rev-parse HEAD)" >> "$CALLS"
+  if [[ "$MOVE" == 1 ]]; then git -C "$REMOTE" commit -q --allow-empty -m later; fi
+  export VOICELAYER_INSTALL_OPERATION=stub
+  exec bash "$0"
+}
+run_cmd() {
+  case "$1" in
+    git) "$@" ;;
+    bun) echo dependencies >> "$CALLS" ;;
+    env) echo "build $(git -C "$CHECKOUT" rev-parse HEAD)" >> "$CALLS" ;;
+    *) exit 98 ;;
+  esac
+}
+update_formula() { :; }; run_qwen3_model_step() { :; }; sync_personal_data() { :; }
+repair_and_verify_voicebar_hotkey_path() { :; }; verify_voicebar_stack() { :; }
+main "$@"`);
+  function run(target = "", move = false, dry = false) {
+    // isolation-exempt: fixtureGitEnv preserves preload isolation and removes inherited Git repository selectors
+    const r = Bun.spawnSync(["bash", harness, ...(dry ? ["--dry-run"] : [])], {
+      env: { ...env, VOICELAYER_UPDATE_TARGET_SHA: target, MOVE: move ? "1" : "0" },
+      stdout: "pipe", stderr: "pipe", timeout: 15000,
+    });
+    return { exit: r.exitCode, stderr: r.stderr.toString(), stdout: r.stdout.toString(),
+      lines: readFileSync(calls, "utf8").trim().split("\n").filter(Boolean) };
+  }
+  return { root, env, git, local, remote, commit, head, run };
+}
+
+// Real checkout preparation, gate controller, nested validation and completion.
+// Synthetic participants, dependencies and build. As in the real build, read HEAD late.
+function racingCheckout() {
+  const { root, env, git, local, remote, commit, head } = checkout();
+  const gate = join(root, "gate"), proof = join(root, "proof"), paused = join(root, "paused");
+  const harness = join(root, "voicelayer-update.sh"), runtime = join(root, "bin/controller");
+  mkdirSync(gate + ".admissions");
+  writeFileSync(gate, JSON.stringify({ version: 1, kind: "OPEN", generation: 0, released: null }));
+  writeFileSync(proof, JSON.stringify({ phase: "idle", ready: true }));
+  // The controller sees only synthetic process identities, never the host process table.
+  writeFileSync(join(root, "identity.js"), `
+    Bun.spawnSync = ([tool, flag, pid]) => {
+      if (tool !== "/bin/ps" || flag !== "-p") throw Error("unexpected controller probe");
+      return { exitCode: 0, stdout: "fixture-controller-" + pid };
+    };
+  `);
+  writeFileSync(runtime, `#!/bin/bash
+[[ "$1" == "$CHECKOUT/src/update-gate-installer.ts" ]] || exit 97
+shift
+exec "$RUNTIME" --preload "$HOME/identity.js" "$INSTALLER" "$@"
+`, { mode: 0o755 });
+  writeFileSync(harness, `source "$UPDATER"
+PACKAGE_ROOT="$CHECKOUT"
+SCRIPT_DIR="$HOME"
+print_plan() { :; }
+pause_at() {
+  [[ "$PAUSE" == "$1" ]] || return 0
+  echo "$1" > "$HOME/paused"
+  read -r -t 15 reply && [[ "$reply" == resume ]] || exit 96
+}
+vl_gate_capture_voicebar() { pause_at selected; }
+run_cmd() {
+  case "$1" in
+    bun) pause_at dependencies ;;
+    env)
+      pause_at build
+      stamp="$(git -C "$CHECKOUT" rev-parse HEAD)"
+      printf '{"phase":"idle","ready":true,"completion":{"ready":true,"installedSha":"%s"}}' "$stamp" > "$VOICELAYER_TEST_INSTALL_PROOF" ;;
+    *) exit 98 ;;
+  esac
+}
+update_formula() { :; }; run_qwen3_model_step() { :; }; sync_personal_data() { :; }
+repair_and_verify_voicebar_hotkey_path() { :; }; verify_voicebar_stack() { :; }
+main`);
+  function advance(value: string) {
+    writeFileSync(join(remote, "tracked.txt"), value);
+    git(remote, "add", "tracked.txt");
+    commit(remote, value);
+    return head(remote);
+  }
+  const snapshot = () => ({ head: head(local), file: readFileSync(join(local, "tracked.txt"), "utf8"),
+    upstream: git(local, "rev-parse", "@{u}") });
+  const state = () => JSON.parse(readFileSync(gate, "utf8"));
+  const runner = { ...env, RUNTIME: process.execPath, INSTALLER: join(import.meta.dir, "../update-gate-installer.ts"),
+    VOICELAYER_TEST_BUN_CANDIDATES: runtime, VOICELAYER_UPDATE_TARGET_SHA: "", VOICELAYER_UPDATE_OFFER_SCRIPT: "" };
+  return { gate, proof, paused, harness, advance, snapshot, state, runner };
+}
+
+for (const phase of ["selected", "dependencies", "build"]) {
+  test(`checkout refuses a competing update while the owner is paused at ${phase}`, async () => {
+    const f = racingCheckout(), x = f.advance("X");
+    const saved = { VOICELAYER_UPDATE_GATE_PATH: process.env.VOICELAYER_UPDATE_GATE_PATH,
+      VOICELAYER_TEST_INSTALL_PROOF: process.env.VOICELAYER_TEST_INSTALL_PROOF };
+    Object.assign(process.env, { VOICELAYER_UPDATE_GATE_PATH: f.gate, VOICELAYER_TEST_INSTALL_PROOF: f.proof });
+    try {
+      const other = () => Bun.spawnSync(["bash", f.harness], { env: { ...process.env, ...f.runner, PAUSE: "" },
+        stdout: "pipe", stderr: "pipe", timeout: 5000 });
+      const owner = Bun.spawn(["bash", f.harness], { env: { ...process.env, ...f.runner, PAUSE: phase },
+        stdin: "pipe", stdout: "ignore", stderr: "pipe" });
+      const error = new Response(owner.stderr).text();
+      try {
+        const deadline = Date.now() + 8000;
+        while (!existsSync(f.paused) && owner.exitCode === null && Date.now() < deadline) await Bun.sleep(10);
+        if (!existsSync(f.paused)) throw Error(owner.exitCode === null ? "owner did not pause" : await error);
+        expect(f.snapshot()).toEqual({ head: x, file: "X", upstream: x });
+        const before = f.state();
+        if (phase === "selected") expect(before.kind).toBe("OPEN");
+        else expect(before).toMatchObject({ kind: "COMMITTED", lease: { targetSha: x } });
+        const y = f.advance("Y");
+        expect(y).not.toBe(x);
+        const refused = other(), during = f.snapshot(), gateDuring = f.state();
+        owner.stdin.write("resume\n");
+        owner.stdin.end();
+        const exit = await owner.exited;
+        const stamp = JSON.parse(readFileSync(f.proof, "utf8")).completion?.installedSha;
+        expect({ competitor: refused.exitCode, refusal: refused.stderr.toString(), during, exit, stamp, admission: f.state().kind }).toEqual({
+          competitor: 1, refusal: expect.stringContaining("another update"),
+          during: { head: x, file: "X", upstream: x }, exit: 0, stamp: x, admission: "OPEN",
+        });
+        expect(gateDuring).toEqual(before);
+        expect(await error).toContain("admission OPEN");
+        expect(f.snapshot()).toEqual({ head: x, file: "X", upstream: x });
+        expect(existsSync(f.gate + ".controller")).toBe(false);
+        expect(f.state().released.targetSha).toBe(x);
+        expect(other().exitCode).toBe(0);
+        expect(f.snapshot()).toEqual({ head: y, file: "Y", upstream: y });
+        expect(f.state()).toMatchObject({ kind: "OPEN", generation: 2, released: { targetSha: y } });
+      } finally {
+        if (owner.exitCode === null) { owner.stdin.end(); await owner.exited; }
+      }
+    } finally { Object.assign(process.env, saved); }
+  }, 30_000);
+}
+
+test("checkout releases its lock on failure without releasing a committed gate", () => {
+  const f = racingCheckout(), x = f.advance("X");
+  const saved = { VOICELAYER_UPDATE_GATE_PATH: process.env.VOICELAYER_UPDATE_GATE_PATH,
+    VOICELAYER_TEST_INSTALL_PROOF: process.env.VOICELAYER_TEST_INSTALL_PROOF };
+  Object.assign(process.env, { VOICELAYER_UPDATE_GATE_PATH: f.gate, VOICELAYER_TEST_INSTALL_PROOF: f.proof });
+  try {
+    const run = (pause: string, target = "") => Bun.spawnSync(["bash", f.harness], {
+      env: { ...process.env, ...f.runner, PAUSE: pause, VOICELAYER_UPDATE_TARGET_SHA: target },
+      stdin: new TextEncoder().encode("abort\n"), stdout: "pipe", stderr: "pipe", timeout: 5000,
+    });
+    const mismatch = run("", OTHER);
+    expect(mismatch.exitCode).toBe(1);
+    expect(mismatch.stderr.toString()).toContain("does not match upstream commit");
+    expect(f.state()).toMatchObject({ kind: "OPEN", generation: 0 });
+
+    const failed = run("build");
+    expect(failed.exitCode).toBe(96);
+    expect(failed.stderr.toString()).toContain("RECOVERY_REQUIRED");
+    const retained = f.state();
+    expect(retained).toMatchObject({ kind: "COMMITTED", lease: { targetSha: x, generation: 1 } });
+    const receipt = f.gate + ".recovery-" + retained.lease.operationId + ".json";
+    expect(JSON.parse(readFileSync(receipt, "utf8")).lease).toEqual(retained.lease);
+    const controller = readFileSync(f.gate + ".controller", "utf8");
+
+    // The retry passes the checkout lock but the original owner still needs recovery.
+    const retry = run("");
+    expect(retry.exitCode).toBe(1);
+    expect(retry.stderr.toString()).toContain("[update-gate] REFUSED UNKNOWN: gate unavailable or another update owns it");
+    expect(f.state()).toEqual(retained);
+    expect(readFileSync(f.gate + ".controller", "utf8")).toBe(controller);
+  } finally { Object.assign(process.env, saved); }
+}, 20_000);
+
+test("checkout one commit ahead refuses the upstream target before the gate", () => {
+  const { git, local, commit, run } = checkout();
+  commit(local, "ahead");
+  git(local, "fetch");
+  const result = run(git(local, "rev-parse", "@{u}"));
+  expect(result.lines).toEqual([]);
+  expect(result.exit).not.toBe(0);
+  expect(result.stderr).toContain("ahead");
+});
+
+test("checkout fast-forwards before the gate without an explicit target", () => {
+  const { local, remote, head, commit, run } = checkout();
+  commit(remote, "next");
+  const target = head(remote);
+  const result = run();
+  expect(result.exit).toBe(0);
+  expect(result.lines).toEqual([`gate ${target} ${target}`, "dependencies", `build ${target}`]);
+  expect(head(local)).toBe(target);
+});
+
+test("checkout builds the matching explicit target even if the remote advances at the gate", () => {
+  const { local, remote, head, run } = checkout();
+  const target = head(remote);
+  const result = run(target, true);
+  expect(result.exit).toBe(0);
+  expect(head(remote)).not.toBe(target);
+  expect(result.lines).toEqual([`gate ${target} ${target}`, "dependencies", `build ${target}`]);
+  expect(head(local)).toBe(target);
+});
+
+for (const reason of ["diverged", "untracked", "staged", "modified", "wrong target", "no upstream", "deleted upstream"] as const) {
+  test(`checkout refuses before the gate: ${reason}`, () => {
+    const { git, local, remote, head, commit, run } = checkout();
+    if (reason === "diverged") commit(local, "local");
+    if (reason === "no upstream") git(local, "branch", "--unset-upstream");
+    if (reason === "deleted upstream") git(remote, "branch", "-m", "renamed");
+    if (reason === "untracked") writeFileSync(join(local, "local.txt"), "local");
+    if (reason === "modified" || reason === "staged") writeFileSync(join(local, "tracked.txt"), "changed");
+    if (reason === "staged") git(local, "add", "tracked.txt");
+    const before = head(local);
+    commit(remote, "next");
+    const result = run(reason === "wrong target" ? before : head(remote));
+    expect(result.lines).toEqual([]);
+    expect(result.exit).not.toBe(0);
+    expect(result.stderr).toContain("Nothing was stopped.");
+    if (reason === "wrong target") expect(result.stderr).toContain("VOICELAYER_UPDATE_TARGET_SHA");
+    if (reason === "diverged") expect(result.stderr).toContain("diverged");
+    expect(head(local)).toBe(before);
+  });
+}
+
+test("checkout dry run leaves both the checkout and its tracking ref alone", () => {
+  const { git, local, remote, head, commit, run } = checkout();
+  const before = head(local);
+  commit(remote, "next");
+  const result = run("", false, true);
+  expect(result.exit).toBe(0);
+  expect(result.stdout).not.toContain("needs VOICELAYER_UPDATE_TARGET_SHA");
+  expect(result.lines).toEqual([]);
+  expect(head(local)).toBe(before);
+  expect(git(local, "rev-parse", "@{u}")).toBe(before);
 });
 
 test("premise: the real gate refuses a lease with no target, before REQUEST and before the install runs", () => {

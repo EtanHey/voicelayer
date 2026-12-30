@@ -977,6 +977,27 @@ def test_presence_load_is_maintenance_not_client_voice_activity(monkeypatch, tmp
 
 def test_clone_on_demand_startup_and_idle(monkeypatch, tmp_path):
     import tts_daemon
+    timers = []
+    now_ms = 0
+
+    class ManualTimer(threading.Timer):
+        def start(self):
+            self.due_ms = now_ms + self.interval * 1000
+            timers.append(self)
+
+    def advance(ms):
+        nonlocal now_ms
+        now_ms += ms
+        for timer in timers:
+            if not timer.finished.is_set() and timer.due_ms <= now_ms:
+                timer.function(*timer.args, **timer.kwargs)
+                timer.finished.set()
+
+    # Only intercept the daemon's timers. Keep the real single-worker queue
+    # so a barrier after each callback observes completed cleanup.
+    worker = ThreadPoolExecutor(max_workers=1)
+    monkeypatch.setattr(tts_daemon, "ThreadPoolExecutor", lambda **kwargs: worker)
+    monkeypatch.setattr(tts_daemon, "threading", SimpleNamespace(**{**vars(threading), "Timer": ManualTimer}))
     app, headers, sample, loads = _presence_app(monkeypatch, tmp_path)
     settings = tmp_path / "model-residency.json"
     monkeypatch.setattr(tts_daemon, "configured_clone_reference", lambda *_: pytest.fail("read reference"))
@@ -986,14 +1007,27 @@ def test_clone_on_demand_startup_and_idle(monkeypatch, tmp_path):
     with TestClient(app) as client:
         def synth():
             assert client.post("/synthesize", headers=headers, json=synthesize_payload(str(sample))).status_code == 200
-        for _ in range(5):
+        def loaded():
+            worker.submit(lambda: None).result(timeout=3)
+            return client.get("/health", headers=headers).json()["model_loaded"]
+
+        for index in range(5):
+            if index:
+                advance(60)
             synth()
-            time.sleep(0.06)
-        assert len(loads) == 1  # narration lasts longer than the window, each gap is shorter
-        deadline = time.monotonic() + 3
-        while client.get("/health", headers=headers).json()["model_loaded"]:
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+            assert len(timers) == index + 1
+            assert timers[-1].interval == 0.2 and not timers[-1].finished.is_set()
+            if index:
+                stale = timers[-2]
+                assert stale.finished.is_set()
+                # A callback already dispatched when cancelled must be harmless.
+                stale.function(*stale.args, **stale.kwargs)
+                assert loaded()
+        assert len(loads) == 1
+        advance(199)
+        assert loaded()
+        advance(1)
+        assert not loaded()
         synth()
         assert len(loads) == 2
 

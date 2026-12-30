@@ -135,6 +135,7 @@ function requireChanged(result: STTVocabularyMutationResult, mode: "term" | "var
   const warning = result.warnings?.[0];
   const reason = warning?.code === "same_as_canonical" ? "Already the same as the term"
     : warning?.code === "duplicate_variant" ? "Already listed as a misheard spelling"
+    : warning?.code === "dictionary_target_variant_collision" ? `${warning.canonical} is already a variant of ${warning.existing}`
     : warning?.code === "dictionary_variant_collision" || (mode === "term" && warning?.code === "dictionary_alias_collision")
       ? `Already a misheard spelling of ${warning.existing}`
       : warning?.code === "dictionary_alias_collision" ? `Already a term: ${warning.existing}`

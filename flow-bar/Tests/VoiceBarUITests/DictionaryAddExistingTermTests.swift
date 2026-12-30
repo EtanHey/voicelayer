@@ -126,7 +126,7 @@ final class DictionaryAddExistingTermTests: XCTestCase {
             DictionaryTermEdit(correct: "zephyr   board", wrong: "zeffer bored"),
             localEntries: &entries,
             onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { _ in },
+            onRenamePromptTerm: { _ in XCTFail("unexpected rename") },
             onAddVocabularyAlias: { addedAliases.append("\($1)→\($0)") },
             onRemoveVocabularyAlias: { _ in }
         )
@@ -208,14 +208,14 @@ final class DictionaryAddExistingTermTests: XCTestCase {
         var opened = DictionaryTermEdit(correct: "zephyr board").openingExisting(existing[0])
         opened.wrong = "zeffer bored"
         var addedTerms: [String] = []
-        var removedTerms: [String] = []
+        var renames: [DictionaryTermEdit] = []
         var addedAliases: [String] = []
 
         let saved = SettingsDictionaryMutations.apply(
             opened,
             localEntries: &entries,
             onAddPromptTerm: { addedTerms.append($0) },
-            onRemovePromptTerm: { removedTerms.append($0) },
+            onRenamePromptTerm: { renames.append($0) },
             onAddVocabularyAlias: { addedAliases.append("\($1)→\($0)") },
             onRemoveVocabularyAlias: { _ in }
         )
@@ -224,7 +224,7 @@ final class DictionaryAddExistingTermTests: XCTestCase {
         XCTAssertEqual(entries.map(\.canonical), ["Zephyr Board", "Quillo"])
         XCTAssertEqual(entries[0].variants, ["zefir board", "zeffer bored"])
         XCTAssertEqual(addedTerms, [])
-        XCTAssertEqual(removedTerms, [])
+        XCTAssertTrue(renames.isEmpty)
         XCTAssertEqual(addedAliases, ["zeffer bored→Zephyr Board"])
     }
 

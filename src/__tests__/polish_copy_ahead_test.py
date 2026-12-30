@@ -11,12 +11,41 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import weakref
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import polish_copy_ahead as ahead
+import mlx_start
 
 
 class Residency(unittest.TestCase):
+    def test_pressure_prime_defers_hold_until_use(self):
+        limits, clock = [], [0]
+        mx = SimpleNamespace(device_info=lambda: {"max_recommended_working_set_size": 8 << 30},
+                             get_active_memory=lambda: 128 << 20, clear_cache=lambda: None,
+                             set_wired_limit=limits.append)
+
+        class Generator:
+            _is_distributed = False
+
+            def _next_request(self, timeout=None):
+                pass
+
+            def _serve_single(self, item):
+                pass
+
+            def _generate(self):
+                samples = []
+                for n in (1, 1, 80):
+                    clock[0] += 30
+                    self._serve_single((None, None, SimpleNamespace(max_tokens=n)))
+                    samples.append((self._hold_until, list(limits)))
+                return samples
+
+        with patch.dict(os.environ, {"VOICELAYER_POLISH_PRESSURE_RECOVERY": "1"}), patch("time.monotonic", lambda: clock[0]):
+            ahead.install_hold(Generator, mx)
+            self.assertEqual(Generator()._generate(), [(0, [0]), (0, [0]), (690, [0, 192 << 20])])
+
     def test_reset_failure_retries_without_renewing(self):
         for failures in (1, 3):
             limits, waits, clock = [], [], [0]
@@ -127,6 +156,61 @@ class Layer:
 
 
 class CopyAhead(unittest.TestCase):
+    def test_disconnect_reaches_client_before_settling_once(self):
+        client = SimpleQueue()
+        stopped = ahead.Disconnected()
+        settled = []
+
+        def settle():
+            settled.append(client.get_nowait())
+
+        reply = ahead.BufferedReply(client, settle)
+        reply.put("unfinished")
+        reply.put(stopped)
+        self.assertEqual(settled, [stopped])
+        self.assertTrue(client.empty())
+
+    def test_a_request_hands_back_its_own_copies(self):
+        class Copy:
+            pass
+        client = SimpleQueue()
+        alive = []
+        settled = []
+
+        def single(owner, item):
+            own = Copy()
+            alive.append(weakref.ref(own))
+            item[0].put("reply")
+
+        def settle():
+            # The reply has left and nothing holds the request's copy any more.
+            settled.append((client.get_nowait(), alive[-1]() is None))
+
+        item = (client, SimpleNamespace(messages=[{"content": "synthetic"}]), SimpleNamespace(seed=None))
+        ahead.serve_request(single, SimpleNamespace(model_provider=SimpleNamespace()), item, settle)
+        self.assertEqual(settled, [("reply", True)])
+
+        def broken(owner, item):
+            single(owner, item)
+            raise RuntimeError("synthetic")
+
+        with self.assertRaisesRegex(RuntimeError, "synthetic"):
+            ahead.serve_request(broken, SimpleNamespace(model_provider=SimpleNamespace()), item, settle)
+        self.assertEqual(len(settled), 2)
+
+    def test_only_checked_engines_skip_torch(self):
+        versions = {"mlx": "0.31.2", "mlx-lm": "0.31.3", "transformers": "5.12.1", "mlx-audio": "0.4.4"}
+        for voice in (False, True):
+            for changed in [None, *versions]:
+                with self.subTest(voice=voice, changed=changed), patch.dict(sys.modules), \
+                        patch.object(mlx_start, "version", side_effect=lambda name: "unknown" if name == changed else versions[name]):
+                    sys.modules.pop("torch", None)
+                    mlx_start.tokenizer_only(voice=voice)
+                    if changed is None or (changed == "mlx-audio" and not voice):
+                        self.assertIsNone(sys.modules["torch"])
+                    else:
+                        self.assertNotIn("torch", sys.modules)
+
     def launch(self, lm, mlx, error=None, begin=None):
         argv = ["launcher", "/fixture/mlx_lm.server", "--port", "0"]
         versions = {"mlx-lm": lm, "mlx": mlx}
@@ -147,7 +231,8 @@ class CopyAhead(unittest.TestCase):
     def test_hold_is_specific_to_the_checked_metal_queue(self):
         for version, mac, switch, enabled in [
             ("0.31.2", "15.0", "1", True), ("0.31.2", "14.6", "1", False),
-            ("0.31.2", "26.0", "0", False), ("0.32.0", "26.0", "1", False),
+            ("0.31.2", "26.0", "0", False), ("0.32.0", "26.0", "1", True),
+            ("0.32.0", "14.6", "1", False), ("0.32.0", "26.0", "0", False),
         ]:
             with patch("platform.mac_ver", return_value=(mac, "", "")), patch.dict(
                     os.environ, VOICELAYER_STT_HOLD_MEMORY=switch):

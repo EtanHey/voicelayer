@@ -340,33 +340,6 @@ struct SettingsHistoryCopyIconButton: View {
     }
 }
 
-/// Identity is reset by the parent `.id(entry.id)`. A cancelled/stale read never crosses selections.
-struct SettingsHistoryDiagnosticsView: View {
-    let entry: SettingsHistoryEntry
-    let load: @Sendable (URL) async -> SettingsHistoryDiagnostics
-    let runs: [SettingsHistoryRunLog.Run]
-    let omittedCount: Int
-    var loadAttempts: SettingsHistoryAttemptLogReader = { _ in nil }
-    @State private var attemptHistory: SettingsHistoryAttemptHistory?
-    @State private var snapshot: SettingsHistoryDiagnostics?
-    @State private var revision = 0
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            SettingsHistoryDiagnosticsPanel(snapshot: snapshot, runs: runs, omittedCount: omittedCount, attemptHistory: attemptHistory, recordingID: entry.recordingID)
-        }
-        .task(id: revision) {
-            async let diagnostics = load(entry.audioPath)
-            async let history = loadAttempts(entry.audioPath)
-            let (result, attempts) = await (diagnostics, history)
-            guard !Task.isCancelled else { return }
-            snapshot = result
-            attemptHistory = attempts?.matching(entry.audioPath)
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .voiceBarHistoryArchiveDidChange)) { _ in revision &+= 1 }
-    }
-}
-
 /// Pure state seam for selection changes; refreshing the same entry preserves the user's choice.
 struct SettingsHistoryDiagnosticsDisclosure: Equatable {
     private(set) var selection: String?

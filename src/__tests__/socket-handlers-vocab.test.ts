@@ -4,7 +4,7 @@ import { tmpdir } from "os";
 import { join } from "path";
 import * as input from "../input";
 import { handleSocketCommand } from "../socket-handlers";
-import type { VocabListResponse } from "../socket-protocol";
+import { parseCommand, type VocabListResponse } from "../socket-protocol";
 import { cleanupTranscriptionText } from "../stt-cleanup";
 import * as tts from "../tts";
 import {
@@ -100,6 +100,12 @@ describe("socket vocabulary commands", () => {
     expect(listVocabulary({ path: vocabPath }).entries).toEqual([
       { canonical: "Domica", variants: ["domekin"] },
     ]);
+  });
+
+  it("names the alias target when it is already a variant", () => {
+    addAlias({ from: "alfa", to: "Alpha" }, { path: vocabPath });
+    expect(handleSocketCommand({ cmd: "vocab_add", from: "alfuh", to: "alfa" }))
+      .toMatchObject({ outcome: "reject", reason: "alfa is already a variant of Alpha" });
   });
 
   it("rejects aliases that collide with an existing canonical and explains why", () => {
@@ -261,6 +267,73 @@ describe("socket vocabulary commands", () => {
       id: "vocab-remove-2",
       reason: "not found",
     });
+  });
+
+  function rename(to: string, remove: string[] = [], add = "") {
+    const command = parseCommand(JSON.stringify({
+      cmd: "vocab_rename_term", id: "edit", from: "Acme", to, remove, add,
+    }));
+    if (!command) throw new Error("rename failed to parse");
+    return handleSocketCommand(command);
+  }
+
+  it("accepts the app payload and rejects malformed removal lists", () => {
+    const payload = '{"cmd":"vocab_rename_term","from":"Acme","to":"Acme Labs","remove":["akmee"],"add":"ack labs"}';
+    expect(parseCommand(payload)).toEqual(JSON.parse(payload));
+    expect(parseCommand(payload.replace('["akmee"]', '[null]'))).toBeNull();
+    expect(parseCommand(payload.replace('["akmee"]', '"akmee"'))).toBeNull();
+  });
+
+  it("retains a spaced variant of the new canonical but refuses an identical one", () => {
+    addAlias({ from: "ack me", to: "Acme" });
+    expect(rename("ack me")).toMatchObject({ outcome: "reject" });
+    expect(rename("AckMe")).toMatchObject({ outcome: "accept" });
+    expect(listVocabulary().entries).toEqual([{ canonical: "AckMe", variants: ["ack me"] }]);
+  });
+
+  it("keeps a term without variants when the requested name belongs to another term", () => {
+    addPromptTerm("Acme");
+    addAlias({ from: "alfa", to: "Alpha" });
+    expect(rename("alfa")).toMatchObject({ outcome: "reject" });
+    const reload = handleSocketCommand({ cmd: "vocab_list" }) as VocabListResponse;
+    expect(reload.entries).toEqual([
+      { canonical: "Acme", variants: [] }, { canonical: "Alpha", variants: ["alfa"] },
+    ]);
+  });
+
+  it("leaves the entire file intact on stale rename or variant refusal", () => {
+    addAlias({ from: "ack me", to: "Acme" });
+    addAlias({ from: "akmee", to: "Acme" });
+    addAlias({ from: "alfa", to: "Alpha" });
+    const before = readFileSync(vocabPath, "utf8");
+    for (const [to, add] of [["Al-fa", ""], ["Acme Labs", "alfa"], ["Alpha", "codecs"]]) {
+      expect(rename(to, ["akmee"], add)).toMatchObject({ outcome: "reject", id: "edit" });
+      expect(readFileSync(vocabPath, "utf8")).toBe(before);
+      expect(listVocabulary().entries[0].variants).toEqual(["ack me", "akmee"]);
+    }
+  });
+
+  it("renames with all current variants and prompt policy, then refuses stale replay", () => {
+    addAlias({ from: "ack me", to: "Acme" }, { promptPolicy: { prompt: "exclude" } });
+    addAlias({ from: "akmee", to: "Acme" });
+    expect(rename("Acme Labs")).toEqual({
+      type: "ack", command: "vocab_rename_term", outcome: "accept", id: "edit",
+    });
+    expect(rename("Other")).toMatchObject({ outcome: "reject" });
+    expect(listVocabulary().entries).toEqual([
+      { canonical: "Acme Labs", variants: ["ack me", "akmee"], prompt: "exclude" },
+    ]);
+  });
+
+  it("merges into the stored spelling with removals and a new variant in one save", () => {
+    addAlias({ from: "ack me", to: "Acme" });
+    addAlias({ from: "akmee", to: "Acme" });
+    addAlias({ from: "ak labs", to: "Acme Labs" });
+    expect(rename("acme   labs", ["akmee"], "ack labs")).toMatchObject({ outcome: "accept" });
+    const reload = handleSocketCommand({ cmd: "vocab_list" }) as VocabListResponse;
+    expect(reload.entries).toEqual([
+      { canonical: "Acme Labs", variants: ["ak labs", "ack me", "ack labs"] },
+    ]);
   });
 
   it("adds a prompt term through the socket handler", () => {

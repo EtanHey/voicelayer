@@ -11,7 +11,6 @@ import {
 } from "./voice-ask-admission";
 import { VoiceAdmissionCancelledError, withAsyncVoiceAdmission, withFreshAsyncVoiceAdmission, holdVoiceAdmission, UpdateBusyError } from "./update-gate-admission";
 import { settleSpeechArchivesForUpdate, finishLiveSpeechReceipt } from "./speech-archive-live";
-import { requireIsolatedOverride } from "./test-isolation";
 import { randomUUID } from "crypto";
 import { createSpeakReceipt, type SpeakArchiveContext } from "./speak-archive";
 import { updateSpeakLifecycle, type SpeakLifecycle } from "./speak-archive-store";
@@ -23,7 +22,7 @@ import { SPEAK_TEXT_MAX_CHARS } from "./socket-protocol";
  * Separated from mcp-server.ts for maintainability and testability.
  */
 
-import { appendFileSync, existsSync, writeFileSync, unlinkSync } from "fs";
+import { existsSync, unlinkSync } from "fs";
 import { basename, join } from "path";
 import {
   assertSpeakerClear,
@@ -66,6 +65,9 @@ import {
 } from "./session-booking";
 import {
   TTS_DISABLED_FILE,
+  requireMediaDirectory,
+  thinkingFilePath,
+  writeOwnerFile,
   MIC_DISABLED_FILE,
   VOICE_DISABLED_FILE,
 } from "./paths";
@@ -124,10 +126,6 @@ function textResult(text: string, isError = false): McpResult {
 }
 
 // --- Config ---
-
-requireIsolatedOverride(process.env, "QA_VOICE_THINK_FILE");
-const THINK_FILE =
-  process.env.QA_VOICE_THINK_FILE || "/tmp/voicelayer-thinking.md";
 
 const DEFAULT_CONVERSE_SILENCE_MODE: SilenceMode = "thoughtful";
 const VOICE_ASK_RETURN_TIMEOUT_MIN_MS = 120_000;
@@ -1211,11 +1209,8 @@ export async function handleThink(args: unknown): Promise<McpResult> {
   const icon = icons[category] || "\u{1F4DD}";
   const line = `- [${timestamp}] ${icon} ${thought}\n`;
 
-  // Append to thinking file
-  if (!existsSync(THINK_FILE)) {
-    writeFileSync(THINK_FILE, `# Live Thinking Log\n\n`);
-  }
-  appendFileSync(THINK_FILE, line);
+  requireMediaDirectory();
+  writeOwnerFile(thinkingFilePath(), line, "# Live Thinking Log\n\n");
 
   return textResult(formatThink(category, thought));
 }
@@ -1292,7 +1287,7 @@ export async function handleToggle(args: unknown): Promise<McpResult> {
       }
       actions.push("TTS enabled");
     } else {
-      writeFileSync(
+      writeOwnerFile(
         TTS_DISABLED_FILE,
         `disabled at ${new Date().toISOString()}`,
       );
@@ -1309,7 +1304,7 @@ export async function handleToggle(args: unknown): Promise<McpResult> {
       }
       actions.push("mic enabled");
     } else {
-      writeFileSync(
+      writeOwnerFile(
         MIC_DISABLED_FILE,
         `disabled at ${new Date().toISOString()}`,
       );
@@ -1326,7 +1321,7 @@ export async function handleToggle(args: unknown): Promise<McpResult> {
         } catch {}
       }
     } else {
-      writeFileSync(
+      writeOwnerFile(
         VOICE_DISABLED_FILE,
         `disabled at ${new Date().toISOString()}`,
       );

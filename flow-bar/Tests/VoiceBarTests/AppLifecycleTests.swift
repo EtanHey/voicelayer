@@ -558,18 +558,12 @@ final class AppLifecycleTests: XCTestCase {
     }
 
     func testAppTerminationUsesPreparedMicShutdownAndIsolatedDeregistration() throws {
-        let repoRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let source = try String(
-            contentsOf: repoRoot.appendingPathComponent("flow-bar/Sources/VoiceBar/VoiceBarApp.swift"),
-            encoding: .utf8
-        )
-
-        XCTAssertTrue(source.contains("private func performTerminationCleanup()"))
-        XCTAssertTrue(source.contains("VoiceBarInstanceIsolationRegistry.unregister"))
+        let source = try voiceBarAppSource()
+        let start = try XCTUnwrap(source.range(of: "private func performTerminationCleanup() {"))
+        let body = source[start.upperBound...]
+        let end = try XCTUnwrap(body.range(of: "\n    }"))
+        let cleanup = body[..<end.lowerBound]
+        XCTAssertTrue(cleanup.contains("VoiceBarInstanceIsolationRegistry.unregister(pid: isolatedInstanceMarkerPID)"))
         XCTAssertTrue(source.contains("audioLevelMonitor.shutdown()"))
         XCTAssertFalse(source.contains("application.forceTerminate()"), "a refused quit must preserve the incumbent capture")
         XCTAssertTrue(source.contains("signal(SIGTERM, SIG_IGN)"))
@@ -587,8 +581,11 @@ final class AppLifecycleTests: XCTestCase {
         )
         let guardSource = source[guardStart.lowerBound ..< electionStart.lowerBound]
 
-        XCTAssertTrue(guardSource.contains("registerCurrentIsolatedInstance()"))
-        XCTAssertTrue(guardSource.contains("guard defaultsEnforceSingleton else"))
+        let parallel = try XCTUnwrap(guardSource.range(of: "guard defaultsEnforceSingleton else {"))
+        let branch = guardSource[parallel.upperBound...]
+        let end = try XCTUnwrap(branch.range(of: "\n        }"))
+        let success = try XCTUnwrap(branch[..<end.lowerBound].range(of: "return true"))
+        XCTAssertTrue(branch[..<success.lowerBound].contains("try registerCurrentIsolatedInstance()"))
         XCTAssertTrue(source.contains("VoiceBarInstanceIsolationRegistry.register("))
         XCTAssertTrue(source.contains("isolatedInstanceMarkerPID = myPID"))
     }

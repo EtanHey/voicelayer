@@ -10,6 +10,9 @@ import { Database } from "bun:sqlite";
 
 const fixtureDir = mkdtempSync(join(TEST_TMP, "wispr-reader-"));
 const WISPR_DB = join(fixtureDir, "flow.sqlite");
+const wav = Buffer.alloc(44);
+wav.write("RIFF");
+wav.writeUInt32LE(16000, 24);
 
 describe("wispr-reader", () => {
   beforeAll(() => {
@@ -20,12 +23,11 @@ describe("wispr-reader", () => {
         timestamp TEXT, detectedLanguage TEXT, speechDuration REAL,
         formattingDivergenceScore REAL, averageLogProb REAL, audio BLOB, additionalContext TEXT
       )`);
-      const audio = Buffer.alloc(44);
-      audio.write("RIFF");
-      audio.writeUInt32LE(16000, 24);
+      db.run("INSERT INTO History (transcriptEntityId, asrText, timestamp, detectedLanguage) VALUES (?, ?, ?, ?)",
+        ["synthetic-2", "English fixture", "2026-01-02", "en"]);
       db.run("INSERT INTO History VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
         "synthetic-1", "שלום fixture", "שלום fixture.", null, "2026-01-01", "he",
-        1, 0, -0.1, audio, JSON.stringify({ dictionary_context: ["FixtureTerm"] }),
+        1, 0, -0.1, wav, JSON.stringify({ dictionary_context: ["FixtureTerm"] }),
       ]);
     } finally {
       db.close();
@@ -36,8 +38,12 @@ describe("wispr-reader", () => {
   it("opens Wispr Flow DB read-only without error", async () => {
     const { openWisprDb } = await import("../wispr-reader");
     const db = openWisprDb(WISPR_DB);
-    expect(db).toBeDefined();
-    db.close();
+    try {
+      expect(db.query("SELECT count(*) AS n FROM History").get()).toEqual({ n: 2 });
+      expect(() => db.run("CREATE TABLE main.write_probe (id INTEGER)")).toThrow(/readonly|read-only/i);
+    } finally {
+      db.close();
+    }
   });
 
   it("counts total entries", async () => {
@@ -71,7 +77,7 @@ describe("wispr-reader", () => {
     const db = openWisprDb(WISPR_DB);
     const rows = getHebrewEntries(db, 10);
 
-    expect(rows.length).toBeLessThanOrEqual(10);
+    expect(rows.map(row => row.transcriptEntityId)).toEqual(["synthetic-1"]);
     for (const row of rows) {
       // Should contain at least one Hebrew character (U+0590-U+05FF)
       const hasHebrew = /[\u0590-\u05FF]/.test(row.asrText);
@@ -85,15 +91,10 @@ describe("wispr-reader", () => {
     const db = openWisprDb(WISPR_DB);
     const audio = extractAudio(db);
 
-    if (audio) {
-      // Should be a RIFF WAV header
-      const header = new TextDecoder("ascii").decode(audio.slice(0, 4));
-      expect(header).toBe("RIFF");
-      // 16kHz sample rate at byte offset 24
-      const sampleRate =
-        audio[24] | (audio[25] << 8) | (audio[26] << 16) | (audio[27] << 24);
-      expect(sampleRate).toBe(16000);
-    }
+    expect(audio).toEqual(new Uint8Array(wav));
+    if (!audio) throw new Error("Missing seeded WAV");
+    expect(new TextDecoder("ascii").decode(audio.slice(0, 4))).toBe("RIFF");
+    expect(new DataView(audio.buffer, audio.byteOffset, audio.byteLength).getUint32(24, true)).toBe(16000);
     db.close();
   });
 
@@ -103,10 +104,7 @@ describe("wispr-reader", () => {
     const dictionary = getUserDictionary(db);
 
     expect(Array.isArray(dictionary)).toBe(true);
-    if (dictionary.length === 0) {
-      db.close();
-      return;
-    }
+    expect(dictionary).toEqual(["FixtureTerm"]);
     for (const term of dictionary) {
       expect(typeof term).toBe("string");
       expect(term.trim().length).toBeGreaterThan(0);

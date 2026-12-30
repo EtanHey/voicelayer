@@ -352,7 +352,7 @@ if [ "$VERIFY_MODE" = "corpus" ]; then
     exit 1
   fi
   # AIDEV-NOTE: R-014. Isolating the sockets was never enough: the corpus daemon
-  # speaks, and TTS output lands in the ring buffer at /tmp/voicelayer-history*,
+  # speaks, and TTS output lands in the private replay ring buffer,
   # which is the LIVE replay buffer. Verified on 2026-09-06 — a --corpus run
   # replaced Etan's replay index with its own two prompts. These two roots move
   # every remaining path (ring buffer, TTS audio, disable flags, stop/cancel

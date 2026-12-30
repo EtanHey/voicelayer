@@ -404,6 +404,12 @@ describe("publish.yml wiring", () => {
     const firstRun = steps.findIndex((s) => /\n\s+run: /.test(`\n${s}`));
     expect(steps[firstRun]).toContain("release-gate --tag \"$RELEASE_TAG\"");
     expect(steps[firstRun]).toContain("../workflow-tools/scripts/t3-optf5-proof.ts");
+    expect(jobs.build.steps.findIndex(step => step.run !== undefined)).toBe(firstRun);
+    expect(jobs.build.steps[firstRun]).toEqual({
+      name: "Release gate (installed-candidate proof)",
+      env: { RELEASE_TAG: "${{ inputs.ref || github.ref_name }}" },
+      run: 'bun ../workflow-tools/scripts/t3-optf5-proof.ts release-gate --tag "$RELEASE_TAG"',
+    });
     expect(steps.slice(0, firstRun).map((s) => s.split("@")[0])).toEqual([
       "uses: actions/checkout", "uses: actions/checkout", "uses: oven-sh/setup-bun",
     ]);

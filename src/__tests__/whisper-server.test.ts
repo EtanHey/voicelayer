@@ -1,5 +1,6 @@
 import { writeFileSync } from "fs";
 import * as binaries from "../resolve-binary";
+import * as assets from "../recognizer-assets";
 import { createHash } from "crypto";
 import { buildRecordingProvenance } from "../recording-provenance";
 import { describe, it, expect, beforeAll, afterAll, spyOn } from "bun:test";
@@ -85,9 +86,20 @@ describe("whisper-server", () => {
     }, SUBPROCESS_TEST_TIMEOUT_MS);
 
     it("checks for both binary and model", () => {
-      // isServerAvailable is a pure sync check — no side effects
-      const result = isServerAvailable();
-      expect(typeof result).toBe("boolean");
+      const binary = spyOn(binaries, "resolveBinary");
+      const model = spyOn(assets, "availableWhisperModelPath");
+      try {
+        for (const hasBinary of [true, false]) {
+          for (const hasModel of [true, false]) {
+            binary.mockReturnValue(hasBinary ? "/fixture/whisper-server" : null);
+            model.mockReturnValue(hasModel ? "/fixture/model.bin" : null);
+            expect(isServerAvailable()).toBe(hasBinary && hasModel);
+          }
+        }
+      } finally {
+        model.mockRestore();
+        binary.mockRestore();
+      }
     }, SUBPROCESS_TEST_TIMEOUT_MS);
   });
 

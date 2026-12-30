@@ -1,20 +1,88 @@
 import { expect, spyOn, test } from "bun:test";
 import { polishTranscriptionText } from "../stt-polish";
+import { cleanupTranscriptionText } from "../stt-cleanup";
 
 // Exercise delivery with invented replies, including the second check after
 // filler removal and the final check after a rejected span is put back.
-async function polish(cleanedText: string, reply: string) {
+async function polish(cleanedText: string, reply: string, rawText = cleanedText) {
   const fetch = spyOn(globalThis, "fetch").mockImplementation(async (_, init) =>
     init?.method === "GET" ? Response.json({ data: [] })
       : Response.json({ choices: [{ message: { content: reply } }] }));
   try {
     return await polishTranscriptionText({
-      rawText: cleanedText, cleanedText, surface: "dictation", dictionaryCommands: new Set(["/quill"]),
+      rawText, cleanedText, surface: "dictation", dictionaryCommands: new Set(["/quill"]),
       env: { ...process.env, QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_ENDPOINT: "https://invented.invalid/v1/chat/completions" },
     });
   } finally {
     fetch.mockRestore();
   }
+}
+
+for (const [source, reply] of [
+  ["Use handle socket command for C++.", "Use handleSocketCommand for C++."],
+  ["Use brain layer for C++ C.", "Use BrainLayer for C++ C."],
+  ["Use C++ and handle socket command for C++ C C.", "Use C++ and handleSocketCommand for C++ C C."],
+]) {
+  test(`an approved join keeps signs in place in ${reply}`, async () => {
+    expect(await polish(source, reply)).toMatchObject({ status: "applied", text: reply });
+  });
+}
+
+for (const [change, source, reply] of [
+  ["detached sign", "Use handle socket command for C++.", "Use handleSocketCommand for C ++."],
+  ["new right attachment", "Use handle socket command for C++ C.", "Use handleSocketCommand for C++C."],
+  ["changed sign", "Use handle socket command for C++.", "Use handleSocketCommand for C+."],
+  ["removed sign", "Use handle socket command for C++.", "Use handleSocketCommand for C."],
+  ["unapproved join", "Use load socket command for C++.", "Use loadsocketcommand for C++."],
+  ["unapproved split", "Use hand le socket command for C++.", "Use handleSocketCommand for C++."],
+  ["moved sign", "Use handle socket command for C++.", "Use handleSocketCommand for++ C."],
+  ["move out of the join", "Use handle++ socket command for C.", "Use handleSocketCommand++ for C."],
+  // The join hides the move from the first C to the third if we count raw words.
+  ["move between repeats", "Use handle socket command for C++ C C.", "Use handleSocketCommand for C C C++."],
+  ["move masked by an underscore", "Use brain layer for C++ C.", "Use BrainLayer for_C C++."],
+  ["lost repeat", "Use handle socket command for C++ C C.", "Use handleSocketCommand for C++ C."],
+]) {
+  test(`signs around identifier joins reject ${change}`, async () => {
+    expect(await polish(source, reply)).toMatchObject({ status: "rejected", text: source });
+  });
+}
+
+for (const [value, wrongValue] of [["C++", "C+"], ["C#", "C"], ["25%", "25"], ["-12", "12"]]) {
+  const first = "First of all, check the label on the blue folder.";
+  const second = `Secondly, keep the value ${value} on the green card.`;
+  const raw = first + " " + second;
+  const reply = `1. ${first}\n2. ${second}`;
+  test(`spoken list keeps ${value}`, async () => {
+    const cleaned = cleanupTranscriptionText(raw);
+    expect(cleaned).toBe(raw);
+    expect(await polish(cleaned, reply, raw)).toMatchObject({ status: "applied", text: reply });
+  });
+  test(`spoken list refuses ${value} changed to ${wrongValue}`, async () => {
+    const cleaned = cleanupTranscriptionText(raw);
+    expect((await polish(cleaned, reply.replace(value, wrongValue), raw)).text).toBe(cleaned);
+  });
+}
+
+const firstItem = "First of all, mark C++ on the blue folder.";
+const secondItem = "Secondly, mark C on the green card beside 12.5 and `x+y`.";
+const numbered = `1. ${firstItem}\n2. ${cleanupTranscriptionText(secondItem)}`;
+for (const [change, candidate] of [
+  ["formatting only", numbered],
+  ["change attachment", numbered.replace("C++", "C ++")],
+  ["move within item", numbered.replace("C++ on", "C on++")],
+  ["move between items", numbered.replace("C++", "C").replace("C on the green", "C++ on the green")],
+  ["change value", numbered.replace("12.5", "12.6")],
+  ["change decimal punctuation", numbered.replace("12.5", "12,5")],
+  ["edit inline code", numbered.replace("x+y", "x + y")],
+]) {
+  test(`spoken list with numbers and code: ${change}`, async () => {
+    const raw = firstItem + " " + secondItem;
+    const cleaned = cleanupTranscriptionText(raw);
+    expect(cleaned).toContain("`x+y`");
+    expect(cleaned).not.toContain("\n");
+    const result = await polish(cleaned, candidate, raw);
+    expect(result.text).toBe(candidate === numbered ? numbered : cleaned);
+  });
 }
 
 const list = "1. Close the door.\n2. Keep box 3. Move the crate.";

@@ -17,10 +17,9 @@ import { measureTakeStageAsync } from "./take-stage-timings";
 
 import { processingEnv } from "./processing-settings";
 import { recognizerRecovery, recognizerRecoveryWhisper, recognizerPreference, beginRecognizerRequestAfterMaintenance, closeRecognizerOwner, joinRecognizerMaintenance, assertRecognizerCleanupConfirmed, finishRecognizerRequest, readRecognizerStatus, noteRecognizerEffective, noteRecognizerEngine } from "./recognizer-state";
-import { existsSync, readdirSync, appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
+import { existsSync, readdirSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { z } from "zod";
-import { getStateDir, SESSION_TOKEN } from "./paths";
-import { chooseSeamVariant } from "./stt-seam-stride";
+import { getStateDir } from "./paths";
 import { homedir } from "os";
 import { join } from "path";
 import { calculateRMS } from "./audio-utils";
@@ -114,7 +113,7 @@ function residentBackendWithFallbackReason(
 }
 
 export interface STTTranscribeOptions extends TranscribeAudioOptions {
-  /** Cancel admission while an already admitted capture awaits maintenance. */
+  /** Cancel maintenance admission, queued work or an in-flight decode, including one-shot Whisper. */
   signal?: AbortSignal;
   promptOverride?: string;
   /** Explicit file-transcription mode, independent of an inferred language hint. */
@@ -123,6 +122,7 @@ export interface STTTranscribeOptions extends TranscribeAudioOptions {
   backgroundFile?: boolean;
   /** When this request came in (performance.now()), before it waited for anything. */
   requestedAt?: number;
+  windows?: import("./parakeet-server").WindowCounts;
 }
 
 export interface STTBackend extends SpeechToTextBackend {
@@ -184,9 +184,6 @@ const TRAILING_SENTENCE_PUNCTUATION = /[.,!?;:]+$/u;
 const MAX_PREFIX_SHIFTED_SKIP_WORDS = 3;
 const MIN_PREFIX_SHIFTED_MATCH_WORDS = 4;
 const MIN_MEANINGFUL_TAIL_OVERLAP_WORDS = 2;
-const MIN_ECHOED_TAIL_WORDS = 3;
-const MAX_ECHOED_TAIL_WORDS = 10;
-const MAX_ECHOED_TAIL_LOOKBACK_WORDS = 18;
 const MIN_NOVEL_TAIL_SUFFIX_WORDS = 1;
 const MIN_REPLAYED_TAIL_PHRASE_WORDS = 4;
 const MAX_REPLAYED_TAIL_PHRASE_WORDS = 10;
@@ -623,10 +620,6 @@ function hasDanglingTailContinuationCue(currentWords: string[]): boolean {
   return isDanglingTailContinuationCue(currentWords.slice(-2));
 }
 
-function startsWithDanglingTailContinuationCue(words: string[]): boolean {
-  return isDanglingTailContinuationCue(words.slice(0, 2));
-}
-
 function isPromptEchoedTailReplay(
   currentWords: string[],
   nextWords: string[],
@@ -827,7 +820,6 @@ interface WavPcmInfo {
 export const WAV_TAIL_VERIFY_MIN_SECONDS = 12.5;
 const WAV_TAIL_VERIFY_SECONDS = 12;
 const WAV_HEAD_VERIFY_SECONDS = 12;
-const WAV_ADJACENT_ECHO_CLEANUP_MIN_SECONDS = 20;
 export const WAV_CHUNKED_DECODE_MIN_SECONDS = 90;
 export const WAV_CHUNK_SECONDS = 30;
 const WAV_CHUNK_OVERLAP_SECONDS = 5;
@@ -1565,7 +1557,6 @@ export interface TimedChunkTranscript {
 interface TimedChunkWord {
   text: string;
   source: string;
-  retainedSpans: { startS: number; endS: number }[];
   chunkIndex: number;
   seamStartS: number;
   seamEndS: number;
@@ -1634,13 +1625,6 @@ function timedWordsForChunk(
       timedWords.push({
         text: word,
         source: `${chunkIndex}:${segmentIndex}`,
-        // Preserve original coverage even when instantaneous segments are widened.
-        retainedSpans: chunk.segments.filter(s =>
-          s.startS >= segment.startS && s.endS <= segment.endS && s.endS > s.startS
-        ).map(s => ({
-          startS: chunk.startSeconds + s.startS,
-          endS: chunk.startSeconds + s.endS,
-        })),
         chunkIndex,
         seamStartS,
         seamEndS,
@@ -1665,74 +1649,6 @@ function timedWordsForChunk(
     ...word,
     text: textWords[index]!,
   }));
-}
-
-/**
- * A near-identical overlap can miss the text anchor when one token decodes
- * differently. Only whole segments may establish this additional match: the
- * later prefix must have no attributed support beyond the shared WAV region,
- * and the earlier suffix must cover that same interval. Resolve substitutions
- * using stride context distance; retain conservative acoustic coverage.
- * Missing/stale timings and distinct repetitions retain both readings.
- * Requires verbose segments: the outro gate requests them when enabled (default).
- * Disabling that gate also disables this fallback; it does not change text anchors.
- */
-function findTimedNearSeam(merged: TimedChunkWord[], next: TimedChunkWord[]): number {
-  const chronological = (words: TimedChunkWord[]) => words.every((word, i) => {
-    const previous = words[i - 1];
-    return !previous || word.source === previous.source || word.startS >= previous.endS;
-  });
-  for (let size = Math.min(24, merged.length, next.length); size >= 9; size--) {
-    const left = merged.slice(-size);
-    const right = next.slice(0, size);
-    const first = left[0]!;
-    const last = left.at(-1)!;
-    const head = right[0]!;
-    const tail = right.at(-1)!;
-    // Do not cut a segment or guess where a word inside one was spoken.
-    if (merged[merged.length - size - 1]?.source === first.source ||
-        next[size]?.source === tail.source) continue;
-    if ([...left, ...right].some(w => !Number.isFinite(w.startS) || !Number.isFinite(w.endS)) ||
-        !chronological(left) || !chronological(right) ||
-        left.some(w => w.chunkIndex !== head.chunkIndex - 1) ||
-        head.startS < head.seamStartS || tail.endS > head.seamEndS ||
-        first.startS > head.startS || first.startS < head.startS - 0.5 ||
-        last.endS < tail.endS || last.endS > head.seamEndS) continue;
-    // Require ONE original component around the whole run on each side.
-    // Presentation widening must not conceal a retained or later-reading gap.
-    const coversRun = (words: TimedChunkWord[]) => {
-      const coverage: { startS: number; endS: number }[] = [];
-      for (const span of words.flatMap(w => w.retainedSpans).sort((a, b) => a.startS - b.startS)) {
-        const component = coverage.at(-1);
-        if (component && span.startS <= component.endS) {
-          component.endS = Math.max(component.endS, span.endS);
-        } else {
-          coverage.push({ startS: span.startS, endS: span.endS });
-        }
-      }
-      return coverage.some(component =>
-        component.startS <= head.startS && tail.endS <= component.endS);
-    };
-    if (!coversRun(left) || !coversRun(right)) continue;
-    if ([...left, ...right].some(w => /…|\.{3}|[-—][\p{P}\p{S}]*$/u.test(w.text))) continue;
-    let differences = 0;
-    for (let i = 0; i < size; i++) {
-      if (normalizeChunkWordForOverlap(left[i]!.text) !==
-          normalizeChunkWordForOverlap(right[i]!.text)) {
-        if (![left[i]!.text, right[i]!.text].every(w =>
-          /^[\p{L}'’]+$/u.test(normalizeChunkWordForOverlap(w)))) {
-          differences = 2;
-          break;
-        }
-        differences++;
-      }
-    }
-    // Eight or more exact words surround one internal decoder substitution.
-    if (differences === 1 &&
-        normalizeChunkWordForOverlap(first.text) === normalizeChunkWordForOverlap(head.text) &&
-        normalizeChunkWordForOverlap(last.text) === normalizeChunkWordForOverlap(tail.text)) return size;
-  }
-  return 0;
 }
 
 /** Bounded fallback authorized by the dictation lead: textual anchors may
@@ -1766,11 +1682,11 @@ function findAcousticChunkSeam(merged: TimedChunkWord[], next: TimedChunkWord[],
 }
 
 /**
- * Merge chunk text with conservative timestamp-supported near-seam matching, carrying
+ * Merge chunk text with bounded acoustic overlap, carrying
  * conservative acoustic coverage onto the full recording timeline.
  *
  * Overlap words retain conservative earlier acoustic coverage, even when the
- * later chunk contributes a stride-selected variant or preferred punctuation.
+ * later chunk contributes preferred punctuation.
  * If a response's segment stream no longer describes its text, or its absolute times cannot be made monotonic,
  * the function fails closed with no segments rather than handing a gate a
  * guessed span.
@@ -1779,22 +1695,17 @@ export function mergeChunkTranscriptsWithSegments(
   chunks: TimedChunkTranscript[],
   /** `seams[i]` describes the seam BEFORE `chunks[i]`; `seams[0]` is unused. */
   seams: ChunkSeamKind[] = [],
-  options: { requireAcousticOverlap?: boolean } = {},
 ): { text: string; segments: TranscriptSegment[] } {
-  const requireAcousticOverlap = options.requireAcousticOverlap === true;
-  let text = mergeChunkTranscripts(
+  const untimedText = mergeChunkTranscripts(
     chunks.map((chunk) => chunk.text),
     seams,
-    requireAcousticOverlap ? Math.ceil(WAV_CHUNK_OVERLAP_SECONDS * MAX_OVERLAP_WORDS_PER_SECOND) : Number.POSITIVE_INFINITY,
+    Math.ceil(WAV_CHUNK_OVERLAP_SECONDS * MAX_OVERLAP_WORDS_PER_SECOND),
   );
-  const untimedText = text;
-  if (!text || chunks.some((chunk) => chunk.segments.length === 0)) {
+  if (!untimedText || chunks.some((chunk) => chunk.segments.length === 0)) {
     return { text: untimedText, segments: [] };
   }
 
   const merged: TimedChunkWord[] = [];
-  let timedSeamChanged = requireAcousticOverlap;
-  const auditRecords: string[] = [];
   for (const [chunkIndex, chunk] of chunks.entries()) {
     const nextWords = timedWordsForChunk(
       chunk,
@@ -1809,62 +1720,9 @@ export function mergeChunkTranscriptsWithSegments(
       continue;
     }
 
-    const seam = requireAcousticOverlap ? findAcousticChunkSeam(
+    const seam = findAcousticChunkSeam(
       merged, nextWords, normalizeChunkWords(chunks[chunkIndex - 1]?.text ?? "").length,
-    ) : findChunkSeam(
-      merged.map((word) => word.text),
-      nextWords.map((word) => word.text),
     );
-    const timedOverlap = !requireAcousticOverlap && seam.kind === "exact" && seam.overlap === 0
-      ? findTimedNearSeam(merged, nextWords)
-      : 0;
-    if (timedOverlap > 0) {
-      const disagreements = [];
-      for (let position = 0; position < timedOverlap; position++) {
-        const retained = merged[merged.length - timedOverlap + position]!;
-        const later = nextWords[position]!;
-        if (normalizeChunkWordForOverlap(retained.text) === normalizeChunkWordForOverlap(later.text)) {
-          // Prefer the later terminal punctuation, keeping the earlier timing.
-          retained.text = preferOverlapWord(later.text, retained.text, false);
-        } else {
-          // Zero-based position within the removed run; never log either token.
-          const choice = chooseSeamVariant(retained, later, later.seamStartS, later.seamEndS);
-          const record = {
-            ts: new Date().toISOString(),
-            sessionId: SESSION_TOKEN,
-            earlierChunkIndex: retained.chunkIndex,
-            laterChunkIndex: later.chunkIndex,
-            earlierStartS: retained.startS,
-            earlierEndS: retained.endS,
-            laterStartS: later.startS,
-            laterEndS: later.endS,
-            overlapStartS: later.seamStartS,
-            overlapEndS: later.seamEndS,
-            ...choice,
-            position,
-            earlierTokenHash: createHash("sha256").update(retained.text).digest("hex"),
-            laterTokenHash: createHash("sha256").update(later.text).digest("hex"),
-          };
-          auditRecords.push(JSON.stringify(record));
-          disagreements.push({ position, earlierTokenHash: record.earlierTokenHash, laterTokenHash: record.laterTokenHash });
-          if (choice.winner === "later") retained.text = later.text;
-        }
-      }
-      console.error(`[voicelayer] timed seam ${JSON.stringify({
-        removedWords: timedOverlap,
-        disagreements,
-        overlapStartS: nextWords[0]!.seamStartS,
-        overlapEndS: nextWords[0]!.seamEndS,
-        removedStartS: nextWords[0]!.startS,
-        removedEndS: nextWords[timedOverlap - 1]!.endS,
-        retainedStartS: merged[merged.length - timedOverlap]!.startS,
-        retainedEndS: merged.at(-1)!.endS,
-      })}`);
-      merged.push(...nextWords.slice(timedOverlap));
-      timedSeamChanged = true;
-      continue;
-    }
-
     if (seam.kind === "compact") {
       const anchorIndex = merged.length - seam.dropMerged - 1;
       if (!seam.preserveRagged) merged.splice(merged.length - seam.dropMerged);
@@ -1898,11 +1756,9 @@ export function mergeChunkTranscriptsWithSegments(
     merged.push(...nextWords.slice(skipPrefix + overlap));
   }
 
-  const reconstructed = normalizeProseQuoteSpacing(
+  const text = normalizeProseQuoteSpacing(
     merged.map((word) => word.text).join(" ").trim(),
   );
-  if (!timedSeamChanged && reconstructed !== text) return { text: untimedText, segments: [] };
-  text = reconstructed;
 
   const segments: Array<
     TranscriptSegment & { source: string; chunkIndex: number; sourceEndS: number; seamChunkIndex?: number }
@@ -1917,7 +1773,7 @@ export function mergeChunkTranscriptsWithSegments(
     if (
       !Number.isFinite(word.startS) || word.endS <= word.startS
     ) {
-      return { text: requireAcousticOverlap ? reconstructed : untimedText, segments: [] };
+      return { text, segments: [] };
     }
     if (previous && word.startS < previous.endS) {
       // Whisper segments tile each sliced chunk, while the text merge cuts the
@@ -1931,7 +1787,7 @@ export function mergeChunkTranscriptsWithSegments(
           (previous.seamChunkIndex === word.chunkIndex && word.startS >= previous.sourceEndS)) &&
         word.startS >= word.seamStartS &&
         previous.endS <= word.seamEndS;
-      if (!isBoundedSeamOverlap) return { text: requireAcousticOverlap ? reconstructed : untimedText, segments: [] };
+      if (!isBoundedSeamOverlap) return { text, segments: [] };
       previous.text += ` ${word.text}`;
       previous.endS = Math.max(previous.endS, word.endS);
       previous.source = word.source;
@@ -1949,19 +1805,6 @@ export function mergeChunkTranscriptsWithSegments(
       chunkIndex: word.chunkIndex,
       sourceEndS: word.endS,
     });
-  }
-
-  if (auditRecords.length > 0) {
-    // Resolve the isolated root before any write. Persist only completed folds:
-    // a later fail-closed exit has retained both untimed readings instead.
-    const stateDir = getStateDir();
-    try {
-      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
-      appendFileSync(join(stateDir, "seam-audit.jsonl"), auditRecords.join("\n") + "\n", { mode: 0o600 });
-    } catch {
-      console.error("[voicelayer] seam audit unavailable; retaining untimed merge");
-      return { text: untimedText, segments: [] };
-    }
   }
 
   return {
@@ -2011,93 +1854,6 @@ function shortFinalChunkAgrees(
 function stripTailVerificationArtifact(text: string, fullText: string): string {
   if (TRAILING_FILLER_AFTER_QUESTION.test(fullText.trim())) return text;
   return text.replace(TRAILING_FILLER_AFTER_QUESTION, "?");
-}
-
-function trimOneEchoedTrailingPhrase(
-  text: string,
-  options: {
-    allowAdjacentEcho: boolean;
-    allowAdjacentEchoContinuation: boolean;
-  },
-): { text: string; trimmedAdjacentEcho: boolean } {
-  const words = normalizeChunkWords(text);
-  const maxPhraseWords = Math.min(
-    MAX_ECHOED_TAIL_WORDS,
-    Math.floor(words.length / 2),
-  );
-
-  for (
-    let phraseWords = maxPhraseWords;
-    phraseWords >= MIN_ECHOED_TAIL_WORDS;
-    phraseWords--
-  ) {
-    const tailStart = words.length - phraseWords;
-    const tailKey = overlapKey(words.slice(tailStart));
-    const searchStart = Math.max(0, tailStart - MAX_ECHOED_TAIL_LOOKBACK_WORDS);
-
-    for (let index = tailStart - phraseWords; index >= searchStart; index--) {
-      const candidate = words.slice(index, index + phraseWords);
-      const interveningWords = tailStart - (index + phraseWords);
-      const bridgeWords = words.slice(index + phraseWords, tailStart);
-      if (startsWithDanglingTailContinuationCue(bridgeWords)) {
-        continue;
-      }
-      const repeatedEarlier = containsEarlierWordSequence(
-        words,
-        candidate,
-        index,
-      );
-      const repeatedPhraseBridge =
-        isRepeatedPhraseBridge(bridgeWords, phraseWords, tailKey) ||
-        containsWordSequence(bridgeWords, candidate);
-      const allowedSeparatedEcho =
-        interveningWords >= 2 && !repeatedPhraseBridge;
-      const allowedAdjacentEcho =
-        options.allowAdjacentEcho &&
-        (interveningWords === 0 || repeatedPhraseBridge) &&
-        (options.allowAdjacentEchoContinuation || repeatedEarlier);
-      const allowedGap = allowedSeparatedEcho || allowedAdjacentEcho;
-      if (allowedGap && overlapKey(candidate) === tailKey) {
-        return {
-          text: words.slice(0, tailStart).join(" ").trim(),
-          trimmedAdjacentEcho: interveningWords === 0,
-        };
-      }
-    }
-  }
-
-  return { text: text.trim(), trimmedAdjacentEcho: false };
-}
-
-function isRepeatedPhraseBridge(
-  bridgeWords: string[],
-  phraseWords: number,
-  phraseKey: string,
-): boolean {
-  if (bridgeWords.length === 0 || bridgeWords.length % phraseWords !== 0) {
-    return false;
-  }
-  for (let offset = 0; offset < bridgeWords.length; offset += phraseWords) {
-    if (
-      overlapKey(bridgeWords.slice(offset, offset + phraseWords)) !== phraseKey
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-function containsWordSequence(words: string[], sequence: string[]): boolean {
-  if (sequence.length === 0 || words.length < sequence.length) return false;
-  const sequenceKey = overlapKey(sequence);
-  for (let index = 0; index + sequence.length <= words.length; index++) {
-    if (
-      overlapKey(words.slice(index, index + sequence.length)) === sequenceKey
-    ) {
-      return true;
-    }
-  }
-  return false;
 }
 
 function combinePromptOverride(
@@ -2186,8 +1942,88 @@ const whisperCliJson = z.object({ transcription: z.array(z.object({
 
 export class WhisperCliError extends Error {
   readonly outcome = "UNRESOLVED_FALLBACK_FAILED";
-  constructor(readonly attempt: { stdout: string; stderr: string; exitCode: number }) {
-    super(`whisper-cpp failed (exit ${attempt.exitCode})`); this.name = "WhisperCliError";
+  constructor(readonly attempt: { stdout: string; stderr: string; exitCode: number },
+    readonly interruption?: "timed out" | "cancelled") {
+    super(interruption === "timed out" ? "whisper-cpp timed out. Try Re-transcribe in History."
+      : interruption ? `whisper-cpp ${interruption}` : `whisper-cpp failed (exit ${attempt.exitCode})`);
+    this.name = "WhisperCliError";
+  }
+}
+
+// whisper-server.ts STARTUP_TIMEOUT + its slowest MAX_INFERENCE_RTF_MARGIN (1x),
+// with the 8s inference floor. A cold CLI may decode the entire recording at
+// once, so only use the server's 120s cap when duration is unknown.
+export function whisperCliDeadlineMs(wav: Uint8Array): number {
+  const duration = parseWavPcmInfo(wav)?.durationSeconds;
+  return 30_000 + (duration ? Math.max(8_000, Math.ceil(duration * 1000)) : 120_000);
+}
+
+async function runWhisperCli(args: string[], env: Record<string, string>, deadlineMs: number,
+  owner?: AbortSignal, take?: AbortSignal) {
+  const signal = owner && take ? AbortSignal.any([owner, take]) : owner ?? take;
+  signal?.throwIfAborted();
+  // Keep descendants in our own group. A wrapper can exit before its children
+  // release stdout or stderr, so the deadline covers all three completions.
+  const proc = Bun.spawn(args, { env, detached: true, stdout: "pipe", stderr: "pipe" });
+  const exited = proc.exited;
+  if (owner) ownedFallbackExits.add(exited);
+  const stdout = proc.stdout.getReader(), stderr = proc.stderr.getReader();
+  let interruption: "timed out" | "cancelled" | undefined;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
+  let closing: Promise<unknown> | undefined;
+  function terminate(kind: "SIGTERM" | "SIGKILL") {
+    try { process.kill(-proc.pid, kind); }
+    catch {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill(kind); } catch { /* exit raced the signal */ }
+      }
+    }
+  }
+  // An exit handler cannot wait for the normal TERM grace period.
+  const killOnExit = () => terminate("SIGKILL");
+  process.once("exit", killOnExit);
+  function stop(reason?: "timed out" | "cancelled") {
+    if (escalation !== undefined) return;
+    interruption = reason;
+    terminate("SIGTERM");
+    escalation = setTimeout(() => {
+      terminate("SIGKILL");
+      // Even a descendant outside the group cannot keep our readers open.
+      closing = Promise.allSettled([stdout.cancel(), stderr.cancel()]);
+    }, 500);
+  }
+  const cancel = () => stop("cancelled");
+  const timer = setTimeout(() => stop("timed out"), deadlineMs);
+  signal?.addEventListener("abort", cancel, { once: true });
+  if (signal?.aborted) cancel();
+  async function collect(reader: typeof stdout) {
+    const parts: Uint8Array[] = [];
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) return Buffer.concat(parts).toString("utf8");
+        parts.push(chunk.value);
+      }
+    } catch (error) {
+      stop(); // Re-throw the stream error after cleanup, without labelling it a cancellation.
+      throw error;
+    } finally { reader.releaseLock(); }
+  }
+  try {
+    const [exit, out, err] = await Promise.allSettled([exited, collect(stdout), collect(stderr)]);
+    await closing;
+    if (exit.status === "rejected") throw exit.reason;
+    if (out.status === "rejected") throw out.reason;
+    if (err.status === "rejected") throw err.reason;
+    const attempt = { stdout: out.value, stderr: err.value, exitCode: exit.value };
+    if (interruption || exit.value !== 0) throw new WhisperCliError(attempt, interruption);
+    return attempt;
+  } finally {
+    clearTimeout(timer);
+    clearTimeout(escalation);
+    signal?.removeEventListener("abort", cancel);
+    process.removeListener("exit", killOnExit);
+    ownedFallbackExits.delete(exited);
   }
 }
 
@@ -2195,7 +2031,7 @@ export class WhisperCppBackend implements STTBackend {
   name = "whisper.cpp";
   private binaryPath: string | null = null;
   private modelPath: string | null = null;
-  constructor(private readonly lifecycle: { signal?: AbortSignal; noVocabularyPrompt?: boolean; captionGate?: typeof stripHallucinatedCaption; speechProbe?: typeof probeParakeetSpeech } = {}) {}
+  constructor(private readonly lifecycle: { signal?: AbortSignal; deadlineMs?: number; noVocabularyPrompt?: boolean; captionGate?: typeof stripHallucinatedCaption; speechProbe?: typeof probeParakeetSpeech } = {}) {}
 
   async isAvailable(): Promise<boolean> {
     this.modelPath = findModel();
@@ -2209,6 +2045,7 @@ export class WhisperCppBackend implements STTBackend {
     options?: STTTranscribeOptions,
   ): Promise<STTResult> {
     if (this.lifecycle.signal?.aborted) throw new Error("STT owner is shut down");
+    options?.signal?.throwIfAborted();
     this.modelPath = requireWhisperModelPath();
     if (!this.binaryPath) this.binaryPath = findWhisperBinary();
     if (!this.binaryPath) {
@@ -2276,28 +2113,12 @@ export class WhisperCppBackend implements STTBackend {
 
     try {
       await hashWhisperWeights(this.modelPath);
+      options?.signal?.throwIfAborted();
+      if (this.lifecycle.signal?.aborted) throw new Error("STT owner is shut down");
       recordWhisperCliPath(this.modelPath);
-      const proc = Bun.spawn(args, {
-        stdout: "pipe",
-        stderr: "pipe",
-        env,
-        ...(this.lifecycle.signal ? { signal: this.lifecycle.signal, killSignal: "SIGKILL" } : {}),
-      });
-      if (this.lifecycle.signal) {
-        const exited = proc.exited;
-        ownedFallbackExits.add(exited);
-        void exited.then(() => ownedFallbackExits.delete(exited), () => ownedFallbackExits.delete(exited));
-      }
-
-      const [stdout, stderr] = await Promise.all([
-        new Response(proc.stdout).text(),
-        new Response(proc.stderr).text(),
-      ]);
-      const exitCode = await proc.exited;
-
-      if (exitCode !== 0) {
-        throw new WhisperCliError({ stdout, stderr, exitCode });
-      }
+      const wavData = existsSync(audioPath) ? new Uint8Array(await Bun.file(audioPath).arrayBuffer()) : new Uint8Array();
+      const { stdout, exitCode } = await runWhisperCli(args, env,
+        this.lifecycle.deadlineMs ?? whisperCliDeadlineMs(wavData), this.lifecycle.signal, options?.signal);
 
       // whisper-cpp outputs transcription text, clean it up
       let text = stdout
@@ -2319,7 +2140,6 @@ export class WhisperCppBackend implements STTBackend {
         text = segments.map(segment => segment.text.trim()).filter(Boolean).join(" ");
       }
       const explicitLanguage = explicitOutroLanguageSetting(langMode);
-      const wavData = gateEnabled ? new Uint8Array(await Bun.file(audioPath).arrayBuffer()) : new Uint8Array();
       let gated = gateEnabled
         ? stripHallucinatedOutro(text, wavData, { explicitLanguage, segments, segmentsText: text })
         : { text, removed: [] };
@@ -2369,6 +2189,9 @@ export class WhisperCppBackend implements STTBackend {
             removedSpans: gated.removed.length + (caption.removed ? 1 : 0), rawCharacters: text.length } } : {}) },
       };
     } finally {
+      if (this.lifecycle.signal && options?.signal?.aborted && readRecognizerStatus().engines.whisper.phase === "loading") {
+        noteRecognizerEngine("whisper", { phase: "sleeping" });
+      }
       if (outputDir) rmSync(outputDir, { recursive: true, force: true });
     }
   }
@@ -2627,7 +2450,7 @@ export class WhisperServerBackend implements STTBackend {
           : {}),
       };
     } catch (err) {
-      if (options?.backgroundFile) throw err;
+      if (options?.backgroundFile || (err instanceof WhisperCliError && err.interruption)) throw err;
       console.error(
         `[voicelayer] whisper-server failed, falling back to whisper-cli: ${
           err instanceof Error ? err.message : String(err)
@@ -2695,6 +2518,7 @@ export class WhisperServerBackend implements STTBackend {
         return { text: fallbackText, changed: true, backendSuffix: "head-cli" };
       }
     } catch (err) {
+      if (err instanceof WhisperCliError && err.interruption === "cancelled") throw err;
       console.error(
         `[voicelayer] whisper-cli head verification failed; keeping full-window text: ${
           err instanceof Error ? err.message : String(err)
@@ -2979,7 +2803,7 @@ export class WhisperServerBackend implements STTBackend {
         continue;
       }
 
-      const mergedSoFar = mergeChunkTranscriptsWithSegments(timedTranscripts, seamKinds, { requireAcousticOverlap: true }).text;
+      const mergedSoFar = mergeChunkTranscriptsWithSegments(timedTranscripts, seamKinds).text;
       // AIDEV-NOTE: chunk decodes are NOT prompted with the transcript so far.
       // With the previous words as a prompt, beam search (Balanced/Accurate)
       // runs away at a chunk that ends mid-phrase: it re-transcribes the whole
@@ -3345,7 +3169,6 @@ export class WhisperServerBackend implements STTBackend {
     const merged = mergeChunkTranscriptsWithSegments(
       timedTranscripts,
       seamKinds,
-      { requireAcousticOverlap: true },
     );
     const mergedText = merged.text;
     if (!mergedText) return null;
@@ -3584,6 +3407,12 @@ function observeRecognizerBackend<T extends STTBackend>(backend: T): T {
     const options = { ...given, requestedAt: given?.requestedAt ?? performance.now() };
     await beginRecognizerRequestAfterMaintenance(options.signal);
     try {
+      // A warm return can retire the recovery route while this take waits.
+      // Hand off before releasing admission, preserving the original request time.
+      if (cachedBackend !== backend) {
+        const current = await getBackend();
+        return current.transcribe(path, options);
+      }
       if (backend.name.startsWith("whisper")) {
         if (readRecognizerStatus().engines.whisper.phase !== "ready") noteRecognizerEngine("whisper", { phase: "loading", error: null });
         noteRecognizerEffective("whisper");
@@ -3603,7 +3432,7 @@ function observeRecognizerBackend<T extends STTBackend>(backend: T): T {
       return result;
     } catch (error) {
       // A cloud failure says nothing about either local engine's lifecycle.
-      if (!options?.backgroundFile && !backend.name.startsWith("wispr")) {
+      if (!options.signal?.aborted && !options.backgroundFile && !backend.name.startsWith("wispr")) {
         const engine = readRecognizerStatus().effective ?? (backend.name.startsWith("parakeet") ? "parakeet" : "whisper");
         if (readRecognizerStatus().engines[engine].error !== "cleanup-unconfirmed") noteRecognizerEngine(engine, { phase: "error", error: "transcription-failed" });
       }
@@ -3645,8 +3474,13 @@ export async function getBackend(): Promise<STTBackend> {
     // exits with the request instead of leaving a second model resident when
     // the next user-selected P request arrives. The ordinary auto/server
     // selections below keep their existing resident Whisper behavior.
-    const recovery = recognizerRecoveryWhisper();
-    const backend = new ParakeetBackend({ fallbackBackend: recovery ? new WhisperServerBackend() : new WhisperCppBackend({ signal: parakeetOwnerShutdownSignal, noVocabularyPrompt: true }), recoveryWhisper: recognizerRecoveryWhisper });
+    const oneShot = new WhisperCppBackend({ signal: parakeetOwnerShutdownSignal, noVocabularyPrompt: true });
+    const resident = new WhisperServerBackend();
+    const backend = new ParakeetBackend({
+      // A return can restore Whisper while this take waits for admission.
+      get fallbackBackend() { return recognizerRecoveryWhisper() ? resident : oneShot; },
+      recoveryWhisper: recognizerRecoveryWhisper,
+    });
     // The selected P remains authoritative; fallback is for failed/incomplete
     // responses, never an automatic language or prompt-based switch.
     cachedBackend = observeRecognizerBackend(backend);

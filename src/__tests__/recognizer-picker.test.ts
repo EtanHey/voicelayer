@@ -1,5 +1,5 @@
 import { test, expect, beforeEach, afterEach, spyOn } from "bun:test";
-import { mkdirSync, existsSync, readFileSync, unlinkSync, writeFileSync, rmdirSync } from "fs";
+import { mkdirSync, existsSync, readFileSync, statSync, unlinkSync, writeFileSync, rmdirSync } from "fs";
 import { testTmp } from "./setup/test-tmp";
 import { selectRecognizer, warmSelectedRecognizer, type RecognizerTransitionDeps } from "../recognizer-controller";
 import { readRecognizerStatus, configureRecognizerBusyProbe, recognizerSettingsPath, onRecognizerStatusChange,
@@ -19,6 +19,64 @@ afterEach(() => {
   if (saved.backend === undefined) delete process.env.QA_VOICE_STT_BACKEND; else process.env.QA_VOICE_STT_BACKEND = saved.backend;
 });
 function ops() { const calls: string[] = []; const deps: RecognizerTransitionDeps = { assetsPresent: () => true, stopP: async () => { calls.push("stopP"); }, stopW: async () => { calls.push("stopW"); }, startP: async () => { calls.push("startP"); }, startW: async () => { calls.push("startW"); }, reset: () => { calls.push("reset"); } }; return { calls, deps }; }
+test("two takes share a timed-out return load and both reach restored Whisper", async () => {
+  const { createWavBuffer } = await import("../input");
+  const { parakeetServer, ParakeetServer } = await import("../parakeet-server");
+  const { setRecognizerResidency } = await import("../recognizer-controller");
+  const stt = await import("../stt");
+  const { deps, calls } = ops();
+  await selectRecognizer("parakeet", deps);
+  noteRecognizerEngine("parakeet", { phase: "sleeping" });
+  noteRecognizerEffective("whisper", "synthetic-fallback");
+  expect((await setRecognizerResidency("whisper", "unload", deps)).outcome).toBe("accept");
+  calls.length = 0;
+  const paths = ["first", "second"].map((name, i) => {
+    const path = testTmp("recognizer-picker", name + ".wav");
+    writeFileSync(path, createWavBuffer(Buffer.alloc(32_000, i + 1)));
+    return path;
+  });
+  // Exercise the ordinary startup deadline with a child that never replies to health.
+  const server = new ParakeetServer({
+    command: [process.execPath, "-e", "setInterval(() => {}, 1000)"], startupMs: 150,
+  });
+  const entered = Promise.withResolvers<void>();
+  let failure: unknown;
+  deps.startP = async () => {
+    calls.push("startP");
+    entered.resolve();
+    try { await server.start(); } catch (error) { failure = error; throw error; }
+  };
+  const stop = spyOn(parakeetServer, "unload").mockResolvedValue(undefined);
+  const whisper = spyOn(stt.WhisperServerBackend.prototype, "transcribe").mockImplementation(async path => {
+    const snapshot = readFileSync(path);
+    const index = paths.findIndex(original => snapshot.equals(readFileSync(original)));
+    if (index < 0) throw new Error("unknown audio snapshot");
+    return { text: index === 0 ? "First sample." : "Second sample.", backend: "whisper-server", durationMs: 1 };
+  });
+  const cli = spyOn(stt.WhisperCppBackend.prototype, "transcribe").mockRejectedValue(new Error("unexpected CLI"));
+  stt.resetBackendCache();
+  try {
+    const returning = warmSelectedRecognizer(deps);
+    await Promise.race([entered.promise, returning.then(() => { throw new Error("startup skipped"); })]);
+    const backend = await stt.getBackend();
+    configureRecognizerBusyProbe(() => "voice-busy");
+    const takes = Promise.allSettled(paths.map(path => backend.transcribe(path)));
+    await returning;
+    const results = await takes;
+    expect(failure).toMatchObject({ status: "TIMEOUT" });
+    expect(server.pid).toBeNull();
+    expect(results.map(r => r.status === "fulfilled" ? r.value.text : r.reason.message))
+      .toEqual(["First sample.", "Second sample."]);
+    expect(calls).toEqual(["stopP", "stopW", "startP", "stopP", "startW"]);
+    expect(whisper).toHaveBeenCalledTimes(2);
+    expect(cli).not.toHaveBeenCalled();
+  } finally {
+    await server.shutdown();
+    stop.mockRestore(); whisper.mockRestore(); cli.mockRestore();
+    stt.resetBackendCache(); setRecognizerRecoveryWhisper(null);
+  }
+});
+
 test("published commands parse exactly, not arbitrary engine/field aliases", () => {
   expect(parseCommand('{"cmd":"set_recognizer","recognizer":"parakeet","id":"x"}')).toEqual({ cmd: "set_recognizer", recognizer: "parakeet", id: "x" });
   expect(parseCommand('{"cmd":"set_recognizer","recognizer":"whisper"}')).toEqual({ cmd: "set_recognizer", recognizer: "whisper" });
@@ -157,22 +215,135 @@ test("L11: failed Whisper selection restores persisted Parakeet across daemon re
   expect(restarted.result).toMatchObject({outcome:"accept",recognizer_status:{desired:"parakeet",effective:"parakeet"}});
 });
 
-test("L11 R2: rollback write failure still restores Parakeet and reports the write error", async () => {
+test("L11 R2: rollback write failure restores Parakeet and reports the error until Whisper warms", async () => {
+  const stt = await import("../stt");
+  const { createWavBuffer } = await import("../input");
+  const { parakeetServer } = await import("../parakeet-server");
+  const { setRecognizerResidency } = await import("../recognizer-controller");
   await selectRecognizer("parakeet", ops().deps);
   const { calls, deps } = ops(), blockedTemp = `${recognizerSettingsPath()}.${process.pid}.tmp`;
   const logs: string[] = [];
   const log = spyOn(console, "error").mockImplementation((...parts) => { logs.push(parts.join(" ")); });
   deps.startW = async () => { calls.push("startW"); mkdirSync(blockedTemp); throw new Error("Whisper unavailable"); };
+  deps.reset = () => { calls.push("reset"); stt.resetBackendCache(); };
   try {
     const result = await selectRecognizer("whisper", deps);
     expect(calls).toEqual(["stopP", "stopW", "startW", "stopW", "startP", "reset"]);
     expect(result).toMatchObject({ outcome: "reject", reason: "settings-write-failed", recognizer_status: {
-      effective: "parakeet", phase: "ready", engines: { whisper: { error: "settings-write-failed" } },
+      desired: "whisper", effective: "parakeet", phase: "ready", engines: { whisper: { error: "settings-write-failed" } },
     } });
     expect(recognizerRecovery()?.engine).toBe("parakeet");
     expect(logs.join("\n")).toContain("recognizer_selection_rollback_write_failed");
     expect(logs.join("\n")).toContain("recognizer_recovered_after_rollback_write_failure");
   } finally { log.mockRestore(); rmdirSync(blockedTemp); }
+
+  const path = testTmp("recognizer-picker", "rollback.wav");
+  writeFileSync(path, createWavBuffer(Buffer.alloc(32_000, 1)));
+  const model = testTmp("recognizer-picker", "whisper.bin"), previousModel = process.env.QA_VOICE_WHISPER_MODEL;
+  writeFileSync(model, "fixture");
+  const p = spyOn(parakeetServer, "transcribe").mockResolvedValue({
+    text: "Restored sample.", complete: true, input_frames: 16000, covered_frames: 16000,
+    sample_rate: 16000, last_token_end_s: 1, inference_s: 0, language: null,
+  });
+  const available = spyOn(stt.WhisperServerBackend.prototype, "isAvailable").mockResolvedValue(true);
+  const w = spyOn(stt.WhisperServerBackend.prototype, "transcribe").mockResolvedValue({
+    text: "Warm sample.", backend: "whisper-server", durationMs: 1,
+  });
+  const cli = spyOn(stt.WhisperCppBackend.prototype, "transcribe").mockRejectedValue(new Error("unexpected CLI"));
+  try {
+    process.env.QA_VOICE_WHISPER_MODEL = model;
+    const restored = await stt.getBackend();
+    expect(await restored.transcribe(path)).toMatchObject({
+      text: "Restored sample.", backend: "whisper-server+fallback-whisper-startup-failed->parakeet-resident",
+    });
+    expect(w).not.toHaveBeenCalled();
+    const settings = statSync(recognizerSettingsPath()).ino;
+    const warm = ops();
+    warm.deps.reset = stt.resetBackendCache;
+    expect((await setRecognizerResidency("parakeet", "unload", warm.deps)).outcome).toBe("accept");
+    beginRecognizerRequest();
+    try {
+      expect(await warmSelectedRecognizer(warm.deps)).toMatchObject({ outcome: "reject", reason: "request-active" });
+      expect(warm.calls).toEqual(["stopP"]);
+      expect(await stt.getBackend()).toBe(restored);
+    } finally { finishRecognizerRequest(); }
+
+    expect(await warmSelectedRecognizer(warm.deps)).toMatchObject({ outcome: "accept", recognizer_status: {
+      desired: "whisper", effective: "whisper", phase: "ready", fallback_reason: null,
+    } });
+    expect(recognizerRecovery()).toBeNull();
+    expect(statSync(recognizerSettingsPath()).ino).toBe(settings);
+    const next = await (await stt.getBackend()).transcribe(path);
+    expect(next).toMatchObject({ text: "Warm sample.", backend: "whisper-server" });
+    expect(next.fallbackEvidencePath).toBeUndefined();
+    expect(readRecognizerStatus()).toMatchObject({
+      effective: "whisper", last_transcription_backend: "whisper-server", fallback_reason: null,
+    });
+    expect(warm.calls).toEqual(["stopP", "stopP", "stopW", "startW"]);
+    expect(p).toHaveBeenCalledTimes(1);
+    expect(w).toHaveBeenCalledTimes(1);
+    expect(cli).not.toHaveBeenCalled();
+  } finally {
+    p.mockRestore(); available.mockRestore(); w.mockRestore(); cli.mockRestore();
+    stt.resetBackendCache(); setRecognizerRecoveryWhisper(null);
+    if (previousModel === undefined) delete process.env.QA_VOICE_WHISPER_MODEL;
+    else process.env.QA_VOICE_WHISPER_MODEL = previousModel;
+  }
+});
+
+test("a take admitted after Whisper warms drops the cached Parakeet recovery route", async () => {
+  const stt = await import("../stt");
+  const { createWavBuffer } = await import("../input");
+  const { parakeetServer } = await import("../parakeet-server");
+  const { persistRecognizer, setRecognizerRecovery } = await import("../recognizer-state");
+  const { deps } = ops();
+  const started = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  deps.startW = () => { started.resolve(); return release.promise; };
+  deps.reset = stt.resetBackendCache;
+  const path = testTmp("recognizer-picker", "during-return.wav");
+  writeFileSync(path, createWavBuffer(Buffer.alloc(32_000, 1)));
+  const model = testTmp("recognizer-picker", "return.bin"), previous = process.env.QA_VOICE_WHISPER_MODEL;
+  writeFileSync(model, "fixture");
+  const available = spyOn(stt.WhisperServerBackend.prototype, "isAvailable").mockResolvedValue(true);
+  const whisper = spyOn(stt.WhisperServerBackend.prototype, "transcribe").mockResolvedValue({
+    text: "Current route.", backend: "whisper-server", durationMs: 1,
+  });
+  const parakeet = spyOn(parakeetServer, "transcribe").mockResolvedValue({
+    text: "Retired route.", complete: true, input_frames: 16000, covered_frames: 16000,
+    sample_rate: 16000, last_token_end_s: 1, inference_s: 0, language: null,
+  });
+  const cli = spyOn(stt.WhisperCppBackend.prototype, "transcribe").mockRejectedValue(new Error("unexpected CLI"));
+  try {
+    // Failed rollback left Whisper selected and the previous Parakeet route cached.
+    process.env.QA_VOICE_WHISPER_MODEL = model;
+    persistRecognizer("whisper");
+    setRecognizerRecovery({ engine: "parakeet", failed: "whisper", attempt: {}, evidencePath: "old-attempt" });
+    noteRecognizerEffective("parakeet", "whisper-startup-failed");
+    stt.resetBackendCache();
+    const cached = await stt.getBackend();
+    const warming = warmSelectedRecognizer(deps);
+    await Promise.race([started.promise, warming.then(() => { throw new Error("warm skipped"); })]);
+    configureRecognizerBusyProbe(() => "voice-busy");
+    const backend = await stt.getBackend();
+    expect(backend).toBe(cached);
+    const take = backend.transcribe(path, { language: "he", requestedAt: 123 });
+    release.resolve();
+    const [warm, result] = await Promise.all([warming, take]);
+    expect(warm).toMatchObject({ outcome: "accept", recognizer_status: { effective: "whisper" } });
+    expect(result).toMatchObject({ text: "Current route.", backend: "whisper-server" });
+    expect(result.fallbackEvidencePath).toBeUndefined();
+    expect(parakeet).not.toHaveBeenCalled();
+    expect(cli).not.toHaveBeenCalled();
+    expect(whisper).toHaveBeenCalledTimes(1);
+    expect(whisper).toHaveBeenCalledWith(path, expect.objectContaining({ language: "he", requestedAt: 123 }));
+    expect(readRecognizerStatus()).toMatchObject({ effective: "whisper", fallback_reason: null });
+  } finally {
+    release.resolve();
+    available.mockRestore(); whisper.mockRestore(); parakeet.mockRestore(); cli.mockRestore();
+    setRecognizerRecovery(null); stt.resetBackendCache();
+    if (previous === undefined) delete process.env.QA_VOICE_WHISPER_MODEL;
+    else process.env.QA_VOICE_WHISPER_MODEL = previous;
+  }
 });
 
 test("post-startup cleanup failure retains a dedicated barrier and stable reason", async () => {
@@ -240,4 +411,115 @@ test("a residency load that fails inside the provider reports load_failed; a ref
   configureRecognizerBusyProbe(() => null);
   expect(await warmSelectedRecognizer(deps)).toMatchObject({ outcome: "reject", load_failed: true });
   expect(calls).toContain("start");
+});
+
+for (const mode of ["success", "failure", "manual"] as const) {
+  test(`return from a sleeping fallback: ${mode} during a take`, async () => {
+    const { createWavBuffer } = await import("../input");
+    const { parakeetServer } = await import("../parakeet-server");
+    const stt = await import("../stt");
+    const { deps, calls } = ops();
+    await selectRecognizer("parakeet", deps);
+    noteRecognizerEngine("parakeet", { phase: "sleeping" });
+    noteRecognizerEffective("whisper", "parakeet-startup-failed");
+    calls.length = 0;
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    deps.startP = async () => {
+      calls.push("startP");
+      entered.resolve();
+      await resume.promise;
+      if (mode === "failure") throw new Error("synthetic load failure");
+    };
+    deps.reset = stt.resetBackendCache;
+    const path = testTmp("recognizer-picker", "return.wav");
+    writeFileSync(path, createWavBuffer(Buffer.alloc(32_000, 1)));
+    const p = spyOn(parakeetServer, "transcribe").mockResolvedValue({
+      text: "Complete sample.", complete: true, input_frames: 16000, covered_frames: 16000,
+      sample_rate: 16000, last_token_end_s: 1, inference_s: 0, language: null,
+    });
+    const stop = spyOn(parakeetServer, "unload").mockResolvedValue(undefined);
+    const w = spyOn(stt.WhisperServerBackend.prototype, "transcribe").mockResolvedValue({
+      text: "Complete sample.", backend: "whisper-server", durationMs: 1,
+    });
+    const cli = spyOn(stt.WhisperCppBackend.prototype, "transcribe").mockRejectedValue(new Error("second Whisper load"));
+    stt.resetBackendCache();
+    const backend = await stt.getBackend();
+    const returning = mode === "manual" ? selectRecognizer("parakeet", deps) : warmSelectedRecognizer(deps);
+    try {
+      await entered.promise;
+      configureRecognizerBusyProbe(() => "voice-busy");
+      const take = backend.transcribe(path).catch((error: Error) => error);
+      await Promise.resolve();
+      expect(p).not.toHaveBeenCalled();
+      expect(w).not.toHaveBeenCalled();
+      if (mode === "manual") {
+        expect(await take).toEqual(new Error("Recognizer transition active"));
+        return;
+      }
+      const waiting = readRecognizerStatus().switch_refusal_reason;
+      resume.resolve();
+      await returning;
+      const result = await take;
+      if (result instanceof Error) throw result;
+      expect(waiting).toBe("request-active");
+      expect(result.text).toBe("Complete sample.");
+      expect(result.backend).toBe(mode === "success" ? "parakeet-resident"
+        : "parakeet-resident+fallback-parakeet-startup-failed->whisper-server+qualified-fallback");
+      expect(p).toHaveBeenCalledTimes(mode === "success" ? 1 : 0);
+      expect(w).toHaveBeenCalledTimes(mode === "failure" ? 1 : 0);
+      expect(cli).not.toHaveBeenCalled();
+      expect(calls).toEqual(mode === "success" ? ["stopP", "stopW", "startP"] : ["stopP", "stopW", "startP", "stopP", "startW"]);
+    } finally {
+      resume.resolve();
+      await returning;
+      p.mockRestore(); stop.mockRestore(); w.mockRestore(); cli.mockRestore();
+      stt.resetBackendCache(); setRecognizerRecoveryWhisper(null);
+    }
+  });
+}
+
+test("return from a sleeping fallback cannot load during a decode", async () => {
+  await selectRecognizer("parakeet", ops().deps);
+  noteRecognizerEngine("parakeet", { phase: "sleeping" });
+  noteRecognizerEffective("whisper");
+  const { deps, calls } = ops();
+  beginRecognizerRequest();
+  try {
+    expect(await warmSelectedRecognizer(deps)).toMatchObject({ outcome: "reject", reason: "request-active" });
+    expect(calls).toEqual([]);
+  } finally { finishRecognizerRequest(); }
+});
+
+test("a silent wake queued during return yields to restored Whisper", async () => {
+  const { wakeRecognizerAtRecordingStart } = await import("../recognizer-wake");
+  const { deps } = ops();
+  await selectRecognizer("parakeet", deps);
+  noteRecognizerEngine("parakeet", { phase: "sleeping" });
+  noteRecognizerEffective("whisper");
+  const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  deps.startP = async () => { entered.resolve(); await resume.promise; throw new Error("load failure"); };
+  const returning = warmSelectedRecognizer(deps);
+  await entered.promise;
+  let starts = 0;
+  const rows: unknown[] = [];
+  const wake = wakeRecognizerAtRecordingStart({
+    silence: async () => "synthetic",
+    parakeet: { isAvailable: () => true, decodeIdleMs: () => null, wake: async () => { starts++; return "woken"; } },
+    log: row => { rows.push(row); },
+  });
+  try {
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(readRecognizerStatus().switch_refusal_reason).toBe("request-active");
+    resume.resolve();
+    await returning;
+    await wake.settled;
+    expect(starts).toBe(0);
+    expect(rows).toMatchObject([{ status: "yielded" }]);
+  } finally {
+    resume.resolve();
+    await returning;
+    await wake.settled;
+    setRecognizerRecoveryWhisper(null);
+  }
 });

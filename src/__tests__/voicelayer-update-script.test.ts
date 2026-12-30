@@ -7,6 +7,7 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   readlinkSync,
   rmSync,
@@ -68,6 +69,167 @@ function text(bytes: Uint8Array) {
 }
 
 const QWEN3_MODEL_REPO = "mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit";
+
+// Keep main, the model wrapper and the summary real. Replace every machine-facing step.
+function runFixtureUpdate(failure: "verify" | "download") {
+  const root = fixtureRoot("live-update-");
+  const script = `
+    source "$1"
+    NO_RELAUNCH=1
+    VOICELAYER_INSTALL_OPERATION=fixture
+    unset VOICELAYER_UPDATE_PINNED_OFFER VOICELAYER_GATE_RESTORE_APP
+    parse_args() { :; }
+    validate_args() { :; }
+    print_plan() { :; }
+    ensure_command() { :; }
+    detect_install_type() { echo git-checkout; }
+    voicebar_app_update_mode() { echo local-build; }
+    vl_update_gate() { :; }
+    update_package() { :; }
+    updater_recheck_pinned_offer() { :; }
+    update_voicebar_app() { :; }
+    update_formula() { :; }
+    install_qwen3_model() { echo download; [[ "$FAULT" != download ]]; }
+    sync_personal_data() { echo restore; }
+    repair_and_verify_voicebar_hotkey_path() { echo repair; }
+    bcs_app_bundle_version() { echo 1; }
+    bcs_formula_version() { return 2; }
+    installed_package_version() { echo 1; }
+    if [[ "$FAULT" == verify ]]; then
+      verify_voicebar_stack() { echo "verify $1"; return 43; }
+    fi
+    main
+  `;
+  return run(["/bin/bash", "-c", script, "fixture", updateScript], {
+    HOME: root, TMPDIR: root, PATH: "/usr/bin:/bin", FAULT: failure,
+    VOICELAYER_UPDATE_DRY_RUN_COMMANDS: "0",
+  });
+}
+
+describe("isolated restore and postflight", () => {
+  function fixture() {
+    const root = fixtureRoot("update data-");
+    const home = join(root, "target");
+    const backup = join(root, "backup");
+    mkdirSync(home);
+    writeFileSync(join(root, "brew"), `#!/bin/bash
+case "$*" in
+  "list --versions --cask voicebar") exit 1 ;;
+  "list --formula -1") exit 0 ;;
+  *) exit 99 ;;
+esac
+`, { mode: 0o755 });
+    writeFileSync(join(root, "rsync"), `#!/bin/bash
+set -eu
+delete=0
+while [[ "$1" == -* ]]; do
+  if [[ "$1" == --delete ]]; then delete=1; fi
+  shift
+done
+src="\${1#fixture:}"
+dest="$2"
+[[ "$src" == "$TMPDIR/"* && "$dest" == "$TMPDIR/"* ]] || exit 97
+[[ -e "$src" ]] || exit 23
+if [[ -d "$src" ]]; then
+  mkdir -p "$dest"
+  if [[ "$delete" == 1 && -f "$dest/old.wav" ]]; then mv "$dest/old.wav" "$TMPDIR/displaced"; fi
+  cp -R "$src/." "$dest/"
+else
+  cp "$src" "$dest"
+fi
+`, { mode: 0o755 });
+    const execute = (body: string, env: Record<string, string> = {}) =>
+      run(["/bin/bash", "-c", 'source "$1"\n' + body, "fixture", updateScript], {
+        HOME: home, TMPDIR: root, PATH: root + ":/usr/bin:/bin",
+        BREW_CASK_SYNC_BREW_BIN: join(root, "brew"),
+        VOICELAYER_UPDATE_RSYNC_BIN: "rsync",
+        VOICELAYER_UPDATE_TEST_INSTALL_TYPE: "git-checkout",
+        VOICELAYER_UPDATE_TEST_BREW_CASK_INSTALLED: "",
+        VOICELAYER_UPDATE_DRY_RUN_COMMANDS: "0",
+        VOICELAYER_SUPERVISED_BOOTSTRAP: "0",
+        BREW_CASK_SYNC_TEST_APP_VERSION: "3.0",
+        BREW_CASK_SYNC_TEST_OFFERED_VERSION: "2.0",
+        ...env,
+      });
+    return { home, backup, execute };
+  }
+
+  const voice = ".voicelayer/voices/sample.wav";
+  const catalog = ".voicelayer/voices.json";
+  const vocabulary = ".local/state/voicelayer/stt-vocabulary.json";
+  test("preview preserves all five paths with trailing source slashes", () => {
+    const { home, backup, execute } = fixture();
+    const paths = [".voicelayer/voices/", catalog, ".voicelayer/pronunciation.yaml", ".voicelayer/daemon.secret", vocabulary];
+    for (const source of [backup, "fixture:" + backup]) {
+      const result = execute("qwen3_model_step_plan() { :; }\nprint_plan", {
+        VOICELAYER_UPDATE_DATA_MODE: source === backup ? "brain-drive" : "direct",
+        VOICELAYER_UPDATE_DATA_SOURCE: source + "///",
+      });
+      expect(result.exitCode).toBe(0);
+      expect(text(result.stdout).split("\n").filter(line => line.includes(" -> "))).toEqual(
+        paths.map(path => `     ${source}/${path} -> ${home}/${path}`),
+      );
+    }
+  });
+
+  for (const missing of [catalog, voice, "voices directory", vocabulary, "none"]) {
+    test("restore with missing item " + missing, () => {
+      const { home, backup, execute } = fixture();
+      const items = [voice, catalog, ".voicelayer/pronunciation.yaml", ".voicelayer/daemon.secret", vocabulary];
+      for (const item of items) {
+        for (const dir of [home, backup]) {
+          if (dir === backup && item === voice && missing === "voices directory") continue;
+          mkdirSync(dirname(join(dir, item)), { recursive: true });
+          if (dir === backup && item === missing) continue;
+          writeFileSync(join(dir, item), dir === home ? "original" : "replacement");
+        }
+      }
+      const old = join(home, ".voicelayer/voices/old.wav");
+      writeFileSync(old, "original");
+      const direct = missing === vocabulary;
+      const result = execute("sync_personal_data", {
+        VOICELAYER_UPDATE_DATA_MODE: direct ? "direct" : "brain-drive",
+        VOICELAYER_UPDATE_DATA_SOURCE: (direct ? "fixture:" : "") + backup,
+      });
+      expect(items.map(item => readFileSync(join(home, item), "utf8"))).toEqual(
+        items.map(() => missing === "none" ? "replacement" : "original"),
+      );
+      expect(result.exitCode === 0).toBe(missing === "none");
+      expect(existsSync(old)).toBe(missing !== "none");
+      expect(readdirSync(dirname(home)).filter(name => name.startsWith("voicelayer-restore."))).toEqual([]);
+    });
+  }
+
+  const verify = `NO_RELAUNCH=1
+VOICEBAR_CANONICAL_APP="$HOME/.build.noindex/Fixture.app"
+app_mode="$(voicebar_app_update_mode)"
+echo "mode=$app_mode"
+verify_voicebar_stack "$app_mode"`;
+  test("local build needs no cask or matching tap", () => {
+    const { execute } = fixture();
+    const result = execute(verify);
+    expect(text(result.stdout)).toContain("mode=local-build");
+    expect(text(result.stdout)).toContain("OK    app bundle: 3.0");
+    expect(result.exitCode).toBe(0);
+    expect(execute(verify, { BREW_CASK_SYNC_TEST_APP_VERSION: "" }).exitCode).not.toBe(0);
+  });
+
+  test("cask mode still rejects drift", () => {
+    const { execute } = fixture();
+    const result = execute(verify, { BREW_CASK_SYNC_TEST_CASK_VERSION: "3.0" });
+    expect(text(result.stdout)).toContain("FAIL  cask ledger");
+    expect(result.exitCode).not.toBe(0);
+  });
+
+  test("local postflight also works without Homebrew", () => {
+    const { execute, home } = fixture();
+    const result = execute("unset BREW_CASK_SYNC_TEST_FORMULA_VERSION\n" + verify, {
+      BREW_CASK_SYNC_BREW_BIN: join(home, "absent"),
+      BREW_CASK_SYNC_TEST_CASK_VERSION: "",
+    });
+    expect(result.exitCode).toBe(0);
+  });
+});
 
 // A venv whose bin/ holds only the named CLIs, each a no-op stub.
 function fakeVenv(root: string, ...binaries: string[]) {
@@ -771,10 +933,14 @@ describe("voicelayer-update.sh", () => {
   test("a live update ends by verifying the machine is canonical", () => {
     const body = readFileSync(updateScript, "utf8");
     const repair = body.indexOf("    repair_and_verify_voicebar_hotkey_path\n");
-    const verify = body.indexOf("        verify_voicebar_stack\n");
+    const verify = body.indexOf('        verify_voicebar_stack "$app_mode"\n');
 
     expect(repair).toBeGreaterThan(0);
     expect(verify).toBeGreaterThan(repair);
+    const result = runFixtureUpdate("verify");
+    expect(result.exitCode).toBe(43);
+    expect(text(result.stdout)).toContain("repair\nverify local-build");
+    expect(text(result.stdout)).not.toContain("VoiceLayer update complete.");
   });
 
   test("the cask path routes through the drift-proof library, never a bare brew upgrade", () => {
@@ -1363,6 +1529,11 @@ case "$1" in */hf|mkdir|mv|rm) "$@" ;; *) : ;; esac
   );
 
   test("a failed model fetch is a red summary row, not an aborted restore", () => {
+    const result = runFixtureUpdate("download");
+    expect(result.exitCode).toBe(1);
+    expect(text(result.stdout)).toContain("download\nrestore\nrepair");
+    expect(text(result.stdout)).toContain("FAIL  qwen3 model: fetch failed");
+    expect(text(result.stderr)).toContain("1 check(s) failed above.");
     const body = readFileSync(updateScript, "utf8");
 
     // install_qwen3_model returns non-zero instead of tripping errexit, and

@@ -73,9 +73,20 @@ describe("log-rotation", () => {
   });
 
   it("startLogRotation is idempotent", () => {
-    startLogRotation([TEST_LOG], 60000);
-    startLogRotation([TEST_LOG], 60000); // Should not create duplicate timer
-    stopLogRotation();
+    const handle = { unref() {} } as ReturnType<typeof setInterval>;
+    const timer = spyOn(globalThis, "setInterval").mockReturnValue(handle);
+    const clear = spyOn(globalThis, "clearInterval").mockImplementation(() => {});
+    try {
+      startLogRotation([TEST_LOG], 60000);
+      startLogRotation([TEST_LOG], 60000);
+      stopLogRotation();
+      expect(timer).toHaveBeenCalledTimes(1);
+      expect(clear.mock.calls).toEqual([[handle]]);
+    } finally {
+      stopLogRotation();
+      clear.mockRestore();
+      timer.mockRestore();
+    }
   });
 });
 

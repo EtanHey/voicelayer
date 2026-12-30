@@ -1,15 +1,24 @@
+import AppKit
 @testable import VoiceBarUI
 
 /// Lane head: the dismissal is NotchDrawerDismissal (every reason closes the drawer).
 @MainActor
 enum LaneAProbeShim {
-    static func dismissal(reason: NotchDismissReason? = nil, onClose: @escaping () -> Void) -> AnyObject {
-        NotchDrawerDismissal { received in
-            if reason == nil || received == reason { onClose() }
-        }
+    /// Local monitors run synchronously in sendEvent. Global callbacks use the same
+    /// main thread, so never pump the run loop while collecting dismissals.
+    static func dismissals(
+        for event: NSEvent, beforeDispatch: (NotchDrawerDismissal) -> Void
+    ) -> [NotchDismissReason] {
+        var reasons: [NotchDismissReason] = []
+        let dismissal = NotchDrawerDismissal { reasons.append($0) }
+        dismissal.start()
+        defer { dismissal.stop() }
+        beforeDispatch(dismissal)
+        reasons.removeAll()
+        NSApp.sendEvent(event)
+        return reasons
     }
-    static func start(_ object: AnyObject) { (object as! NotchDrawerDismissal).start() }
-    static func stop(_ object: AnyObject) { (object as! NotchDrawerDismissal).stop() }
+
     static func recentEntryLimit() -> Int {
         let state = VoiceState(
             recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },

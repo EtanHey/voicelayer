@@ -49,6 +49,9 @@ the real app by `record` and again by promotion, which must be given the committ
 1. **Build the candidate.** `scripts/release-voicebar.sh --skip-tap-check`. It prints the
    zip sha256 and stamps the clean candidate’s version in `VoiceBarReleaseVersion` before signing.
    Do NOT tag yet.
+   Open the pull request to main with this commit now, and let its required checks pass before the
+   install. GitHub's Linux runs the test files in another order than a Mac: 2.4.25 passed on the M1,
+   was tagged, and then failed there in `publish.yml`.
 2. **Install exactly that build on the M1** (see "Where the proof runs: the M1"). Check
    old helper shutdown as described below before allowing the candidate to start. Install it
    from that `VoiceBar.zip` or app through the M1's update gate, not through the cask: the
@@ -321,7 +324,7 @@ A driver-made proof cannot test this because the driver enables the tree itself
    - a `utf16_count` equal to the expected paragraph's length (one trailing newline from a
      triple-click is tolerated), which ties the capture to the paragraph without logging text;
    - exactly one `speak_text` command UUID since `start`, and it comes after the capture;
-   - exactly one new TTS history entry (`/tmp/voicelayer-history.json`), within 30 s of the
+   - exactly one new TTS history entry (`~/.local/state/voicelayer/media/voicelayer-history.json`), within 30 s of the
      capture.
 
    It stores hashes only, never the paragraph text (RULINGS 2026-10-18T02:53Z: request logs
@@ -333,7 +336,7 @@ Any failure means the release is NOT live. Fix forward; do not edit the proof.
 
 **Release vs test receipts.** A proof is a `release` receipt only when it is collected from
 the resident's real paths: `/Applications/VoiceBar.app`, the VoiceBar log and
-`/tmp/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
+`~/.local/state/voicelayer/media/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
 overrides work only under the bun test preload. Their proofs are `test` receipts, and the
 gate rejects those.
 

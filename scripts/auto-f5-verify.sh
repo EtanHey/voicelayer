@@ -380,8 +380,19 @@ start_audio_loop() {
   require_command afplay
   [ -s "$AUDIO_FILE" ] || die "loop audio missing: $AUDIO_FILE"
   (
-    while :; do
-      afplay "$AUDIO_FILE"
+    local player="" stopping=0
+    trap 'stopping=1; if [ -n "$player" ]; then kill "$player" 2>/dev/null || true; fi' TERM
+    while [ "$stopping" -eq 0 ]; do
+      afplay "$AUDIO_FILE" &
+      player=$!
+      # TERM can arrive between starting the child and saving its PID.
+      if [ "$stopping" -eq 1 ]; then kill "$player" 2>/dev/null || true; fi
+      wait "$player" || {
+        # A trapped TERM interrupts wait before the player has exited.
+        wait "$player" 2>/dev/null || true
+        break
+      }
+      player=""
     done
   ) &
   AUDIO_LOOP_PID="$!"
@@ -390,12 +401,9 @@ start_audio_loop() {
 
 stop_audio_loop() {
   [ -n "${AUDIO_LOOP_PID:-}" ] || return 0
-  if kill -0 "$AUDIO_LOOP_PID" >/dev/null 2>&1; then
-    kill "$AUDIO_LOOP_PID" >/dev/null 2>&1 || true
-    wait "$AUDIO_LOOP_PID" >/dev/null 2>&1 || true
-  fi
+  kill "$AUDIO_LOOP_PID" >/dev/null 2>&1 || true
+  wait "$AUDIO_LOOP_PID" >/dev/null 2>&1 || true
   AUDIO_LOOP_PID=""
-  pkill -P "$$" afplay >/dev/null 2>&1 || true
   log "stopped loop audio"
 }
 
@@ -494,11 +502,10 @@ wait_for_recording_to_stop() {
       idle|transcribing|speaking|error)
         if pgrep -x rec >/dev/null 2>&1; then
           log "VoiceBar reported state=$state but rec process is still running"
-          sleep 0.5
-          continue
+        else
+          log "VoiceBar left recording state (state=$state)"
+          return 0
         fi
-        log "VoiceBar left recording state (state=$state)"
-        return 0
         ;;
     esac
 
@@ -548,37 +555,54 @@ cleanup_stuck_recording() {
 }
 
 prepare_textedit_sink() {
-  mkdir -p "$WORK_DIR"
-  : >"$SINK_FILE"
-  open -a TextEdit "$SINK_FILE"
-  osascript <<'OSA'
-tell application "TextEdit"
-  activate
-  if (count of documents) = 0 then
-    make new document
-  end if
-  set text of front document to ""
-end tell
-delay 0.2
-tell application "System Events"
-  tell process "TextEdit"
-    set frontmost to true
-    keystroke "a" using command down
-    key code 51
+  mkdir -p "$WORK_DIR" || return 1
+  : >>"$SINK_FILE" || return 1
+  open -a TextEdit "$SINK_FILE" || return 1
+  # Launch Services returns before TextEdit necessarily fronts the new file.
+  # Share one deadline across sleeps and Apple events, even if TextEdit hangs.
+  python3 - "$SINK_FILE" <<'PY' || return 1
+import subprocess
+import sys
+import time
+
+probe = """
+on run argv
+  set expectedPath to POSIX path of ((POSIX file (item 1 of argv)) as alias)
+  tell application "TextEdit"
+    considering case
+      if (path of front document) is not expectedPath then error "Unexpected TextEdit document"
+      activate
+      set text of (first document whose path is expectedPath) to ""
+    end considering
   end tell
-end tell
-OSA
+end run
+"""
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    try:
+        result = subprocess.run(["osascript", "-", sys.argv[1]], input=probe, text=True,
+                                stderr=subprocess.PIPE, timeout=deadline - time.monotonic())
+    except subprocess.TimeoutExpired:
+        break
+    if result.returncode == 0:
+        sys.exit(0)
+    time.sleep(max(0, min(1, deadline - time.monotonic())))
+sys.exit("TextEdit did not focus the paste sink within 5s")
+PY
   log "focused TextEdit paste sink: $SINK_FILE"
 }
 
 read_textedit_sink() {
-  osascript <<'OSA'
-tell application "TextEdit"
-  if (count of documents) = 0 then
-    return ""
-  end if
-  return text of front document
-end tell
+  osascript - "$SINK_FILE" <<'OSA'
+on run argv
+  set expectedPath to POSIX path of ((POSIX file (item 1 of argv)) as alias)
+  tell application "TextEdit"
+    considering case
+      if (path of front document) is not expectedPath then error "Unexpected TextEdit document"
+      return text of (first document whose path is expectedPath)
+    end considering
+  end tell
+end run
 OSA
 }
 
@@ -590,7 +614,7 @@ wait_for_sink_match() {
   start_time="$(date +%s)"
 
   while :; do
-    content="$(read_textedit_sink 2>/dev/null || true)"
+    content="$(read_textedit_sink)" || return 1
     printf '%s\n' "$content" >"$SINK_FILE"
     if sink_contains_verification "$content"; then
       log "paste sink matched expected phrase"
@@ -689,7 +713,7 @@ close_verify_stdin() {
 }
 
 run_f5_capture_cycle() {
-  prepare_textedit_sink
+  prepare_textedit_sink || return 1
   start_audio_loop
   sleep 0.2
   send_f5_start_locked

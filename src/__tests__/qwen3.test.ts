@@ -6,7 +6,8 @@ import {
   afterEach,
   spyOn,
 } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "fs";
+import { TEST_TMP } from "./setup/test-tmp";
 import { join } from "path";
 import { withChildFixtureEnv } from "./setup/child-env";
 
@@ -916,27 +917,31 @@ created: 2026-06-20
     expect(result.voice).toBe("en-US-BrianNeural");
   });
 
-  it("returns edge-tts engine for preset profile names (when voices.json exists)", async () => {
-    const { resolveVoice } = await import("../tts");
-    const { existsSync } = await import("fs");
-    const { join } = await import("path");
-    const voicesFile = join(
-      process.env.HOME || "~",
-      ".voicelayer",
-      "voices.json",
-    );
-
-    const result = resolveVoice("andrew");
-    expect(result.engine).toBe("edge-tts");
-
-    if (existsSync(voicesFile)) {
-      // Local dev — voices.json has andrew preset
-      expect(result.voice).toBe("en-US-AndrewNeural");
-    } else {
-      // CI — no voices.json, falls back to default with warning
-      expect(result.warning).toBeDefined();
+  it("resolves a preset and warns only when it is missing", () => {
+    const home = mkdtempSync(join(TEST_TMP, "preset-"));
+    const fallback = "en-US-JennyNeural";
+    const preset = { engine: "edge-tts", voice: "en-GB-SoniaNeural" };
+    function resolvePreset() {
+      const result = Bun.spawnSync({
+        cmd: [process.execPath, "-e",
+          "import { resolveVoice } from './src/tts'; console.log(JSON.stringify(resolveVoice('fixture')));"],
+        cwd: join(import.meta.dir, "../.."),
+        env: { ...process.env, HOME: home, QA_VOICE_TTS_VOICE: fallback },
+      });
+      expect(result.exitCode).toBe(0);
+      return JSON.parse(result.stdout.toString());
     }
-  });
+    try {
+      const missing = resolvePreset();
+      expect(missing).toMatchObject({ engine: "edge-tts", voice: fallback });
+      expect(missing.warning).toContain('Unknown voice "fixture"');
+      mkdirSync(join(home, ".voicelayer"), { recursive: true });
+      writeFileSync(join(home, ".voicelayer/voices.json"), JSON.stringify({ fixture: preset }));
+      expect(resolvePreset()).toEqual(preset);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("returns edge-tts with warning for unknown voice", async () => {
     const { resolveVoice } = await import("../tts");

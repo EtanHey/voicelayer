@@ -26,6 +26,8 @@ export type VoiceToolEvent =
 
 export interface VoiceToolContext {
   askDelivery?: AskDeliveryHooks;
+  /** Stable across calls even when a task adds its own cancellation signal. */
+  connectionSignal?: AbortSignal;
   disconnectSignal?: AbortSignal;
   connection?: "stdio" | "daemon";
   emit(event: VoiceToolEvent): void;

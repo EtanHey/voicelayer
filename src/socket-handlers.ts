@@ -35,7 +35,7 @@ import {
   MIC_DISABLED_FILE,
   VOICE_DISABLED_FILE,
   CANCEL_FILE,
-  safeWriteFileSync,
+  writeOwnerFile,
 } from "./paths";
 import {
   speak,
@@ -94,6 +94,7 @@ import { getRecordingState, reportInputDeviceLost, setRecordingPaused } from "./
 import {
   addAlias,
   addPromptTerm,
+  renamePromptTerm,
   buildDictionaryDisplayEntries,
   listVocabulary,
   removeAlias,
@@ -211,15 +212,18 @@ function selectionControl(command: SocketCommand): SocketResponse | undefined {
 const recognizerMutationCommands = new Set(["set_recognizer", "delete_recognizer", "download_recognizer", "set_recognizer_residency"]);
 const updateGatedCommands = new Set(["speak_text", "record", "retranscribe_last", "retranscribe_recording", "preview_tts_profile", "replay", "previous_read", ...recognizerMutationCommands]);
 export function handleSocketCommand(...args: Parameters<typeof handleSocketCommandAdmitted>): ReturnType<typeof handleSocketCommandAdmitted> {
-  if ((args[0].cmd === "stop" || args[0].cmd === "cancel") && !args[0].take_id) {
-    // BARE-STOP: an id-less stop still cancels an anonymous (legacy, id-less) pending record, but never a
-    // pending VoiceBar take that carries its own take id; a speech-scoped stop cancels no capture at all.
-    const speechOnly = args[0].cmd === "stop" && args[0].scope === "speech";
-    const capture = speechOnly ? false : cancelPendingVoiceAdmissions("capture", { spareScoped: args[0].cmd === "stop" });
-    const speech = args[0].cmd === "stop" && args[0].scope === "capture" ? false : cancelPendingVoiceAdmissions("speech");
+  const command = args[0];
+  if (command.cmd === "stop" || command.cmd === "cancel") {
+    const speechOnly = command.cmd === "stop" && command.scope === "speech";
+    const capture = !speechOnly && cancelPendingVoiceAdmissions("capture", {
+      takeID: command.take_id, spareScoped: command.cmd === "stop" && !command.take_id,
+    });
+    const speech = !command.take_id && !(command.cmd === "stop" && command.scope === "capture")
+      && cancelPendingVoiceAdmissions("speech");
     const result = handleSocketCommandAdmitted(...args);
-    if ((capture || speech) && result && !(result instanceof Promise) && result.type === "ack" && result.reason === "already idle")
-      return buildAck(args[0], "accept", "pending admissions cancelled");
+    if ((capture || speech) && result && !(result instanceof Promise) && result.type === "ack" &&
+        result.outcome === "noop" && (command.take_id || result.reason === "already idle"))
+      return buildAck(command, "accept", "pending admissions cancelled");
     return result;
   }
   const control = selectionControl(args[0]);
@@ -235,7 +239,6 @@ export function handleSocketCommand(...args: Parameters<typeof handleSocketComma
     throw error;
   };
   try {
-    const command = args[0];
     const result = withFreshDeferredVoiceAdmission(() => {
       // Concurrent requests can pass the pre-wait check together. A duplicate
       // discovered here is a no-op, not another Next gesture or another read.
@@ -245,7 +248,7 @@ export function handleSocketCommand(...args: Parameters<typeof handleSocketComma
         if (duplicate.kind === "playing") return buildAck(command, "noop", ALREADY_READING);
       }
       return handleSocketCommandAdmitted(...args);
-    }, command.cmd === "record" ? { maxWaitMs: 20, kind: "capture", scoped: command.take_id !== undefined } :
+    }, command.cmd === "record" ? { maxWaitMs: 20, kind: "capture", takeID: command.take_id } :
       command.cmd.startsWith("retranscribe") ? { kind: "capture" } : undefined);
     return result instanceof Promise ? result.catch(refuse) : result;
   } catch (error) { return refuse(error); }
@@ -300,7 +303,8 @@ function handleSocketCommandAdmitted(
       });
       if (receipt.kind === "failed") return buildAck(command, "reject", `Speech refused: input archive unavailable (${receipt.code})`);
       const queuesDuringCapture = hasF5Capture();
-      if (!queuesDuringCapture && (getEffectiveRecordingState() !== "idle" || hasActiveVoiceOperation())) {
+      // Speech RPCs need a direct start handle. Never enqueue work they would report as rejected.
+      if (queuesDuringCapture ? !!onSpeak : getEffectiveRecordingState() !== "idle" || hasActiveVoiceOperation()) {
         finishRawSpeakReceipt(receipt.context, "rejected", "REJECTED");
         return buildAck(command, "reject", "busy");
       }
@@ -621,30 +625,20 @@ function handleSocketCommandAdmitted(
           : scope === "mic"
             ? MIC_DISABLED_FILE
             : VOICE_DISABLED_FILE;
-      if (enabled) {
+      const flags = [flagFile];
+      if (scope === "all") flags.push(TTS_DISABLED_FILE, MIC_DISABLED_FILE);
+      if (enabled && scope === "mic") flags.push(VOICE_DISABLED_FILE);
+      const ts = `disabled from voice-bar at ${new Date().toISOString()}`;
+      let failed = false;
+      for (const path of flags) {
         try {
-          unlinkSync(flagFile);
-        } catch {}
-        if (scope === "mic") {
-          try { unlinkSync(VOICE_DISABLED_FILE); } catch {}
-        }
-        if (scope === "all") {
-          try {
-            unlinkSync(TTS_DISABLED_FILE);
-          } catch {}
-          try {
-            unlinkSync(MIC_DISABLED_FILE);
-          } catch {}
-        }
-      } else {
-        const ts = `disabled from voice-bar at ${new Date().toISOString()}`;
-        safeWriteFileSync(flagFile, ts);
-        // M1 fix: when disabling "all", also write individual flag files
-        if (scope === "all") {
-          safeWriteFileSync(TTS_DISABLED_FILE, ts);
-          safeWriteFileSync(MIC_DISABLED_FILE, ts);
+          if (enabled) unlinkSync(path);
+          else writeOwnerFile(path, ts);
+        } catch (error) {
+          if (!enabled || (error as NodeJS.ErrnoException).code !== "ENOENT") failed = true;
         }
       }
+      if (failed) return buildAck(command, "reject", "Couldn't update voice settings");
       return buildAck(command, "accept");
     }
     case "health":
@@ -655,15 +649,6 @@ function handleSocketCommandAdmitted(
           modelStatus,
         }), ...recordingJobsSnapshot() }),
       );
-    case "command":
-      broadcast({
-        type: "command_mode",
-        phase: "applying",
-        operation: command.operation,
-        replacement_text: command.text,
-        prompt: command.prompt,
-      });
-      return buildAck(command, "accept");
     case "mark_clip":
       broadcast({
         type: "clip_marker",
@@ -712,6 +697,13 @@ function handleSocketCommandAdmitted(
         return buildAck(command, "reject", vocabularyErrorReason(error));
       }
     }
+    case "vocab_rename_term":
+      try {
+        renamePromptTerm(command);
+        return buildAck(command, "accept");
+      } catch (error) {
+        return buildAck(command, "reject", vocabularyErrorReason(error));
+      }
     case "vocab_add_term":
       try {
         const result = addPromptTerm(command.term);
@@ -1091,7 +1083,7 @@ function vocabularyErrorReason(error: unknown): string {
 }
 
 function vocabularyCollisionReason(
-  warnings: { code: string; existing: string }[] | undefined,
+  warnings: { code: string; existing: string; canonical: string }[] | undefined,
   submitted: string,
   mode: "alias" | "term",
 ): string | null {
@@ -1102,6 +1094,8 @@ function vocabularyCollisionReason(
     if (warnings?.some((warning) => warning.code === "duplicate_variant")) {
       return "Already listed as a misheard spelling";
     }
+    const targetOwner = warnings?.find((warning) => warning.code === "dictionary_target_variant_collision");
+    if (targetOwner) return `${targetOwner.canonical} is already a variant of ${targetOwner.existing}`;
     const variantOwner = warnings?.find((warning) => warning.code === "dictionary_variant_collision");
     if (variantOwner) return `${submitted.trim()} is already a variant of ${variantOwner.existing}`;
   }

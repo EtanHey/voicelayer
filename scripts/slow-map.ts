@@ -2,7 +2,8 @@
 //   bun scripts/slow-map.ts --fixes CHECKOUT --corpus FOLDER [--name NAME] [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]     (see docs/dictation-benchmark.md)
 // State "lock":     the daemon's lock file is gone. A private file here; the running VoiceBar's is never touched.
 // State "graphics": another program keeps the graphics chip busy (a second process, the polish model on invented text).
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
 import { benchHomes } from "./bench-homes";
 import { join, resolve } from "node:path";
 import manifest from "./dictation-manifest.json";
@@ -102,8 +103,8 @@ async function child() {
 }
 
 // ---- the run ----
+const option = (name: string) => { const at = Bun.argv.indexOf(name); return at < 0 ? undefined : Bun.argv[at + 1]; };
 async function main() {
-  const option = (name: string) => { const at = Bun.argv.indexOf(name); return at < 0 ? undefined : Bun.argv[at + 1]; };
   const dry = Bun.argv.includes("--dry"), fixes = option("--fixes"), corpus = option("--corpus"), here = resolve(import.meta.dir, "..");
   if (!fixes || !existsSync(join(fixes, "src/recognizer-wake.ts"))) throw new Error("--fixes needs a checkout with the fixes");
   if (!corpus || CLIPS.some(clip => !existsSync(join(corpus, clip.id + ".wav")))) throw new Error("--corpus needs the folder of prepared clips");
@@ -111,6 +112,24 @@ async function main() {
   if (!/^[a-z0-9-]{1,48}$/.test(name)) throw new Error("--name takes small letters, digits and dashes");
   const out = join(here, "docs.local/slow-map", dry ? "dry" : ""), scratch = join(here, ".build.noindex/map");
   mkdirSync(out, { recursive: true });
+  // Serialize the entire resume decision, including dry-run deletion. Never
+  // unlink the lock inode: the kernel releases it even on process exit.
+  const lock = openSync(join(out, name + ".lock"), "a+", 0o600);
+  try {
+    const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    });
+    try {
+      const LOCK_EX = 2, LOCK_NB = 4;
+      if (libc.symbols.flock(lock, LOCK_EX | LOCK_NB) !== 0) {
+        throw new Error(`Cannot acquire the run lock for ${name}. Check whether another worker is already running.`);
+      }
+    } finally { libc.close(); }
+    await run(name, dry, fixes, corpus, here, out, scratch);
+  } finally { closeSync(lock); }
+}
+
+async function run(name: string, dry: boolean, fixes: string, corpus: string, here: string, out: string, scratch: string) {
   const homes = benchHomes(scratch, ["side-", "polish-"]);
   const file = join(out, name + ".jsonl"), about = join(out, name + ".run.json");
   if (dry && existsSync(file)) {  // A dry run starts afresh, but only over a dry run's own rows.

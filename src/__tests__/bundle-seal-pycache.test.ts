@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { expect, test } from "bun:test";
 import { readFileSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, symlinkSync, existsSync } from "node:fs";
 import { join } from "node:path";
@@ -5,6 +6,8 @@ import { ParakeetServer } from "../parakeet-server";
 import { parakeetChildEnvironment } from "../parakeet-python-env";
 import { synthesizeWithRetry } from "../tts-health";
 import { runSpeechGeneration } from "../tts/generation-process";
+
+useFixtureEdgePython();
 
 const root = join(import.meta.dir, "../..");
 const text = (path: string) => readFileSync(join(root, path), "utf8");

@@ -176,6 +176,11 @@
     "flow": "Paste target and History fallback",
     "source": "flow-bar/Tests/VoiceBarTests/ReadyTimePasteTests.swift",
     "cases": [
+      "ReadyTimePasteTests/testStopTimingOverlappingTakesFinishInReverseOrder",
+      "ReadyTimePasteTests/testStopTimingCancellationMissingAndReversedStages",
+      "ReadyTimePasteTests/testDeliverySafetyShiftF5SwitchAfterActivation",
+      "ReadyTimePasteTests/testDeliverySafetyReplayRetainsDroppedRefusal",
+      "ReadyTimePasteTests/testDeliverySafetyOwnedTypingFailsBeforePosting",
       "ReadyTimePasteTests/testMovedDuringTranscriptionDeliversToReadyFocusExactlyOnce",
       "ReadyTimePasteTests/testSameTargetKeepsNativeStrategy",
       "ReadyTimePasteTests/testSecureReadyFieldIsKeptWithoutAnyWrite",
@@ -214,7 +219,13 @@
     "source": "flow-bar/Tests/VoiceBarTests/RecordingJobOwnershipTests.swift",
     "cases": [
       "RecordingJobOwnershipTests/testOwnedLiveFinalKeepsPolishMetadataWithoutHistoryPartialOrDuplicateOverwrite",
+      "RecordingJobOwnershipTests/testLatestRetrySuccessReenablesLatestAndHistoryRetries",
+      "RecordingJobOwnershipTests/testLatestRetryFailureReenablesLatestAndHistoryRetries",
+      "RecordingJobOwnershipTests/testQuickOwnedPasteKeepsMicLossWarning",
       "RecordingJobOwnershipTests/testF5StartsNewCaptureDuringHistoryAndNeverSendsHistoryCancel",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryFromLatestIsCopyOnlyAndKeepsItsOriginalTime",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryDoesNotReplaceAnActiveTakeOrAnEarlierSavedTranscript",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryRemainsAvailableIfCopyIsUnconfirmed",
       "RecordingJobOwnershipTests/testChangedOriginalTargetDeliversToReadyFocusAndLaterTakeStillDelivers",
       "RecordingJobOwnershipTests/testOwnedAXWatchdogReportsUnverifiedAndLateCompletionDoesNotRepeatAck",
       "RecordingJobOwnershipTests/testReadyNativeCursorDeclineFallsBackToSameReadyInput",
@@ -227,6 +238,8 @@
       "RecordingJobOwnershipTests/testEscapeCancelsQueuedBWithoutCancellingOrRestartingA",
       "RecordingJobOwnershipTests/testQueuedTargetIsCapturedAtFinalRatherThanAtF5OrDrainCompletion",
       "RecordingJobOwnershipTests/testQueuedIntentWaitsForExitProofAndSurvivesReconnect",
+      "RecordingJobOwnershipTests/testDeferredDisconnectReleaseWhileQueuedStopsAtOpen",
+      "RecordingJobOwnershipTests/testDeferredDisconnectAfterAcceptBeforeOpenAllowsNextTake",
       "RecordingJobOwnershipTests/testQueuedStartFailureRetiresOpeningIntentAndAllowsRecovery",
       "RecordingJobOwnershipTests/testSourcesCannotProduceDrainRetryConfirmation",
       "RecordingJobOwnershipTests/testTerminalAndElectronUseReadyWindowAndElementAndStripOneTerminalNewline",
@@ -249,7 +262,13 @@
     "source": "flow-bar/Tests/VoiceBarTests/RecordingJobOwnershipTests.swift",
     "cases": [
       "RecordingJobOwnershipTests/testOwnedLiveFinalKeepsPolishMetadataWithoutHistoryPartialOrDuplicateOverwrite",
+      "RecordingJobOwnershipTests/testLatestRetrySuccessReenablesLatestAndHistoryRetries",
+      "RecordingJobOwnershipTests/testLatestRetryFailureReenablesLatestAndHistoryRetries",
+      "RecordingJobOwnershipTests/testQuickOwnedPasteKeepsMicLossWarning",
       "RecordingJobOwnershipTests/testF5StartsNewCaptureDuringHistoryAndNeverSendsHistoryCancel",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryFromLatestIsCopyOnlyAndKeepsItsOriginalTime",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryDoesNotReplaceAnActiveTakeOrAnEarlierSavedTranscript",
+      "RecordingJobOwnershipTests/testUnsavedRecoveryRemainsAvailableIfCopyIsUnconfirmed",
       "RecordingJobOwnershipTests/testChangedOriginalTargetDeliversToReadyFocusAndLaterTakeStillDelivers",
       "RecordingJobOwnershipTests/testOwnedAXWatchdogReportsUnverifiedAndLateCompletionDoesNotRepeatAck",
       "RecordingJobOwnershipTests/testReadyNativeCursorDeclineFallsBackToSameReadyInput",
@@ -262,6 +281,8 @@
       "RecordingJobOwnershipTests/testEscapeCancelsQueuedBWithoutCancellingOrRestartingA",
       "RecordingJobOwnershipTests/testQueuedTargetIsCapturedAtFinalRatherThanAtF5OrDrainCompletion",
       "RecordingJobOwnershipTests/testQueuedIntentWaitsForExitProofAndSurvivesReconnect",
+      "RecordingJobOwnershipTests/testDeferredDisconnectReleaseWhileQueuedStopsAtOpen",
+      "RecordingJobOwnershipTests/testDeferredDisconnectAfterAcceptBeforeOpenAllowsNextTake",
       "RecordingJobOwnershipTests/testQueuedStartFailureRetiresOpeningIntentAndAllowsRecovery",
       "RecordingJobOwnershipTests/testSourcesCannotProduceDrainRetryConfirmation",
       "RecordingJobOwnershipTests/testTerminalAndElectronUseReadyWindowAndElementAndStripOneTerminalNewline",
@@ -340,6 +361,7 @@
       "VoiceStateTests/testHistoryRetranscribeUsesExtendedTranscriptionTimeout",
       "VoiceStateTests/testHistoryRetranscribeValidationErrorSurvivesImmediateRecordingIdle",
       "VoiceStateTests/testRecoveryErrorDoesNotPasteLaterFinalTranscription",
+      "VoiceStateTests/testRejectedVoiceToggleShowsMatchingReply",
       "VoiceStateTests/testPendingIntentClearsOnMatchingAck",
       "VoiceStateTests/testCancelIntentExitsRecordingLocallyEvenWithoutDaemonAck",
       "VoiceStateTests/testStopShowsTranscribingImmediatelyWhileWaitingForDaemon",
@@ -502,10 +524,8 @@
     "flow": "Teleprompter and typed feedback",
     "source": "flow-bar/Tests/VoiceBarUITests/VoiceStateCommandModeTests.swift",
     "cases": [
-      "VoiceStateCommandModeTests/testCommandModeApplyUsesNativeSelectionHelper",
-      "VoiceStateCommandModeTests/testCommandModeApplyFallsBackToClipboardStatus",
+      "VoiceStateCommandModeTests/testUnknownCommandModeEventLeavesTextAndClipboardUnchanged",
       "VoiceStateCommandModeTests/testClipMarkerEventsAreStoredForThePillAndPanel",
-      "VoiceStateCommandModeTests/testCommandModeEventRequestsPanelLayoutRefresh",
       "VoiceStateCommandModeTests/testClipMarkerEventRequestsPanelLayoutRefresh"
     ],
     "deferred": {},
@@ -604,6 +624,18 @@
       "DictionaryRenameSameTermTests/testRenameCollisionUsesTheSharedRuleDirectly",
       "DictionaryRenameSameTermTests/testASpacingOnlyEditOfTheSameTermIsNotARename",
       "DictionaryRenameSameTermTests/testARealRenameStillRenames"
+    ],
+    "deferred": {},
+    "kind": "unit/offscreen"
+  },
+  {
+    "flow": "Dictionary add edit delete",
+    "source": "flow-bar/Tests/VoiceBarUITests/DictionaryRenameAcceptanceTests.swift",
+    "cases": [
+      "DictionaryRenameAcceptanceTests/testRefusedRenameToAnotherTermsVariantKeepsTheOriginal",
+      "DictionaryRenameAcceptanceTests/testRefusalAfterSheetOpenedAlsoPreservesVariantsMarkedForRemoval",
+      "DictionaryRenameAcceptanceTests/testRenameTransfersAllOwnedVariantsToTheNewTerm",
+      "DictionaryRenameAcceptanceTests/testMergeKeepsBothTermsVariantsAndTheNewSpelling"
     ],
     "deferred": {},
     "kind": "unit/offscreen"

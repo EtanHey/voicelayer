@@ -156,6 +156,16 @@
       "role": "mutant",
       "target": "NoAXAfterExpiry",
       "kind": "invariant"
+    },
+    "LeadIn": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "LeadInFallback": {
+      "role": "mutant",
+      "target": "NoBlindBatch",
+      "kind": "invariant"
     }
   },
   "acceptance": [
@@ -170,6 +180,7 @@
     "RecordingNeverBlocked",
     "DrainBounded",
     "DeadlineBound",
-    "NoAXAfterExpiry"
+    "NoAXAfterExpiry",
+    "NoBlindBatch"
   ]
 }

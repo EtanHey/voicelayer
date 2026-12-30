@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 @testable import VoiceBar
 @testable import VoiceBarUI
 import XCTest
@@ -63,10 +64,59 @@ final class ListDeliveryIntegrationTests: XCTestCase {
                 "delivery_id": id, "recording_path": "synthetic-" + id, "text": text])
         }
     }
+    @MainActor func testListKeepsTheReadyFieldAcrossWorkerAndPost() async throws {
+        for change in ["capture", "post", "password", "same"] {
+            let kit = Kit(), text = "1. Alpha\n2. Beta"
+            let first = AXUIElementCreateApplication(10001), second = AXUIElementCreateApplication(10002)
+            let window = AXUIElementCreateApplication(10003)
+            var current = first
+            kit.state.focusedTargetEligibilityProvider = {
+                CommandModeAXHelper.captureFocusedTargetEligibility(requiresWritableAX: false,
+                    trusted: { true }, frontPID: { 10001 }, query: { (.success, current) },
+                    windowOf: { _ in window }, inspect: { _, pid, _, matches in
+                        DictationFocusedTargetEligibility(processIdentifier: pid, role: "AXTextField",
+                            isEditable: true, isSecure: false, matchesCurrentFocus: matches)
+                    })
+            }
+            var posts: [String] = [], valueReads = 0
+            let finished = expectation(description: change)
+            let machine = ListDeliveryMachine(now: { 0 }, schedule: { _, _ in })
+            kit.state.listTypingHandler = { text, pid, eligibility, done in
+                if change == "capture" { current = second }
+                let worker = ListDeliveryAXWorker(pid: pid, eligibility: eligibility, focusReader: { current },
+                    subroleReader: { _ in nil }, valueReader: { field in
+                        XCTAssertTrue(CFEqual(first, field), "must never read another field")
+                        valueReads += 1
+                        return posts.joined()
+                    }, roleReader: { _ in "AXTextField" },
+                    protectedReader: { _ in change == "password" && valueReads > 0 })
+                machine.deliver(text, env: .init(worker: { request, reply in
+                    worker.request(request) { result in
+                        reply(.init(request: request, same: result.same, value: result.value, completed: 0))
+                    }
+                }, guardTarget: { true }, post: { segment in
+                    if change == "post" { current = second }
+                    guard worker.matchesForPost() else { return .focusChanged }
+                    posts.append(segment)
+                    return .posted
+                })) { outcome in done(outcome); finished.fulfill() }
+            }
+            kit.final(try kit.start(), text: text)
+            await fulfillment(of: [finished], timeout: 3)
+            XCTAssertEqual(posts, change == "same" ? ["1. Alpha\n", "2. Beta"] : [], change)
+            XCTAssertEqual(kit.typed, [])
+            XCTAssertEqual(kit.writes, [])
+            if change == "capture" { XCTAssertEqual(valueReads, 0) }
+            if change != "same" { XCTAssertEqual(kit.state.confirmationText, PasteRecoveryFeedback.notInserted) }
+            XCTAssertEqual(kit.state.latestReusableTranscript, text)
+            XCTAssertEqual(kit.state.latestDictationInsertionStatus, change == "same" ? .typed : .notInserted)
+        }
+    }
+
     func testListOwnedPartialUsesLegacyUnverifiedReceiptAndRetainsOriginal() throws {
         let kit = Kit(), id = try kit.start()
         var done: ((ListDeliveryMachine.Outcome) -> Void)?
-        kit.state.listTypingHandler = { text, pid, completion in
+        kit.state.listTypingHandler = { text, pid, _, completion in
             XCTAssertEqual(text, "1. Alpha\n2. Beta"); XCTAssertEqual(pid, 10001)
             done = completion
         }
@@ -84,7 +134,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
         let kit = Kit()
         kit.state.targetAppActivator = { _ in }
         var received = 0
-        kit.state.listTypingHandler = { text, pid, done in
+        kit.state.listTypingHandler = { text, pid, _, done in
             received += 1; XCTAssertEqual(text, "1. Alpha\n2. Beta"); XCTAssertEqual(pid, 10001)
             done(.refused)
         }
@@ -93,7 +143,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
     }
     func testNativeListKeepsAXRouteAndNeverCallsMachine() throws {
         let k = Kit(); k.front = App("test.native", 10001)
-        k.state.listTypingHandler = { _, _, _ in XCTFail("Native app retains AX") }
+        k.state.listTypingHandler = { _, _, _, _ in XCTFail("Native app retains AX") }
         let id = try k.start(); k.final(id, text: "1. Alpha\n2. Beta")
         XCTAssertEqual(k.writes, ["start:1. Alpha\n2. Beta"])
     }
@@ -103,7 +153,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
             k.state.focusedTargetEligibilityProvider = {
                 DictationFocusedTargetEligibility(processIdentifier: 10001, role: "AXButton", isEditable: false, isSecure: secure, matchesCurrentFocus: { true })
             }
-            k.state.listTypingHandler = { _, _, _ in XCTFail("Existing guards must run first") }
+            k.state.listTypingHandler = { _, _, _, _ in XCTFail("Existing guards must run first") }
             let id = try k.start(); k.final(id, text: "1. Alpha\n2. Beta")
             XCTAssertEqual(k.typed, []); XCTAssertEqual(k.writes, [])
         }
@@ -113,7 +163,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
         k.state.captureSettingsHistoryPasteTarget()
         k.front = App("test.other", 10002)
         k.state.targetAppActivator = { app in activated = true; k.front = app }
-        k.state.listTypingHandler = { _, _, done in XCTAssertTrue(activated); done(.posted) }
+        k.state.listTypingHandler = { _, _, _, done in XCTAssertTrue(activated); done(.posted) }
         k.state.repasteTranscript("1. Alpha\n2. Beta", source: "settings_history")
         XCTAssertTrue(activated)
     }
@@ -124,7 +174,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
     }
     func testDeclinedCaptureUsesGuardedLegacyRoute() throws {
         let k = Kit()
-        k.state.listTypingHandler = { _, _, done in done(.declined) }
+        k.state.listTypingHandler = { _, _, _, done in done(.declined) }
         let id = try k.start(); k.final(id, text: "1. Alpha\n2. Beta")
         XCTAssertEqual(k.typed, ["start:1. Alpha\n2. Beta"])
     }
@@ -132,7 +182,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
         let k = Kit(); let text = "1. Alpha\n2. Beta"
         k.state.targetAppActivator = { _ in }
         var done: ((ListDeliveryMachine.Outcome) -> Void)?
-        k.state.listTypingHandler = { _, _, callback in done = callback }
+        k.state.listTypingHandler = { _, _, _, callback in done = callback }
         let first = try k.start(); k.final(first, text: text)
         let firstDone = try XCTUnwrap(done)
         k.state.handleEvent(["type": "transcription", "job_kind": "history", "recording_path": "synthetic-other", "text": text])
@@ -142,7 +192,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
     }
     func testCmuxListPillShowsTranscript() throws {
         let k = Kit(); k.front = App("com.cmuxterm.app", 10001)
-        k.state.listTypingHandler = { _, _, done in done(.posted) }
+        k.state.listTypingHandler = { _, _, _, done in done(.posted) }
         let id = try k.start(); k.final(id, text: "1. Alpha\n2. Beta")
         XCTAssertEqual(k.state.confirmationText, "1. Alpha 2. Beta")
     }
@@ -152,7 +202,7 @@ final class ListDeliveryIntegrationTests: XCTestCase {
         k.state.asyncDictationInsertionHandlerProvider = { { text, done in pending = done; return true } }
         let first = try k.start(); k.final(first, text: "Alpha")
         k.state.chromiumFamilyAppDetector = { _ in true }
-        k.state.listTypingHandler = { _, _, _ in XCTFail("Earlier AX write is in flight") }
+        k.state.listTypingHandler = { _, _, _, _ in XCTFail("Earlier AX write is in flight") }
         k.state.targetAppActivator = { _ in }
         k.state.repasteTranscript("1. Alpha\n2. Beta")
         XCTAssertNotNil(pending)

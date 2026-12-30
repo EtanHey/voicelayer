@@ -73,13 +73,8 @@ async function main() {
     );
   }
 
-  // 2. Resolve python3 path early — needed for edge-tts
-  try {
-    const python3 = resolvePython3Path();
-    console.error(`${LOG_PREFIX} python3: ${python3}`);
-  } catch {
-    console.error(`${LOG_PREFIX} Warning: python3 not found — TTS may fail`);
-  }
+  // Warm the shared Edge resolver without delaying daemon readiness.
+  void resolvePython3Path().catch(err => console.error("[voicelayer] Edge probe failed", err));
 
   // 3. Init STT backend (warn but continue if unavailable)
   try {

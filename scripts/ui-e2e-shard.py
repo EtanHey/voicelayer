@@ -215,7 +215,6 @@ def environment(host, env, root, scenarios):
                  stdout=subprocess.PIPE, text=True).stdout.strip()
     destination = env.get('user', 'admin') + '@' + ip
     guest = '/private/tmp/ui-shard-' + uuid.uuid4().hex + '.noindex'
-    ssh(destination, ['mkdir', guest])
     payload = pathlib.Path(root) / 'payload'
     size = sum(p.stat().st_size for p in payload.rglob('*') if p.is_file())
     if shutil.disk_usage(root).free - size < DISK_FLOOR:
@@ -224,7 +223,14 @@ def environment(host, env, root, scenarios):
     with tempfile.TemporaryFile(dir=root) as archive:
         command(['tar', '-C', root, '-cf', '-', 'payload'], stdout=archive, timeout=TRANSFER_SECONDS)
         archive.seek(0)
-        ssh(destination, ['tar', '-C', guest, '-xf', '-'], stdin=archive, timeout=TRANSFER_SECONDS)
+        try:
+            ssh(destination, ['mkdir', guest])
+            ssh(destination, ['tar', '-C', guest, '-xf', '-'], stdin=archive, timeout=TRANSFER_SECONDS)
+        except Exception as error:
+            # SSH may be unavailable for cleanup. Return the location through
+            # the worker protocol so the host summary retains it for recovery.
+            return {'environment': env['id'], 'exit': 1, 'tests': [],
+                    'error': str(error), 'staging_destination': destination, 'staging_path': guest}
     remote = guest + '/payload/repo/scripts/ui-e2e-shard.py'
     python = env.get('python', '/opt/homebrew/bin/python3')
     started = time.monotonic()

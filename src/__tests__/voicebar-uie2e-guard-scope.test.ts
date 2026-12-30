@@ -25,6 +25,15 @@ describe("UIE2E no-device guard covers every GATE2245 scenario (C2)", () => {
     const flow = read("flow-bar", "UIE2E", "VoiceBarUIE2ETests", "VoiceBarFlowTests.swift");
     expect(flow).toContain('if gate2245Enabled || ["hide1", "gate2246"].contains(scenario) {');
     expect(flow).not.toContain('if scenario == "gate2246" {');
+    // Bind both environment writes to their controlling blocks before the sole launch.
+    const setup = flow.split('if gate2245Enabled || ["hide1", "gate2246"].contains(scenario) {')[1].split("\n        }")[0];
+    expect(setup.trim().split("\n").map(line => line.split("//")[0].trim())).toEqual([
+      'let library = try XCTUnwrap(env["VOICEBAR_UIE2E_DEVICE_GUARD"])',
+      "XCTAssertTrue(FileManager.default.fileExists(atPath: library))",
+      'app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = library',
+      "guardRequired = true",
+    ]);
+    expect(flow).toMatch(/func launchQA\(\) throws \{\s*if guardRequired \{[^{}]*app\.launchEnvironment\["VOICEBAR_UIE2E_GUARD_RECEIPT"\] = receipt\.path\s*\}\s*try mutate \{ app\.launch\(\) \}/);
     const gate = read("flow-bar", "UIE2E", "VoiceBarUIE2ETests", "Gate2245Tests.swift");
     for (const prefix of ["HIDE1VIS", "GATE2246"]) {
       expect(gate).toContain(`step("${prefix} no-device guard installed before fixtures", evidenceContract: "hidden-alive")`);

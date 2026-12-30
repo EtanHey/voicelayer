@@ -9,7 +9,10 @@ const repoRoot = join(import.meta.dir, "..", "..");
 const buildApp = join(repoRoot, "flow-bar", "build-app.sh");
 
 function runBuildApp(args: string[], env: Record<string, string> = {}) {
-  return Bun.spawnSync(["bash", buildApp, ...args], {
+  const command = env.VOICEBAR_BUILD_APP_SOURCE_ONLY === "1"
+    ? ["bash", "-c", 'source "$0"; parse_build_app_args "$@"; refuse_brew_managed_install_path', buildApp]
+    : ["bash", buildApp];
+  return Bun.spawnSync([...command, ...args], {
     cwd: repoRoot,
     stdout: "pipe",
     stderr: "pipe",
@@ -17,6 +20,7 @@ function runBuildApp(args: string[], env: Record<string, string> = {}) {
       ...process.env,
       // Refusal has to happen before any build work, so nothing here builds.
       VOICEBAR_TEST_BREW_CASK_REGISTERED: "1",
+      VOICEBAR_ALLOW_BREW_MANAGED_INSTALL: "0",
       ...env,
     },
   });
@@ -45,6 +49,7 @@ describe("build-app.sh refuses to desynchronise a brew-managed Mac", () => {
       ["--install-path", "/tmp/VoiceBar-guard-test.app"],
       { VOICEBAR_BUILD_APP_SOURCE_ONLY: "1" },
     );
+    expect(result.exitCode).toBe(0);
 
     expect(decode(result.stderr)).not.toContain("managed by Homebrew");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
@@ -54,6 +59,7 @@ describe("build-app.sh refuses to desynchronise a brew-managed Mac", () => {
       VOICEBAR_TEST_BREW_CASK_REGISTERED: "0",
       VOICEBAR_BUILD_APP_SOURCE_ONLY: "1",
     });
+    expect(result.exitCode).toBe(0);
 
     expect(decode(result.stderr)).not.toContain("managed by Homebrew");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
