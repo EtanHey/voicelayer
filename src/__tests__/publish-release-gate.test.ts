@@ -45,25 +45,37 @@ function gate(raw: unknown, facts: BuildCommitFacts | null = descendant, package
   return () => checkReleaseRecord(raw, { tag: "v2.4.0", tagCommit: TAG_COMMIT, packageVersion, buildCommit: () => facts });
 }
 
-test("publishing names every test file in one fixed order, and stops when the list breaks", () => {
+test("publishing runs every test file once, and files that replace the environment on their own", () => {
   const workflow = readFileSync(join(repoRoot, ".github/workflows/publish.yml"), "utf8");
-  expect(workflow).toMatch(/^ {8}run: bun test \$\(cat "\$RUNNER_TEMP\/test-files"\)$/m);
-  const step = workflow.match(/- name: List every test file in one fixed order\n {8}run: \|\n((?: {10}.+\n)+)/)?.[1];
-  expect(step).toBeDefined();
+  const list = workflow.match(/- name: List the test files that replace the environment\n {8}id: list\n {8}run: \|\n((?: {10}.+\n)+)/)?.[1];
+  expect(list).toBeDefined();
+  // GitHub fills in a step's outputs itself, so nothing can change or cut the list between the steps.
+  expect(workflow).toMatch(/- name: Run tests\n(?: {8}env:\n(?: {10}.+\n)+) {8}run: bun test \$\{\{ steps\.list\.outputs\.ignore \}\}\n/);
+  expect(workflow).toMatch(/\n {8}if: steps\.list\.outputs\.alone != ''\n {8}run: bun test \$\{\{ steps\.list\.outputs\.alone \}\}\n/);
+
+  const root = join(dir, "source"), output = join(dir, "output");
+  mkdirSync(join(root, "src"), { recursive: true });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_OUTPUT: output };
   // GitHub runs a step as `bash -e`: a pipe that breaks in the middle passes unless the step says otherwise.
-  const list = (path: string) => Bun.spawnSync(["bash", "-e", "-c", step!], { cwd: repoRoot, env: { ...process.env, PATH: path, RUNNER_TEMP: dir } });
-  expect(list(process.env.PATH!).exitCode).toBe(0);
-  const named = readFileSync(join(dir, "test-files"), "utf8").trim().split("\n");
-  const tracked = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: repoRoot, env: process.env }).stdout.toString().split("\0");
-  const tests = tracked.filter(path => /[._](test|spec)\.[cm]?[jt]sx?$/.test(path)).map(path => `./${path}`);
-  expect(tests.length).toBeGreaterThan(400);
-  tests.sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b)));
-  const replaces = (path: string) => readFileSync(join(repoRoot, path), "utf8").includes(["process.env", "= "].join(" "));
-  expect(named).toEqual([...tests.filter(path => !replaces(path)), ...tests.filter(replaces)]);
-  expect(named.some(path => /\s/.test(path))).toBe(false); // the shell splits the list on spaces
-  for (const git of ["echo src/one.test.ts; exit 1", "exit 0"]) { // breaks halfway; finds nothing
+  const sh = (script: string) => Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env }).exitCode;
+  const listed = () => {
+    writeFileSync(output, "");
+    return sh(list!) === 0 ? readFileSync(output, "utf8") : "stopped";
+  };
+  const replacing = ["process.env", "= {};"].join(" ");
+  writeFileSync(join(root, "src/plain.test.ts"), "process.env.ONE = '1';");
+  expect(sh("git init -q && git add .")).toBe(0);
+  expect(listed()).toBe("ignore=\nalone=\n");
+  for (const name of ["one.test.ts", "two.spec.tsx", "helper.ts"]) writeFileSync(join(root, "src", name), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("ignore= --path-ignore-patterns=src/one.test.ts --path-ignore-patterns=src/two.spec.tsx\nalone= ./src/one.test.ts ./src/two.spec.tsx\n");
+  // A name the shell would split; then: git breaks halfway, finds nothing, names a file that cannot be read.
+  writeFileSync(join(root, "src/a b.test.ts"), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("stopped");
+  for (const git of ["echo src/plain.test.ts; exit 1", "exit 0", "echo src/gone.test.ts"]) {
     writeFileSync(join(dir, "git"), `#!/bin/sh\n${git}\n`, { mode: 0o755 });
-    expect(list(`${dir}:${process.env.PATH}`).exitCode).not.toBe(0);
+    expect(listed()).toBe("stopped");
   }
 });
 
