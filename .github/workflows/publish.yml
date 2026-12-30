@@ -80,10 +80,32 @@ jobs:
       - name: Install narration detector test dependencies
         run: python3 -m pip install numpy==2.2.6 scipy==1.16.2
 
+      # All files share one Bun process, in an order that differs from machine to machine. v2.4.25 failed
+      # here because files that replace the whole environment ran before tests that set a part of it.
+      # Those files get a process of their own; every file still runs exactly once.
+      - name: List the test files that replace the environment
+        id: list
+        run: |
+          set -o pipefail
+          git ls-files | grep -E '[._](test|spec)\.[cm]?[jt]sx?$' > "$RUNNER_TEMP/tests"
+          ignore='' alone=''
+          while read -r file; do
+            found=0; grep -qF 'process.env = ' "$file" || found=$?
+            [ $found != 1 ] || continue
+            [ $found = 0 ] || exit 1
+            case $file in *[!A-Za-z0-9._/-]*) exit 1 ;; esac
+            ignore="$ignore --path-ignore-patterns=$file" alone="$alone ./$file"
+          done < "$RUNNER_TEMP/tests"
+          printf 'ignore=%s\nalone=%s\n' "$ignore" "$alone" | tee -a "$GITHUB_OUTPUT"
+
       - name: Run tests
         env:
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
-        run: bun test
+        run: bun test ${{ steps.list.outputs.ignore }}
+
+      - name: Run the files that replace the environment
+        if: steps.list.outputs.alone != ''
+        run: bun test ${{ steps.list.outputs.alone }}
 
       - name: Type check
         run: bun run typecheck

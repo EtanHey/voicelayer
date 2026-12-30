@@ -45,6 +45,40 @@ function gate(raw: unknown, facts: BuildCommitFacts | null = descendant, package
   return () => checkReleaseRecord(raw, { tag: "v2.4.0", tagCommit: TAG_COMMIT, packageVersion, buildCommit: () => facts });
 }
 
+test("publishing runs every test file once, and files that replace the environment on their own", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/publish.yml"), "utf8");
+  const list = workflow.match(/- name: List the test files that replace the environment\n {8}id: list\n {8}run: \|\n((?: {10}.+\n)+)/)?.[1];
+  expect(list).toBeDefined();
+  // GitHub fills in a step's outputs itself, so nothing can change or cut the list between the steps.
+  expect(workflow).toMatch(/- name: Run tests\n(?: {8}env:\n(?: {10}.+\n)+) {8}run: bun test \$\{\{ steps\.list\.outputs\.ignore \}\}\n/);
+  expect(workflow).toMatch(/\n {8}if: steps\.list\.outputs\.alone != ''\n {8}run: bun test \$\{\{ steps\.list\.outputs\.alone \}\}\n/);
+
+  const root = join(dir, "source"), output = join(dir, "output");
+  mkdirSync(join(root, "src"), { recursive: true });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_OUTPUT: output };
+  // GitHub runs a step as `bash -e`: a pipe that breaks in the middle passes unless the step says otherwise.
+  const sh = (script: string) => Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env }).exitCode;
+  const listed = () => {
+    writeFileSync(output, "");
+    return sh(list!) === 0 ? readFileSync(output, "utf8") : "stopped";
+  };
+  const replacing = ["process.env", "= {};"].join(" ");
+  writeFileSync(join(root, "src/plain.test.ts"), "process.env.ONE = '1';");
+  expect(sh("git init -q && git add .")).toBe(0);
+  expect(listed()).toBe("ignore=\nalone=\n");
+  for (const name of ["one.test.ts", "two.spec.tsx", "helper.ts"]) writeFileSync(join(root, "src", name), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("ignore= --path-ignore-patterns=src/one.test.ts --path-ignore-patterns=src/two.spec.tsx\nalone= ./src/one.test.ts ./src/two.spec.tsx\n");
+  // A name the shell would split; then: git breaks halfway, finds nothing, names a file that cannot be read.
+  writeFileSync(join(root, "src/a b.test.ts"), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("stopped");
+  for (const git of ["echo src/plain.test.ts; exit 1", "exit 0", "echo src/gone.test.ts"]) {
+    writeFileSync(join(dir, "git"), `#!/bin/sh\n${git}\n`, { mode: 0o755 });
+    expect(listed()).toBe("stopped");
+  }
+});
+
 describe("release gate rule (checkReleaseRecord)", () => {
   test("a valid record on a tag that adds only release-proofs/ passes", () => {
     expect(gate(recordFor())().gitCommit).toBe(BUILD);
