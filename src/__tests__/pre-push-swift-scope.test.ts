@@ -364,6 +364,7 @@ elif [[ "$1" == test ]]; then
   echo VoiceBarUITests.NotchSurfaceHostedFlowTests/testA
   echo VoiceBarUITests.SettingsPolishS5Tests/testB
   echo VoiceBarTests.NewTests/testC
+  echo VoiceBarTests.PressCaptureTests/testD
 fi`);
     tool("xcrun", `echo "Test Case '-[$(echo "$3" | tr / ' ')]' passed (0.001 seconds)"
 if [[ "$3" == */testC && "${fail}" == swift ]]; then exit 1; fi`);
@@ -379,7 +380,7 @@ if [[ "$3" == */testC && "${fail}" == swift ]]; then exit 1; fi`);
   test("without the argument: Swift build, Swift tests, then Bun", () => {
     const r = runner([]);
     expect(r.calls).toEqual(["swift build", "swift test", "swift build", bunTest]);
-    expect(r.out).toContain("Swift XCTest summary (3 listed)");
+    expect(r.out).toContain("Swift XCTest summary (4 listed)");
     expect(r.code, r.out).toBe(0);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 

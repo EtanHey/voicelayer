@@ -266,6 +266,7 @@ elif "list" in sys.argv:
     print("VoiceBarUITests.NotchSurfaceHostedFlowTests/testA")
     print("VoiceBarUITests.SettingsPolishS5Tests/testB")
     print("VoiceBarTests.NewTests/testC")
+    print("VoiceBarTests.PressCaptureTests/testD")
 ''')
 executable("xcrun", "#!" + sys.executable + "\n" + '''
 import os, sys

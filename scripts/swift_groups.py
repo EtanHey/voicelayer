@@ -29,13 +29,16 @@ SETTINGS = {
     "NotchThresholdMotionTests", "NotchTabMotionTests", "DictionaryDisclosureStateTests",
     "LegacySubtitleParityTests",
 }
+# These compare real presses, releases and sound with the clock: a tap that a busy Mac stretches is a hold. They run
+# last, with nothing beside them.
+ALONE = {"PressCaptureTests", "PressRecorderTests"}
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.
 RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
 def partition(cases):
-    groups = {"notch": [], "settings": [], "rest": []}
+    groups = {"notch": [], "settings": [], "rest": [], "alone": []}
     for case in cases:
         target, name = case.split("/")[0].split(".")
         group = "rest"
@@ -44,6 +47,8 @@ def partition(cases):
                 group = "notch"
             elif name in SETTINGS:
                 group = "settings"
+        elif name in ALONE:
+            group = "alone"
         groups[group].append(case)
     return groups
 
@@ -65,8 +70,10 @@ def run(cases, execute):
     problems = []
     failures = []
     with ThreadPoolExecutor(max_workers=len(groups)) as pool:
-        jobs = {name: pool.submit(timed, name, group) for name, group in groups.items()}
-        for name, job in jobs.items():
+        jobs = {name: pool.submit(timed, name, group) for name, group in groups.items() if name != "alone"}
+        for name in groups:
+            # "alone" is the last one, so every other group has finished here.
+            job = jobs.get(name) or pool.submit(timed, name, groups[name])
             try:
                 code, output, elapsed = job.result()
             except Exception as error:

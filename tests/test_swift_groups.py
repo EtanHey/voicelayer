@@ -76,21 +76,29 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=2)
-            for group, case in zip(("notch", "settings", "rest"), self.cases):
+            for group, case in zip(("notch", "settings", "rest", "alone"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
             self.assertNotIn("passed (10 seconds)", log.getvalue())
 
     cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
              "VoiceBarUITests.SettingsPolishS5Tests/testB",
-             "VoiceBarTests.NewTests/testC"]
+             "VoiceBarTests.NewTests/testC",
+             "VoiceBarTests.PressCaptureTests/testD"]
 
-    def run_groups(self, change="", cases=None):
+    def run_groups(self, change="", cases=None, held=0):
         finished = []
+        alone = threading.Event()
         barrier = threading.Barrier(3, timeout=5)
 
         def execute(name, group):
-            barrier.wait()
+            if name == "alone":
+                alone.set()
+                self.assertCountEqual(finished, self.cases[:3], "it starts when nothing else runs")
+            else:
+                barrier.wait()
+                # Held open, so a group started beside them is seen and not only the one that wins a race.
+                self.assertFalse(alone.wait(held), "it starts when nothing else runs")
             case, method = group[0].split("/")
             outcome = "skipped" if method == "testB" else "passed"
             if change == "failure" and method == "testA":
@@ -127,6 +135,12 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
         code, log = self.run_groups("glued-failure")
         self.assertNotEqual(code, 0)
         self.assertIn("failed " + self.cases[0], log.splitlines()[-1])
+
+    def test_tests_that_judge_time_run_last_and_alone(self):
+        cases = ["VoiceBarTests.PressRecorderTests/testE", *self.cases]
+        self.assertEqual(runner.partition(cases)["alone"], [cases[0], self.cases[3]])
+        self.assertEqual(list(runner.partition(cases))[-1], "alone")
+        self.assertEqual(self.run_groups(held=0.5)[0], 0)
 
     def test_missing(self):
         code, log = self.run_groups("missing")
@@ -241,7 +255,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
             self.assertEqual(child.returncode, 0, output)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
                              ["build --build-tests", "test list --skip-build", "build --show-bin-path"])
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_one_bundle_per_target(self):
         (self.root / "VoiceBarPackageTests.xctest").rmdir()
@@ -250,7 +264,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         with self.launch("pass") as child:
             output = child.communicate(timeout=10)[0]
             self.assertEqual(child.returncode, 0, output)
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_bundle_choice(self):
         mixed = ["VoiceBarTests.A/a", "VoiceBarUITests.B/b", "VoiceBarTests.A/c"]
