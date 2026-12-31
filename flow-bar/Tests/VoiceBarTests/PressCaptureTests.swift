@@ -1176,8 +1176,10 @@ import XCTest
         app.voiceState.sendCommand = { [weak server] in server?.sendCommandToOwner(command: $0) }
         server.start()
         addTeardownBlock { await MainActor.run { app.voiceState.sendCommand = nil; server.stop() } }
-        runMain { FileManager.default.fileExists(atPath: path) }
-        let daemon = try XCTUnwrap(CommandClient(path: path, pid: 111))
+        // The file is there from bind on, but only listen lets a client in.
+        var client: CommandClient?
+        runMain { client = client ?? CommandClient(path: path, pid: 111); return client != nil }
+        let daemon = try XCTUnwrap(client)
         runMain { app.voiceState.isConnected && app.voiceState.readsPressRecorder }
         XCTAssertTrue(app.voiceState.isConnected)
         runMain(0.05)
