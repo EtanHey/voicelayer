@@ -120,7 +120,8 @@ class WorkflowSourceTests(unittest.TestCase):
         workflow = (root / ".github/workflows/ci.yml").read_text()
         parts, gate = workflow.split("\n  bun:\n")[1].split("\n  swift:\n")[0].split("\n  test:\n")
         self.assertIn("part: [1, 2]", parts)
-        self.assertIn("needs: [changes, bun]\n    if: always()", gate)
+        self.assertIn("needs: [changes, bun]\n", gate)
+        self.assertIn("\n    if: ${{ always() }}\n", gate)
         self.assertEqual(re.findall(r"bun-version: '([^']+)'", parts),
                          re.findall(r"bun-version: '([^']+)'", gate))
         for key in ("plan1", "plan2"):

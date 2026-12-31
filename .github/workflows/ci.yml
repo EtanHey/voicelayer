@@ -166,12 +166,14 @@ jobs:
 
   test:
     needs: [changes, bun]
-    if: always()
+    # Always report: GitHub accepts a skipped required check.
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     steps:
       - name: Release-only PR, required job passes without running
         if: needs.changes.outputs.release_only == 'true'
-        run: echo "Release-only PR, skipping tests"
+        run: |
+          echo "::notice title=RELEASE-ONLY PR::this diff touches only release-proofs/ (the release gate's allow-list); test is reported green WITHOUT running its steps. Branch protection is unchanged."
 
       - name: Require both validated Bun parts
         if: needs.changes.outputs.release_only != 'true'

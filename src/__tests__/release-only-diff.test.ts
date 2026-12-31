@@ -329,11 +329,11 @@ describe("CI workflows: the required jobs short-circuit a release-only PR and ru
         expect(job().name ?? jobId).toBe(check);
         expect([job().needs].flat()).toContain("changes");
         // no answer from `changes` must mean "run", never "skipped". Swift has one more clause, for pushes
-        // to main only; main-tree-proven.test.ts covers it. Ratchet waits for the receipt tests, so a run
+        // to main only; main-tree-proven.test.ts covers it. `test` and ratchet wait for another job, so a run
         // cancelled in that time must still report: GitHub accepts a skipped required check.
         expect(job().if).toBe({
           swift: "${{ !cancelled() && (github.event_name != 'push' || needs.tested.outputs.proven != 'true') }}",
-          test: "${{ !cancelled() }}",
+          test: "${{ always() }}",
           ratchet: "${{ always() }}",
         }[jobId]);
       });

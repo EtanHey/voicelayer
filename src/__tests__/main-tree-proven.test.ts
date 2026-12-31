@@ -318,7 +318,9 @@ describe("the workflows skip on main only, and only when proven", () => {
   });
 
   test("the Bun suite and the ratchet still run on every merge, and a release never uses the shortcut", () => {
-    expect(jobs(CI).test!.needs).toBe("changes");
+    expect(jobs(CI).test!.needs).toEqual(["changes", "bun"]);
+    expect(jobs(CI).bun!.needs).toBe("changes");
+    expect(jobs(CI).bun!.if).toBe("${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}");
     for (const file of ["ratchet.yml", "publish.yml"]) expect(readFileSync(join(repoRoot, ".github/workflows", file), "utf8")).not.toContain("main_tree_proven");
   });
 });
