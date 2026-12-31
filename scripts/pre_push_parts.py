@@ -1,5 +1,6 @@
 """Run ordered Bun file lists in two independent process groups."""
 from collections import Counter, defaultdict
+import hashlib
 import json
 import math
 import os
@@ -124,7 +125,7 @@ def partition(files):
     middle = median(weights.values()) if weights else 1
     cost = {name: weights.get(name, middle) for name in files}
     first = {name for name in files if PIN.search(name)}
-    totals = [sum(cost[name] for name in first), 0]
+    totals = [sum(cost[name] for name in sorted(first)), 0]
     for name in sorted((n for n in files if n not in first), key=cost.get, reverse=True):
         slot = int(totals[0] > totals[1])
         totals[slot] += max(cost[name], .001)
@@ -257,9 +258,28 @@ def run(directory):
     return 128 + cancelled[0] if cancelled else code
 
 
+def ci_part(number):
+    require(number in (1, 2), "unexpected CI part")
+    files = sorted(discover())
+    parts = partition(files)
+    check(files, parts)
+    names = parts[number - 1]
+    print(f"CI part {number}: {len(names)} of {len(files)} files", flush=True)
+    report = Path(os.environ["RUNNER_TEMP"]) / "bun.xml"
+    subprocess.run(["bun", "test", *("./" + n for n in names), "--reporter=junit",
+                    f"--reporter-outfile={report}"], check=True)
+    validate(report, names, 0)
+    # Only matching plans prove that the two validated reports cover the same inventory.
+    plan = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+    with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+        print(f"plan{number}={plan}", file=output)
+
+
 if __name__ == "__main__":
     try:
-        if sys.argv[1] == "weights":
+        if sys.argv[1] == "ci":
+            ci_part(int(sys.argv[2]))
+        elif sys.argv[1] == "weights":
             print(json.dumps(seconds(ET.parse(sys.argv[2])), sort_keys=True, indent=2))
         elif sys.argv[1] == "whole":
             validate(Path(sys.argv[2]), discover(), int(sys.argv[3]))
