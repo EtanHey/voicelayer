@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { corpus, type Clip } from "./dictation-corpus";
+import { benchHomes } from "./bench-homes";
 import type { Probe } from "./dictation-prefix-probe";
 import { readRound, report } from "./dictation-report";
 import { buildReceipt, groupOf, identityDigest, modelIdentity, passLoads, passPlan, passesNeeded, readPass, ROW, type RealtimeSettings } from "./dictation-realtime";
@@ -11,6 +12,7 @@ import { buildReceipt, groupOf, identityDigest, modelIdentity, passLoads, passPl
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
 const reports = join(project, "docs.local/p1-bench/results");
+let homes: ReturnType<typeof benchHomes>;
 
 function health() {
   const status = execFileSync("curl", ["-q", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8880/health"]).toString();
@@ -49,13 +51,13 @@ export function isolatedWorker(prefix: string, extra: Record<string, string> = {
 }
 
 async function measure(clips: Clip[], directory: string, round: number, start: number, prefix: boolean, probe?: Probe) {
-  const { home, env } = isolatedWorker("dictation-pass-");
+  const { home, env } = isolatedWorker("dictation-pass-", {}, { createHome: homes.create });
   writeFileSync(join(home, "task.json"), JSON.stringify({ clips, directory, round, start, prefix, probe }));
   // Allowlist only. No user tokens, live paths, dotenv, personal vocabulary or commands.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {arm} from "./scripts/dictation-arm"; await arm()'], {
-    cwd: project, stdout: "inherit", stderr: "inherit", env,
+    cwd: project, stdin: homes.writer(home), stdout: "inherit", stderr: "inherit", env,
   });
-  await supervise(child);
+  try { await supervise(child); } finally { homes.cleanup(); }
 }
 
 export async function supervise(child: ReturnType<typeof Bun.spawn>) {
@@ -212,7 +214,7 @@ async function realtimeWorker(lock: number, clips: Clip[], directory: string, pa
   const parent = join(homedir(), ".vlv");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const sockets = mkdtempSync(join(parent, "rt-"));
-  const { home, env } = isolatedWorker("dictation-rt-", {}, { processing: false });
+  const { home, env } = isolatedWorker("dictation-rt-", {}, { processing: false, createHome: homes.create });
   const python = Bun.which("python3");
   if (!python) throw new Error("python3 required for the paced recorder");
   const rec = join(home, "rec");
@@ -258,6 +260,7 @@ async function realtimeWorker(lock: number, clips: Clip[], directory: string, pa
   finally {
     for (const name of ["v.sock", "m.sock", "p.sock"]) { try { unlinkSync(join(sockets, name)); } catch {} }
     try { rmdirSync(sockets); } catch {}
+    homes.cleanup();
   }
 }
 
@@ -341,4 +344,8 @@ async function main() {
   } finally { health(); }
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  // Both arms write their rows directly to the report directory before exit.
+  homes = benchHomes(root, ["dictation-pass-", "dictation-rt-"]);
+  try { await main(); } finally { homes.cleanup(); }
+}

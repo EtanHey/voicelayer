@@ -49,7 +49,8 @@ function workerFinished(root: string, home: string) {
     return (error as NodeJS.ErrnoException).code === "ENOENT"; // No worker launched yet.
   }
   const { directory } = JSON.parse(readFileSync(task, "utf8"));
-  const runs = join(dirname(root), "docs.local/release-to-text");
+  const runs = join(dirname(root), basename(home).startsWith("dictation-rt-")
+    ? "docs.local/p1-bench/results" : "docs.local/release-to-text");
   if (process.platform !== "darwin" || typeof directory !== "string" ||
       !/^[a-z0-9-]{1,48}$/.test(basename(directory)) || directory !== join(runs, basename(directory)) ||
       realpathSync(directory) !== directory) return false;
@@ -94,7 +95,7 @@ export function benchHomes(root: string, prefixes: string[]) {
       owner = JSON.parse(readFileSync(file, "utf8"));
       if (owner.name !== basename(home) || owner.dev !== dir.dev || owner.ino !== dir.ino) return;
       if (expected ? owner.pid !== expected.pid || owner.started !== expected.started : !gone(owner)) return;
-      if (!expected && owner.name.startsWith("release-to-text-") && !workerFinished(root, home)) return;
+      if (!expected && /^(release-to-text-|dictation-rt-)/.test(owner.name) && !workerFinished(root, home)) return;
       if (/^(side-|polish-|dictation-pass-)/.test(owner.name)) {
         closeSync(lockMarker(home));
         if (!groupFinished(home)) return;

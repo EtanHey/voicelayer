@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { cpSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, symlinkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { compare } from "../scripts/compare-dictation";
 import manifest from "../scripts/dictation-manifest.json";
@@ -20,6 +20,8 @@ function fakeBench() {
   const cli = join(scripts, "bench-dictation-m1.ts");
   writeFileSync(cli, readFileSync(cli, "utf8").replace(/function health\(\) \{[^]*?\n\}/, "function health() {}")
     .replaceAll("await corpus(root)", "[]"));
+  expect(readFileSync(cli, "utf8")).toContain("function health() {}");
+  expect(readFileSync(cli, "utf8")).not.toContain("await corpus(");
   const state = join(project, ".local/state/voicelayer");
   mkdirSync(state, { recursive: true });
   writeFileSync(join(state, "stt-settings.json"), JSON.stringify({ version: 1, recognizer: "parakeet" }));
@@ -52,6 +54,36 @@ it("refuses a second realtime run and resumes after the lock holder dies", async
     await first.exited;
   }
   expect(await start().exited).toBe(0);
+});
+
+for (const pass of ["realtime", "probe"]) it(`removes ${pass} worker homes after saving rows`, async () => {
+  const { project, scripts, directory } = fakeBench();
+  const cli = join(scripts, "bench-dictation-m1.ts");
+  writeFileSync(cli, readFileSync(cli, "utf8")
+    .replace(/const cpu = .*;/g, 'const cpu = "Apple M1";')
+    .replace(/return execFileSync\("\/usr\/bin\/memory_pressure".*;/, 'return "free";'));
+  const worker = `
+    import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+    import { join } from "node:path";
+    export function arm() {
+      const root = join(import.meta.dir, "../.build.noindex");
+      const folders = readdirSync(root).filter(name => name.startsWith("dictation-"));
+      if (folders.length !== 1) throw Error("Expected one isolated worker folder");
+      const task = JSON.parse(readFileSync(join(root, folders[0], "task.json"), "utf8"));
+      writeFileSync(join(task.directory, "sample-row"), "saved");
+    }
+  `;
+  writeFileSync(join(scripts, "dictation-arm.ts"), worker);
+  // Keep the parent's imports intact, substitute only the launched arm.
+  writeFileSync(cli, readFileSync(cli, "utf8").replace('import {realtimeArm} from "./scripts/dictation-realtime"; await realtimeArm()',
+    'import {arm} from "./scripts/dictation-arm"; await arm()'));
+  expect(readFileSync(cli, "utf8")).not.toContain("await realtimeArm()");
+  const child = Bun.spawn([process.execPath, "--no-env-file", cli, "example", pass, ...(pass === "realtime" ? ["--preflight"] : [])], {
+    cwd: project, env: { ...process.env, HOME: project }, stdout: "ignore", stderr: "pipe",
+  });
+  expect(await child.exited, await new Response(child.stderr).text()).toBe(0);
+  expect(readFileSync(join(directory, "sample-row"), "utf8")).toBe("saved");
+  expect(readdirSync(join(project, ".build.noindex")).filter(name => /^dictation-(rt|pass)-/.test(name))).toEqual([]);
 });
 const take: RealtimeTake = {
   id: "clip", pass: 0, index: 0, worker: "w", warmup: false, stop_ack: "accept",
