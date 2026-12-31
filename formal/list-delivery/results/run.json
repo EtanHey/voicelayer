@@ -4,7 +4,7 @@
   "hashes": {
     "formal/list-delivery/ListDelivery.tla": "2c64826bf32628bcd5b9dc5e28b8797e9d34dbe119c0ea796c39b8e0d261b126",
     "formal/list-delivery/checks.json": "f1909f18497aa5513076a2341fb6015b1b154cbd0cfc96d33b9263c60790cbaf",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/list-delivery/LateAX.cfg": "11f8fe8ae1d2ead2c58b73177661aa15e75d2c8b88ae994b343ee616e052396f",
     "formal/list-delivery/Silent.cfg": "ad9300b1848e59e059c3746a11a8e1eadf23ffce7c5bb2db1cc3827a36a2e501",

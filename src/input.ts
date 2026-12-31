@@ -35,7 +35,7 @@ import { processingEnv } from "./processing-settings";
 import { wakeRecognizerAtRecordingStart, type RecognizerWake } from "./recognizer-wake";
 import { RecordingWindows } from "./recording-windows";
 import { pauseDecoder, PausePolish, pauseReady } from "./pause-polish";
-import { physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
+import { clickWindowMs, physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
 import { createHash, randomBytes } from "crypto";
 import {
   closeSync,
@@ -75,6 +75,7 @@ import {
   requireMediaDirectory,
   retainedRecordingFilePath,
   retainedRecordingMetadataFilePath,
+  keptTakesDirectory,
   MIC_DISABLED_FILE,
   VOICE_DISABLED_FILE,
   STOP_FILE,
@@ -91,7 +92,7 @@ import {
   type SilenceMode,
 } from "./vad";
 import { broadcastInputEvent as broadcast, setInputRecordingState as setRecordingState,
-  finishBarCapture, ownsRecordingJob, ownsHistoryJob, ownsBarCapture, mayUpdateRetainedCapture,
+  finishBarCapture, ownsRecordingJob, ownsHistoryJob, ownsBarCapture, mayUpdateRetainedCapture, noteRetainedCapture,
   recordingJobCancelled, recordingJobSignal, deliverInputTranscription, registerBarRecorderExit, recordingJobsSnapshot, ownsClientNamedCapture } from "./recording-jobs";
 import {
   calculateRMS,
@@ -142,7 +143,8 @@ import {
   isRecordingConflictError,
 } from "./recording-state";
 import { appendControlLayerEvent } from "./control-layer-journal";
-import { RecordingPauseGate, type RecordingPauseSpan } from "./recording-pause";
+import { RECORDING_PAUSE_TAIL_MS, RecordingPauseGate, type RecordingPauseSpan } from "./recording-pause";
+import { openVoiceBarRecorder, RECORDER_END_LIMIT_MS, VoiceBarRecorderStuckError, type RecorderSource, type VoiceBarRecorder } from "./voicebar-recorder";
 import {
   RecordingSilenceAutoClosePolicy,
   clearRecordingHold,
@@ -439,6 +441,7 @@ export function retainLastCaptureForRecovery(
 ): void {
   if (!mayUpdateRetainedCapture()) return;
   atomicWriteFile(retainedRecordingFilePath(), wavData);
+  noteRetainedCapture();
   clearRetainedRecordingMetadata();
   persistRetainedPolishSurface(polishSurface, wavData);
 }
@@ -698,8 +701,12 @@ export interface RecordingCaptureState {
   inputDeviceSnapshot?: Promise<RecordingInputDevice | null>;
   recorderExited?: Promise<void>;
   physicalPressStop?: boolean;
+  /** Only with VoiceBar's recorder: how far back from the end the click of that press may be. Null: nowhere. */
+  clickWindowMs?: number | null;
   /** Locked PTT silence expiry keeps the complete archive and bounds only STT input. */
   pttSilenceTimeout?: true;
+  /** The native silence drain ended without reliable classification of every sample. */
+  pttUncheckedAudio?: true;
   /** End-exclusive sample offset of the last Silero speech chunk in captured mono 16 kHz PCM. */
   pttLastSpeechEndSample?: number;
   vadSpeechDetected?: boolean;
@@ -734,6 +741,8 @@ export interface RecordingCaptureState {
    * the frontmost app instead of returning it to the blocked caller.
    */
   archiveSource?: "voicebar" | "voice_ask";
+  // VoiceBar's own recorder holds this take's sound; sox is the fallback.
+  recorder?: RecorderSource;
 }
 
 // MICDROP2: each capture's generation, sent on its `recording` state event as `capture_id`.
@@ -742,14 +751,14 @@ let captureGeneration = 0;
 let activeDeviceLoss: { captureId: number; sink: (reason: DeviceLossReason) => void } | null = null;
 // The live capture's pause control. Only push-to-talk takes can pause: a VAD take ends on its own silence.
 type RecordingPauseOutcome = { outcome: "accept" | "noop" | "reject"; reason?: string };
-let activeRecordingPause: { captureId: number; set: (paused: boolean) => RecordingPauseOutcome } | null = null;
+let activeRecordingPause: { captureId: number; set: (paused: boolean, recorderSamples?: number) => RecordingPauseOutcome } | null = null;
 let activeCaptureId: number | null = null;
 
 /**
  * Pauses or resumes the live take. While paused no audio joins it (after a ~200 ms click tail) and the
  * silence deadline stands still; resume continues the same take. `captureId` guards a stale click.
  */
-export function setRecordingPaused(paused: boolean, captureId?: number): RecordingPauseOutcome {
+export function setRecordingPaused(paused: boolean, captureId?: number, recorderSamples?: number): RecordingPauseOutcome {
   if (captureId !== undefined && activeCaptureId !== null && captureId !== activeCaptureId) {
     return { outcome: "noop", reason: "stale capture" };
   }
@@ -758,7 +767,7 @@ export function setRecordingPaused(paused: boolean, captureId?: number): Recordi
       ? { outcome: "noop", reason: "not recording" }
       : { outcome: "reject", reason: "pause needs push-to-talk" };
   }
-  return activeRecordingPause.set(paused);
+  return activeRecordingPause.set(paused, recorderSamples);
 }
 
 /**
@@ -805,6 +814,7 @@ export interface VoiceBarUntranscribedRecordingArchiveInput extends Omit<
 
 export interface WaitForInputOptions {
   archiveSource?: "voicebar" | "voice_ask";
+  recorder?: RecorderSource;
   voiceAskArtifacts?: {
     promptDelivery: "text-only";
     agentTranscript: string;
@@ -1230,6 +1240,64 @@ export function archiveVoiceBarUntranscribedRecording(
     transcript: null,
     transcriptionStatus: input.reason,
   });
+}
+
+// How long sound that could be neither written nor archived waits in memory for the next try, as in VoiceBar.
+export const lateSoundRetry = { ms: 30_000 };
+
+// Sound that reached the daemon only after its take was over: kept as a recording of its own, untranscribed. VoiceBar
+// has let go of it, so it is a file first, and that file goes only once the archive has it (`src/kept-takes.ts`).
+// On a full disk neither may work: then it stays in memory, and both are tried again until one does.
+function archiveLateSound(
+  pcm: Uint8Array, silenceMode: SilenceMode, inputDevice?: RecordingInputDevice | null, createdAt = new Date(),
+): void {
+  if (pcm.byteLength === 0) return;
+  const durationMs = pcmDurationMs(pcm);
+  const audioBytes = createWavBuffer(pcm);
+  let file: string | null = join(keptTakesDirectory(), `kept-${createdAt.getTime()}-captured-${randomBytes(8).toString("hex")}.wav`);
+  try {
+    mkdirSync(keptTakesDirectory(), { recursive: true, mode: 0o700 });
+    writeFileSync(`${file}.partial`, audioBytes, { mode: 0o600, flush: true });
+    renameSync(`${file}.partial`, file);
+  } catch (error) {
+    console.error(`[voicelayer] Late sound could not be written before archiving: ${archiveDiagnosticReason(error)}`);
+    try { rmSync(`${file}.partial`, { force: true }); } catch { /* Its folder is not there either. */ }
+    file = null;
+  }
+  try {
+    const path = archiveVoiceBarUntranscribedRecording({
+      createdAt, inputDevice, audioBytes, source: "voicebar", silenceMode, pushToEnd: true,
+      durationMs, backend: "not-transcribed", reason: "captured",
+    });
+    if (file) unlinkSync(file);
+    console.error(`[voicelayer] Sound that arrived after its take had ended is kept as its own recording (${durationMs} ms)`);
+    broadcast({ type: "archive_metadata_updated", recording_path: join(path, "audio.wav") });
+  } catch (error) {
+    console.error(`[voicelayer] Sound that arrived after its take could not be archived yet, ${file ? "its file stays" : "it stays in memory"} (${durationMs} ms): ${archiveDiagnosticReason(error)}`);
+    if (!file) setTimeout(() => archiveLateSound(pcm, silenceMode, inputDevice, createdAt), lateSoundRetry.ms);
+  }
+}
+
+async function readWholeRecording(recorder: VoiceBarRecorder): Promise<Uint8Array> {
+  const parts: Uint8Array[] = [];
+  for await (const part of recorder.stdout) parts.push(new Uint8Array(part));
+  return toTakePCM(flattenChunks(parts), recorder.sampleRate, recorder.channels);
+}
+
+// 16-bit sound of any rate and channel count as the archive keeps it: 16 kHz mono.
+export function toTakePCM(sound: Uint8Array, sampleRate: number, channels: number): Uint8Array {
+  const frameBytes = channels * BYTES_PER_SAMPLE;
+  const whole = sound.slice(0, sound.byteLength - (sound.byteLength % frameBytes));
+  const mono = channels === CHANNELS ? whole : downmixPCM16ToMono(whole, channels);
+  return sampleRate === SAMPLE_RATE ? mono : resamplePCM16(mono, sampleRate, SAMPLE_RATE);
+}
+
+// A resume inside a chunk leaves a shorter one. Silero needs a whole one; the take keeps the short one.
+function wholeVADChunk(chunk: Uint8Array): Uint8Array {
+  if (chunk.byteLength >= VAD_CHUNK_BYTES) return chunk;
+  const whole = new Uint8Array(VAD_CHUNK_BYTES);
+  whole.set(chunk);
+  return whole;
 }
 
 function writeVoiceBarRecordingArchive(
@@ -2447,9 +2515,29 @@ export async function recordToBuffer(
     ? Infinity
     : Math.ceil(PRE_SPEECH_TIMEOUT_SECONDS * (SAMPLE_RATE / VAD_CHUNK_SAMPLES));
 
+  // VoiceBar offered to record this take: its sound begins at the key press. If it does not come, the start fails. Sox
+  // never stands in for it, because VoiceBar may already be recording the next press.
+  let native: VoiceBarRecorder | null = null;
+  if (pushToEnd && captureState?.recorder) {
+    try {
+      native = await openVoiceBarRecorder(captureState.recorder, (stages) => captureLifecycle("press-to-ready",
+        { take_id: recordingJobsSnapshot().mic_take_id, ...stages }));
+    } catch (err) {
+      if (err instanceof VoiceBarRecorderStuckError) {
+        // Its microphone may be open, so nothing else opens until it is proven closed. A take that still comes is kept.
+        captureState.recorderExited = err.exited.then(() => {});
+        registerBarRecorderExit(captureState.recorderExited);
+        holdVoiceAdmission(err.exited);
+        void err.late.then(async (late) => { if (late) archiveLateSound(await readWholeRecording(late), silenceMode); })
+          .catch((error) => console.error(`[voicelayer] A late take could not be kept: ${archiveDiagnosticReason(error)}`));
+      }
+      setRecordingState("idle");
+      throw err;
+    }
+  }
   // Resolve rec (sox) binary — probes Homebrew paths for daemon/LaunchAgent context
-  const recPath = resolveRecorderBinary();
-  if (!recPath) {
+  const recPath = native ? null : resolveRecorderBinary();
+  if (!recPath && !native) {
     setRecordingState("idle");
     throw new Error(
       "sox not installed. Install:\n" +
@@ -2462,7 +2550,7 @@ export async function recordToBuffer(
   // Detect native device sample rate to avoid sox resampling during pipe
   // AIDEV-NOTE: Sox buffer-overruns when resampling during streaming (e.g., AirPods at 24kHz → 16kHz).
   // Recording at native rate and resampling in our code avoids this entirely.
-  const nativeInputFormat = detectNativeInputFormat();
+  const nativeInputFormat = native ?? detectNativeInputFormat();
   const nativeRate = nativeInputFormat.sampleRate;
   const nativeChannels = nativeInputFormat.channels;
   const needsResample = nativeRate !== SAMPLE_RATE;
@@ -2493,7 +2581,10 @@ export async function recordToBuffer(
     pttSpeechDetectionAvailable = false;
     console.error("[voicelayer] PTT speech detection unavailable; silence timeout disabled");
   }
-  if (signal?.aborted) setRecordingState("idle");
+  if (signal?.aborted) {
+    native?.kill();
+    setRecordingState("idle");
+  }
   throwIfWaitForInputAborted(signal);
 
   // Clear any leftover stop/cancel signals from previous recording
@@ -2508,7 +2599,6 @@ export async function recordToBuffer(
     let readBuffer: Uint8Array[] = [];
     let readBufferLen = 0;
     const nativeFrameBytes = nativeChannels * BYTES_PER_SAMPLE;
-    let discardFrameSuffix = 0;
     const pcmChunks: Uint8Array[] = [];
     let pttChunksSent = 0;
     const chunkQueue: Uint8Array[] = [];
@@ -2533,7 +2623,13 @@ export async function recordToBuffer(
     const takeID = ownsBarCapture() ? recordingJobsSnapshot().mic_take_id : null;
     const recoveryWriter = new IncrementalRecoveryWavWriter(null);
     // Recording pause gates PCM where it enters the take; the recorder itself keeps running.
-    const pauseGate = pushToEnd ? new RecordingPauseGate(Date.now()) : null;
+    // Its cuts count in the recorder's own bytes, and VoiceBar's sound may be older than this moment.
+    const nativeBytesPerMs = (nativeRate * nativeChannels * BYTES_PER_SAMPLE) / 1000;
+    const pauseGate = pushToEnd ? new RecordingPauseGate(
+      Date.now() - (native ? Math.round(native.heldBytes / nativeBytesPerMs) : 0),
+      RECORDING_PAUSE_TAIL_MS * nativeBytesPerMs,
+      native ? undefined : (nativeRate / SAMPLE_RATE) * nativeFrameBytes,
+    ) : null;
     // Silence deadlines run on this clock, which stands still while the take is paused.
     const activeNow = () => pauseGate ? pauseGate.activeNow(Date.now()) : Date.now();
     const silencePolicy = new RecordingSilenceAutoClosePolicy({
@@ -2541,9 +2637,8 @@ export async function recordToBuffer(
       postSpeechSilenceChunks: silenceChunksNeeded,
     });
 
-    const drainPendingCapturedPcm = (): Uint8Array[] => {
-      const pendingChunks = chunkQueue.splice(0);
-      if (readBufferLen === 0) return pendingChunks;
+    const queueFinalPcm = () => {
+      if (readBufferLen === 0) return;
 
       const pendingNativePcm = flattenChunks(readBuffer);
       readBuffer = [];
@@ -2551,7 +2646,7 @@ export async function recordToBuffer(
       const alignedBytes =
         Math.floor(pendingNativePcm.byteLength / nativeFrameBytes) *
         nativeFrameBytes;
-      if (alignedBytes === 0) return pendingChunks;
+      if (alignedBytes === 0) return;
 
       const nativeTail = pendingNativePcm.slice(0, alignedBytes);
       const monoTail = needsDownmix
@@ -2560,10 +2655,12 @@ export async function recordToBuffer(
       const normalizedTail = needsResample
         ? resamplePCM16(monoTail, nativeRate, SAMPLE_RATE)
         : monoTail;
-      if (normalizedTail.byteLength > 0 && (!pauseGate || pauseGate.admit(normalizedTail.byteLength))) {
-        pendingChunks.push(normalizedTail);
-      }
-      return pendingChunks;
+      const keptTail = pauseGate ? pauseGate.admit(normalizedTail, alignedBytes) : normalizedTail;
+      if (keptTail && keptTail.byteLength > 0) chunkQueue.push(keptTail);
+    };
+    const drainPendingCapturedPcm = (): Uint8Array[] => {
+      queueFinalPcm();
+      return chunkQueue.splice(0);
     };
 
     let consumedStopTakeID: string | null = null;
@@ -2584,24 +2681,50 @@ export async function recordToBuffer(
         job_cancelled: recordingJobCancelled() ?? false,
         frames_at_stop: capturedPcmBytesSoFar / BYTES_PER_SAMPLE });
     };
-    const beginPushToEndStopDrain = () => {
-      if (pushToEndStopRequestedAtMs !== null) return;
+    const beginPushToEndStopDrain = (silenceTimeout = false) => {
+      if (pushToEndStopRequestedAtMs !== null) {
+        if (native && !silenceTimeout && captureState?.pttSilenceTimeout) {
+          traceConsumedStop();
+          captureState.pttUncheckedAudio = true;
+        }
+        return;
+      }
       // A press while paused is not in the take's audio, so it can never mark where the take ends.
       captureState?.windows?.end();
       captureState?.pause?.release();
-      traceConsumedStop(!pauseGate?.isPaused());
-      if (controlCancelled || recordingJobCancelled()) captureState?.pause?.discard();
+      if (!silenceTimeout) traceConsumedStop(!pauseGate?.isPaused());
+      if (silenceTimeout || controlCancelled || recordingJobCancelled()) captureState?.pause?.discard();
       pushToEndStopRequestedAtMs = Date.now();
+      native?.stop();
       console.error(
-        `[voicelayer] Stop signal received — capturing ${PUSH_TO_END_STOP_CAPTURE_DRAIN_MS}ms push-to-end tail before ending recording`,
+        silenceTimeout ? "[voicelayer] Silence timeout — waiting for VoiceBar's last samples"
+          : native ? "[voicelayer] Stop signal received — the take ends when VoiceBar's recorder does"
+          : `[voicelayer] Stop signal received — capturing ${PUSH_TO_END_STOP_CAPTURE_DRAIN_MS}ms push-to-end tail before ending recording`,
       );
     };
 
+    // Set once every byte VoiceBar's recorder held has been read. sox has no end to wait for.
+    let nativeReadToEndAtMs: number | null = null;
+    let nativeEnded = false, lastSoundAtMs = 0;
+    let readerDone = false;
+    // What still arrives from VoiceBar after this take had to end without it: a recording of its own.
+    let lateParts: Uint8Array[] | null = null;
     const finishIfPushToEndStopDrainComplete = () => {
       if (
         pushToEndStopRequestedAtMs !== null &&
-        isPushToEndStopDrainComplete(pushToEndStopRequestedAtMs, Date.now())
+        (native || isPushToEndStopDrainComplete(pushToEndStopRequestedAtMs, Date.now()))
       ) {
+        // VoiceBar owns the microphone and decides how long it stays open: the take ends at its last byte.
+        if (native && nativeReadToEndAtMs === null) {
+          // While sound still comes, however slowly, the take goes on. Only silence on the line ends the wait.
+          if (Date.now() - Math.max(pushToEndStopRequestedAtMs, lastSoundAtMs) < RECORDER_END_LIMIT_MS) return false;
+          console.error("[voicelayer] VoiceBar's recorder never confirmed its end — keeping what arrived; the rest becomes its own recording");
+        }
+        // Only a silence decision needs VAD evidence. The existing stop poll bounds this wait.
+        if (native && captureState?.pttSilenceTimeout && !captureState.pttUncheckedAudio &&
+            nativeReadToEndAtMs !== null && pttSpeechDetectionAvailable &&
+            (!readerDone || chunkQueue.length > 0 || pttVadPending) &&
+            Date.now() - nativeReadToEndAtMs < RECORDER_END_LIMIT_MS) return false;
         console.error(
           "[voicelayer] push-to-end tail capture complete — ending recording",
         );
@@ -2637,11 +2760,18 @@ export async function recordToBuffer(
       }
 
       if (captureState) {
+        if (native) captureState.clickWindowMs = clickWindowMs(native.tail());
         captureState.recorderExited = (recorder?.exited ?? Promise.resolve()).then(async () => { if (!voiceAsk) await processingSettled; });
         // Observe rejection now without converting the original exit proof to success.
         // The queue still receives that rejected promise and keeps admission closed.
         void captureState.recorderExited.catch(() => {});
         registerBarRecorderExit(captureState.recorderExited);
+      }
+      if (native && recorder && !nativeEnded && (error || pushToEndStopRequestedAtMs !== null)) {
+        // VoiceBar still owes sound that was spoken into this take. Do not tell it to forget it: read on.
+        lateParts = [];
+        native.stop();
+        recorder = null;
       }
       if (recorder) {
         void terminateRecorderProcess(recorder).catch((err) => {
@@ -2653,6 +2783,8 @@ export async function recordToBuffer(
       }
 
       let finishError = error;
+      if (native && captureState?.pttSilenceTimeout && (!readerDone || !pttSpeechDetectionAvailable ||
+          pttVadPending || chunkQueue.length > 0 || readBufferLen > 0)) captureState.pttUncheckedAudio = true;
       const capturedChunks = [...pcmChunks, ...drainPendingCapturedPcm()];
       if (captureState && pauseGate) {
         if (pauseGate.isPaused()) captureState.endedWhilePaused = true;
@@ -2665,10 +2797,11 @@ export async function recordToBuffer(
         0,
       );
       captureLifecycle("finish", { capture_id: captureId, recorder_pid: recorderPid,
-        stop_reason: error ? stopReason === "abort" ? "abort" : "error" : pushToEndStopRequestedAtMs !== null ? "stop-signal" : stopReason,
+        stop_reason: error ? stopReason === "abort" ? "abort" : "error"
+          : pushToEndStopRequestedAtMs !== null && !captureState?.pttSilenceTimeout ? "stop-signal" : stopReason,
         error: error?.message ?? null, take_id: takeID, stop_take_id: consumedStopTakeID,
         no_answer_expired: captureState?.noAnswerExpired ?? null, silence_timeout: captureState?.pttSilenceTimeout ?? false,
-        frames_written: capturedPcmBytes / BYTES_PER_SAMPLE,
+        frames_written: capturedPcmBytes / BYTES_PER_SAMPLE, tail_ms: native?.tail().ms ?? null, spoke_on: native?.tail().spokeOn ?? null,
         first_pcm_ms: firstPCMAt === null || spawnedAt === null ? null : firstPCMAt - spawnedAt,
         control_cancelled: controlCancelled, physical_press: controlPhysicalPress,
         job_cancelled: recordingJobCancelled() ?? false,
@@ -2696,6 +2829,11 @@ export async function recordToBuffer(
               )
             : finishError,
         );
+      } else if (native && firstPCMAt === null && !hasCancelSignal() && !recordingJobCancelled()) {
+        // He spoke into a microphone that gave nothing. Without a word it would look like any other short take.
+        // One he ended before its first sound may only be slow.
+        reject(nativeEnded ? new Error(native.endReason() === "stopped" ? "no sound arrived yet. Try again."
+          : "the microphone gave no sound. Check the microphone.") : new VoiceBarRecorderStuckError(native.exited, Promise.resolve(null)));
       } else if (capturedPcmBytes === 0) {
         // Even a stalled device's empty no-answer take gets an archive receipt.
         resolve(captureState?.noAnswerExpired || captureState?.pttSilenceTimeout ? new Uint8Array() : null);
@@ -2823,7 +2961,13 @@ export async function recordToBuffer(
           return;
         }
       }
+      if (native && pushToEnd && pushToEndStopRequestedAtMs !== null) return;
       if (captureState && (pushToEnd || held)) captureState.pttSilenceTimeout = true;
+      if (native && pushToEnd) {
+        beginPushToEndStopDrain(true);
+        finishIfPushToEndStopDrainComplete();
+        return;
+      }
       finish();
     };
     // PTT and MCP VAD start their silence budget only once the microphone opens.
@@ -2836,21 +2980,32 @@ export async function recordToBuffer(
       }
       signal.addEventListener("abort", abortHandler, { once: true });
     }
-    stopSignalPoll = setInterval(() => {
+    const pollStop = () => {
       synchronizeRecordingHold();
       if (pushToEnd && finishIfPushToEndStopDrainComplete()) return;
-      if (!hasStopSignal()) return;
+      if (!hasStopSignal()) {
+        // VoiceBar ended the take itself; its stop command (with the flags) is still on the way, or was lost.
+        if (nativeReadToEndAtMs !== null && pushToEndStopRequestedAtMs === null &&
+            Date.now() - nativeReadToEndAtMs >= RECORDER_END_LIMIT_MS) finish(undefined, "recorder-stopped");
+        return;
+      }
       if (pushToEnd) {
         beginPushToEndStopDrain();
         clearStopSignal();
+        finishIfPushToEndStopDrainComplete(); // VoiceBar's end can be here before its stop command.
         return;
       }
       traceConsumedStop();
       clearStopSignal();
       console.error("[voicelayer] Stop signal received — ending recording");
       finish(undefined, "stop-signal");
-    }, STOP_POLL_MS);
-    stopSignalPoll.unref?.();
+    };
+    const pollStopEvery = (ms: number) => {
+      clearInterval(stopSignalPoll);
+      stopSignalPoll = setInterval(pollStop, ms);
+      stopSignalPoll.unref?.();
+    };
+    pollStopEvery(STOP_POLL_MS);
     // MICDROP3: CoreAudio can name the wrong device (Sol R2 #1), so its report only notes evidence.
     activeDeviceLoss = { captureId, sink: (reason) => {
       if (resolved || deviceReport) return;
@@ -2866,9 +3021,9 @@ export async function recordToBuffer(
       }
       // AIDEV-NOTE: We record at native rate (not 16kHz) to avoid sox buffer overruns
       // when the device rate differs (e.g., AirPods at 24kHz). Resampling happens in JS.
-      const spawnedRecorder = Bun.spawn(
+      const spawnedRecorder: RecorderProcess & { signalCode?: string | null } = native ?? Bun.spawn(
         [
-          recPath,
+          recPath!,
           // Keeps sox's format-mismatch warnings on stderr; `-q` below still
           // drops the progress meter. See reportRecorderStderrToFormatCache.
           "-V2",
@@ -2890,10 +3045,10 @@ export async function recordToBuffer(
       recorder = spawnedRecorder;
       const recorderSpawnedAt = performance.now();
       spawnedAt = recorderSpawnedAt;
-      captureLifecycle("spawn", { capture_id: captureId, take_id: takeID, recorder_pid: spawnedRecorder.pid, stop_file: STOP_FILE, cancel_file: CANCEL_FILE,
+      captureLifecycle("spawn", { capture_id: captureId, take_id: takeID, recorder_pid: spawnedRecorder.pid ?? null, recorder: native ? "voicebar" : "sox", stop_file: STOP_FILE, cancel_file: CANCEL_FILE,
       });
       void spawnedRecorder.exited.then(code => {
-        captureLifecycle("exit", { capture_id: captureId, take_id: takeID, recorder_pid: spawnedRecorder.pid, exit_code: code, signal_code: spawnedRecorder.signalCode,
+        captureLifecycle("exit", { capture_id: captureId, take_id: takeID, recorder_pid: spawnedRecorder.pid ?? null, exit_code: code, signal_code: spawnedRecorder.signalCode ?? null,
         });
       }, () => {});
       if (captureState) {
@@ -2919,30 +3074,28 @@ export async function recordToBuffer(
         timer = setTimeout(onTimeout, remaining);
       }
       if (!resolved) activeCaptureId = captureId;
-      if (pauseGate && !resolved) activeRecordingPause = { captureId, set: (paused) => {
+      if (pauseGate && !resolved) activeRecordingPause = { captureId, set: (paused, recorderSamples) => {
         if (resolved) return { outcome: "noop", reason: "not recording" };
         // Stop already asked for the push-to-end tail; a late Pause must not drop it.
         if (pushToEndStopRequestedAtMs !== null) return { outcome: "noop", reason: "stopping" };
         const now = Date.now();
+        // Without a recorder timestamp the click includes every byte already read,
+        // even a frame whose remaining channels arrive in the next pipe write.
+        const clickedAt = native && recorderSamples !== undefined
+          ? recorderSamples * BYTES_PER_SAMPLE
+          : pauseGate.readPosition(Math.ceil(readBufferLen / nativeFrameBytes) * nativeFrameBytes);
         if (paused) {
-          if (!pauseGate.pause(now)) return { outcome: "noop", reason: "already paused" };
+          if (!pauseGate.pause(now, clickedAt)) return { outcome: "noop", reason: "already paused" };
           captureState?.pause?.discard();
           clearTimeout(timer);
           timer = undefined;
           console.error("[voicelayer] Recording paused — keeping a 200 ms tail, then no audio joins the take");
         } else {
-          // Completed blocks already passed the gate. Only after the click tail is spent
-          // does the entire pending prefix belong to the pause. Count it before closing
-          // the span, including any split native frame whose suffix arrives after resume.
-          if (pauseGate.isDropping() && readBufferLen > 0) {
-            const frames = Math.ceil(readBufferLen / nativeFrameBytes);
-            discardFrameSuffix = frames * nativeFrameBytes - readBufferLen;
-            const samples = Math.floor(frames / (nativeRate / SAMPLE_RATE));
-            pauseGate.admit(samples * BYTES_PER_SAMPLE);
-            readBuffer = [];
-            readBufferLen = 0;
+          if (!pauseGate.resume(now, clickedAt)) return { outcome: "noop", reason: "not paused" };
+          for (const part of pauseGate.reclaim()) {
+            chunkQueue.push(part);
+            capturedPcmBytesSoFar += part.byteLength;
           }
-          if (!pauseGate.resume(now)) return { outcome: "noop", reason: "not paused" };
           if (voiceAsk || pttSpeechDetectionAvailable) {
             const remaining = voiceAsk && !hasSpeech
               ? noAnswerDeadlineAtMs - activeNow()
@@ -3030,21 +3183,33 @@ export async function recordToBuffer(
       // ONNX inference (5-50ms) in processVADChunk blocks reader.read(),
       // causing Bun to recycle pipe buffers before JS consumes them → rms=0.
       // Split into: pipeReader (tight loop, no ONNX awaits) + chunkProcessor (VAD).
-      let readerDone = false;
       let inputDeviceChecked = false;
 
       // pipeReader: reads sox stdout as fast as possible, extracts 16kHz chunks
       const pipeReader = async () => {
-        while (!resolved) {
+        while (!resolved || lateParts) {
           const { value, done } = await reader.read();
+          if (done) nativeEnded = true;
           // Our own teardown sets `resolved` first; EOF before that is the recorder dying.
-          if (done && !resolved) noteMicLoss("recorder-ended");
-          if (done || resolved) break;
+          if (done && !resolved) {
+            if (native?.endReason() === "stopped") {
+              // wholeVADChunk pads only Silero's copy of the final short chunk.
+              if (captureState?.pttSilenceTimeout) queueFinalPcm();
+              readerDone = true;
+              nativeReadToEndAtMs = Date.now();
+              // All the sound is here. He waits for the text now, so this no longer goes in steps of 50 ms.
+              pollStopEvery(5);
+              pollStop();
+            }
+            else noteMicLoss("recorder-ended");
+          }
+          if (done || (resolved && !lateParts)) break;
           if (!value || value.length === 0) continue;
+          lastSoundAtMs = Date.now();
           if (firstPCMAt === null) {
             firstPCMAt = performance.now();
             captureLifecycle("first-pcm", { capture_id: captureId, take_id: takeID,
-              recorder_pid: spawnedRecorder.pid, first_pcm_ms: firstPCMAt - recorderSpawnedAt });
+              recorder_pid: spawnedRecorder.pid ?? null, first_pcm_ms: firstPCMAt - recorderSpawnedAt });
           }
           // Signal only: the observer schedules its child outside this hot loop.
           if (!inputDeviceChecked && captureState) {
@@ -3052,11 +3217,8 @@ export async function recordToBuffer(
             deviceSnapshots?.firstPCM();
           }
 
-          const skip = Math.min(discardFrameSuffix, value.byteLength);
-          discardFrameSuffix -= skip;
-          if (skip === value.byteLength) continue;
           // Defensive copy: Bun may recycle the underlying ArrayBuffer (R65)
-          const safeCopy = new Uint8Array(skip ? value.subarray(skip) : value);
+          const safeCopy = new Uint8Array(value);
           readBuffer.push(safeCopy);
           readBufferLen += safeCopy.length;
 
@@ -3080,11 +3242,14 @@ export async function recordToBuffer(
               ? resamplePCM16(monoChunk, nativeRate, SAMPLE_RATE)
               : monoChunk;
             // Paused: the mic still runs, but this audio never joins the take (STT, archive or recovery WAV).
-            if (pauseGate && !pauseGate.admit(chunk.byteLength)) continue;
-            chunkQueue.push(chunk);
-            capturedPcmBytesSoFar += chunk.byteLength;
+            const kept = pauseGate ? pauseGate.admit(chunk, nativeChunkBytes) : chunk;
+            if (!kept) continue;
+            if (lateParts) { lateParts.push(kept); continue; }
+            chunkQueue.push(kept);
+            capturedPcmBytesSoFar += kept.byteLength;
           }
         }
+        if (lateParts) archiveLateSound(flattenChunks([...lateParts, ...drainPendingCapturedPcm()]), silenceMode, captureState?.inputDevice);
         readerDone = true;
       };
 
@@ -3123,7 +3288,7 @@ export async function recordToBuffer(
             if (pttSpeechDetectionAvailable) {
               pttVadPending = true;
               try {
-                const detected = isSpeech(await processVADChunk(chunk));
+                const detected = isSpeech(await processVADChunk(wholeVADChunk(chunk)));
                 if (resolved) continue;
                 if (!pauseGate?.isPaused()) captureState?.pause?.observe(detected, pcmChunks, processedPcmBytes);
                 if (detected) {
@@ -3305,6 +3470,7 @@ export async function waitForInput(
   const captureState: RecordingCaptureState = {
     onStopSeen: () => timings.stopSeen(),
     archiveSource: options.archiveSource,
+    recorder: options.recorder,
     noAnswerStartedAtMs: Date.now(),
     onCaptureStart: options.onCaptureStart,
     onSpeechStart: options.onSpeechStart,
@@ -3434,9 +3600,12 @@ export async function waitForInput(
       });
       markArchivedRecordingNotTranscribed(join(failedArchive, "audio.wav"), "recording-failed");
       invokeArchiveCreatedObserver(failedArchive, options.onArchiveCreated);
-      await finishBarCapture(captureState.recorderExited ?? Promise.resolve(), failedArchive, async () => {});
+      // An open microphone in VoiceBar would only delay the news: `runBarCapture` tells it and waits.
+      if (!(err instanceof VoiceBarRecorderStuckError)) {
+        await finishBarCapture(captureState.recorderExited ?? Promise.resolve(), failedArchive, async () => {});
+      }
     }
-    if (options.signal?.aborted) throw err;
+    if (options.signal?.aborted || ownsBarCapture()) throw err;
     // H4 fix: broadcast error + idle so Voice Bar doesn't get stuck
     broadcast({
       type: "error",
@@ -3510,7 +3679,7 @@ export async function waitForInput(
   const retainedWavData = createWavBuffer(pcmData);
   const isPhysicalStop = pushToEnd && options.archiveSource === "voicebar" &&
     captureState.physicalPressStop === true && !hasCancelSignal();
-  const pressInput = physicalStopInput(pcmData, isPhysicalStop);
+  const pressInput = physicalStopInput(pcmData, isPhysicalStop, SAMPLE_RATE, captureState.clickWindowMs);
   if (captureState.physicalPressStop) {
     console.error(`[voicelayer] Physical stop input: ${pressInput.reason}; candidates=${pressInput.candidateFrames.length}`);
     appendControlLayerEvent("capture.physical_stop_input", {
@@ -3524,11 +3693,12 @@ export async function waitForInput(
   // MICDROP3 R1 (Sol): any loss evidence (EOF, or a CoreAudio report confirmed or not) decodes the
   // complete kept capture: no trimmer, so the backend WAV, the rebuilt session and recovery are whole.
   const hasMicLossEvidence = micDisconnect !== null || unconfirmedDeviceLoss !== null;
-  const pttNoSpeech = captureState.pttSilenceTimeout === true && captureState.pttLastSpeechEndSample === undefined;
+  const pttNoSpeech = captureState.pttSilenceTimeout === true && !captureState.pttUncheckedAudio &&
+    captureState.pttLastSpeechEndSample === undefined;
   const pttDecodeEndBytes = captureState.pttLastSpeechEndSample === undefined ? 0 : Math.min(
     pcmData.byteLength, (captureState.pttLastSpeechEndSample + 3 * SAMPLE_RATE) * BYTES_PER_SAMPLE,
   );
-  const pttDecodePcm = pcmData.subarray(0, pttDecodeEndBytes);
+  const pttDecodePcm = captureState.pttUncheckedAudio ? pcmData : pcmData.subarray(0, pttDecodeEndBytes);
   const sttTrim = captureState.pttSilenceTimeout ? {
     pcmData: pttDecodePcm, trimmed: pttDecodePcm.byteLength < pcmData.byteLength,
     rawDurationMs: pcmDurationMs(pcmData),
@@ -3822,7 +3992,7 @@ export async function waitForInput(
       ? createWavBuffer(sttTrim.pcmData)
       : retainedWavData;
     // MICDROP2: after loss evidence the session may lack chunks VAD never reached; rebuild it whole (Sol R1 #2).
-    if (chunkedSession && (sttTrim.trimmed || hasMicLossEvidence)) {
+    if (chunkedSession && (sttTrim.trimmed || hasMicLossEvidence || captureState.pttUncheckedAudio)) {
       chunkedSession.replaceWithPCM(sttTrim.pcmData, true);
     }
     const takeSignal = recordingJobSignal();

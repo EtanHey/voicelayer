@@ -4,7 +4,7 @@
   "hashes": {
     "formal/record-while-processing/RecordWhileProcessing.tla": "da505eb1fd0fca588419cc40a55b46757d72918e71087795f1fc131db95221f8",
     "formal/record-while-processing/checks.json": "4f766cfad885a89c306c1722bc9f05093d6766e0765b48891d939973d313d11b",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/record-while-processing/MutSupersede.cfg": "d1ce59b6d68c906682dc196c77fe8e762274362bd79d68ebfe82e70d7700384a",
     "formal/record-while-processing/ProductClock.cfg": "40a247229480fdef374322164c07a1b05b5678e011708cded539848cb74b8669",
@@ -62,14 +62,14 @@
     "formal/record-while-processing/MutRejectRecord.cfg": "1cf72febd29735f32339b1f429b5a5b2a13ee272debd75f48b00955dbc42c3ec",
     "formal/record-while-processing/OldUnguardedCancel.cfg": "70dbca0c9a0d9ef0b2086f42f3d24c1794a3328e705cb506a81ff2756c8808d2",
     "formal/record-while-processing/Fixed.cfg": "4933ae51c46ec4d14dc2310d2ab6ba63907bd9a81cb7a5e1eea77aba1b7b7c68",
-    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift": "c6d27c6717baf941016fab130af14162a72a354a8d4a98b04952cd001cce9280",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "8a92c6b29a770a7c9407655187d381762592897964ad1df31be55ef078dfeaa9",
-    "src/input.ts": "8802530be98b7cf6e64223171adb003f715186ed60b9e554413170fc3a73cde8",
-    "src/socket-handlers.ts": "a35a1facd5877841427e87e8f5415bff4aca7e17acc0e534bdd57e88b18a3178",
+    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift": "12cb93eae069dbcb5369d7567eef1b4ae74813485b6c160bd22e30b32f91a74f",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
+    "src/input.ts": "098baac6a5b8f3c91632f3d8f63de5b01027adeedc40613adc69afde8e17406e",
+    "src/socket-handlers.ts": "465a6b364bfb3c24a0adb2c47ab6a91aae9e3bf3439d6e95ec4c7de30183ccd9",
     "src/recording-state.ts": "db2b9617e38ed6da0fea264ead439f3a4ba88619252b84ac76bbb420274b90da",
     "src/session-booking.ts": "0cd71363b34c2df02f922c976352c70acafdbc43001d2059ab2d0d9db7f7ed86",
-    "src/mcp-server-daemon.ts": "c70902ba0d72295af33360c3147e0208f8ecc07677c3b77aaa922b3eeb2cf0be",
-    "src/recording-jobs.ts": "5540ff9cf602e699e5c0976ecdee765300974409c998f076a9a974c9fa12ea68",
+    "src/mcp-server-daemon.ts": "f9aacfa02864dda1cb5febadb52a873cd05987d4ccc8108a7a8b6c2f56cd8f55",
+    "src/recording-jobs.ts": "9638f0970024165f9f7f436c62bbdf01ab0fe7cfba9e118b86734dc5bfdba887",
     "src/recording-take-queue.ts": "781306092e4ed6b22eedff048023059867f26682b98ad0bd470f11484621bb7b",
     "flow-bar/Sources/VoiceBar/SynthesizedKeyEvents.swift": "b580e09f10dcad78e683b2e76a8d01c4309256a1222ee235eab4cc3431a2a368",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
@@ -451,24 +451,24 @@
       "kind": "temporal",
       "target": "ProcessingSettles",
       "status": "EXPECTED_FAIL",
-      "generated": 243220,
-      "distinct": 10779
+      "generated": 235597,
+      "distinct": 10500
     },
     "MutNoOverlapProgress": {
       "role": "mutant",
       "kind": "temporal",
       "target": "OverlapPastes",
       "status": "EXPECTED_FAIL",
-      "generated": 209479,
-      "distinct": 10227
+      "generated": 203418,
+      "distinct": 9975
     },
     "MutNoIdle": {
       "role": "mutant",
       "kind": "temporal",
       "target": "EventuallyIdle",
       "status": "EXPECTED_FAIL",
-      "generated": 367617,
-      "distinct": 15852
+      "generated": 305714,
+      "distinct": 13462
     },
     "MutHeldDecode": {
       "role": "mutant",
@@ -491,16 +491,16 @@
       "kind": "temporal",
       "target": "OverlapPastes",
       "status": "EXPECTED_FAIL",
-      "generated": 213400,
-      "distinct": 9894
+      "generated": 223413,
+      "distinct": 10319
     },
     "MutNoDecodeFairness": {
       "role": "mutant",
       "kind": "temporal",
       "target": "EventuallyIdle",
       "status": "EXPECTED_FAIL",
-      "generated": 274600,
-      "distinct": 12269
+      "generated": 303104,
+      "distinct": 13387
     },
     "MutSpeechNoRenew": {
       "role": "mutant",
@@ -563,8 +563,8 @@
       "kind": "temporal",
       "target": "NoStaleGuard",
       "status": "EXPECTED_FAIL",
-      "generated": 253548,
-      "distinct": 11274
+      "generated": 243953,
+      "distinct": 10742
     },
     "ConcurrentGlobalCancel": {
       "role": "mutant",

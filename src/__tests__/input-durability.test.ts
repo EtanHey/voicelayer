@@ -717,7 +717,9 @@ describe("input recording durability", () => {
       expect(jumps[0] - 1).toBe(droppedBytes / 2);
       expect(span.dropped_ms).toBe(Math.round(droppedBytes / 32));
       expect(span.audio_offset_ms).toBe(((10 + TAIL_CHUNKS) * VAD_CHUNK_BYTES) / 32);
-      expect(samples[samples.length - 1]).toBeLessThanOrEqual(1000 + totalSamples - 1);
+      expect(archived.subarray(44)).toEqual(Buffer.concat([
+        stream.slice(0, (10 + TAIL_CHUNKS) * VAD_CHUNK_BYTES), stream.slice(40 * 1024 + 350),
+      ]));
       expect(readFileSync(retainedPath)).toEqual(archived);
     } finally {
       writeFileSync(STOP_FILE, "stop");
@@ -747,7 +749,10 @@ describe("input recording durability", () => {
             recorder.push(active.slice(701));
             continue;
           }
+          // Resume keeps the original block grid. The first aside shifts the second
+          // click to byte 864 (512 + 352), so its 200 ms tail ends in block eight.
           const tail = chunksOf(1500 + i, TAIL_CHUNKS - 1);
+          if (i === 1 && pauses === 2) tail.push(makePcmChunk(1500 + i).slice(512));
           expected.push(...tail);
           recorder.push(concatPcm([active.slice(351), ...tail]));
           if (i === pauses) break;
@@ -769,6 +774,46 @@ describe("input recording durability", () => {
       }
     });
   }
+
+  it("PAUSE10: 48 kHz stereo keeps a full click tail and excludes a split resume frame", async () => {
+    const { recordToBuffer, setRecordingPaused } = await import("../input");
+    const audio = await import("../audio-utils");
+    const recorder = installFakeRecorder([], true);
+    audio.resetNativeInputFormatCache();
+    audio.__setNativeInputFormatProbesForTests({ sync: () => ({
+      stdout: "", stderr: "Sample Rate : 48000\nChannels : 2\n",
+    }) });
+    const state: import("../input").RecordingCaptureState = {};
+    const recording = recordToBuffer(4000, "thoughtful", true, undefined, undefined, true, state);
+    try {
+      await recorder.waitForSpawn();
+      const block = 1536;
+      const frames = new Int16Array(10 * block * 2).fill(1200);
+      frames.fill(3333, 8 * block * 2, (8 * block + 769) * 2);
+      frames.fill(1500, (8 * block + 769) * 2);
+      const bytes = new Uint8Array(frames.buffer);
+      // 1,400 pending frames plus 9,600 tail frames cross the seventh block.
+      const pause = 1400 * 4;
+      const resume = (8 * block + 768) * 4 + 1;
+      recorder.push(bytes.slice(0, pause));
+      await Bun.sleep(1);
+      expect(setRecordingPaused(true).outcome).toBe("accept");
+      recorder.push(bytes.slice(pause, resume));
+      await Bun.sleep(1);
+      expect(setRecordingPaused(false).outcome).toBe("accept");
+      recorder.push(bytes.slice(resume));
+      writeFileSync(STOP_FILE, "stop");
+      const pcm = (await recording)!;
+      // The resampler reads frames 0, 3, ... 768, 771. Frame 768 began paused.
+      expect(pcm).toEqual(concatPcm([...chunksOf(1200, 8), makePcmChunk(1500).slice(257 * 2), makePcmChunk(1500)]));
+      expect(state.pausedSpans).toMatchObject([{ audio_offset_ms: 256, dropped_ms: 16 }]);
+    } finally {
+      writeFileSync(STOP_FILE, "stop");
+      await recording.catch(() => null);
+      audio.__resetNativeInputFormatProbesForTests();
+      audio.resetNativeInputFormatCache();
+    }
+  });
 
   it("PAUSE4: pause is refused for VAD captures and is a no-op when idle", async () => {
     const { recordToBuffer } = await import("../input");

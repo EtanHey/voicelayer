@@ -46,6 +46,7 @@ import {
   onCommand,
 } from "./socket-client";
 import { handleSocketCommand } from "./socket-handlers";
+import { archiveKeptTakes } from "./kept-takes";
 import { createMcpDaemon, isSocketLive, logUnhandledNdjsonMessage } from "./mcp-daemon";
 import { registerParakeetDaemonOwner } from "./parakeet-server";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
@@ -240,7 +241,7 @@ async function main() {
   connectToBar(undefined, {
     role: "mcp-daemon",
     acceptsCommands: shouldAcceptVoiceBarCommands(),
-    onConnected: () => polishStatusReporter.replay(),
+    onConnected: () => { polishStatusReporter.replay(); archiveKeptTakes(); },
     onDrainReply: nativeDrain.receive, onDisconnected: nativeDrain.disconnect,
   });
 

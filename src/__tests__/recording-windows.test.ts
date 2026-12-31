@@ -63,11 +63,14 @@ test("pause drops bytes, first and second windows use only admitted PCM, no requ
   await f.server.start();
   const gate = new RecordingPauseGate(0, 0);
   function mic(n: number, value: number) {
-    if (gate.admit(n)) f.keep(new Uint8Array(n).fill(value));
+    const kept = gate.admit(new Uint8Array(n).fill(value));
+    if (kept) f.keep(kept);
   }
   mic(301234, 1);
-  gate.pause(10); mic(2000000, 9); gate.resume(20);
-  mic(edge - 301234, 2);
+  gate.pause(10); mic(2000000, 9); gate.resume(20, 301234 + 2000000 + 2);
+  mic(4, 9);
+  expect(f.chunks.at(-1)).toEqual(new Uint8Array([9, 9]));
+  mic(edge - 301234 - 2, 2);
   await f.windows.settled;
   expect(f.ops()).toBe("health");
   mic(2, 3);

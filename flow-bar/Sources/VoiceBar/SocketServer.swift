@@ -55,6 +55,8 @@ private struct ClientConnection {
     var role: String?
     var pid: Int?
     var acceptsCommands: Bool
+    /// Another daemon took the commands over, and this connection is still open.
+    var wasReplaced = false
 
     init(source: DispatchSourceRead, maxLineBytes: Int, peerPID: Int32?) {
         self.peerPID = peerPID
@@ -465,6 +467,7 @@ final class SocketServer {
 
         let playbackAmplitude = SocketPlaybackAmplitudeParser.parse(event: dict)
         let presentationClient = fd.flatMap { clients[$0]?.presentationClient } ?? .unidentified
+        let wasReplaced = fd.flatMap { clients[$0]?.wasReplaced } ?? false
 
         DispatchQueue.main.async { [weak self] in
             if dict["type"] as? String == "state", dict["state"] as? String == "recording" {
@@ -492,7 +495,7 @@ final class SocketServer {
                dict["source"] as? String == "recording" {
                 self?.capturesAwaitingPresentationResult.remove(presentationClient)
             }
-            self?.state.handleEvent(dict, playbackAmplitude: playbackAmplitude)
+            self?.state.handleEvent(dict, playbackAmplitude: playbackAmplitude, fromReplacedDaemon: wasReplaced)
         }
     }
 
@@ -518,10 +521,13 @@ final class SocketServer {
         let pid = payload["pid"] as? Int ?? (payload["pid"] as? NSNumber)?.intValue
 
         if acceptsCommands {
-            DispatchQueue.main.async { [weak self] in self?.state.prepareForCommandOwner() }
+            let readsPressRecorder = payload["press_recorder"] as? Int == 1
+            DispatchQueue.main.async { [weak self] in self?.state.prepareForCommandOwner(readsPressRecorder: readsPressRecorder) }
             for otherFD in clients.keys where otherFD != fd {
+                if clients[otherFD]?.acceptsCommands == true { clients[otherFD]?.wasReplaced = true }
                 clients[otherFD]?.acceptsCommands = false
             }
+            clients[fd]?.wasReplaced = false
         }
 
         clients[fd]?.role = role

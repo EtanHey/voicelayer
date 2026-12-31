@@ -4,7 +4,7 @@
   "hashes": {
     "formal/parakeet-residency/ResidentRecognizer.tla": "f1281c67b6b11a7f1d9f89b4bd6508c2558b8e43bdb1135e530d39e4daf3640b",
     "formal/parakeet-residency/checks.json": "f667ee96a8fef93711e25bb1041a309e643740cf6d1e5ea7ee80c2f034f35e86",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/parakeet-residency/FixedSetupCancel.cfg": "c14059653bb2ced7d767558b2f793dc732691df28463aefd4a1901172677c428",
     "formal/parakeet-residency/FixedReadyReselect.cfg": "9cb3e1f776400832612450dc68ce9a0c3f6b16bdaed4175a34b45235f8bcee59",

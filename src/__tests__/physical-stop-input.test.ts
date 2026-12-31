@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { PHYSICAL_STOP_WINDOW_MS, physicalStopInput } from "../physical-stop-input";
+import { clickWindowMs, PHYSICAL_STOP_WINDOW_MS, physicalStopInput } from "../physical-stop-input";
 import { parseCommand } from "../socket-protocol";
+import { MadeUpSound, speechAroundTheRelease } from "./made-up-sound";
 
 function fixture(clicks: number[] = [], speechEndMs = 1_500, durationMs = 2_000) {
   const pcm = new Uint8Array(durationMs * 32);
@@ -55,6 +56,36 @@ describe("physical stop transcription input", () => {
   test("constant loud audio without an isolated transient is preserved", () => {
     const pcm = fixture([], 2_000);
     expect(physicalStopInput(pcm, true).pcmData).toBe(pcm);
+  });
+  // w175: with the short search only the second sound was seen, and everything from it on was cut.
+  test.each([[true, 250], [false, 240]])("a sound before the release makes the one at it unclear (his voice after it: %p)", (hum, tail) => {
+    const pcm = speechAroundTheRelease(hum);
+    expect(physicalStopInput(pcm, true, 16_000, tail + 50).pcmData).toBe(pcm);
+  });
+  test.each([-34, -40, -43])("nothing is cut when a sound of %p dB comes back after the click", (level) => {
+    const sound = new MadeUpSound(-50).add(1200, -20).add(500).click(-12).add(30);
+    sound.hum = level;
+    sound.add(150);
+    sound.hum = -200;
+    const pcm = sound.add(20).pcm();
+    expect(physicalStopInput(pcm, true, 16_000, 270).reason).toBe("sound-returns");
+    expect(physicalStopInput(pcm, true).pcmData).toBe(pcm);
+  });
+  test.each([-50, -60, -75])("the key's click alone is still cut (room %p dB)", (room) => {
+    const pcm = new MadeUpSound(room).add(1200, -20).add(500).click(-12).add(80).pcm();
+    expect(physicalStopInput(pcm, true, 16_000, 150).pcmData.byteLength).toBe((1700 - 5) * 32);
+    expect(physicalStopInput(pcm, true).pcmData.byteLength).toBe((1700 - 5) * 32);
+  });
+  test("a lone last sound well before the release is not the key", () => {
+    const pcm = new MadeUpSound(-60).add(1200, -20).add(300).add(20, -25).add(160 + 80).pcm();
+    expect(physicalStopInput(pcm, true).reason).toBe("cut"); // As far back as sox needs; this is why the start is limited.
+    expect(physicalStopInput(pcm, true, 16_000, 80 + 50).pcmData).toBe(pcm);
+  });
+  test("a cut needs VoiceBar's word that the take ended in quiet", () => {
+    expect(clickWindowMs({ ms: 80, spokeOn: false })).toBe(130);
+    expect(clickWindowMs({ ms: 250, spokeOn: null })).toBeNull();
+    expect(clickWindowMs({ ms: 80, spokeOn: true })).toBeNull();
+    expect(clickWindowMs({ ms: null, spokeOn: false })).toBeNull();
   });
   test("physical press flag round-trips; legacy Stop remains unchanged", () => {
     expect(parseCommand('{"cmd":"stop","physical_press":true}')).toEqual({ cmd: "stop", physical_press: true });

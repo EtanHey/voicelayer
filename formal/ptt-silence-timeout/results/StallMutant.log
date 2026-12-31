@@ -3,12 +3,12 @@
   "kind": "temporal",
   "target": "SettlesAfterSilence",
   "status": "EXPECTED_FAIL",
-  "generated": 496200,
-  "distinct": 92014,
+  "generated": 342794,
+  "distinct": 68165,
   "trace": [
-    "s = [ phase |-> \"opening\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"init\",\n  endedBy |-> \"none\",\n  buffered |-> \"none\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>> ]",
-    "s = [ phase |-> \"opening\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"scoped-stop\",\n  endedBy |-> \"none\",\n  buffered |-> \"stop\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>> ]",
-    "s = [ phase |-> \"ended\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"open\",\n  endedBy |-> \"stop\",\n  buffered |-> \"stop\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>> ]",
-    "Finished checking temporal properties in 00s at 2026-12-29 19:24:18"
+    "s = [ phase |-> \"opening\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"init\",\n  endedBy |-> \"none\",\n  buffered |-> \"none\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>>,\n  held |-> <<>>,\n  late |-> <<>>,\n  tail |-> 0,\n  seen |-> 0,\n  silero |-> TRUE,\n  lastWord |-> 0,\n  unchecked |-> FALSE,\n  finishes |-> 0 ]",
+    "s = [ phase |-> \"opening\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"scoped-stop\",\n  endedBy |-> \"none\",\n  buffered |-> \"stop\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>>,\n  held |-> <<>>,\n  late |-> <<>>,\n  tail |-> 0,\n  seen |-> 0,\n  silero |-> TRUE,\n  lastWord |-> 0,\n  unchecked |-> FALSE,\n  finishes |-> 0 ]",
+    "s = [ phase |-> \"ended\",\n  speech |-> FALSE,\n  silence |-> 0,\n  quiet |-> 0,\n  wall |-> 0,\n  event |-> \"open\",\n  endedBy |-> \"stop\",\n  buffered |-> \"stop\",\n  paused |-> FALSE,\n  grace |-> 0,\n  owed |-> 0,\n  spanOpen |-> FALSE,\n  spans |-> 0,\n  pcm |-> <<>>,\n  said |-> <<>>,\n  saved |-> <<>>,\n  text |-> <<>>,\n  held |-> <<>>,\n  late |-> <<>>,\n  tail |-> 0,\n  seen |-> 0,\n  silero |-> TRUE,\n  lastWord |-> 0,\n  unchecked |-> FALSE,\n  finishes |-> 1 ]",
+    "Finished checking temporal properties in 00s at 2026-12-31 02:35:18"
   ]
 }

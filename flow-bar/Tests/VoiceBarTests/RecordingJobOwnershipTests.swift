@@ -36,6 +36,200 @@ final class RecordingJobOwnershipTests: XCTestCase {
             "recording_jobs": jobs.map { ["take_id": $0.0, "kind": $0.1, "phase": $0.2] }])
     }
 
+    /// The same without VoiceBar's own recorder, and through to the text. "Never sent" and "no answer in time" end a start
+    /// the way a refusal does. Nothing here tells the bar that the microphone is free.
+    func testAStartThatEndsEarlyLeavesTheNextDictationItsText() throws {
+        for end in ["refused", "never sent", "no answer"] {
+            for pressedBefore in [false, true] {
+                let label = "\(end), pressed \(pressedBefore ? "before" : "after")"
+                let state = makeState()
+                var commands: [[String: Any]] = []
+                var records: [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+                state.frontmostAppProvider = { nil }
+                state.sendCommand = { commands.append($0) }
+                state.recordStartAckTimeout = end == "no answer" ? .milliseconds(100) : .seconds(30)
+                state.record(pressToTalk: true)
+                let first = try XCTUnwrap(records.first)
+                state.stop()
+                if pressedBefore { state.record(pressToTalk: true) }
+                XCTAssertEqual(records.count, 1, label)
+                switch end {
+                case "refused":
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": first["id"] ?? ""])
+                case "never sent": state.handleCommandDeliveryFailure(first)
+                default:
+                    let limit = Date().addingTimeInterval(3)
+                    while state.errorMessage == nil, records.count == 1, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+                }
+                state.recordStartAckTimeout = .seconds(30)
+                XCTAssertFalse(state.isRecordingDrainPending, label)
+                if !pressedBefore { state.record(pressToTalk: true) }
+                XCTAssertEqual(records.count, 2, label)
+                guard records.count == 2, let id = records[1]["take_id"] as? String else { continue }
+                XCTAssertEqual(state.mode, .recording, label)
+                XCTAssertNil(state.errorMessage, label)
+                state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records[1]["id"] ?? ""])
+                micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+                state.stop()
+                XCTAssertEqual(commands.last?["take_id"] as? String, id, label)
+                snapshot(state, jobs: [(id, "live", "processing")])
+                state.handleEvent(["type": "transcription", "take_id": id, "job_kind": "live", "delivery_id": id, "text": "Synthetic next one"])
+                XCTAssertEqual(state.recentTranscriptionEntries.first?.text, "Synthetic next one", label)
+                snapshot(state, jobs: [])
+                XCTAssertFalse(state.isRecordingDrainPending, label)
+            }
+        }
+    }
+
+    /// The next one had been sent, and its microphone was not open yet, when the daemon died or another one took over. Nobody
+    /// answers for it any more: he is told, it is never sent again, and the press after it is an ordinary one.
+    func testAStartItsDaemonNeverConfirmedDoesNotHoldUpEveryLaterPress() throws {
+        for takeover in [false, true] {
+            for answered in [false, true] {
+                for ended in [false, true] {
+                    let label = "\(takeover ? "another daemon" : "daemon gone"), \(answered ? "accepted" : "unanswered"), \(ended ? "ended" : "held")"
+                    let state = makeState()
+                    var commands: [[String: Any]] = []
+                    var records: [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+                    state.frontmostAppProvider = { nil }
+                    state.sendCommand = { commands.append($0) }
+                    state.record(pressToTalk: true)
+                    let first = try XCTUnwrap(records.first)
+                    state.stop()
+                    state.record(pressToTalk: true)
+                    if ended { state.stop() }
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": first["id"] ?? ""])
+                    XCTAssertEqual(records.count, 2, "\(label): the next one is sent")
+                    XCTAssertTrue(state.hasWaitingTake, label)
+                    if answered { state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records.last?["id"] ?? ""]) }
+                    if !takeover { state.setConnectionStatus(false) }
+                    state.prepareForCommandOwner()
+                    XCTAssertFalse(state.hasWaitingTake, "\(label): nobody answers for it any more")
+                    state.setConnectionStatus(true)
+                    snapshot(state, jobs: [])
+                    XCTAssertEqual(records.count, 2, "\(label): never sent a second time")
+                    state.keepDictationsNobodyAwaits() // The app calls it after every change of the bar.
+                    XCTAssertEqual(state.errorMessage, "VoiceLayer hasn’t confirmed whether recording started.", label)
+                    state.record(pressToTalk: true)
+                    XCTAssertEqual(records.count, 3, "\(label): the press after it is sent once")
+                    XCTAssertEqual(Set(records.compactMap { $0["take_id"] as? String }).count, 3, label)
+                    XCTAssertEqual(state.mode, .recording, label)
+                    XCTAssertNil(state.errorMessage, label)
+                    guard records.count == 3, let id = records[2]["take_id"] as? String else { continue }
+                    state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": records[2]["id"] ?? ""])
+                    micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+                    let before = commands.count
+                    state.stop()
+                    XCTAssertEqual(commands.dropFirst(before).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String }, [id], label)
+                }
+            }
+        }
+    }
+
+    /// With sox the sound is the daemon's alone, so only a stop with the take's own id ends it. He let go before the bar heard
+    /// that the microphone was open, or while there was no connection. The daemon has the take all the same and says so later.
+    func testAReleaseNoDaemonHeardIsStillOwedToTheOneThatRecords() throws {
+        for takeover in [false, true] {
+            for waited in [false, true] {
+                for releasedFirst in [false, true] {
+                    let label = "\(takeover ? "another daemon" : "connection lost"), \(waited ? "had waited" : "the first one"), let go \(releasedFirst ? "before" : "after")"
+                    let state = makeState()
+                    var commands: [[String: Any]] = []
+                    var records: [[String: Any]] { commands.filter { $0["cmd"] as? String == "record" } }
+                    func stops(from start: Int) -> [String] {
+                        commands.dropFirst(start).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String }
+                    }
+                    state.frontmostAppProvider = { nil }
+                    state.sendCommand = { commands.append($0) }
+                    let router = VoiceBarCommandRouter(voiceState: state)
+                    if waited {
+                        state.record(pressToTalk: true)
+                        state.stop()
+                        router.handleHotkeyHoldStart()
+                        state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": records.first?["id"] ?? ""])
+                    } else { router.handleHotkeyHoldStart() }
+                    let id = try XCTUnwrap(records.last?["take_id"] as? String, label)
+                    if releasedFirst { router.handleHotkeyHoldEnd(holdDuration: 1) }
+                    if !takeover { state.setConnectionStatus(false) }
+                    state.prepareForCommandOwner()
+                    if !releasedFirst { router.handleHotkeyHoldEnd(holdDuration: 1) }
+                    state.setConnectionStatus(true)
+                    snapshot(state, jobs: []) // The daemon has not begun it yet.
+                    let before = commands.count
+                    micOpened(state, id: id, jobs: [(id, "live", "capturing")])
+                    XCTAssertEqual(stops(from: before), [id], "\(label): told once")
+                    if waited || !releasedFirst {
+                        XCTAssertEqual(commands.dropFirst(before).first { $0["cmd"] as? String == "stop" }?["physical_press"] as? Bool, true, label)
+                    }
+                    XCTAssertNotEqual(state.mode, .recording, label)
+                    snapshot(state, jobs: [(id, "live", "capturing")], mic: id)
+                    snapshot(state, jobs: [(id, "live", "draining")], mic: id)
+                    XCTAssertEqual(stops(from: before), [id], "\(label): not again")
+                    snapshot(state, jobs: [(id, "live", "processing")])
+                    snapshot(state, jobs: [])
+                    XCTAssertFalse(state.isRecordingDrainPending, label)
+                    let count = records.count
+                    state.record(pressToTalk: true)
+                    XCTAssertEqual(records.count, count + 1, "\(label): the next press records")
+                    XCTAssertEqual(state.mode, .recording, label)
+                    XCTAssertEqual(stops(from: before), [id], label)
+                }
+            }
+        }
+    }
+
+    func testSoxReleaseAfterStartTimeout() throws {
+        for outcome in ["released", "held", "refused"] {
+            let state = makeState()
+            state.frontmostAppProvider = { nil }
+            state.recordStartAckTimeout = .milliseconds(20)
+            var commands: [[String: Any]] = []
+            state.sendCommand = { commands.append($0) }
+            var stops: [[String: Any]] { commands.filter { $0["cmd"] as? String == "stop" } }
+            let router = VoiceBarCommandRouter(voiceState: state)
+            router.handleHotkeyHoldStart()
+            let record = try XCTUnwrap(commands.first { $0["cmd"] as? String == "record" })
+            let b = try XCTUnwrap(record["take_id"] as? String)
+            let limit = Date().addingTimeInterval(2)
+            while state.mode != .error, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+            XCTAssertEqual(state.mode, .error, outcome)
+            XCTAssertTrue(stops.isEmpty)
+            state.recordStartAckTimeout = .seconds(30)
+            if outcome == "refused" {
+                state.handleEvent(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": record["id"] ?? ""])
+                XCTAssertEqual(state.errorMessage, "The microphone did not open. Nothing was recorded. Try again.")
+                router.handleHotkeyHoldEnd(holdDuration: 1)
+                XCTAssertTrue(stops.isEmpty)
+            } else {
+                if outcome == "released" { router.handleHotkeyHoldEnd(holdDuration: 1) }
+                snapshot(state, jobs: [(b, "live", "capturing")], mic: b)
+                state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": record["id"] ?? ""])
+                for _ in 0..<2 { micOpened(state, id: b, jobs: [(b, "live", "capturing")]) }
+                if outcome == "held" {
+                    XCTAssertEqual(state.mode, .recording)
+                    XCTAssertTrue(stops.isEmpty)
+                    router.handleHotkeyHoldEnd(holdDuration: 1)
+                }
+                XCTAssertNotEqual(state.mode, .recording, outcome)
+                XCTAssertEqual(stops.count, 1, outcome)
+                XCTAssertEqual(stops.first?["take_id"] as? String, b, outcome)
+                XCTAssertEqual(stops.first?["scope"] as? String, "capture", outcome)
+                XCTAssertEqual(stops.first?["physical_press"] as? Bool, true, outcome)
+                snapshot(state, jobs: [(b, "live", "draining")], mic: b)
+                snapshot(state, jobs: [])
+                XCTAssertFalse(state.isRecordingDrainPending)
+            }
+            router.handleHotkeyHoldStart()
+            let c = try XCTUnwrap(commands.last { $0["cmd"] as? String == "record" }?["take_id"] as? String)
+            XCTAssertNotEqual(c, b)
+            micOpened(state, id: c, jobs: [(c, "live", "capturing")])
+            XCTAssertEqual(state.mode, .recording)
+            XCTAssertEqual(stops.count, outcome == "refused" ? 0 : 1)
+            router.handleHotkeyHoldEnd(holdDuration: 1)
+            XCTAssertEqual(stops.last?["take_id"] as? String, c)
+        }
+    }
+
     func testOwnedLiveFinalKeepsPolishMetadataWithoutHistoryPartialOrDuplicateOverwrite() {
         let state = makeState()
         state.frontmostAppProvider = { nil }
@@ -659,6 +853,37 @@ final class RecordingJobOwnershipTests: XCTestCase {
         XCTAssertEqual(stops.first?["take_id"] as? String, b)
         XCTAssertEqual(stops.first?["physical_press"] as? Bool, true)
         XCTAssertEqual(state.mode, .transcribing)
+    }
+
+    @MainActor
+    func testOpeningTakeReplayedAfterDisconnectStillDeliversAtReadyFocus() throws {
+        let state = makeState()
+        var commands: [[String: Any]] = [], inserted: [String] = []
+        state.sendCommand = { commands.append($0) }
+        state.frontmostAppProvider = { FakeApp("test.editor", 11001) }
+        state.pasteScheduler = { _, work in work() }
+        state.asyncDictationInsertionHandlerProvider = {
+            { text, completion in inserted.append(text); completion(.verified); return true }
+        }
+        snapshot(state, jobs: [("A", "live", "draining")], mic: "A")
+        let router = VoiceBarCommandRouter(voiceState: state)
+        router.handleHotkeyHoldStart()
+        let b = try XCTUnwrap(state.queuedRecordingTakeID)
+        snapshot(state, jobs: [("A", "live", "processing")])
+        let start = try XCTUnwrap(commands.last { $0["cmd"] as? String == "record" })
+        state.handleEvent(["type": "ack", "command": "record", "outcome": "accept", "id": start["id"] ?? ""])
+        state.setConnectionStatus(false)
+        state.prepareForCommandOwner()
+        state.setConnectionStatus(true)
+        snapshot(state, jobs: [(b, "live", "capturing")], mic: b)
+        router.handleHotkeyHoldEnd(holdDuration: 1)
+        snapshot(state, jobs: [(b, "live", "processing")])
+        let final: [String: Any] = ["type": "transcription", "take_id": b, "job_kind": "live",
+                                    "delivery_id": b, "text": "Synthetic replay"]
+        state.handleEvent(final)
+        state.handleEvent(final)
+        XCTAssertEqual(inserted, ["Synthetic replay"])
+        XCTAssertEqual(commands.filter { $0["cmd"] as? String == "record" }.count, 1)
     }
 
     @MainActor
