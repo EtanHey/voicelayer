@@ -9,6 +9,7 @@ from main_tree_proven import Refuse, git
 
 CI = ".github/workflows/ci.yml"
 SWIFT = "Swift (VoiceBar)"
+MAX_PUSHES = 4  # At most three push and four PR API requests per level.
 BUILDS = ("Release build carries no QA probes", "QA-only UIE2E sources compile (hide1, gate2246)")
 RULES = (CI, "scripts/release_compiles.py", "scripts/main_tree_proven.py")
 # Reviewed Git objects. Recheck the read set before updating these pins. The manifest has
@@ -73,6 +74,13 @@ def prove(base: str, head: str, merge: str, digest: str) -> str:
         raise Refuse("release inputs, workflow or rules differ from main")
     check_scope(base)
     check_scope(merge)
+    return prove_push(base, digest, set())
+
+
+def prove_push(base: str, digest: str, seen: set[str]) -> str:
+    if base in seen or len(seen) >= MAX_PUSHES:
+        raise Refuse("repeated base or release proof too deep")
+    seen.add(base)
 
     answer = evidence.api("actions/runs", head_sha=base, event="push", branch="main", per_page="100")
     runs = [run for run in evidence.whole_list(answer, "workflow_runs")
@@ -85,16 +93,30 @@ def prove(base: str, head: str, merge: str, digest: str) -> str:
     swift = [job for job in jobs if job["name"] == SWIFT]
     if len(swift) != 1:
         raise Refuse("missing or ambiguous Swift job")
-    required = (*BUILDS, "Release toolchain " + digest)
+    toolchain = "Release toolchain " + digest
     if swift[0]["conclusion"] == "skipped":
         # Only the exact-tree rule can skip this job on a successful main push.
-        # Recheck its original PR, requiring actual builds in addition to Swift tests.
         before = git("rev-parse", base + "^1")
-        source = evidence.prove(CI, base, before, swift_steps=required)
+
+        def verify_release(parent, head, steps):
+            def outcomes(name):
+                return [step["conclusion"] for step in steps if step["name"] == name]
+
+            if all(outcomes(name) == ["success"] for name in BUILDS):
+                return "successful release and QA builds"
+            if (not all(outcomes(name) == ["skipped"] for name in BUILDS)
+                    or outcomes("Did main compile these release inputs?") != ["success"]):
+                raise Refuse("Swift was green without running both builds or proving reuse")
+            if parent != before or len({inputs(commit) for commit in (before, head, base)}) != 1:
+                raise Refuse("previous PR base or release inputs differ")
+            check_scope(before)
+            return prove_push(before, digest, seen)
+
+        source = evidence.prove(CI, base, before, swift_steps=(toolchain,), verify_release=verify_release)
     else:
         if swift[0]["conclusion"] != "success":
             raise Refuse("Swift job was not green")
-        for name in required:
+        for name in (*BUILDS, toolchain):
             if [step["conclusion"] for step in swift[0]["steps"] if step["name"] == name] != ["success"]:
                 raise Refuse(f"missing, unsuccessful or ambiguous step: {name}")
         source = f"main push {run['id']}"

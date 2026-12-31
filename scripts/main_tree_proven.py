@@ -105,7 +105,7 @@ def jobs_to_prove(workflow: str, sha: str) -> dict[str, list[str]]:
     raise Refuse(f"no list of jobs to prove for {workflow}")
 
 
-def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] = ()) -> str:
+def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] = (), verify_release=None) -> str:
     commits = git("rev-list", "--parents", "-n", "1", sha).split()
     if len(commits) != 3:
         raise Refuse(f"{sha[:9]} is not a merge of one pull request")
@@ -139,7 +139,7 @@ def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] 
 
     needed = jobs_to_prove(workflow, sha)
     if swift_steps:
-        # A later PR may reuse only real builds, even if main reused the Swift job.
+        # Additional evidence for release reuse, including the runner digest.
         needed["Swift (VoiceBar)"].extend(swift_steps)
     for name, steps in needed.items():
         found = [job for job in jobs if job["name"] == name]
@@ -148,6 +148,11 @@ def prove(workflow: str, sha: str, before: str, *, swift_steps: tuple[str, ...] 
         for step in steps:
             if [each["conclusion"] for each in found[0]["steps"] if each["name"] == step] != ["success"]:
                 raise Refuse(f"{name} was green in run {run['id']} without running '{step}'")
+        if name == "Swift (VoiceBar)" and verify_release is not None:
+            source = verify_release(tested["parents"][0]["sha"], pr_head, found[0]["steps"])
+    if verify_release is not None:
+        confirm_attempt(run)
+        return f"run {run['id']} via {source}"
     confirm_attempt(run)
     return f"run {run['id']} tested the same files as {named[0][:9]} and was green in all {len(needed)} job(s) skipped here"
 
