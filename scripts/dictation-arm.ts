@@ -47,6 +47,7 @@ export async function startPrivateMLX(home: string, options: {
   launch?: Awaited<ReturnType<typeof polishLaunch>>;
   standIn?: string;
   onSpawn?: (server: ReturnType<typeof Bun.spawn>) => void;
+  writerLock?: number;
   /** Names this server's files when one home runs two. */
   tag?: string;
 } = {}) {
@@ -55,7 +56,7 @@ export async function startPrivateMLX(home: string, options: {
   const script = options.standIn ? [options.standIn, "polish"] : args.slice(2);
   const ready = join(home, `ready${options.tag ?? ""}.json`);
   const server = Bun.spawn([...args.slice(0, 2), join(import.meta.dir, "dictation-mlx.py"), String(process.pid), ready, ...script],
-    { env: childEnv, stdin: "pipe", stdout: "ignore",
+    { env: childEnv, stdin: options.writerLock ?? "pipe", stdout: "ignore",
       stderr: options.log === false ? "ignore" : Bun.file(join(home, `mlx${options.tag ?? ""}.log`)) });
   options.onSpawn?.(server);
   const deadline = Date.now() + 120_000;

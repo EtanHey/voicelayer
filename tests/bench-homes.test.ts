@@ -14,10 +14,11 @@ afterEach(() => {
   for (const root of fixtures.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-it.skipIf(process.platform !== "darwin")("protects a stopped worker after its parent dies until the inherited lock closes", async () => {
+for (const [prefix, mode] of [["release-to-text-", ""], ["side-", ""], ["polish-", "retain"]] as const)
+it.skipIf(process.platform !== "darwin")(`protects a stopped ${prefix} worker until the inherited lock closes (${mode || "kill"})`, async () => {
   const project = scratch();
   const root = join(project, ".build.noindex");
-  const parent = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures/bench-home-parent.ts"), project], {
+  const parent = Bun.spawn([process.execPath, "--no-env-file", join(import.meta.dir, "fixtures/bench-home-parent.ts"), project, prefix, mode], {
     env: { ...process.env, HOME: project }, stdout: "pipe", stderr: "inherit",
   });
   const reader = parent.stdout.getReader();
@@ -30,7 +31,7 @@ it.skipIf(process.platform !== "darwin")("protects a stopped worker after its pa
     process.kill(ready.pid, "SIGSTOP");
     parent.kill("SIGKILL");
     await parent.exited;
-    benchHomes(root, ["release-to-text-"]);
+    benchHomes(root, [prefix]);
     expect(fs.existsSync(home)).toBe(true);
   } finally {
     if (parent.exitCode === null && !parent.signalCode) parent.kill("SIGKILL");
@@ -47,7 +48,7 @@ it.skipIf(process.platform !== "darwin")("protects a stopped worker after its pa
       }
     }
   }
-  benchHomes(root, ["release-to-text-"]);
+  benchHomes(root, [prefix]);
   expect(fs.existsSync(home)).toBe(false);
 });
 

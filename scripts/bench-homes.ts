@@ -1,8 +1,34 @@
-import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
 import { basename, dirname, join } from "node:path";
 import { processStartMs } from "./t3-optf5-proof";
 
 const marker = ".bench-owner.json";
+// The child inherits the marker descriptor on unused stdin. A sweep can
+// acquire it only after both parent and child have closed their copies.
+function lockMarker(home: string) {
+  const fd = openSync(join(home, marker), constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+      flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+    });
+    try {
+      if (libc.symbols.flock(fd, 2 | 4) !== 0) throw new Error("Benchmark home is busy");
+      return fd;
+    } finally { libc.close(); }
+  } catch (error) { closeSync(fd); throw error; }
+}
+
+function groupFinished(home: string) {
+  const path = join(home, ".writer-group");
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return true;
+  if (!stat.isFile()) return false;
+  const group = Number(readFileSync(path, "utf8"));
+  if (!Number.isSafeInteger(group) || group <= 1 || group > 0x7fffffff) return false;
+  try { process.kill(-group, 0); return false; }
+  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+}
 type Owner = { pid: number; started: number; name: string; dev: number; ino: number };
 
 function mark(home: string, owner: Owner) {
@@ -52,7 +78,13 @@ export function benchHomes(root: string, prefixes: string[]) {
   const mine = new Map<string, Owner>();
   const started = processStartMs(process.pid);
 
-  function remove(home: string, expected?: Owner, retain = false) {
+  const locks = new Map<string, number>();
+  function release(home: string) {
+    const fd = locks.get(home);
+    if (fd !== undefined) { locks.delete(home); closeSync(fd); }
+  }
+
+  function remove(home: string, expected?: Owner) {
     let owner: Owner;
     try {
       if (realpathSync(root) !== root) return;
@@ -63,11 +95,13 @@ export function benchHomes(root: string, prefixes: string[]) {
       if (owner.name !== basename(home) || owner.dev !== dir.dev || owner.ino !== dir.ino) return;
       if (expected ? owner.pid !== expected.pid || owner.started !== expected.started : !gone(owner)) return;
       if (!expected && owner.name.startsWith("release-to-text-") && !workerFinished(root, home)) return;
+      if (/^(side-|polish-|dictation-pass-)/.test(owner.name)) {
+        closeSync(lockMarker(home));
+        if (!groupFinished(home)) return;
+      }
       // A concurrent sweep may have finished while we checked the process.
       const current = lstatSync(home);
       if (!current.isDirectory() || current.dev !== dir.dev || current.ino !== dir.ino) return;
-      // A writer may outlive this owner. Revoke permission for the next run's sweep too.
-      if (retain) return unlinkSync(file);
     } catch { return; } // Missing, incomplete or unreadable evidence is never permission.
     try {
       rmSync(home, { recursive: true, force: true });
@@ -108,12 +142,25 @@ export function benchHomes(root: string, prefixes: string[]) {
       mine.set(home, owner);
       return home;
     },
+    writer(home: string) {
+      if (!mine.has(home) || locks.has(home)) throw new Error("Unexpected benchmark writer");
+      const fd = lockMarker(home);
+      locks.set(home, fd);
+      return fd;
+    },
+    trackGroup(home: string, pid: number) {
+      if (!mine.has(home)) throw new Error("Unexpected benchmark group");
+      writeFileSync(join(home, ".writer-group"), String(pid), { flag: "wx" });
+    },
     retain(home: string) {
-      const owner = mine.get(home);
-      if (owner && mine.delete(home)) remove(home, owner, true);
+      release(home);
+      mine.delete(home);
     },
     cleanup() {
-      for (const [home, owner] of mine) remove(home, owner);
+      for (const [home, owner] of mine) {
+        release(home);
+        remove(home, owner);
+      }
     },
   };
 }
