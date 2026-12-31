@@ -15,13 +15,13 @@ import time
 # socket/port, global defaults, general pasteboard and window ownership tests
 # together there. Snapshot recording is off in CI. New classes default to rest.
 NOTCH = {
-    "NotchSurfaceHostedFlowTests", "NotchHistoryCategoriesTests",
+    "NotchSurfaceHostedFlowTests",
     "PasteFeedbackLayoutTests", "WingLayoutX4Tests", "TeleprompterPauseNeverSeeksTests",
     "VoiceBarHoverHysteresisTests", "TeleprompterLazyScrollTests",
 }
 SETTINGS = {
-    "SettingsDrawerLaneS3Tests", "SettingsPolishS5Tests", "SettingsRowActionFocusTests",
-    "SpeechDrawerTrackSSnapshotTests", "SettingsGeneralPaneShotsTests", "EtanQA0510Tests",
+    "SettingsDrawerLaneS3Tests", "SettingsPolishS5Tests",
+    "SpeechDrawerTrackSSnapshotTests", "EtanQA0510Tests",
     "SettingsDrawerLaneSLayoutTests", "DictionaryNotchTrackDShotsTests",
     "SettingsDrawerLaneSSnapshotTests", "SettingsTranscriptionPaneTests",
     "DictionaryRowRhythmTests", "NotchSettingsW1ShotsTests", "SettingsRS5Round2Tests",
@@ -29,13 +29,22 @@ SETTINGS = {
     "NotchThresholdMotionTests", "NotchTabMotionTests", "DictionaryDisclosureStateTests",
     "LegacySubtitleParityTests",
 }
+# Balance the two long history/focus fixtures with offscreen rendering tests.
+RENDER = {
+    "NotchHistoryCategoriesTests", "SettingsRowActionFocusTests", "SettingsGeneralPaneShotsTests",
+    "NotchPaneInkTests", "NotchGlyphRepaintN12Tests", "NotchWingTravelTests",
+    "TranscribingRippleTests", "NotchLeftInkRuleTests", "NotchGripPaintTests",
+    "TeleprompterControlGeometryTests", "TranscriptionNotchTrackTShotsTests",
+    "DictationShortcutAlignmentTests", "SettingsSidebarAccessibilityTests",
+    "SettingsRS5BuildTests", "NotchRealGeometryTests", "VoiceBarSymbolTests",
+}
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.
 RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
 def partition(cases):
-    groups = {"notch": [], "settings": [], "rest": []}
+    groups = {"notch": [], "settings": [], "render": [], "rest": []}
     for case in cases:
         target, name = case.split("/")[0].split(".")
         group = "rest"
@@ -44,6 +53,8 @@ def partition(cases):
                 group = "notch"
             elif name in SETTINGS:
                 group = "settings"
+            elif name in RENDER:
+                group = "render"
         groups[group].append(case)
     return groups
 

@@ -76,18 +76,25 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=2)
-            for group, case in zip(("notch", "settings", "rest"), self.cases):
+            for group, case in zip(("notch", "settings", "render", "rest"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
             self.assertNotIn("passed (10 seconds)", log.getvalue())
 
     cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
              "VoiceBarUITests.SettingsPolishS5Tests/testB",
+             "VoiceBarUITests.NotchHistoryCategoriesTests/testD",
              "VoiceBarTests.NewTests/testC"]
+
+    def test_only_reviewed_ui_classes_leave_rest(self):
+        groups = [runner.NOTCH, runner.SETTINGS, runner.RENDER]
+        self.assertEqual(len(set.union(*groups)), sum(map(len, groups)))
+        cases = ["VoiceBarTests.NotchHistoryCategoriesTests/testA", "VoiceBarUITests.NewTests/testB"]
+        self.assertEqual(runner.partition(cases)["rest"], cases)
 
     def run_groups(self, change="", cases=None):
         finished = []
-        barrier = threading.Barrier(3, timeout=5)
+        barrier = threading.Barrier(4, timeout=5)
 
         def execute(name, group):
             barrier.wait()
@@ -241,7 +248,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
             self.assertEqual(child.returncode, 0, output)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
                              ["build --build-tests", "test list --skip-build", "build --show-bin-path"])
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_one_bundle_per_target(self):
         (self.root / "VoiceBarPackageTests.xctest").rmdir()
@@ -250,7 +257,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         with self.launch("pass") as child:
             output = child.communicate(timeout=10)[0]
             self.assertEqual(child.returncode, 0, output)
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_bundle_choice(self):
         mixed = ["VoiceBarTests.A/a", "VoiceBarUITests.B/b", "VoiceBarTests.A/c"]
@@ -271,7 +278,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
                          [(unit, [mixed[0], mixed[2]]), (ui, [mixed[1]])])
 
     def test_each_failure_and_missing(self):
-        for mode in ("testA", "testB", "testC", "missing"):
+        for mode in ("testA", "testB", "testC", "testD", "missing"):
             with self.subTest(mode=mode), self.launch(mode) as child:
                 output = child.communicate(timeout=10)[0]
                 self.assertNotEqual(child.returncode, 0, output)
@@ -302,13 +309,13 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         for sig in (signal.SIGTERM, signal.SIGKILL):
             with self.subTest(sig=sig), self.launch("abort") as child:
                 for _ in range(100):
-                    if child.poll() is not None or len(list(self.root.glob("test?"))) == 3:
+                    if child.poll() is not None or len(list(self.root.glob("test?"))) == 4:
                         break
                     time.sleep(.02)
                 child.send_signal(sig)
                 output = child.communicate(timeout=5)[0]
                 self.assertEqual(child.returncode, 143 if sig == signal.SIGTERM else -9, output)
-                self.assert_gone(6)
+                self.assert_gone(8)
                 for path in self.root.glob("test?"):
                     path.unlink()
 

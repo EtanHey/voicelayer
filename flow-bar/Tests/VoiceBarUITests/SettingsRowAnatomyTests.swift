@@ -40,6 +40,8 @@ final class SettingsRowAnatomyTests: XCTestCase {
             let found = SettingsRowClippingGuard.violations(in: view, width: width)
             print("U3a-RED \(name): \(found)")
             XCTAssertFalse(found.isEmpty, "the guard missed a \(name)")
+            XCTAssertFalse(found.contains { $0.contains("render failed") || $0 == "no audited text found" },
+                           "the \(name) control needs a real measurement: \(found)")
         }
     }
 
