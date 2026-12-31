@@ -65,6 +65,7 @@ type Hub = {
   runsTotal?: number; jobsTotal?: number; fault?: (path: string) => Response | Promise<Response> | undefined; asked: string[];
 };
 const SWIFT_STEP = "Swift tests";
+const DIGEST = "c".repeat(64);
 const E2E_STEP = "Run bash scripts/e2e-2.4.sh --report .build.noindex/e2e-2.4/report.json";
 const green = (name: string, step: string): Job => ({ name, conclusion: "success", steps: [{ name: "Set up job", conclusion: "success" }, { name: step, conclusion: "success" }] });
 const stamp = (sha = TESTED): Job => green(`Tested commit ${sha}`, "Run echo");
@@ -74,6 +75,7 @@ let hub: Hub;
 let server: ReturnType<typeof Bun.serve>;
 beforeEach(() => {
   hub = { runs: [run()], jobs: { 7: [stamp(), green("test", "Run tests"), green("Swift (VoiceBar)", SWIFT_STEP)] }, tested: { tree: { sha: tree(merge) }, parents: [{ sha: main0 }, { sha: prHead }] }, asked: [] };
+  hub.jobs[7]![2]!.steps.push({ name: "Release toolchain " + DIGEST, conclusion: "success" });
 });
 beforeAll(() => {
   server = Bun.serve({
@@ -99,13 +101,14 @@ beforeAll(() => {
 });
 afterAll(() => server.stop(true));
 
-async function decide(over: { workflow?: string; sha?: string; before?: string; api?: string } = {}) {
+async function decide(over: { workflow?: string; sha?: string; before?: string; api?: string; digest?: string } = {}) {
   const output = join(root, "output");
   rmSync(output, { force: true });
   const child = Bun.spawn(["python3", "-I", "-B", script, "--before", over.before ?? main0, "--github-output", output], {
     cwd: work, stdout: "pipe", stderr: "pipe",
     env: { ...process.env, GITHUB_API_URL: over.api ?? `http://127.0.0.1:${server.port}`, GITHUB_REPOSITORY: "o/r", GITHUB_TOKEN: "t",
-      GITHUB_SHA: over.sha ?? merge, GITHUB_WORKFLOW_REF: `o/r/${over.workflow ?? CI}@refs/heads/main` },
+      GITHUB_SHA: over.sha ?? merge, GITHUB_WORKFLOW_REF: `o/r/${over.workflow ?? CI}@refs/heads/main`,
+      SWIFT_TOOLCHAIN_DIGEST: over.digest ?? DIGEST },
   });
   const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   let answer = "";
@@ -120,6 +123,12 @@ async function expectFullRun(why: string, over: Parameters<typeof decide>[0] = {
 }
 
 describe("proven: the PR's own run tested exactly the files now on main", () => {
+  test("requires the current Mac image and toolchain on the PR run", async () => {
+    await expectFullRun("Release toolchain", { digest: "d".repeat(64) });
+    for (const digest of ["", "unknown"]) await expectFullRun("unknown Swift toolchain", { digest });
+    hub.jobs[7]![2]!.steps.pop();
+    await expectFullRun("Release toolchain");
+  });
   test("ci.yml", async () => {
     const r = await decide();
     expect(r.out).toContain("SAME FILES ALREADY TESTED::run 7 tested the same files");
@@ -251,7 +260,7 @@ describe("a fault or a doubt", () => {
 
 // ---- the workflows ---------------------------------------------------------------------------
 
-type WorkflowJob = { name?: string; needs?: string | string[]; if?: string; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; if?: string; id?: string; "continue-on-error"?: boolean; with?: Record<string, string> }[] };
+type WorkflowJob = { "runs-on"?: string; name?: string; needs?: string | string[]; if?: string; permissions?: Record<string, string>; steps?: { env?: Record<string, string>; name?: string; run?: string; uses?: string; if?: string; id?: string; "continue-on-error"?: boolean; with?: Record<string, string> }[] };
 const jobs = (path: string) => (Bun.YAML.parse(readFileSync(join(repoRoot, path), "utf8")) as { jobs: Record<string, WorkflowJob> }).jobs;
 /** Evaluate a job condition the way GitHub does, for the few names these conditions use. */
 function runs(condition: string, s: { event: string; base?: string; proven?: string; cancelled?: boolean; runners?: string; labels?: string[] }): boolean {
@@ -291,10 +300,14 @@ describe("the workflows skip on main only, and only when proven", () => {
     for (const result of ["skipped", "failure"]) expect(runs(formal.if!, { event: "push", runners: result })).toBe(false);
   });
 
-  test("`tested` is the same in all three, names the commit, reads only, and uses main's rule from before the merge", () => {
+  test("`tested` checks the Swift runner on main and keeps the shared proof steps", () => {
     const tested = jobs(CI).tested!;
-    expect(jobs(FORMAL).tested).toEqual(tested);
-    expect(jobs(E2E).tested).toEqual(tested);
+    expect(jobs(FORMAL).tested).toEqual(jobs(E2E).tested);
+    expect(tested["runs-on"]).toBe("${{ github.event_name == 'push' && 'macos-26' || 'ubuntu-latest' }}");
+    expect(tested.steps!.find(step => step.id === "tools")!.run)
+      .toBe(jobs(CI).swift!.steps!.find(step => step.id === "tools")!.run);
+    expect(tested.steps!.find(step => step.id === "decide")!.env?.SWIFT_TOOLCHAIN_DIGEST)
+      .toBe("${{ steps.tools.outcome == 'success' && steps.tools.outputs.digest || '' }}");
     expect(tested.name).toBe("Tested commit ${{ github.sha }}");
     expect(tested.if).toBeUndefined();
     expect(tested.permissions).toEqual({ contents: "read", actions: "read" });
