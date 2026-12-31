@@ -5,6 +5,7 @@ access to MCP tools (BrainLayer, VoiceLayer), skills, and the filesystem.
 """
 
 import subprocess
+import time
 from pathlib import Path
 
 from .audio import record
@@ -119,6 +120,7 @@ def run() -> None:
             wav_path = record()
         except RuntimeError as e:
             print(f"[recording error: {e}]")
+            time.sleep(1)
             continue
 
         try:

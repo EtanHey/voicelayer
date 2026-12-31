@@ -57,10 +57,15 @@ export class RecordingPauseGate {
   constructor(
     private readonly startedAtMs: number,
     private readonly tailBytes = RECORDING_PAUSE_TAIL_BYTES,
+    private readonly soxBytesPerSample?: number,
   ) {}
 
   isPaused(): boolean {
     return this.pausedAtMs !== null;
+  }
+
+  readPosition(pendingBytes: number): number {
+    return this.seenBytes + pendingBytes;
   }
 
   // True once the click tail is spent: from here on the take gets no audio until resume.
@@ -105,11 +110,11 @@ export class RecordingPauseGate {
     for (const cut of this.cuts) {
       if (from < cut.from && at < cut.to) continue;
       cut.keptAtBytes ??= this.admittedBytes;
-      const before = offsetIn(chunk, at, sourceBytes, from);
+      const before = offsetIn(chunk, at, sourceBytes, from, this.soxBytesPerSample);
       from = Math.max(from, Math.min(cut.to, this.seenBytes));
-      cut.droppedBytes += offsetIn(chunk, at, sourceBytes, from) - before;
+      cut.droppedBytes += offsetIn(chunk, at, sourceBytes, from, this.soxBytesPerSample) - before;
     }
-    const part = chunk.slice(offsetIn(chunk, at, sourceBytes, from));
+    const part = chunk.slice(offsetIn(chunk, at, sourceBytes, from, this.soxBytesPerSample));
     if (part.byteLength === 0 && this.isPaused()) {
       this.recent.push({ chunk, at, sourceBytes });
       while (this.recent.length * chunk.byteLength > RECLAIM_BYTES) this.recent.shift();
@@ -146,8 +151,13 @@ export class RecordingPauseGate {
 }
 
 // Where a moment, counted in the recorder's own bytes, falls inside a normalized chunk: whole samples.
-function offsetIn(chunk: Uint8Array, at: number, sourceBytes: number, moment: number): number {
+function offsetIn(chunk: Uint8Array, at: number, sourceBytes: number, moment: number, soxBytesPerSample?: number): number {
   if (moment <= at) return 0;
   if (moment >= at + sourceBytes) return chunk.byteLength;
+  // SoX output sample i starts at i * stride in the source. Keep the first
+  // sample starting at or after Resume, even in a short final block.
+  if (soxBytesPerSample !== undefined) {
+    return Math.min(chunk.byteLength, Math.ceil((moment - at) / soxBytesPerSample) * BYTES_PER_SAMPLE);
+  }
   return Math.floor(((chunk.byteLength / BYTES_PER_SAMPLE) * (moment - at)) / sourceBytes) * BYTES_PER_SAMPLE;
 }

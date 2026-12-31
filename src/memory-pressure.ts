@@ -11,6 +11,8 @@
 import { releaseSTTPolishServerForMemoryPressure, processFootprintMb, type PolishPressureRelease } from "./stt-polish-server";
 import { unloadParakeetForMemoryPressure } from "./recognizer-controller";
 import { parakeetServer } from "./parakeet-server";
+import { notePresencePressure } from "./presence-daemon";
+import { setPreviewPressureUntil } from "./preview-pressure";
 
 export const PRESSURE_PERSIST_WINDOW_MS = 5 * 60_000;
 
@@ -83,6 +85,9 @@ let responder: ReturnType<typeof createMemoryPressureResponder> | null = null;
 /** The daemon's single responder; its persistence clock lives for the daemon process. */
 let pressureChain: Promise<unknown> = Promise.resolve();
 export function respondToMemoryPressure(level: "warning" | "critical"): Promise<MemoryPressureOutcome> {
+  // Close background admission immediately, even behind an earlier slow release.
+  const released = notePresencePressure(level);
+  setPreviewPressureUntil(Date.now() + PRESSURE_PERSIST_WINDOW_MS);
   responder ??= createMemoryPressureResponder({
     releasePolish: releaseSTTPolishServerForMemoryPressure,
     unloadParakeet: unloadParakeetForMemoryPressure,
@@ -92,10 +97,13 @@ export function respondToMemoryPressure(level: "warning" | "critical"): Promise<
   });
   // Overlapping events run one after another, so each sees the previous one's releases.
   const run = responder;
-  const next = pressureChain.then(() => run(level), () => run(level));
+  const next = pressureChain.then(() => run(level), () => run(level)).then(result => {
+    if (result.polish === "released") released?.();
+    return result;
+  });
   pressureChain = next.catch(() => {});
   return next;
 }
 
 /** Tests only. */
-export function resetMemoryPressureResponderForTests(): void { responder = null; pressureChain = Promise.resolve(); }
+export function resetMemoryPressureResponderForTests(): void { responder = null; pressureChain = Promise.resolve(); setPreviewPressureUntil(0); }

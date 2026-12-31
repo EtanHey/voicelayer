@@ -53,6 +53,15 @@ private struct RelaySetupStatus {
     }
 }
 
+/// The mounted drawer reads through a closure, so it needs to observe the result
+/// even when there is no Settings window to rebuild.
+@Observable
+private final class RelaySetupCache {
+    var status: RelaySetupStatus
+
+    init(_ status: RelaySetupStatus) { self.status = status }
+}
+
 private struct VoiceBarFirstRenderScaleReceipt: Codable {
     let ready: Bool
     let reason: String
@@ -196,8 +205,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         levelAdmissionGateForTesting = gate
     }
     #endif
-
-    private let commandModeAXHelper = CommandModeAXHelper()
 
     private let defaults = VoiceBarDefaults.make()
     private lazy var microphonePriority = MicrophoneDevicePriority(defaults: defaults)
@@ -430,12 +437,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     var performanceEffortAckTimeout: Duration = .seconds(80)
     private var performanceEffortNotice: String?
     private var performanceEffortNoticeTask: Task<Void, Never>?
-    private lazy var cachedRelaySetupStatus = RelaySetupStatus(
+    private lazy var relaySetupCache = RelaySetupCache(RelaySetupStatus(
         launchAgentInstalled: relayLaunchAgentInstalled(),
         launchAgentLoaded: false,
         dictationMappingActive: false,
         f5MappingActive: false
-    )
+    ))
+    private var cachedRelaySetupStatus: RelaySetupStatus {
+        get { relaySetupCache.status }
+        set { relaySetupCache.status = newValue }
+    }
+    private var trackingSettingsDrawer = false
+    private var settingsDrawerWasOpen = false
     private var relaySetupStatusRefreshInFlight = false
     private var relayStatusWriteGate = RelayStatusWriteGate()
     private var relaySetupInFlight = false
@@ -1145,6 +1158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     }
 
     private func configurePillContextMenu() {
+        pillContextMenuController.unsavedRecoverySource = voiceState
         // 2.4 Lane A: the full build line ("abc1234 · ahead of release by 14 commits"), never "ahead of release" alone.
         pillContextMenuController.updateStatusProvider = { [weak self] in
             guard let self else { return nil }
@@ -1655,14 +1669,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         voiceState.drainListDelivery = { MainActor.assumeIsolated { listMachine.drain() } }
         voiceState.closeListDelivery = { MainActor.assumeIsolated { listMachine.close() } }
         let activationEpoch = ListDeliveryActivationEpoch()
-        voiceState.listTypingHandler = { text, pid, completion in
+        voiceState.listTypingHandler = { text, pid, eligibility, completion in
             var capturedEpoch: UInt64 = 0
-            let worker = ListDeliveryAXWorker(pid: pid)
+            let worker = ListDeliveryAXWorker(pid: pid, eligibility: eligibility)
             MainActor.assumeIsolated { listMachine.deliver(text, env: .init(
                 worker: { request, reply in worker.request(request, completion: reply) },
                 guardTarget: { activationEpoch.value == capturedEpoch && !IsSecureEventInputEnabled()
                     && NSWorkspace.shared.frontmostApplication?.processIdentifier == pid },
-                post: { Self.typeTextGuarded($0, expectedPID: pid) },
+                post: { Self.typeTextGuarded($0, expectedPID: pid,
+                    matchesCapturedTarget: worker.matchesForPost, postToTarget: eligibility != nil) },
                 started: { capturedEpoch = activationEpoch.value },
                 diagnostic: { [weak self] in self?.logDiagnostic(event: "list_aware", details: ["result": $0]) }
             ), completion: completion) }
@@ -1698,9 +1713,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             }
         }
         DictationFocusRecovery.live.install(on: voiceState)
-        voiceState.commandModeApplyHandler = { [commandModeAXHelper] text in
-            commandModeAXHelper.applyReplacement(text)
-        }
         voiceState.selectionTextCaptureHandler = { completion in
             SpeakSelectionCapture().capture(completion: completion)
         }
@@ -1781,7 +1793,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 SynthesizedKeyEvents.events(for: SynthesizedTyping.keystrokes(for: text), source: source)
             },
             frontmostPID: { NSWorkspace.shared.frontmostApplication?.processIdentifier },
-            matchesCapturedTarget: { !IsSecureEventInputEnabled() && matchesCapturedTarget() },
+            matchesCapturedTarget: { matchesCapturedTarget() && !IsSecureEventInputEnabled() },
             postEvent: { event in
                 if postToTarget { event.postToPid(expectedPID) }
                 else { event.post(tap: .cghidEventTap) }
@@ -2713,7 +2725,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 isPlaybackPaused: state?.isPlaybackPaused ?? false,
                 readQueueLeadingSlotCount: state.map { VoiceBarPresentation.playbackLeadingSlotCount(for: $0) } ?? 1,
                 confirmationText: state?.confirmationText,
-                commandModeState: state?.commandModeState,
                 activeClipMarker: state?.activeClipMarker,
                 queueDepth: state?.queueDepth ?? 0,
                 keepsPasteFlowEnvelope: state?.keepsPasteFlowEnvelope ?? false,
@@ -2742,7 +2753,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             hotkeyEnabled: state.hotkeyEnabled,
             errorMessage: state.errorMessage,
             transcribingStatusText: state.transcribingStatusText,
-            commandModeState: state.commandModeState,
             activeClipMarker: state.activeClipMarker
         )
     }
@@ -3696,11 +3706,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         openSettingsWindow(tab: .general, focus: .microphonePriority)
     }
 
+    private func refreshRelayOnDrawerOpen() {
+        let open = notchSurface.drawer?.isSettings == true
+        if open && !settingsDrawerWasOpen { refreshRelaySetupStatusAsync() }
+        settingsDrawerWasOpen = open
+    }
+
+    private func trackSettingsDrawer() {
+        // send() updates the machine before appending to the journal. Observation
+        // fires before a write, so at journal notification the new drawer is readable.
+        withObservationTracking {
+            _ = notchSurface.journal.count
+        } onChange: { [weak self] in
+            MainActor.assumeIsolated { self?.refreshRelayOnDrawerOpen() }
+            DispatchQueue.main.async { [weak self] in self?.trackSettingsDrawer() }
+        }
+        // Also catch transitions between the one-shot notification and rearming.
+        refreshRelayOnDrawerOpen()
+    }
+
     /// The name every read-only microphone row shows: what the priority list resolves to, the same as Settings'
     /// "Next dictation". Side-effect free (it never observes devices or triggers an apply).
     /// 2.4 Lane A: what the notch Settings drawer reads and opens.
     private func makeNotchSettingsDrawerContext() -> NotchSettingsDrawerContext {
         installRecognizerSettingsVisibility()
+        if !trackingSettingsDrawer {
+            trackingSettingsDrawer = true
+            trackSettingsDrawer()
+        }
         return NotchSettingsDrawerContext(
             updates: notchUpdates,
             pane: { [weak self] tab, request in
@@ -3943,6 +3976,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             onRemovePromptTerm: { [weak self] term in
                 self?.voiceState.removeVocabularyPromptTerm(term)
             },
+            onRenamePromptTerm: { [weak self] edit in
+                self?.voiceState.renameVocabularyTerm(edit)
+            },
             isHotkeyRemapActive: { [weak self] in
                 self?.cachedRelaySetupStatus.isReady ?? false
             },
@@ -4155,7 +4191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             !VoiceLayerPaths.isMicrophoneDisabled && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
         }
     ) {
-        guard !VoiceLayerPaths.recordsWithSox else { return }
+        guard !VoiceLayerPaths.recordsWithSox else { return trackAwaitedDictations() } // It also shows him the notices.
         PressRecorderServer.sweepStale(in: directory)
         let path = PressRecorderServer.path(in: directory)
         let recorder = PressRecorder(device: device, socketPath: path, limits: limits, mayOpen: mayOpen)
@@ -4167,7 +4203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         }
         guard recorder.start() else {
             NSLog("[VoiceBar] Press recorder socket unavailable; recording with sox")
-            return
+            return trackAwaitedDictations()
         }
         pressCapture = PressCapture(recorder: recorder)
         voiceState.pressRecording = pressCapture
@@ -4182,8 +4218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
 
     /// A finished locked take cannot turn the next F5 down-edge into a stop of the resumed read.
     private func retireSettledCaptureGesture() {
-        if gestureStateMachine.state == .locked, voiceState.mode != .recording,
-           !commandRouter.hasWaitingPress { resetHotkeyTracking() }
+        guard gestureStateMachine.state == .locked, voiceState.mode != .recording, !commandRouter.hasWaitingPress,
+              !commandRouter.lockedTakeStillRecords else { return }
+        commandRouter.endLockedTake()
+        resetHotkeyTracking()
     }
 
     func handleHotkeyKeyDown(from source: HotkeyInputSource) {

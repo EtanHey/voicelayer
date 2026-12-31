@@ -19,7 +19,7 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(sent.last?["scope"] as? String, "capture")
     }
 
-    func testF5ReleaseAfterSettlementNeverStopsResumedSpeech() {
+    func testF5ReleaseAfterSettlementNeverStopsResumedSpeech() throws {
         let state = VoiceState()
         state.isConnected = true
         state.frontmostAppProvider = { nil }
@@ -30,12 +30,36 @@ final class VoiceBarCommandRouterTests: XCTestCase {
             state.pendingIntent = nil
             state.handleEvent(["type": "state", "state": "speaking", "text": outcome, "playback_id": outcome, "generation": 1])
             router.handleHotkeyHoldStart()
+            let start = try XCTUnwrap(sent.last)
+            XCTAssertEqual(start["cmd"] as? String, "record")
+            state.handleEvent(["type": "ack", "command": "record", "outcome": "reject",
+                               "id": try XCTUnwrap(start["id"] as? String), "reason": outcome])
             state.handleEvent(["type": "state", "state": "speaking", "text": outcome, "playback_id": outcome, "generation": 3])
             let count = sent.count
             router.handleHotkeyHoldEnd(holdDuration: 10)
             XCTAssertEqual(sent.count, count, outcome)
             XCTAssertEqual(state.mode, .speaking)
         }
+    }
+
+    func testF5ReleaseWhileStartIsUnansweredOnlyStopsItsOwnCapture() throws {
+        let state = VoiceState()
+        state.isConnected = true
+        state.frontmostAppProvider = { nil }
+        var sent: [[String: Any]] = []
+        state.sendCommand = { sent.append($0) }
+        let router = VoiceBarCommandRouter(voiceState: state)
+        state.handleEvent(["type": "state", "state": "speaking", "text": "Read", "playback_id": "read", "generation": 1])
+        router.handleHotkeyHoldStart()
+        let take = try XCTUnwrap(sent.last?["take_id"] as? String)
+        state.handleEvent(["type": "state", "state": "speaking", "text": "Read", "playback_id": "read", "generation": 3])
+        let count = sent.count
+        router.handleHotkeyHoldEnd(holdDuration: 10)
+        XCTAssertEqual(sent.count, count + 1)
+        XCTAssertEqual(sent.last?["cmd"] as? String, "stop")
+        XCTAssertEqual(sent.last?["scope"] as? String, "capture")
+        XCTAssertEqual(sent.last?["take_id"] as? String, take)
+        XCTAssertEqual(state.mode, .speaking)
     }
 
     func testF5DoubleTapKeepsCaptureLockedAcrossPhysicalRelease() {
@@ -742,6 +766,99 @@ final class VoiceBarCommandRouterTests: XCTestCase {
         XCTAssertEqual(spyRouter.holdStartCount, 1)
         XCTAssertEqual(spyRouter.physicalHoldStarts, 1)
         XCTAssertEqual(spyRouter.holdEndCount, 1)
+    }
+
+    func testAppDelegateRoutesNativeHoldDuringLaunchGrace() {
+        let app = launchGraceDelegate()
+        let spyRouter = SpyCommandRouter()
+        app.commandRouter = spyRouter
+        app.voiceState.setHotkeyPhase(.holding)
+        app.handleHotkeyHoldStart()
+        XCTAssertEqual(spyRouter.holdStartCount, 1)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .holding)
+    }
+
+    private func launchGraceDelegate() -> AppDelegate {
+        let app = AppDelegate()
+        app.externalStartCommandGraceDeadline = CFAbsoluteTimeGetCurrent() + 60
+        app.hotkeyEnabled = true
+        app.voiceState.hotkeyEnabled = true
+        app.voiceState.frontmostAppProvider = { nil }
+        return app
+    }
+
+    func testLaunchGraceNativeKeyDownStartsOneHold() {
+        let app = launchGraceDelegate()
+        let router = SpyCommandRouter()
+        app.commandRouter = router
+        app.configureHotkeyCallbacksForTesting()
+
+        app.handleHotkeyKeyDown(from: .native)
+        XCTAssertEqual(app.voiceState.hotkeyPhase, .pressing)
+        runMainLoop(until: { router.holdStartCount == 1 })
+        app.handleHotkeyKeyUp(from: .native)
+        XCTAssertEqual(router.holdStartCount, 1)
+        XCTAssertEqual(router.holdEndCount, 1)
+    }
+
+    func testLaunchGraceDictationSideButtonStartsOneHold() {
+        let app = launchGraceDelegate()
+        let router = SpyCommandRouter()
+        app.commandRouter = router
+        app.configureHotkeyCallbacksForTesting()
+
+        app.handleHotkeyMouseDown(from: .native)
+        runMainLoop(until: { router.holdStartCount == 1 })
+        app.handleHotkeyMouseUp(from: .native)
+        XCTAssertEqual(router.holdStartCount, 1)
+        XCTAssertEqual(router.holdEndCount, 1)
+    }
+
+    func testLaunchGraceAlreadyHeldKeyIgnoresOrphanRepeats() {
+        for keycode in HotkeyManager.defaultTargetKeycodes {
+            var sequence = HotkeySequenceState()
+            func down(repeatValue: Int64) -> HotkeyAction {
+                sequenceAwareHotkeyAction(
+                    type: .keyDown, keycode: keycode, flags: [], autorepeat: repeatValue,
+                    targetKeycodes: HotkeyManager.defaultTargetKeycodes, useModifierMode: false,
+                    currentModifierFlags: [], sequenceState: &sequence
+                )
+            }
+            XCTAssertEqual(down(repeatValue: 1), .ignore)
+            XCTAssertEqual(down(repeatValue: 1), .ignore)
+            XCTAssertEqual(down(repeatValue: 0), .keyDown)
+        }
+    }
+
+    func testLaunchGraceFailedPressDoesNotRecordOnReconnect() throws {
+        let app = launchGraceDelegate()
+        app.configureHotkeyCallbacksForTesting()
+        let state = app.voiceState
+        XCTAssertFalse(state.isConnected)
+        var attempts: [[String: Any]] = []
+        state.sendCommand = { command in
+            if command["cmd"] as? String == "record" { attempts.append(command) }
+        }
+
+        app.handleHotkeyKeyDown(from: .native)
+        runMainLoop(until: { app.commandRouter.hasWaitingPress })
+        XCTAssertTrue(app.commandRouter.hasWaitingPress)
+        XCTAssertTrue(attempts.isEmpty)
+        state.setConnectionStatus(true)
+        runMainLoop(until: { !attempts.isEmpty })
+        state.handleCommandDeliveryFailure(try XCTUnwrap(attempts.first))
+        XCTAssertEqual(state.errorMessage, "VoiceLayer is starting")
+        XCTAssertNil(state.pendingIntent)
+        XCTAssertEqual(state.hotkeyPhase, .idle)
+
+        state.setConnectionStatus(false)
+        state.setConnectionStatus(true)
+        app.handleHotkeyKeyUp(from: .native)
+        state.handleEvent(["type": "state", "state": "idle"])
+        XCTAssertTrue(state.isConnected)
+        XCTAssertEqual(attempts.count, 1)
+        XCTAssertNil(state.queuedRecordingTakeID)
+        XCTAssertNotEqual(state.mode, .recording)
     }
 
     func testAppDelegateRoutesHotkeyCallbacksThroughInjectedRouterWithoutDirectStateMutation() {

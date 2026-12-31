@@ -54,7 +54,7 @@ Claude Code Session
 | **Input** | `input.ts` | Mic recording via sox (native rate), Silero VAD speech detection, PCM resampling/WAV handling |
 | **STT** | `stt.ts` | Backend abstraction — whisper.cpp (local) or Wispr Flow (cloud) |
 | **Session Booking** | `session-booking.ts` | Lockfile mutex for mic access, stale lock cleanup |
-| **Paths** | `paths.ts` | Centralized `/tmp` path constants |
+| **Paths** | `paths.ts` | Locations for private media, state files and sockets |
 | **Audio Utils** | `audio-utils.ts` | Shared audio utilities (RMS calculation, native rate detection, PCM resampling) |
 | **Session** | `session.ts` | Session lifecycle management (save/load/generate) |
 | **Report** | `report.ts` | QA report rendering (JSON -> markdown) |
@@ -88,7 +88,7 @@ The most complex mode — full round-trip voice Q&A:
    - Pre-speech timeout: 15s of no speech detected
    - Timeout: configurable (default 300s)
                 │
-10. 16kHz PCM wrapped in WAV header → /tmp/voicelayer-recording-PID-TS.wav
+10. 16kHz PCM wrapped in WAV header → ~/.local/state/voicelayer/media/voicelayer-recording-PID-TS.wav
                 │
 11. whisper.cpp transcribes WAV → text
                 │
@@ -117,6 +117,6 @@ VoiceLayer uses the filesystem for inter-process communication:
 |------|---------|---------|
 | `/tmp/voicelayer-session.lock` | Mic mutex | Atomic `wx` create, read JSON |
 | `/tmp/voicelayer-stop` | Stop signal | Touch to create, poll existence |
-| `/tmp/voicelayer-thinking.md` | Think log | Append-only markdown |
+| `~/.local/state/voicelayer/media/voicelayer-thinking.md` | Think log | Append-only markdown |
 
 This is intentional — MCP servers can't push UI updates to Claude Code. File-based signaling is the only reliable cross-process communication pattern available.

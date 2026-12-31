@@ -20,9 +20,11 @@ Usage:
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import wave
 from datetime import date
 from pathlib import Path
@@ -62,15 +64,20 @@ def get_wav_rms(path: Path) -> float:
     return 0.0
 
 
+_TAG = r"(?:blank_audio|music|silence|applause|laughter|noise|inaudible|no speech)"
+_NON_SPEECH = re.compile(rf"(?:\s*(?:\[{_TAG}\]|\({_TAG}\)))+", re.IGNORECASE)
+
+
 def transcribe_clip(clip_path: Path) -> str:
-    """Transcribe a clip using whisper.cpp (if available)."""
+    """Return spoken text or raise before the caller replaces the profile."""
+    failure = "Whisper is not installed"
     # Try whisper-cli first, then whisper-cpp
     for binary in ["whisper-cli", "whisper-cpp"]:
         if shutil.which(binary):
             # Find model
             model_path = find_whisper_model()
             if not model_path:
-                return "[transcript unavailable — no whisper model]"
+                raise RuntimeError("No Whisper model found")
 
             try:
                 result = subprocess.run(
@@ -88,12 +95,15 @@ def transcribe_clip(clip_path: Path) -> str:
                 )
                 if result.returncode == 0:
                     text = result.stdout.strip()
-                    if text:
+                    if text and not _NON_SPEECH.fullmatch(text):
                         return text
-            except (subprocess.TimeoutExpired, FileNotFoundError):
-                pass
+                failure = f"{binary} returned no usable transcript (exit {result.returncode})"
+            except subprocess.TimeoutExpired:
+                failure = f"{binary} timed out"
+            except FileNotFoundError:
+                continue
 
-    return "[transcript unavailable — whisper not installed]"
+    raise RuntimeError(failure)
 
 
 def find_whisper_model() -> Path | None:
@@ -191,28 +201,38 @@ def write_profile(
         "reference_clips:",
     ]
 
+    # The profile reader expects each clip and primary transcript on one line.
+    transcripts = [json.dumps(" ".join(text.splitlines()), ensure_ascii=False) for text in transcripts]
     for clip, transcript in zip(clips, transcripts):
         # Use ~ relative path for portability
         rel_path = str(clip["path"]).replace(str(Path.home()), "~")
         lines.append(f"  - path: {rel_path}")
-        # Escape quotes in transcript
-        safe_text = transcript.replace('"', '\\"')
-        lines.append(f'    text: "{safe_text}"')
+        lines.append(f"    text: {transcript}")
 
     # Primary reference clip (first selected)
     if clips:
         primary_path = str(clips[0]["path"]).replace(str(Path.home()), "~")
         lines.append(f"reference_clip: {primary_path}")
         if transcripts:
-            safe_primary = transcripts[0].replace('"', '\\"')
-            lines.append(f'reference_text: "{safe_primary}"')
+            lines.append(f"reference_text: {transcripts[0]}")
 
     lines.append(f"fallback: {fallback}")
     lines.append(f"created: {date.today().isoformat()}")
     if source:
         lines.append(f"source: {source}")
 
-    profile_path.write_text("\n".join(lines) + "\n")
+    # Publish only after the complete profile has flushed and closed successfully.
+    pending = tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=voice_dir, prefix=".profile-", delete=False
+    )
+    pending_path = Path(pending.name)
+    try:
+        with pending:
+            pending.write("\n".join(lines) + "\n")
+        pending_path.replace(profile_path)
+    except BaseException:
+        pending_path.unlink(missing_ok=True)
+        raise
     return profile_path
 
 
@@ -293,7 +313,10 @@ def main():
         print("Transcribing reference clips...")
         for i, c in enumerate(clips):
             print(f"  Transcribing {c['path'].name}...", end=" ", flush=True)
-            text = transcribe_clip(c["path"])
+            try:
+                text = transcribe_clip(c["path"])
+            except RuntimeError as error:
+                sys.exit(f"Error transcribing {c['path'].name}: {error}")
             print(f"done ({len(text)} chars)")
             transcripts.append(text)
 

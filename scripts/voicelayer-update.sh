@@ -70,8 +70,8 @@ Runs on the target Mac. SOURCE_HOME is optional personal runtime data, either:
 
 Environment overrides:
   VOICELAYER_SUPERVISED_BOOTSTRAP=1    supervised legacy bootstrap; local TTY required
-  VOICELAYER_UPDATE_TARGET_SHA         candidate commit for the gate lease; a cask update reads
-                                         it from the fetched zip and refuses a different value
+  VOICELAYER_UPDATE_TARGET_SHA         optional check against the fetched cask zip or the
+                                         checkout's upstream commit
   VOICELAYER_UPDATE_DATA_SOURCE
   VOICELAYER_UPDATE_DATA_MODE
   VOICELAYER_UPDATE_QWEN3_MODEL_REPO
@@ -128,22 +128,6 @@ normalize_source_home() {
         exit 2
     fi
     printf '%s\n' "$source_home"
-}
-
-source_path() {
-    local rel_path="$1"
-    local source_home
-    source_home="$(normalize_source_home "$DATA_SOURCE")"
-    printf '%s/%s' "$source_home" "$rel_path"
-}
-
-rsync_item() {
-    local rel_path="$1"
-    local dest_path="$2"
-    local src_path
-    src_path="$(source_path "$rel_path")"
-    run_cmd mkdir -p "$(dirname "$dest_path")"
-    run_cmd "$RSYNC_BIN" -a --delete "$src_path" "$dest_path"
 }
 
 ensure_command() {
@@ -257,7 +241,11 @@ detect_install_type() {
 package_update_label() {
     case "$(detect_install_type)" in
         git-checkout)
-            printf 'git pull --ff-only && bun install\n'
+            if [[ "$(voicebar_app_update_mode)" == local-build ]]; then
+                printf 'fast-forward a clean checkout before stopping VoiceBar, then bun install\n'
+            else
+                printf 'git pull --ff-only && bun install\n'
+            fi
             ;;
         brew-formula)
             printf '%s upgrade --formula %s\n' "$(bcs_brew_bin)" "$VOICEBAR_FORMULA_NAME"
@@ -382,12 +370,14 @@ print_plan() {
     log "  4. create/update $VENV_DIR and pull the Qwen3 model if missing"
     log "     $(qwen3_model_step_plan)"
     if [[ "$DATA_MODE" != "skip" ]]; then
+        local source_home
+        source_home="$(normalize_source_home "$DATA_SOURCE")" || return 1
         log "  5. rsync personal data:"
-        log "     $(source_path ".voicelayer/voices/") -> $VOICELAYER_HOME/voices/"
-        log "     $(source_path ".voicelayer/voices.json") -> $VOICELAYER_HOME/voices.json"
-        log "     $(source_path ".voicelayer/pronunciation.yaml") -> $VOICELAYER_HOME/pronunciation.yaml"
-        log "     $(source_path ".voicelayer/daemon.secret") -> $VOICELAYER_HOME/daemon.secret"
-        log "     $(source_path ".local/state/voicelayer/stt-vocabulary.json") -> $STATE_HOME/stt-vocabulary.json"
+        log "     $source_home/.voicelayer/voices/ -> $VOICELAYER_HOME/voices/"
+        log "     $source_home/.voicelayer/voices.json -> $VOICELAYER_HOME/voices.json"
+        log "     $source_home/.voicelayer/pronunciation.yaml -> $VOICELAYER_HOME/pronunciation.yaml"
+        log "     $source_home/.voicelayer/daemon.secret -> $VOICELAYER_HOME/daemon.secret"
+        log "     $source_home/.local/state/voicelayer/stt-vocabulary.json -> $STATE_HOME/stt-vocabulary.json"
         log "  6. dedupe VoiceBar, restore F5 remap + autostart, and verify hotkey health"
         log "  7. verify app/cask/formula/process/launchd/sockets and print a green summary"
     else
@@ -395,6 +385,63 @@ print_plan() {
         log "  6. verify app/cask/formula/process/launchd/sockets and print a green summary"
     fi
     log ""
+}
+
+# The gate cannot protect the fast-forward that selects its target. Use the
+# per-worktree Git directory, outside the clean tree. The descriptor survives
+# vl_update_gate's exec into the controller, which waits for the installer.
+# Never unlink the file. Closing the last descriptor releases the lock.
+lock_update_checkout() {
+    local git_dir
+    git_dir="$(git -C "$PACKAGE_ROOT" rev-parse --absolute-git-dir)" && [[ "$git_dir" == /* && -d "$git_dir" ]] || {
+        err "Cannot find the checkout's Git directory. Nothing was stopped."; return 1; }
+    exec 9>>"$git_dir/voicelayer-update.lock" || return 1
+    # Some Python launchers close extra descriptors. Pass a duplicate as stdout.
+    python3 -I -S - >&9 <<'PY'
+import fcntl
+import sys
+
+try:
+    fcntl.flock(sys.stdout.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("ERROR: another update is using this checkout. Nothing was stopped.")
+except OSError as error:
+    sys.exit(f"ERROR: Cannot lock the checkout: {error}. Nothing was stopped.")
+PY
+}
+
+checkout_is_clean() {
+    local changes
+    changes="$(git -C "$PACKAGE_ROOT" status --porcelain --untracked-files=normal --ignore-submodules=none)" &&
+        [[ -z "$changes" ]]
+}
+
+prepare_checkout_target() {
+    local branch remote ref target
+    checkout_is_clean || {
+        err "The checkout has local changes or could not be checked. Nothing was stopped."; return 1; }
+    branch="$(git -C "$PACKAGE_ROOT" symbolic-ref --quiet --short HEAD)" &&
+        remote="$(git -C "$PACKAGE_ROOT" config --get "branch.$branch.remote")" &&
+        ref="$(git -C "$PACKAGE_ROOT" config --get "branch.$branch.merge")" &&
+        [[ -n "$remote" && "$remote" != . && "$ref" == refs/heads/* ]] || {
+        err "The checkout must track a remote branch. Nothing was stopped."; return 1; }
+    # Fetch that branch explicitly so a deleted branch cannot leave a usable stale tracking ref.
+    git -C "$PACKAGE_ROOT" fetch --no-tags -- "$remote" "$ref" &&
+        target="$(git -C "$PACKAGE_ROOT" rev-parse --verify '@{u}^{commit}')" &&
+        [[ "$(git -C "$PACKAGE_ROOT" rev-parse --verify 'FETCH_HEAD^{commit}')" == "$target" ]] &&
+        [[ "$target" =~ ^[0-9a-f]{40}$ ]] || {
+        err "Could not fetch the checkout's upstream commit. Nothing was stopped."; return 1; }
+    if [[ -n "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$VOICELAYER_UPDATE_TARGET_SHA" != "$target" ]]; then
+        err "VOICELAYER_UPDATE_TARGET_SHA does not match upstream commit $target. Nothing was stopped."
+        return 1
+    fi
+    git -C "$PACKAGE_ROOT" merge-base --is-ancestor HEAD "$target" || {
+        err "The checkout is ahead of its remote branch or has diverged. Nothing was stopped."; return 1; }
+    git -C "$PACKAGE_ROOT" merge --ff-only "$target" &&
+        [[ "$(git -C "$PACKAGE_ROOT" rev-parse HEAD)" == "$target" ]] && checkout_is_clean || {
+        err "Could not fast-forward to a clean checkout of $target. Nothing was stopped."; return 1; }
+    export VOICELAYER_UPDATE_TARGET_SHA="$target"
+    log "Update target: checkout commit $target."
 }
 
 warn_if_dirty() {
@@ -550,29 +597,53 @@ run_qwen3_model_step() {
     err "Qwen3 model step failed; continuing with the personal-data and VoiceBar restore."
 }
 
-sync_personal_data() {
+sync_personal_data() (
     if [[ "$DATA_MODE" = "skip" ]]; then
         return
     fi
+    local items=(.voicelayer/voices/ .voicelayer/voices.json .voicelayer/pronunciation.yaml
+        .voicelayer/daemon.secret .local/state/voicelayer/stt-vocabulary.json)
+    local item source
+    source="$(normalize_source_home "$DATA_SOURCE")" || return 1
+    # Fetch every input once, including remote sources. Only the verified local
+    # snapshot can drive --delete, even if the backup disappears mid-transfer.
+    if ! bcs_caller_simulates_commands; then
+        stage="$(mktemp -d "${TMPDIR:-/tmp}/voicelayer-restore.XXXXXXXX")" || return 1
+        trap 'find "$stage" -depth -delete' EXIT
+        mkdir -p "$stage/.voicelayer/voices" "$stage/.local/state/voicelayer" || return 1
+        for item in "${items[@]}"; do
+            run_cmd "$RSYNC_BIN" -a "$source/$item" "$stage/$item" || return 1
+            if [[ "$item" == */ ]]; then
+                [[ -n "$(find "$stage/$item" -type f -size +0c -print -quit)" ]] || {
+                    err "Backup has no voice payload. Existing voices were left untouched."
+                    return 1
+                }
+            elif [[ ! -f "$stage/$item" || -L "$stage/$item" || ! -s "$stage/$item" ]]; then
+                err "Missing or empty backup file: $item"
+                return 1
+            fi
+        done
+        source="$stage"
+    fi
     run_cmd mkdir -p "$VOICELAYER_HOME" "$STATE_HOME"
-    rsync_item ".voicelayer/voices/" "$VOICELAYER_HOME/voices/"
-    rsync_item ".voicelayer/voices.json" "$VOICELAYER_HOME/voices.json"
-    rsync_item ".voicelayer/pronunciation.yaml" "$VOICELAYER_HOME/pronunciation.yaml"
-    rsync_item ".voicelayer/daemon.secret" "$VOICELAYER_HOME/daemon.secret"
-    rsync_item ".local/state/voicelayer/stt-vocabulary.json" "$STATE_HOME/stt-vocabulary.json"
+    for item in "${items[@]}"; do
+        run_cmd "$RSYNC_BIN" -a --delete "$source/$item" "$HOME_DIR/$item" || return 1
+    done
     run_cmd chmod 700 "$VOICELAYER_HOME"
     if [[ -f "$VOICELAYER_HOME/daemon.secret" || "$DRY_RUN" -eq 1 ]]; then
         run_cmd chmod 600 "$VOICELAYER_HOME/daemon.secret"
     fi
-}
+)
 
 update_package() {
     case "$(detect_install_type)" in
         git-checkout)
             ensure_command git
             ensure_command bun
-            warn_if_dirty
-            run_cmd git -C "$PACKAGE_ROOT" pull --ff-only
+            if [[ "${1:-}" != local-build ]]; then
+                warn_if_dirty
+                run_cmd git -C "$PACKAGE_ROOT" pull --ff-only
+            fi
             run_cmd bun install --cwd "$PACKAGE_ROOT"
             ;;
         brew-formula)
@@ -686,7 +757,8 @@ installed_package_version() {
 }
 
 update_voicebar_app() {
-    case "$(voicebar_app_update_mode)" in
+    local mode="${1:-$(voicebar_app_update_mode)}"
+    case "$mode" in
         cask-sync)
             bcs_sync_cask \
                 "$VOICEBAR_CASK_NAME" \
@@ -696,6 +768,11 @@ update_voicebar_app() {
             updater_finish_cask_target || return 1
             ;;
         *)
+            if [[ "$mode" == local-build ]] && ! bcs_caller_simulates_commands &&
+                [[ "$(git -C "$PACKAGE_ROOT" rev-parse HEAD)" != "${VOICELAYER_UPDATE_TARGET_SHA:-}" ]]; then
+                err "The checkout moved away from the update target. Refusing to build a different commit."
+                return 1
+            fi
             run_cmd env "VOICEBAR_CODESIGN_IDENTITY=$VOICEBAR_STABLE_CODESIGN_IDENTITY" bash "$PACKAGE_ROOT/flow-bar/build-app.sh" "${BUILD_APP_ARGS[@]+"${BUILD_APP_ARGS[@]}"}"
             ;;
     esac
@@ -768,6 +845,7 @@ verify_voicebar_hotkey_health() {
 
 repair_and_verify_voicebar_hotkey_path() {
     local dedupe_args=(--apply)
+    local dedupe_status
     local health_args=()
 
     if [[ "$NO_STOP" -eq 1 ]]; then
@@ -778,7 +856,11 @@ repair_and_verify_voicebar_hotkey_path() {
     fi
     dedupe_args+=(--no-relaunch)
 
-    run_cmd bash "$PACKAGE_ROOT/scripts/voicelayer-dedupe-voicebar.sh" "${dedupe_args[@]}"
+    run_cmd bash "$PACKAGE_ROOT/scripts/voicelayer-dedupe-voicebar.sh" "${dedupe_args[@]}" || {
+        dedupe_status=$?
+        [[ "$dedupe_status" -eq 3 ]] || return "$dedupe_status"
+        printf '%s\n' "Warning: VoiceBar backup cleanup was incomplete. Continuing with F5 repair." >&2
+    }
     run_cmd bash "$PACKAGE_ROOT/scripts/install-voicebar-f5-hidutil.sh"
     if [[ "$NO_STOP" -eq 0 && "$NO_RELAUNCH" -eq 0 ]]; then
         run_cmd bash "$PACKAGE_ROOT/scripts/install-voicebar-autostart.sh" --reload
@@ -809,6 +891,7 @@ launchd_service_loaded() {
 }
 
 verify_voicebar_stack() {
+    local mode="${1:-cask-sync}"
     local cask_name app_version cask_version formula_version formula_offered package_version offered
     local formula_status=0
     local expect_running=1
@@ -818,28 +901,35 @@ verify_voicebar_stack() {
         expect_running=0
     fi
 
-    cask_name="$(bcs_cask_name "$VOICEBAR_CASK_NAME")"
     app_version="$(bcs_app_bundle_version "$VOICEBAR_CANONICAL_APP")"
-    cask_version="$(bcs_cask_registered_version "$cask_name")"
+    offered=""
+    if [[ "$mode" != local-build ]]; then
+        cask_name="$(bcs_cask_name "$VOICEBAR_CASK_NAME")"
+        cask_version="$(bcs_cask_registered_version "$cask_name")"
+        offered="$(bcs_tap_offered_version "$VOICEBAR_CASK_NAME")"
+    fi
     formula_version="$(bcs_formula_version "$VOICEBAR_FORMULA_NAME")" || formula_status=$?
     formula_offered=""
     if [[ "$formula_status" -eq 0 && -n "$formula_version" ]]; then
         formula_offered="$(formula_offered_version || true)"
     fi
     package_version="$(installed_package_version)"
-    offered="$(bcs_tap_offered_version "$VOICEBAR_CASK_NAME")"
 
     log ""
     log "VoiceLayer sync summary"
     log "  INFO  global package: $PACKAGE_NAME ${package_version:-Unavailable}"
 
-    check_row "tap offer" "$([[ -n "$offered" ]] && printf 0 || printf 1)" \
-        "${offered:-could not read the tapped cask}"
+    if [[ "$mode" != local-build ]]; then
+        check_row "tap offer" "$([[ -n "$offered" ]] && printf 0 || printf 1)" \
+            "${offered:-could not read the tapped cask}"
+        check_row "cask ledger" "$([[ -n "$cask_version" && ( -z "$offered" || "$cask_version" = "$offered" ) ]] && printf 0 || printf 1)" \
+            "${cask_version:-not registered with brew}"
+    fi
     check_row "app bundle" "$([[ -n "$app_version" && ( -z "$offered" || "$app_version" = "$offered" ) ]] && printf 0 || printf 1)" \
         "${app_version:-not installed} ($VOICEBAR_CANONICAL_APP)"
-    check_row "cask ledger" "$([[ -n "$cask_version" && ( -z "$offered" || "$cask_version" = "$offered" ) ]] && printf 0 || printf 1)" \
-        "${cask_version:-not registered with brew}"
-    if [[ "$formula_status" -ne 0 ]]; then
+    if [[ "$mode" == local-build && "$formula_status" -eq 2 ]]; then
+        log "  SKIP  formula: Homebrew is unavailable"
+    elif [[ "$formula_status" -ne 0 ]]; then
         check_row "formula" 1 "could not determine active formula identity for $VOICEBAR_FORMULA_NAME"
     elif [[ -n "$formula_version" ]]; then
         check_row "formula" "$([[ -n "$formula_offered" && "$formula_version" = "$formula_offered" ]] && printf 0 || printf 1)" \
@@ -1045,7 +1135,7 @@ updater_installed_app_commit() {
 print_target_preview() {
     local offered repo cask_file zip
     [[ "$(voicebar_app_update_mode)" == cask-sync ]] || {
-        log "TARGET COMMIT: the commit the checkout builds (a real run needs VOICELAYER_UPDATE_TARGET_SHA)"; return 0; }
+        log "TARGET COMMIT: a real run fetches the upstream commit and fast-forwards a clean checkout before stopping VoiceBar"; return 0; }
     if bcs_brew_bin >/dev/null 2>&1 && offered="$(bcs_tap_offered_version "$VOICEBAR_CASK_NAME")" && [[ -n "$offered" ]] &&
        repo="$(bcs_tap_repo_path "$(bcs_cask_tap "$VOICEBAR_CASK_NAME")")" &&
        zip="$(bcs_brew --cache --cask "$VOICEBAR_CASK_NAME" 2>/dev/null)" && [[ -n "$zip" ]]; then
@@ -1125,6 +1215,7 @@ PYVERSION
 }
 
 main() {
+    local app_mode
     parse_args "$@"
     validate_args
     print_plan
@@ -1151,7 +1242,8 @@ main() {
     if [[ "$DATA_MODE" != "skip" ]]; then
         ensure_command "$RSYNC_BIN"
     fi
-    case "$(voicebar_app_update_mode)" in
+    app_mode="$(voicebar_app_update_mode)"
+    case "$app_mode" in
         cask-sync)
             if [[ "$DRY_RUN_COMMANDS" != "1" ]]; then
                 bcs_require_brew || exit 1
@@ -1159,12 +1251,14 @@ main() {
             ;;
     esac
 
-    if [[ "$(voicebar_app_update_mode)" = cask-sync && -z "${VOICELAYER_INSTALL_OPERATION:-}" ]]; then
-        preflight_cask_download || return 1
-    elif [[ -z "${VOICELAYER_INSTALL_OPERATION:-}" && -z "${VOICELAYER_UPDATE_TARGET_SHA:-}" && "$DRY_RUN_COMMANDS" != "1" ]]; then
-        # A local build stamps the commit git pull lands on; nothing here can know it yet.
-        err "A checkout build needs the commit it will build: git -C $(quote_arg "$PACKAGE_ROOT") fetch, then rerun with VOICELAYER_UPDATE_TARGET_SHA=\"\$(git -C $(quote_arg "$PACKAGE_ROOT") rev-parse @{u})\". Nothing was stopped."
-        return 1
+    if [[ -z "${VOICELAYER_INSTALL_OPERATION:-}" ]]; then
+        if [[ "$app_mode" == cask-sync ]]; then
+            preflight_cask_download || return 1
+        elif [[ "$app_mode" == local-build && "$DRY_RUN_COMMANDS" != "1" ]]; then
+            lock_update_checkout || return 1
+            # Do not let Git or its credential helpers keep the lock alive.
+            prepare_checkout_target 9<&- || return 1
+        fi
     fi
 
     if [[ "$DRY_RUN_COMMANDS" != "1" ]]; then
@@ -1176,10 +1270,10 @@ main() {
         log "[update-gate] Simulation: would request drain and wait for idle before mutation (no lease taken)."
     fi
     if [[ -n "${VOICELAYER_UPDATE_PINNED_OFFER:-}" ]]; then updater_validate_offer || return 1; fi
-    update_package
+    update_package "$app_mode"
     # The package step can take minutes; the cask install must still be the pinned offer.
     updater_recheck_pinned_offer || return 1
-    update_voicebar_app
+    update_voicebar_app "$app_mode"
     # Dedupe may move the original QA bundle into backup. Only a canonical app
     # that passed the existing identity/signature check may replace that target.
     if [[ -n "${VOICELAYER_GATE_RESTORE_APP:-}" ]] && ! voicebar_cask_repair_needed; then
@@ -1192,7 +1286,7 @@ main() {
     sync_personal_data
     repair_and_verify_voicebar_hotkey_path
     if [[ "$DRY_RUN_COMMANDS" != "1" ]]; then
-        verify_voicebar_stack
+        verify_voicebar_stack "$app_mode"
     fi
     log "VoiceLayer update complete."
 }

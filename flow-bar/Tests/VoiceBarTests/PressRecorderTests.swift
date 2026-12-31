@@ -275,6 +275,124 @@ final class PressRecorderTests: XCTestCase {
         XCTAssertFalse(microphone.isOpen)
     }
 
+    /// He stopped speaking, then let go: the microphone closes at once instead of after 250 ms.
+    func testTheMicrophoneClosesSoonWhenHeWasAlreadyQuiet() throws {
+        var sound = MadeUpSound(room: -60)
+        sound.add(200, nil); sound.speak(1000, -20); sound.add(5000, nil)
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        microphone.room = sound.pcm
+        var best = TimeInterval.infinity
+        for take in ["a", "b", "c"] { // The best of three, so a busy Mac does not decide.
+            let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: take, keepEarlySound: true)))
+            XCTAssertTrue(hear(1500, recorder, take))
+            let released = Date()
+            recorder.stop(takeID: take)
+            XCTAssertTrue(wait { !microphone.isOpen })
+            best = min(best, Date().timeIntervalSince(released))
+            reader.readFrames()
+            XCTAssertEqual(reader.reason, "stopped")
+            XCTAssertEqual(reader.samples, Array(sound.pcm.prefix(reader.samples.count)), "every sample, in order")
+            XCTAssertGreaterThanOrEqual(reader.tailMs ?? 0, 80)
+            XCTAssertEqual(reader.spokeOn, false)
+        }
+        XCTAssertLessThan(best, 0.18)
+    }
+
+    /// A daemon from before w146 looks for the key's click in the last 350 ms, whatever the wait was.
+    func testADaemonThatDoesNotKnowTheShortWaitGetsTheOldOne() throws {
+        for speaksOn in [false, true] {
+            var sound = MadeUpSound(room: -60)
+            sound.add(200, nil); sound.speak(speaksOn ? 6000 : 1000, -20); sound.add(5000, nil)
+            let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+            microphone.room = sound.pcm
+            var tails: [Int] = []
+            for take in ["a", "b", "c"] { // The best of three, so a busy Mac does not decide.
+                let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: take, keepEarlySound: true), readsTail: false))
+                XCTAssertTrue(hear(1500, recorder, take))
+                recorder.stop(takeID: take)
+                XCTAssertTrue(wait { !microphone.isOpen })
+                reader.readFrames()
+                XCTAssertEqual(reader.samples, Array(sound.pcm.prefix(reader.samples.count)))
+                tails.append(try XCTUnwrap(reader.tailMs))
+            }
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(tails.min()), 230, "speaks on: \(speaksOn)")
+            XCTAssertLessThan(try XCTUnwrap(tails.min()), 400, "speaks on: \(speaksOn)")
+        }
+    }
+
+    /// He let go inside his last word, which goes on for another 300 ms.
+    func testAWordThatEndsAfterTheReleaseIsInTheRecording() throws {
+        var sound = MadeUpSound(room: -60)
+        sound.add(200, nil); sound.speak(1500, -20)
+        let end = sound.samples.count
+        sound.add(3000, nil)
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        microphone.room = sound.pcm
+        let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+        XCTAssertTrue(hear(end / 16 - 300, recorder, "a"))
+        recorder.stop(takeID: "a")
+        reader.readFrames()
+        XCTAssertGreaterThanOrEqual(reader.samples.count, end)
+        XCTAssertEqual(reader.samples, Array(sound.pcm.prefix(reader.samples.count)))
+        XCTAssertEqual(reader.spokeOn, true, "nothing after his release is a key's click")
+    }
+
+    /// He presses again while the first take still waits for his last word.
+    func testASecondPressDuringALongWaitEndsItAndLosesNothing() throws {
+        var sound = MadeUpSound(room: -60)
+        sound.add(200, nil); sound.speak(6000, -20)
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        microphone.room = sound.pcm
+        let first = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "a", keepEarlySound: true)))
+        XCTAssertTrue(hear(1500, recorder, "a"))
+        recorder.stop(takeID: "a")
+        usleep(100_000)
+        let second = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: "b", keepEarlySound: true)))
+        XCTAssertEqual(first.readFrames().reason, "stopped")
+        XCTAssertTrue(hear(300, recorder, "b"))
+        recorder.stop(takeID: "b")
+        second.readFrames()
+        XCTAssertEqual(microphone.opens, 1)
+        let both = first.samples + second.samples
+        XCTAssertEqual(both, Array(sound.pcm.prefix(both.count)), "the second take begins where the first one ends")
+        XCTAssertLessThan(first.tailMs ?? 999, 600)
+    }
+
+    /// Escape while the microphone still waits for his last word. Without it this take would wait 600 ms.
+    func testACancelDuringTheWaitClosesTheMicrophone() throws {
+        var sound = MadeUpSound(room: -60)
+        sound.add(200, nil); sound.speak(6000, -20)
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        microphone.room = sound.pcm
+        var tails: [Int] = []
+        for take in ["a", "b", "c"] { // The best of three, so a busy Mac does not decide.
+            let reader = try XCTUnwrap(RecorderReader(recorder.claim(press: try press(recorder), takeID: take, keepEarlySound: true)))
+            XCTAssertTrue(hear(1500, recorder, take))
+            recorder.stop(takeID: take)
+            usleep(100_000)
+            recorder.stop(takeID: take, keepTail: false)
+            XCTAssertTrue(wait { !microphone.isOpen })
+            reader.readFrames()
+            XCTAssertEqual(reader.reason, "stopped")
+            XCTAssertEqual(reader.samples, Array(sound.pcm.prefix(reader.samples.count)), "what he said is still there")
+            tails.append(try XCTUnwrap(reader.tailMs))
+        }
+        XCTAssertLessThan(try XCTUnwrap(tails.min()), 400)
+    }
+
+    func testLateFetchAfterReleaseOrCancelNeverOpensADeferredTake() throws {
+        let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
+        for keepTail in [true, false] {
+            let id = String(keepTail)
+            let source = try XCTUnwrap(recorder.claim(press: nil, takeID: id, keepEarlySound: false))
+            recorder.stop(takeID: id, keepTail: keepTail)
+            let before = Date()
+            XCTAssertNil(RecorderReader(source))
+            XCTAssertLessThan(Date().timeIntervalSince(before), 3, "must close before the reader times out")
+            XCTAssertEqual(microphone.opens, 0)
+        }
+    }
+
     func testNothingOpensOverASpeakerBeforeTheDaemonHasMadeItQuiet() throws {
         let microphone = PacedMicrophone(), recorder = try makeRecorder(microphone)
         let source = recorder.claim(press: nil, takeID: "a", keepEarlySound: false)
@@ -284,6 +402,26 @@ final class PressRecorderTests: XCTestCase {
         reader.readFrames { $0.samples.count > 1000 }
         XCTAssertEqual(microphone.opens, 1)
         XCTAssertEqual(reader.ready?["from"] as? String, "record")
+    }
+
+    func testPermissionLostBetweenClaimAndOpenReportsNothingOnce() throws {
+        for early in [true, false] {
+            let microphone = PacedMicrophone(), lock = NSLock()
+            var checks = 0, ends: [PressRecordingEnd] = []
+            let recorder = try makeRecorder(microphone, mayOpen: {
+                lock.withLock { checks += 1; return checks == 1 }
+            })
+            recorder.onEnded = { id, end in
+                XCTAssertEqual(id, "a")
+                lock.withLock { ends.append(end) }
+            }
+            let source = try XCTUnwrap(recorder.claim(press: nil, takeID: "a", keepEarlySound: early))
+            if !early { XCTAssertNil(RecorderReader(source)) }
+            XCTAssertTrue(wait { lock.withLock { !ends.isEmpty } })
+            recorder.shutdown() // Drain the queued claim as well as the failed open.
+            XCTAssertEqual(lock.withLock { ends }, [.nothing])
+            XCTAssertEqual(microphone.opens, 0)
+        }
     }
 
     func testNoPermissionOrADisabledMicrophoneOpensNothing() throws {

@@ -133,16 +133,24 @@ describe("voice_ask heartbeat starts with the flow", () => {
 
   it("stops when the call is cancelled mid-wait", async () => {
     const abort = new AbortController();
-    awaitSpy.mockImplementation(() => new Promise<void>(() => {}));
+    const playback = latch();
+    awaitSpy.mockImplementation(() => playback.promise);
     spies.push(spyOn(tts, "speak").mockResolvedValue(prompt()));
     const pending = handleConverse(
       { message: "Cancel me while waiting", timeout_seconds: 30 },
       ctx({ disconnectSignal: abort.signal }),
     );
-    await Bun.sleep(TICK * 4);
-    expect(stages(events)).toContain("waiting");
-    abort.abort();
-    await Promise.race([pending, Bun.sleep(1000)]);
+    try {
+      await Bun.sleep(TICK * 4);
+      expect(stages(events)).toContain("waiting");
+      abort.abort();
+      // Prove disconnect stops progress while playback is still blocked.
+      await expectSilentAfterEnd();
+    } finally {
+      abort.abort();
+      playback.resolve();
+      await pending;
+    }
     await expectSilentAfterEnd();
   });
 

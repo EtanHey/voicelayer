@@ -2,42 +2,44 @@
   "complete": true,
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
-    "formal/list-delivery/ListDelivery.tla": "4705f326198473ae90ac370e9100bbef07ca5dbb43147344a1aa726c45267832",
-    "formal/list-delivery/checks.json": "cccabb28c3fe3b97b7277597c1586882e88a75535ce5bcaf9cd47328e0172e6b",
+    "formal/list-delivery/ListDelivery.tla": "2c64826bf32628bcd5b9dc5e28b8797e9d34dbe119c0ea796c39b8e0d261b126",
+    "formal/list-delivery/checks.json": "f1909f18497aa5513076a2341fb6015b1b154cbd0cfc96d33b9263c60790cbaf",
     "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
-    "formal/list-delivery/LateAX.cfg": "1ebdd47e505518ed43cfaf7de75e63d3bb143f6f328a61ec1042eddefa485291",
-    "formal/list-delivery/Silent.cfg": "f3f3e959640f427173516eea695279665e8e9b97e21f7d51b97f962663ea4ca3",
-    "formal/list-delivery/FocusGeneration.cfg": "08d9ebc4fe41de41c1f12b7aaf8133714e356960d6246bb3bf265bac67f81604",
-    "formal/list-delivery/Serialized.cfg": "b3985c42de8e3dd14c6c41f5f9b762bdad711fb4d8e82c7f96e104bb9fe11926",
-    "formal/list-delivery/FallbackUnguarded.cfg": "4e122afe2a492b164584e425ecb51629d9f85f63817f05a13b927feb6f551ecd",
-    "formal/list-delivery/PlainList.cfg": "a4d1c2bfe39e44a365251554dbcd9b3c4cf1110572e5690f15f87819bd2e7c03",
-    "formal/list-delivery/LateMain.cfg": "a8f1f8ba1321c4bedafb744a131674bbf5a04031b4f4c767e2696338f53105b0",
-    "formal/list-delivery/NoQuitReceipt.cfg": "58ff86692d316f1998db0964064ee5ba5dfcf45c5e77d82e2dfcdc0d1a7ef52b",
-    "formal/list-delivery/BatchUnguarded.cfg": "82a25c2893eb42809ec562c3c77f14e6f97523e319d0c5c7906303df2a9da93c",
-    "formal/list-delivery/FirstUnguarded.cfg": "c9ca38e835e6a820b8ca37883e91d9fd71009d10caf18060a88791dd6922c901",
-    "formal/list-delivery/Async.cfg": "2e83ce1b7bdb15856670f03d05ddacc9c2493b321d4db62e30a25a29ecc4b3a2",
-    "formal/list-delivery/TwoReceipts.cfg": "8b5014e2d2caf8a636375e121b729fa8512e790de5a01855976ac550baf9f539",
-    "formal/list-delivery/CheckAwaitPost.cfg": "baed19f89892e099582d45d497ad1c18f7ee10780ca0670d6a5e9885903113a4",
-    "formal/list-delivery/PreBreak.cfg": "49a78ed5c5759f4b338cc1ca34dec2688226836fea892a2b30ad814c3d4c7544",
-    "formal/list-delivery/Plain.cfg": "8c13815c609a972dd28aec9a580c7c7566ce5e6c65d3da2ace9a23191bbd39ad",
-    "formal/list-delivery/NoDeadline.cfg": "9b845c617889e3ecb408678b1e6729c4f55420f58cd637ebf7d16549da872763",
-    "formal/list-delivery/Queued.cfg": "3070e9b8732d2b1dadacfac717a3a1fa750c035bf0a96ba4493d0c1936389e16",
-    "formal/list-delivery/BlockRecording.cfg": "f1ac5e3b136f3775f10657af6b8fb337da7b8e57446eecc50ebf40b366f6bf8a",
-    "formal/list-delivery/DropSlow.cfg": "7e0a1c0ef8d26b8f0b997e6180f07786579d245678a6149e0b75e798baddc4f7",
-    "formal/list-delivery/LateRead.cfg": "d0710f187b21bea0f0894cc862757c666b4b10624adc761c3ebe0317fe130b72",
-    "formal/list-delivery/ForeignRead.cfg": "2963594b937fe98f57a061094236df12ff0bacbf2c60980cf315c5edfa3ff346",
-    "formal/list-delivery/Stale.cfg": "0749e10d67bbe5d8c25651e4e7e6c9547f617c3e34be4afe356e78118ac5f9f9",
-    "formal/list-delivery/MainWait.cfg": "a547cd42f654a534a2329f552d0060f8148c5e7111e6c3232f277a439754d747",
-    "formal/list-delivery/PartialUnsupported.cfg": "66953b494b95edb7004cca0d80fa4b4c746f0e303df45da973310bdf6acb1c06",
-    "formal/list-delivery/DrainWorker.cfg": "6687bc666fdb2d168dae34da1b0e8e946e264de1e38cfe462f11e5697a5f63db",
-    "formal/list-delivery/ThreeSegments.cfg": "78e1601a881f57138c717553059b3cfaa1f91d637b8af171d6470ff5e04da7b7",
-    "formal/list-delivery/DropUnknown.cfg": "6da7a8a2221904f0fae240de7d28a70252acd111d84a5b0b6259947eaaf2acb0",
-    "formal/list-delivery/PartialPosted.cfg": "5e98845117fb0be8b31de62c6401aa4dd7f2355b58b5d2bd048f6322fc995b42",
-    "formal/list-delivery/LegacyPartial.cfg": "3b5e5c564185bc45df1be665dc01f626f79e91b11782202ce43bc26c3fc2f6de",
-    "formal/list-delivery/AgedCheck.cfg": "f72379708b9e5a60cdf6bc3b74a546d66158e32d78209f570dfc631e8f577456",
+    "formal/list-delivery/LateAX.cfg": "11f8fe8ae1d2ead2c58b73177661aa15e75d2c8b88ae994b343ee616e052396f",
+    "formal/list-delivery/Silent.cfg": "ad9300b1848e59e059c3746a11a8e1eadf23ffce7c5bb2db1cc3827a36a2e501",
+    "formal/list-delivery/FocusGeneration.cfg": "3ed1db0ae253560bbcfb458e53b208475bd1aa1b3499b1804e41eda0f310b203",
+    "formal/list-delivery/Serialized.cfg": "0dd8ace1d98e9e792077a3307eb920616ad36ad6a81c4832c85d638ee5dc037a",
+    "formal/list-delivery/FallbackUnguarded.cfg": "3aec360c45adfce61ea4e3dba5885aedf02152f6c9efe9580c69ccc6b61b9c16",
+    "formal/list-delivery/PlainList.cfg": "7618c52c62976ba7662f013a8860bc0cfc970bed52754d71d9c8a545a7c0a751",
+    "formal/list-delivery/LateMain.cfg": "418b133bfff6b16a99408d5ae6e6f1fd0cfe5469d98ba859adca74b655ac0f29",
+    "formal/list-delivery/NoQuitReceipt.cfg": "aec894f62879767f08fedb16d35a18ffe99e467fc17f278de2dc66b585f75aa5",
+    "formal/list-delivery/BatchUnguarded.cfg": "99204134bebe1ca40f88f5f5fe8eaa745af2158066045eadeab162101d6c6e0a",
+    "formal/list-delivery/FirstUnguarded.cfg": "aaabca0351ce1858ce73ff1dba8058994684cb1a91c300fd74036c206a7d43f3",
+    "formal/list-delivery/Async.cfg": "df1f90d47513a6ff4bc03cafbce6f5f16f78d002eb961820b33570d32ecc434e",
+    "formal/list-delivery/TwoReceipts.cfg": "fb3bb976924e38bd761a510f7cb14d4004cf4c8d4e8a36565013404fc0298d66",
+    "formal/list-delivery/CheckAwaitPost.cfg": "37c8ea21e1f1fb6b70b7c7b9d0d7dfa59f4f877152b5d69682c22b11852a4130",
+    "formal/list-delivery/PreBreak.cfg": "8381fbc9ffdd3f2894c1672e0aaf609d1ca33dbbd2c787aab97c956469e984b5",
+    "formal/list-delivery/Plain.cfg": "e33f68821a1499d594de5f967c0fe5467edfcf45603a71b4330037992a243263",
+    "formal/list-delivery/LeadIn.cfg": "3328648546e6f3cafa6cf6ac68ec1b637790d6aa298ff5d7b5f200cf17807e7d",
+    "formal/list-delivery/NoDeadline.cfg": "93a74022fe4b6d60202aadb6391ded7be429fd97bdebe18ce2779c338d3dcb89",
+    "formal/list-delivery/Queued.cfg": "02f0feed16ed413a503d90a1e2d280d5010912e0acb07f38be4ec549754069fc",
+    "formal/list-delivery/BlockRecording.cfg": "946a36fd6aabb5376215e120bac6b1a714a253f1d35aa6690685590e9258ee40",
+    "formal/list-delivery/DropSlow.cfg": "692a301a50cc202d26d23d0947f43faab6bc811a85d91ef9b792c3ff7e949556",
+    "formal/list-delivery/LateRead.cfg": "a0caf3c2f345afee2b593ed53bb5df256ebf2307b664c0df2733717d89ae1d3a",
+    "formal/list-delivery/ForeignRead.cfg": "7171c1b72afad74b8fa0aff1831d4f85e5bc1e54f463597166cc3e2eb1312dca",
+    "formal/list-delivery/Stale.cfg": "7d0dc942b6e310d817800e6f102ba7c4d0c542b407e8ad1ce02bdfd6321afbba",
+    "formal/list-delivery/MainWait.cfg": "ecbb43c3550a2c66945dbae0acdbdb96006849800659e14702737f9084027464",
+    "formal/list-delivery/PartialUnsupported.cfg": "d12b49a15a548dcd971bb86430ec92b3db0391f0ab011be8e13c6b9514d0f940",
+    "formal/list-delivery/DrainWorker.cfg": "ce658ea5165baf9bb6be916bda43a11de3efa9d0afeaf496a7e1daf725a5038b",
+    "formal/list-delivery/LeadInFallback.cfg": "c33a809e1ee0b2b55e326b00886927c9d5ce6b185611c0e3f22076e11e6964ff",
+    "formal/list-delivery/ThreeSegments.cfg": "d867e62903349f927dfe246b95c196e311cc25610d533cc836134079f1764451",
+    "formal/list-delivery/DropUnknown.cfg": "de1aeabbc9b375442cb906119e1ffd283e3a43cda413e68ea80783c11797ca8a",
+    "formal/list-delivery/PartialPosted.cfg": "6f0e9f260cd97d2371857f9d84965057aa98d5c87cca2dec6f3444b29a401fcc",
+    "formal/list-delivery/LegacyPartial.cfg": "abcfc42bdd0ef28309da3c865238785d10ccef2d6728d872fc933262c5119120",
+    "formal/list-delivery/AgedCheck.cfg": "0381919437a42b77711043e255314aa12730228445f1bbf4a6ff20d3559ffc69",
     "formal/list-delivery/check.sh": "4864496b21f4edb9293be442fae78c38c5dcf1b96f40bf538b5ac5ffd5b1b0fd",
-    "formal/list-delivery/README.md": "35277702fdcde3497becf4f73e8667f89b843d6ecfd0dd05856ff3ab9e6d44ce",
+    "formal/list-delivery/README.md": "56880db4e1a648eab5dd8fca9afaa52839a87cdea713894ba597ddc34cf385fc",
     "formal/tlc_support.py": "949e373ef7cd513ba3a3250d70b752eaa6f7fc67d28cb9ddfc289a2bd8feed20",
     "formal/tlc.lock.json": "3e37914f1398c6073444c37c6c8df70eb3030c14d269e808791e1d1b25467d34",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
@@ -88,6 +90,9 @@
     "NoAXAfterExpiry": [
       "LateAX",
       "LateRead"
+    ],
+    "NoBlindBatch": [
+      "LeadInFallback"
     ]
   },
   "graphHashes": {},
@@ -137,24 +142,24 @@
       "kind": "invariant",
       "target": "SlowNeverLoses",
       "status": "EXPECTED_FAIL",
-      "generated": 809591,
-      "distinct": 84676
+      "generated": 759844,
+      "distinct": 78307
     },
     "DropUnknown": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NoLostCharacter",
       "status": "EXPECTED_FAIL",
-      "generated": 248159,
-      "distinct": 27121
+      "generated": 249415,
+      "distinct": 27598
     },
     "FallbackUnguarded": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NoPostToChangedApp",
       "status": "EXPECTED_FAIL",
-      "generated": 545319,
-      "distinct": 59260
+      "generated": 526899,
+      "distinct": 56328
     },
     "FirstUnguarded": {
       "role": "mutant",
@@ -169,8 +174,8 @@
       "kind": "invariant",
       "target": "NoLostCharacter",
       "status": "EXPECTED_FAIL",
-      "generated": 445962,
-      "distinct": 53620
+      "generated": 466205,
+      "distinct": 58235
     },
     "LateAX": {
       "role": "mutant",
@@ -233,8 +238,8 @@
       "kind": "invariant",
       "target": "NoLostCharacter",
       "status": "EXPECTED_FAIL",
-      "generated": 249702,
-      "distinct": 27446
+      "generated": 248511,
+      "distinct": 27171
     },
     "Stale": {
       "role": "mutant",
@@ -265,8 +270,8 @@
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 991461,
-      "distinct": 85040
+      "generated": 949949,
+      "distinct": 81576
     },
     "Plain": {
       "role": "positive",
@@ -330,7 +335,23 @@
       "target": "NoAXAfterExpiry",
       "status": "EXPECTED_FAIL",
       "generated": 103980,
-      "distinct": 12560
+      "distinct": 12559
+    },
+    "LeadIn": {
+      "role": "positive",
+      "kind": "pass",
+      "target": null,
+      "status": "PASS",
+      "generated": 1527073,
+      "distinct": 132416
+    },
+    "LeadInFallback": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "NoBlindBatch",
+      "status": "EXPECTED_FAIL",
+      "generated": 326877,
+      "distinct": 35595
     }
   }
 }

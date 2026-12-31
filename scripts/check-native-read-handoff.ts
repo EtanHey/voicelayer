@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { Readable } from "node:stream";
+import { checkHandoff } from "./native-read-handoff";
 
 if (process.argv[2] === "--relay") {
   const helper = Bun.spawn([process.env.READ_HANDOFF_HELPER!, "--muted", "--handoff-fixture"], {
@@ -83,40 +84,8 @@ try {
   } finally {
     await player.close();
   }
-  const events = readFileSync(trace, "utf8").trim().split("\n").map(line => {
-    const [phase, id, uptimeOrEpoch, audibleUptime] = line.split(" ");
-    const timeMs = phase === "audible" ? audibleUptime : uptimeOrEpoch;
-    const at = Number(timeMs);
-    assert(timeMs && Number.isFinite(at), `Missing helper uptime timestamp in ${line}`);
-    return [`${phase} ${id}`, at] as const;
-  });
-  const times = new Map(events);
-  const render = times.get("rendered 1"), scheduled = times.get("scheduled 2");
-  const drain = times.get("drained 1"), audible = times.get("audible 2");
-  assert(render !== undefined && scheduled !== undefined && drain !== undefined && audible !== undefined, JSON.stringify(events));
-  const submissionDelay = scheduled - render;
-  const drainMargin = drain - scheduled;
-  const playbackGap = audible - drain;
-  // The adjacent one-frame fences play in order on one node (0.021 ms apart
-  // at 48 kHz). We timestamp their .dataPlayedBack callbacks, which already
-  // include device latency and can be stamped out of order (-0.02 ms on hosted CI).
-  // Hosted callback delays are not bounded, so allow just under one 512-frame render
-  // cycle (10.7 ms). Real overlap would skip the fixture's 100 ms tail and still fail.
-  const callbackOrderAllowanceMs = 10;
   const hosted = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
-  // One of 81 hosted submissions took 50.27 ms, with two more at 45.77 and 47.04.
-  // Allow hosted jitter while staying below the fixture's 100 ms pre-drain tail.
-  const submissionBudgetMs = hosted ? 80 : 50;
-  const playbackGapBudgetMs = hosted ? 150 : 50;
-  console.log(`Native read handoff: render-to-scheduled ${submissionDelay.toFixed(2)} ms, ` +
-    `scheduled-to-drain ${drainMargin.toFixed(2)} ms, drain-to-audible ${playbackGap.toFixed(2)} ms ` +
-    `(${submissionBudgetMs} ms submission budget, ${playbackGapBudgetMs} ms gap budget, ${hosted ? "GitHub-hosted runner" : "standard"})`);
-  assert(submissionDelay >= 0 && submissionDelay <= submissionBudgetMs,
-    `Ready successor missed the ${submissionBudgetMs} ms submission budget`);
-  assert(drainMargin > 0, "Ready successor waited for the preceding device drain");
-  assert(playbackGap >= -callbackOrderAllowanceMs && playbackGap <= playbackGapBudgetMs,
-    `Expected drain-to-audible callback gap between -${callbackOrderAllowanceMs} and ${playbackGapBudgetMs} ms, ` +
-    `got ${playbackGap.toFixed(3)} ms`);
+  console.log(checkHandoff(readFileSync(trace, "utf8").trim().split("\n"), hosted));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

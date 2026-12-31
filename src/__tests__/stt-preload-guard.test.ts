@@ -142,7 +142,7 @@ test.each(["empty", "populated"] as const)("inherited %s cache skips neutral exe
     }
     // Keep the marker bounded regardless of the host's model inventory.
     writeFileSync(join(cachedRoot, "stt-kernel-verified.json"), JSON.stringify({
-      policy: "native-stt-parakeet-weights-v3", roots: [cachedRoot], runtimes, weights,
+      policy: "native-stt-parakeet-weights-engine-ports-v4", roots: [cachedRoot], runtimes, weights,
     }));
     process.env.VOICELAYER_TEST_STT_GUARD_ROOT = cachedRoot;
     process.env.VOICELAYER_PARAKEET_MODEL = model;

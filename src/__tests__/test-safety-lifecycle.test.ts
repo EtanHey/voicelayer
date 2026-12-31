@@ -32,7 +32,7 @@ describe("TTS fixture subprocess isolation", () => {
       describe: (_name: string, body: () => void) => body(), it() {},
       beforeEach: (hook: () => void) => hooks.before.push(hook),
       afterEach: (hook: () => Promise<void>) => hooks.after.push(hook),
-      unlinkSync() {}, writeFileSync() {},
+      unlinkSync() {}, writeFileSync() {}, useFixtureEdgePython() {},
       loadTts: async () => {
         if (fault === "import") throw Error("missing TTS dependency");
         return {

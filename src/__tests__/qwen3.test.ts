@@ -6,8 +6,20 @@ import {
   afterEach,
   spyOn,
 } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "fs";
+import { TEST_TMP } from "./setup/test-tmp";
 import { join } from "path";
+import { withChildFixtureEnv } from "./setup/child-env";
+
+// Restore the preload's redirect: deleting it would send later suites to the resident token.
+const TOKEN_KEYS = ["VOICELAYER_TTS_DAEMON_SECRET_FILE", "VOICELAYER_TTS_AUTH_TOKEN_FILE"] as const;
+const foundTokenEnv = TOKEN_KEYS.map(key => process.env[key]);
+function restoreTokenEnv(): void {
+  TOKEN_KEYS.forEach((key, i) => {
+    if (foundTokenEnv[i] === undefined) delete process.env[key];
+    else process.env[key] = foundTokenEnv[i];
+  });
+}
 
 // Real subprocesses: standalone p95 <= 30 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
@@ -227,8 +239,7 @@ describe("isDaemonHealthy", () => {
       });
     } finally {
       fetchSpy.mockRestore();
-      delete process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE;
-      delete process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE;
+      restoreTokenEnv();
       rmSync(tokenFile, { force: true });
     }
   });
@@ -246,7 +257,8 @@ reference_text: hello
 `);
     writeFileSync(join(homeDir, ".voicelayer", "daemon.secret"), "test-token\n", { mode: 0o600 });
     try {
-      const result = Bun.spawnSync({
+      const childEnv = { VOICELAYER_TTS_AUTH_TOKEN_FILE: join(homeDir, ".voicelayer", "daemon.secret") };
+      const result = withChildFixtureEnv(childEnv, () => Bun.spawnSync({
         cmd: ["bun", "-e", `
 const detail = "voice cloning needs a Qwen3-TTS Base model (tts_model_type=base). Run hf download mlx-community/Qwen3-TTS-12Hz-0.6B-Base-4bit --local-dir <base-model-directory>, then start voicelayer daemon --model <base-model-directory>";
 globalThis.fetch = async () => new Response(${jsonBody ? "JSON.stringify({ detail })" : "detail"}, { status: ${status} });
@@ -259,7 +271,7 @@ try {
 }
 `],
         cwd: process.cwd(), env: { ...process.env, HOME: homeDir }, stdout: "pipe", stderr: "pipe",
-      });
+      }));
       expect(result.exitCode).toBe(0);
       const output = JSON.parse(result.stdout.toString());
       if (status === 409) {
@@ -301,7 +313,7 @@ created: 2026-06-24
     writeFileSync(tokenFile, "test-token\n", { mode: 0o600 });
 
     try {
-      const result = Bun.spawnSync({
+      const result = withChildFixtureEnv({ VOICELAYER_TTS_AUTH_TOKEN_FILE: tokenFile }, () => Bun.spawnSync({
         cmd: [
           "bun",
           "-e",
@@ -324,7 +336,7 @@ await synthesizeCloned("hello", "pinned");
         },
         stdout: "pipe",
         stderr: "pipe",
-      });
+      }));
 
       expect(result.exitCode).toBe(0);
       expect(JSON.parse(result.stdout.toString())).toMatchObject({
@@ -341,8 +353,7 @@ describe("daemon auth token helpers", () => {
   const tokenFile = join("/tmp", `voicelayer-tts-token-helper-${process.pid}`);
 
   afterEach(() => {
-    delete process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE;
-    delete process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE;
+    restoreTokenEnv();
     rmSync(tokenFile, { force: true });
   });
 
@@ -376,6 +387,13 @@ describe("daemon auth token helpers", () => {
       Authorization: "Bearer preferred-token",
     });
   });
+});
+
+// Keep last: it checks what every test above left behind for the next suite.
+it("leaves the preload's token redirect in place", () => {
+  expect(TOKEN_KEYS.map(key => process.env[key])).toEqual([
+    undefined, join(process.env.VOICELAYER_TEST_RUN_ROOT!, "tts-daemon.secret"),
+  ]);
 });
 
 // --- Three-tier routing in resolveVoice ---
@@ -899,27 +917,31 @@ created: 2026-06-20
     expect(result.voice).toBe("en-US-BrianNeural");
   });
 
-  it("returns edge-tts engine for preset profile names (when voices.json exists)", async () => {
-    const { resolveVoice } = await import("../tts");
-    const { existsSync } = await import("fs");
-    const { join } = await import("path");
-    const voicesFile = join(
-      process.env.HOME || "~",
-      ".voicelayer",
-      "voices.json",
-    );
-
-    const result = resolveVoice("andrew");
-    expect(result.engine).toBe("edge-tts");
-
-    if (existsSync(voicesFile)) {
-      // Local dev — voices.json has andrew preset
-      expect(result.voice).toBe("en-US-AndrewNeural");
-    } else {
-      // CI — no voices.json, falls back to default with warning
-      expect(result.warning).toBeDefined();
+  it("resolves a preset and warns only when it is missing", () => {
+    const home = mkdtempSync(join(TEST_TMP, "preset-"));
+    const fallback = "en-US-JennyNeural";
+    const preset = { engine: "edge-tts", voice: "en-GB-SoniaNeural" };
+    function resolvePreset() {
+      const result = Bun.spawnSync({
+        cmd: [process.execPath, "-e",
+          "import { resolveVoice } from './src/tts'; console.log(JSON.stringify(resolveVoice('fixture')));"],
+        cwd: join(import.meta.dir, "../.."),
+        env: { ...process.env, HOME: home, QA_VOICE_TTS_VOICE: fallback },
+      });
+      expect(result.exitCode).toBe(0);
+      return JSON.parse(result.stdout.toString());
     }
-  });
+    try {
+      const missing = resolvePreset();
+      expect(missing).toMatchObject({ engine: "edge-tts", voice: fallback });
+      expect(missing.warning).toContain('Unknown voice "fixture"');
+      mkdirSync(join(home, ".voicelayer"), { recursive: true });
+      writeFileSync(join(home, ".voicelayer/voices.json"), JSON.stringify({ fixture: preset }));
+      expect(resolvePreset()).toEqual(preset);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("returns edge-tts with warning for unknown voice", async () => {
     const { resolveVoice } = await import("../tts");

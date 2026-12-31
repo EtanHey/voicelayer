@@ -1,4 +1,5 @@
 /** Daemon wiring for presence residency (src/presence-residency.ts): real models, real HID clock. */
+import { execFile } from "node:child_process";
 import { cloneEngineClient, fileCloneParkMarker } from "./clone-engine-client";
 import { anyModelInUse, asPresenceMaintenance, cloneKeepWarm, lastModelUseMs, modelAwaySeconds } from "./model-residency";
 import { residencyBusy } from "./model-residency-busy";
@@ -6,6 +7,7 @@ import { parakeetServer } from "./parakeet-server";
 import { cloneParkMarkerPath, PresenceResidency, readHidIdleSeconds, readHidIdleSecondsAsync, type PresenceDeps } from "./presence-residency";
 import { runRecognizerBootWarmup } from "./recognizer-boot-warmup";
 import { setRecognizerResidency, warmSelectedRecognizer } from "./recognizer-controller";
+import { setPreviewPresence } from "./preview-pressure";
 import { releaseSTTPolishServerForMemoryPressure, sttPolishServerResident, warmSTTPolishForPresence } from "./stt-polish-server";
 import { whisperServerLaunchRecord } from "./whisper-server";
 
@@ -55,7 +57,8 @@ async function park(): Promise<boolean> {
  * unreachable clone never restarts a recognizer that already loaded or failed while loading. */
 const warmPending = { clone: true, recognizer: true };
 
-async function warm(retry = false): Promise<boolean> {
+async function warm(retry = false, underPressure?: () => Promise<boolean>): Promise<boolean> {
+  const generation = loopGeneration;
   if (!retry) { warmPending.clone = true; warmPending.recognizer = true; }
   // Maintenance, not voice use: a retry loop must never keep him "present" by itself.
   return asPresenceMaintenance(async () => {
@@ -64,15 +67,26 @@ async function warm(retry = false): Promise<boolean> {
     // process each time. The next request, or an explicit Load, tries again.
     let recognizer: string = warmPending.recognizer ? "not-run" : "done";
     let loadFailed = false;
-    const [clone] = await Promise.all([
-      warmPending.clone ? cloneEngineClient.unpark(cloneKeepWarm()) : Promise.resolve("done" as const),
-      warmPending.recognizer ? runRecognizerBootWarmup(async () => {
-        const result = await warmSelectedRecognizer();
-        recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
-        loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
-        return result;
-      }, { maxWaitMs: 30_000 }) : Promise.resolve(),
-    ]);
+    const recognizing = warmPending.recognizer ? runRecognizerBootWarmup(async () => {
+      const result = await warmSelectedRecognizer();
+      recognizer = result ? result.outcome + (result.reason ? `:${result.reason}` : "") : "no-assets";
+      loadFailed = !!result && result.outcome === "reject" && "load_failed" in result && result.load_failed === true;
+      return result;
+    }, { maxWaitMs: 30_000 }) : undefined;
+    const warmClone = async () => {
+      if (!warmPending.clone) return "done";
+      let keepWarm = cloneKeepWarm();
+      if (keepWarm && recognizing && underPressure) {
+        // The 30 s bound is for admission. Under pressure wait for the admitted
+        // load (including failure cleanup), or for admission to finish without one.
+        if (await underPressure()) await recognizing;
+        if (generation !== loopGeneration) return "cancelled";
+        keepWarm = cloneKeepWarm(); // The user may have opted out during the wait.
+      }
+      return cloneEngineClient.unpark(keepWarm);
+    };
+    const [clone] = await Promise.all([warmClone(), recognizing]);
+    if (generation !== loopGeneration) return false;
     // A load the engine answered with an error, or one that timed out (its worker keeps loading; a retry would only queue
     // another load behind it), is not retried: the next request loads on demand. Only an unreachable engine stays owed.
     warmPending.clone = clone === "unreachable";
@@ -101,7 +115,17 @@ async function refreshHidIdle(): Promise<void> {
   hidReading = seconds === null ? "unreadable" : { seconds, at: Date.now() };
 }
 
+/** One bounded pressure read shared by due background starts. Missing or malformed readings fail open. */
+function readPressure(): Promise<number | null> {
+  return new Promise(resolve => {
+    execFile("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"],
+      { timeout: 250, killSignal: "SIGKILL", encoding: "utf8", env: process.env },
+      (error, stdout) => resolve(!error && /^\d+$/.test(stdout.trim()) ? Number(stdout) : null));
+  });
+}
+
 export const presenceDeps: PresenceDeps = {
+  readPressure,
   hidIdleSeconds: cachedHidIdleSeconds,
   awaySeconds: () => modelAwaySeconds(),
   now: () => Date.now(),
@@ -111,16 +135,22 @@ export const presenceDeps: PresenceDeps = {
   anyResident: () => parakeetServer.pid !== null || whisperServerLaunchRecord() !== null ||
     sttPolishServerResident() || cloneEngineClient.modelResident(),
   cloneActivityUnknown: () => cloneEngineClient.activityUnknown(),
-  park, warm, warmPolish: retry => warmSTTPolishForPresence({ presenceRetry: retry }), log,
+  park, warm, warmPolish: (pressure) => warmSTTPolishForPresence({ pressure }), log,
 };
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let loopGeneration = 0;
 
 let defaultController: PresenceResidency | null = null;
+let activeController: PresenceResidency | null = null;
+export function notePresencePressure(level: "warning" | "critical") {
+  return activeController?.notePressure(level);
+}
 /** Start presence residency. `warmAtBoot` is false when the daemon booted away (the caller skips its boot warm-up). */
 export function startPresenceResidency(voicebarPid: number | null, controller = (defaultController ??= new PresenceResidency(presenceDeps))): { warmAtBoot: boolean; controller: PresenceResidency } {
   stopPresenceResidency(); // one loop per daemon
+  activeController = controller;
+  setPreviewPresence(controller);
   const generation = loopGeneration;
   cloneEngineClient.enable(fileCloneParkMarker(cloneParkMarkerPath(), voicebarPid));
   const away = controller.bootAway();
@@ -145,6 +175,8 @@ export function startPresenceResidency(voicebarPid: number | null, controller = 
 }
 
 export function stopPresenceResidency(): void {
+  activeController = null;
+  setPreviewPresence(null);
   loopGeneration++;
   if (timer) clearTimeout(timer);
   timer = null;

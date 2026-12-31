@@ -208,6 +208,7 @@ export async function handleMcpRequest(
           requestContext?.connection,
         );
         const signals = [requestContext?.disconnectSignal, hooks?.signal].filter((signal): signal is AbortSignal => !!signal);
+        context.connectionSignal = requestContext?.disconnectSignal;
         // tasks/cancel ends the Ask through the same abort path a client disconnect uses.
         context.disconnectSignal = signals.length > 1 ? AbortSignal.any(signals) : signals[0];
         context.askDelivery = hooks;

@@ -129,6 +129,13 @@ class VoiceBarCommandRouter: BarCommandRouting {
 
     func handlePhysicalPressStop() {
         if hasWaitingPress { abandonWaitingPress(reportUnavailable: true); return }
+        // The take he unlocks may be one the bar has lost sight of. It ends, and nothing else does.
+        if let takeID = physicalCaptureTakeID, takeID != voiceState.activeCaptureTakeID || voiceState.mode != .recording,
+           voiceState.endTake(takeID) {
+            physicalCaptureTakeID = nil
+            resetHotkeyState()
+            return
+        }
         guard voiceState.mode == .recording else { return }
         resetHotkeyState()
         voiceState.stop(physicalPress: true)
@@ -221,9 +228,29 @@ class VoiceBarCommandRouter: BarCommandRouting {
         let captureID = physicalCaptureTakeID
         physicalKeyDown = false
         physicalCaptureTakeID = nil
-        guard wasDown, holdDuration > 0, voiceState.mode == .recording, !hotkeyLocked,
-              captureID == voiceState.activeCaptureTakeID else { return }
+        guard wasDown, holdDuration > 0, !hotkeyLocked else { return }
+        // A queued press owns its release even before the command client replays state.
+        if let captureID, captureID == voiceState.queuedRecordingTakeID {
+            resetHotkeyState()
+            voiceState.stop(physicalPress: true)
+            return
+        }
+        guard voiceState.mode == .recording, captureID == voiceState.activeCaptureTakeID else {
+            // The bar shows something else, or nothing. The take he held still ends, whatever happened to its daemon.
+            if let captureID { voiceState.endTake(captureID) }
+            return
+        }
         handlePhysicalPressStop()
+    }
+
+    /// The bar shows no recording. Whether the take he locked goes on all the same, so his next press is what ends it.
+    var lockedTakeStillRecords: Bool { physicalCaptureTakeID.map(voiceState.stillRecords) ?? false }
+
+    /// The locked gesture is over without a press of his. If a daemon still has that take, it is told.
+    func endLockedTake() {
+        guard let takeID = physicalCaptureTakeID else { return }
+        physicalCaptureTakeID = nil
+        voiceState.endTake(takeID)
     }
 
     func handleHotkeyDoubleTap() {

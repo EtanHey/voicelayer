@@ -50,10 +50,11 @@ TESTS = "ratchet/test_dictation_ready.py"
 SCHEMA = 5
 ENTRYPOINTS = ("scripts/bench-dictation-m1.ts", "scripts/dictation-realtime.ts",
                "src/socket-handlers.ts", "src/recording-input-device-helper.ts")
-# Run by path, not imported: the recorder fixture, the private MLX launcher, the corpus,
+# Run by path, not imported: the recorder fixture, the private MLX and polish launchers, the corpus,
 # Parakeet's worker, the VAD weights and the dependency pins.
 EXTRAS = ("scripts/dictation-paced-rec.py", "scripts/dictation-mlx.py", "scripts/dictation-manifest.json",
-          "src/parakeet-worker.py", "src/parakeet_merge_bridge.py", "src/parakeet-runtime.lock",
+          "src/polish_copy_ahead.py",
+          "src/parakeet-worker.py", "src/parakeet_merge_bridge.py", "src/parakeet_decode.py", "src/parakeet-runtime.lock",
           "models/silero_vad.onnx", "package.json", "bun.lock")
 # Speech output only. The bench plays no speech: a take runs no synthesis, no read and no
 # narration archive, so these cannot move the number. Each entry is a path or a directory
@@ -135,7 +136,10 @@ AUDITED_WORD_VARIANTS = (
 # moments; the wall clock also orders the recorder's emission against the key release.
 CLOCK_AGREEMENT_MS = 25
 RELEASE_SKEW_MS = 5
-REALTIME_FLOOR = 0.97
+# Public takes reached 23.9 ms even when idle. Allow scheduling jitter on a busy
+# host, but reject long stalls that feed untimed silence before the stop request.
+MAX_RELEASE_DELAY_MS = 100
+REALTIME_TOLERANCE = 0.03
 IMPORT = re.compile(r"""(?:\bfrom\s+|\bimport\s*\(\s*|\bimport\s+|\brequire\(\s*|new\s+URL\(\s*)["'](\.{1,2}/[^"'\s]+)["']""")
 LABEL = re.compile(r"[a-z0-9][a-z0-9+_.()|>-]{0,159}")
 HEX64 = re.compile(r"[0-9a-f]{64}")
@@ -351,7 +355,9 @@ def take_failures(take, clip):
         reasons.append("timing: take " + name + " clock does not start at key release")
     if release + RELEASE_SKEW_MS < end:
         reasons.append("timing: take " + name + " released before its clip finished playing")
-    if end - first < REALTIME_FLOOR * clip_ms:
+    if release > end + MAX_RELEASE_DELAY_MS:
+        reasons.append(f"timing: take {name} released more than {MAX_RELEASE_DELAY_MS} ms after clip end")
+    if abs(end - first - clip_ms) > REALTIME_TOLERANCE * clip_ms:
         reasons.append("timing: take " + name + " clip was not played at real-time pace")
     if take["clip_bytes_emitted"] != round(clip["seconds"] * 32000):
         reasons.append("timing: take " + name + " recorder did not emit the whole clip")
@@ -727,7 +733,8 @@ def set_ceiling(git, receipt_path, ceiling_ms=None):
     config["pins"] = {section: {key: receipt[section][key] for key in fields} for section, fields in PINS.items()}
     config["ceiling_receipt"] = relative
     config["ceiling_ms"] = ceiling_ms
-    config_path.write_text(json.dumps(config, indent=2) + "\n")
+    validate_config(config, "proposed ceiling")
+    config_path.write_text(json.dumps(config, indent=2, allow_nan=False) + "\n")
     return config
 
 

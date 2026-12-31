@@ -2,11 +2,13 @@
   "complete": true,
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
-    "formal/ptt-silence-timeout/PttSilenceTimeout.tla": "c99139d46b32e75499b5a92e745995aab8608a3bf50be5622e61ed1f085cc854",
-    "formal/ptt-silence-timeout/checks.json": "240c59f55cb234741af7408c9d742ecf9ff73767959801da1629c06c12451a22",
+    "formal/ptt-silence-timeout/PttSilenceTimeout.tla": "1728f6894990f3a3ce933891af718b0008b01dfd440ced1f8b32878d7d44212d",
+    "formal/ptt-silence-timeout/checks.json": "9f4dba469c10826ae84a0db47fb7ce976a83ac9849b0c3846e1640d74125fbe4",
     "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
+    "formal/ptt-silence-timeout/WaitsForEverMutant.cfg": "c511d5eba7d22f17efd46f472953b30361320cc8ebd3d9f73ef8a6749fdb131f",
     "formal/ptt-silence-timeout/StallMutant.cfg": "b4efb53c3296eb89a6a359b31e1ec4a09c2840c2740b34768ba95755cb7f1439",
+    "formal/ptt-silence-timeout/AsBuiltMutant.cfg": "4766ca170c16019c9223c7eb2a3ea4f6c8267d799368671118a4274dc42af3e7",
     "formal/ptt-silence-timeout/PauseCountsTowardTimeoutMutant.cfg": "383940d32c63d607c6aee6e44ea9a128b545c33002ecc10595fd94d979a06e47",
     "formal/ptt-silence-timeout/ClipAtPauseMutant.cfg": "0fccf59ac2a1fa7c180ea37a28ad2ae7c3c0c8c2d34735730bf779d75c5ae402",
     "formal/ptt-silence-timeout/OpeningFallbackMutant.cfg": "e98443558b0279216c83823549d228d2142765bff1b0de68ca6afa7c8560b280",
@@ -17,17 +19,20 @@
     "formal/ptt-silence-timeout/ReintroducedCapMutant.cfg": "cc3837973230da96205f7125e6bf9c298d0cfd0fdca54689ef377998bc21f0e1",
     "formal/ptt-silence-timeout/UnscopedEndsCaptureMutant.cfg": "b07d3bed3c5aeaf2a925c754415ff468d308312aa5bd51c85ff42c4d395d87b1",
     "formal/ptt-silence-timeout/OpenSpanMutant.cfg": "3875b53c5b0ed495c75a38d50ae0004430ca15139b01a0ffcb18f6dd8acbd42e",
+    "formal/ptt-silence-timeout/CutsBlindMutant.cfg": "58884fc197869b09af8a35f67be5f782cd9966d502ede1b589d42cd1662ddd9a",
+    "formal/ptt-silence-timeout/FinishesTwiceMutant.cfg": "c434d22635ea0730236467acd6b562c7949501ff7682adc362a166e9b3d14533",
     "formal/ptt-silence-timeout/DropArchiveMutant.cfg": "14b8648e4ab7e2580aded9137d23679ca95a4a55092e1f3f8492ef46dd144943",
     "formal/ptt-silence-timeout/TrimWordsMutant.cfg": "9b357bb658c9c4d3bd3ed7da91d23c87387de6d0857887a7c734a133924536f1",
     "formal/ptt-silence-timeout/NewTakeOnResumeMutant.cfg": "c5e791c1f8fcd5d2d3d56f752d32b485e436a64a2306dc4917316a1c9bb66da9",
     "formal/ptt-silence-timeout/NoRenewalMutant.cfg": "8086bcbf5f618d61bab9ba9946a7009d172548f64f5d7deff4a5b8b8846c05fd",
     "formal/ptt-silence-timeout/AppendWhilePausedMutant.cfg": "703863d43d6decfc4cedd9455c98c8593c749b9bc32f70193913edbc9a2893c2",
-    "formal/ptt-silence-timeout/Fixed.cfg": "e31cf7a878a931cee158e890f87c6ea42673471eb986e7838e199ee1351284bf",
-    "src/input.ts": "5416b44dd24c8f1298b058f02b8c85fec1778cb6190eea32d69de6db2265f596",
-    "src/__tests__/input-durability.test.ts": "251949448dc5256db52dab1c4a78110a32cc92398016bfa54d1b8c918609f7ff",
-    "src/socket-handlers.ts": "73ae9dd1e20470410e0fb26a17e72f65ad0c62d556357531cecf25e2fa644595",
+    "formal/ptt-silence-timeout/CloseAtLimitMutant.cfg": "f96d0880258dc97204d5797ebc8c7ad623a78c22eacf36567b5e15f20a372c86",
+    "formal/ptt-silence-timeout/Fixed.cfg": "553c7f6065124345d4c333671215178d96c4867afe51fbfb46fdba176dc455cd",
+    "src/input.ts": "098baac6a5b8f3c91632f3d8f63de5b01027adeedc40613adc69afde8e17406e",
+    "src/__tests__/input-durability.test.ts": "40eda63defd739fc2f287e114fb0df74dfb88cca68fb4b4f865696ac91ad5e62",
+    "src/socket-handlers.ts": "465a6b364bfb3c24a0adb2c47ab6a91aae9e3bf3439d6e95ec4c7de30183ccd9",
     "src/f5-capture.ts": "3f445b9fd24ea92d9eb176c39f06f3bfd9a37eeca9ab537326aaa5540ded8740",
-    "src/recording-pause.ts": "61962d35010dffc5cf19914aede1df671e2d1d1868e7845bad26bbde3e301380",
+    "src/recording-pause.ts": "7c7762a75167a7cebce0f58f39ad0350542a93389f66b3de477530cee63fc494",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -38,7 +43,9 @@
       "WallClockMutant"
     ],
     "RawAccurate": [
-      "TrimWordsMutant"
+      "TrimWordsMutant",
+      "AsBuiltMutant",
+      "CutsBlindMutant"
     ],
     "SettlesAfterSilence": [
       "StallMutant"
@@ -72,10 +79,19 @@
     ],
     "PausedSpansClosed": [
       "OpenSpanMutant"
+    ],
+    "HeldAtLimitIsSaved": [
+      "CloseAtLimitMutant"
+    ],
+    "FinishedOnce": [
+      "FinishesTwiceMutant"
+    ],
+    "DrainEnds": [
+      "WaitsForEverMutant"
     ]
   },
   "graphHashes": {
-    "Fixed": "a06dc7793e453088e37fafcc2d91f5c69472a620184201b89686cc09b406f371"
+    "Fixed": "6f12de47fbd1b0642f949b8b8e485c4d193f5d0979f468d81cb005347eb8036f"
   },
   "checks": {
     "Fixed": {
@@ -83,8 +99,8 @@
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 1043498,
-      "distinct": 187804
+      "generated": 1114796,
+      "distinct": 211138
     },
     "WallClockMutant": {
       "role": "mutant",
@@ -99,8 +115,8 @@
       "kind": "invariant",
       "target": "EveryEndedTakeRetained",
       "status": "EXPECTED_FAIL",
-      "generated": 109636,
-      "distinct": 25998
+      "generated": 109639,
+      "distinct": 26001
     },
     "TrimWordsMutant": {
       "role": "mutant",
@@ -115,8 +131,8 @@
       "kind": "temporal",
       "target": "SettlesAfterSilence",
       "status": "EXPECTED_FAIL",
-      "generated": 617281,
-      "distinct": 111967
+      "generated": 342794,
+      "distinct": 68165
     },
     "NoRenewalMutant": {
       "role": "mutant",
@@ -131,8 +147,8 @@
       "kind": "invariant",
       "target": "RecurringSpeechNeverTimesOut",
       "status": "EXPECTED_FAIL",
-      "generated": 614110,
-      "distinct": 120833
+      "generated": 661160,
+      "distinct": 138375
     },
     "NoTimeoutMutant": {
       "role": "mutant",
@@ -187,16 +203,16 @@
       "kind": "invariant",
       "target": "NoTimeoutDuringPause",
       "status": "EXPECTED_FAIL",
-      "generated": 358747,
-      "distinct": 87766
+      "generated": 358935,
+      "distinct": 87887
     },
     "TimeoutWhilePausedMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NoTimeoutDuringPause",
       "status": "EXPECTED_FAIL",
-      "generated": 127668,
-      "distinct": 29715
+      "generated": 127716,
+      "distinct": 29742
     },
     "NoStopWhilePausedMutant": {
       "role": "mutant",
@@ -213,6 +229,46 @@
       "status": "EXPECTED_FAIL",
       "generated": 51,
       "distinct": 39
+    },
+    "AsBuiltMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "RawAccurate",
+      "status": "EXPECTED_FAIL",
+      "generated": 212034,
+      "distinct": 46858
+    },
+    "CutsBlindMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "RawAccurate",
+      "status": "EXPECTED_FAIL",
+      "generated": 262775,
+      "distinct": 57093
+    },
+    "CloseAtLimitMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "HeldAtLimitIsSaved",
+      "status": "EXPECTED_FAIL",
+      "generated": 93761,
+      "distinct": 22724
+    },
+    "FinishesTwiceMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "FinishedOnce",
+      "status": "EXPECTED_FAIL",
+      "generated": 167013,
+      "distinct": 37737
+    },
+    "WaitsForEverMutant": {
+      "role": "mutant",
+      "kind": "temporal",
+      "target": "DrainEnds",
+      "status": "EXPECTED_FAIL",
+      "generated": 344148,
+      "distinct": 73276
     }
   }
 }

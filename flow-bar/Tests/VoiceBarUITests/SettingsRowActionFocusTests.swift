@@ -109,15 +109,37 @@ final class SettingsRowActionFocusTests: XCTestCase {
         return frame.minX > 280 && frame.width > 0 && frame.width < 50 && frame.height < 40 ? frame : nil
     }
 
-    func testDictionaryDeletionRequiresConfirmationAndCancelAndUndoKeepTheTerm() throws {
-        var removed: [String] = []
+    private final class DeletionClock {
+        var now = Date(timeIntervalSinceReferenceDate: 0)
+        let wake = AsyncStream<Void>.makeStream()
+        let scheduled = XCTestExpectation(description: "Undo timer scheduled")
+
+        func advanceToDeadline() {
+            now.addTimeInterval(4)
+            wake.continuation.finish()
+        }
+    }
+
+    private func deletionPane(clock: DeletionClock, onRemove: @escaping (String) -> Void) -> SettingsView {
         let preview = STTVocabularyPreview(updatedAt: "2026-11-11T00:00:00Z", entries: [
             STTDictionaryEntry(canonical: "Kubernetes", variants: []),
             STTDictionaryEntry(canonical: "TypeScript", variants: [])])
-        let pane = SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] },
+        var pane = SettingsView(hotkeyEnabled: true, missingPermissions: [], availableDevices: { [] },
             selectedDeviceID: { nil }, modelsStatus: { .loading }, onRefreshModelsStatus: {},
-            vocabularyPreview: { preview }, vocabularyRevision: { 0 }, onRemovePromptTerm: { removed.append($0) },
+            vocabularyPreview: { preview }, vocabularyRevision: { 0 }, onRemovePromptTerm: onRemove,
             initialTab: .dictionary, initialDictionaryPreview: preview, initialSelectedTermRowID: "personal:Kubernetes")
+        pane.deletionNow = { clock.now }
+        pane.deletionSleep = { delay in
+            XCTAssertEqual(delay, 4)
+            clock.scheduled.fulfill()
+            for await _ in clock.wake.stream {}
+        }
+        return pane
+    }
+
+    func testDictionaryDeletionRequiresConfirmationAndCancelAndUndoKeepTheTerm() throws {
+        var removed: [String] = []
+        let pane = deletionPane(clock: DeletionClock()) { removed.append($0) }
         try withHost(pane, tab: .dictionary, expectedUnhandledKeys: [49], fallbackUnhandledKeys: [48, 49]) { host, window in
             try focusList(window, in: host)
             try pressSpace(window)
@@ -157,6 +179,34 @@ final class SettingsRowActionFocusTests: XCTestCase {
             XCTAssertTrue(NotchEscapeOwnership.shared.cancelNewest())
             settle()
         }
+    }
+
+    func testDictionaryDeletionCommitsOnceAtTheUndoDeadline() throws {
+        let clock = DeletionClock()
+        var removed: [String] = []
+        let committed = expectation(description: "Removal while the pane is still open")
+        let pane = deletionPane(clock: clock) {
+            removed.append($0)
+            committed.fulfill()
+        }
+        try withHost(pane, tab: .dictionary, fallbackUnhandledKeys: [48]) { host, window in
+            try focusList(window, in: host)
+            try window.sendEvent(key("\u{7f}", code: 51, window: window))
+            settle()
+            try activatePainted("Delete", in: host, window: window)
+            XCTAssertTrue(try lines(host).contains { $0.text.contains("undo") })
+            XCTAssertTrue(removed.isEmpty)
+            wait(for: [clock.scheduled], timeout: 5)
+            clock.advanceToDeadline()
+            wait(for: [committed], timeout: 5)
+            settle()
+            let visible = try lines(host)
+            XCTAssertTrue(visible.contains { $0.text == "typescript" })
+            XCTAssertFalse(visible.contains { $0.text.contains("undo") })
+            XCTAssertFalse(visible.contains { $0.text == "kubernetes" })
+            XCTAssertEqual(removed, ["Kubernetes"])
+        }
+        XCTAssertEqual(removed, ["Kubernetes"], "Leaving the pane must not commit twice")
     }
 
     func testClearingSearchRestoresEachGroupsPreviousDisclosureState() throws {

@@ -4,7 +4,11 @@
 import { afterEach, expect, it, spyOn } from "bun:test";
 import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { randomUUID } from "node:crypto";
-import { chmodSync, readdirSync, statSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmdirSync, statSync } from "node:fs";
+import { updateGateFilePath } from "../paths";
+import { isFakeRecorderActive } from "../recorder-binary";
+import * as storage from "../update-gate-storage";
+import { deferredFixture } from "./long-read-fixture-barriers";
 import { join } from "node:path";
 import * as stt from "../stt";
 import * as socket from "../socket-client";
@@ -48,9 +52,9 @@ afterEach(async () => {
   setRecordingState("idle");
 });
 
-function harness() {
+function harness(onEvent?: (event: SocketEvent) => void) {
   const events: SocketEvent[] = [];
-  spies.push(spyOn(socket, "broadcast").mockImplementation(event => { events.push(event); }));
+  spies.push(spyOn(socket, "broadcast").mockImplementation(event => { events.push(event); onEvent?.(event); }));
   spies.push(spyOn(stt, "getBackend").mockResolvedValue({ name: "synthetic", isAvailable: async () => true,
     transcribe: async () => ({ text: "", backend: "synthetic", durationMs: 0 }) }));
   const captured = (take: string) => events.some(e => e.type === "state" && e.take_id === take && e.capture_id !== undefined);
@@ -66,6 +70,125 @@ async function stopTake(take: string) {
 }
 
 describe("bare stop scoping (isolated fake recorder, never real mic)", () => {
+  describe("delayed admission", () => {
+    function pendingRecord(take: string) {
+      const start = handleSocketCommand({ cmd: "record", id: randomUUID(), take_id: take, press_to_talk: true });
+      expect(start).toBeInstanceOf(Promise);
+      expect(recordingJobsSnapshot().mic_take_id).toBeNull();
+      return start;
+    }
+    function whileLocked<T>(body: () => T): T {
+      expect(isFakeRecorderActive()).toBe(true);
+      const lock = updateGateFilePath() + ".lock";
+      mkdirSync(lock);
+      try { return body(); } finally { rmdirSync(lock); }
+    }
+    const release = (take_id?: string) => handleSocketCommand({
+      cmd: "stop", id: randomUUID(), scope: "capture", physical_press: true, take_id,
+    });
+    const cancelled = { outcome: "noop", reason: "Voice admission cancelled before start" };
+
+    for (const owner of ["none", "B", "A"] as const) {
+      it(`physical release from ${owner} while A waits`, async () => {
+        const { captured } = harness();
+        const a = randomUUID();
+        const [start, stop] = whileLocked(() => [pendingRecord(a), release(owner === "A" ? a : owner === "B" ? randomUUID() : undefined)]);
+        const [recordAck, stopAck] = await Promise.all([start, stop]);
+        try {
+          if (owner === "A") {
+            expect(stopAck).toMatchObject({ outcome: "accept" });
+            expect(recordAck).toMatchObject(cancelled);
+            expect(captured(a)).toBe(false);
+            expect(recordingJobsSnapshot().recording_jobs).toEqual([]);
+          } else {
+            expect(stopAck).toMatchObject({ outcome: "noop" });
+            expect(recordAck).toMatchObject({ outcome: "accept" });
+            await until(() => captured(a), "A still opens");
+            expect(recordingJobsSnapshot().mic_take_id).toBe(a);
+          }
+        } finally {
+          if (recordingJobsSnapshot().mic_take_id === a) await stopTake(a);
+        }
+      }, 20_000);
+    }
+
+    it("stopping the first of two waiting takes leaves the second alone", async () => {
+      const { captured } = harness();
+      const a = randomUUID(), b = randomUUID();
+      const [first, second, stop] = await Promise.all(whileLocked(() => [
+        pendingRecord(a), pendingRecord(b), handleSocketCommand({ cmd: "stop", take_id: a }),
+      ]));
+      try {
+        expect(first).toMatchObject(cancelled);
+        expect(stop).toMatchObject({ outcome: "accept" });
+        expect(second).toMatchObject({ outcome: "accept" });
+        await until(() => captured(b), "B opens");
+        expect(captured(a)).toBe(false);
+        expect(await release(a)).toMatchObject({ outcome: "noop" });
+        expect(recordingJobsSnapshot().mic_take_id).toBe(b);
+      } finally {
+        const owner = recordingJobsSnapshot().mic_take_id;
+        if (owner) await stopTake(owner);
+      }
+    }, 20_000);
+
+    it("cancel ends only its waiting take before capture", async () => {
+      const { captured } = harness();
+      const a = randomUUID();
+      const [start, cancel] = await Promise.all(whileLocked(() => [
+        pendingRecord(a), handleSocketCommand({ cmd: "cancel", id: randomUUID(), take_id: a }),
+      ]));
+      try {
+        expect(start).toMatchObject(cancelled);
+        expect(cancel).toMatchObject({ outcome: "accept" });
+        expect(captured(a)).toBe(false);
+        expect(recordingJobsSnapshot().recording_jobs).toEqual([]);
+      } finally {
+        if (recordingJobsSnapshot().mic_take_id === a) await stopTake(a);
+      }
+    });
+
+    for (const order of ["release first", "admission first"] as const) {
+      it(`release at gate opening, ${order}`, async () => {
+        const settled = deferredFixture<void>();
+        const { captured } = harness(event => {
+          if (event.type === "state" && event.recording_jobs?.length === 0) settled.resolve();
+        });
+        const a = randomUUID();
+        // Earlier files in the same run may leave admissions of their own.
+        const admissions = () => { try { return readdirSync(updateGateFilePath() + ".admissions").sort(); } catch { return []; } };
+        const before = admissions();
+        const opened = deferredFixture<void>();
+        const start = whileLocked(() => pendingRecord(a));
+        // Resolve inside the successful retry, before its promise hands ownership to the record body.
+        const lock = storage.withUpdateGateLock;
+        spies.push(spyOn(storage, "withUpdateGateLock").mockImplementationOnce((body, env) => {
+          const result = lock(body, env);
+          opened.resolve();
+          return result;
+        }));
+        await opened.promise;
+        if (order === "admission first") await start;
+        const [stopAck, recordAck] = await Promise.all([release(a), start]);
+        try {
+          expect(stopAck).toMatchObject({ outcome: "accept" });
+          if (order === "release first") {
+            expect(recordAck).toMatchObject(cancelled);
+            expect(captured(a)).toBe(false);
+            expect(admissions().filter(token => !before.includes(token))).toEqual([]);
+          } else {
+            expect(recordAck).toMatchObject({ outcome: "accept" });
+            await settled.promise;
+            expect(captured(a)).toBe(true);
+            expect(recordingJobsSnapshot().recording_jobs).toEqual([]);
+          }
+        } finally {
+          if (recordingJobsSnapshot().mic_take_id === a) await stopTake(a);
+        }
+      }, 20_000);
+    }
+  });
+
   for (const bare of [{ cmd: "stop" }, { cmd: "stop", physical_press: true }, { cmd: "stop", scope: "capture" }] as const) {
     it(`${JSON.stringify(bare)} while a dictation take is capturing leaves the take recording`, async () => {
       const { captured } = harness();

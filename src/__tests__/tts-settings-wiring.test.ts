@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { handleSocketCommand } from "../socket-handlers";
 import { __resetBinarySpawnForTests } from "../resolve-binary";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
@@ -12,6 +13,8 @@ import * as qwen from "../tts/qwen3";
 import * as xtts from "../tts/xtts";
 import * as f5 from "../tts/f5tts";
 import { recordFirstAudio, readTTSControlsStatus } from "../tts-controls-status";
+
+useFixtureEdgePython();
 const dir=join(TEST_TMP,"tts-wiring");
 let saved: Record<string,string|undefined>;
 let spies: Array<ReturnType<typeof spyOn>>=[];

@@ -1,7 +1,7 @@
 # Broken variants by group
 
-Written by `by-hand/groups.py`. 56 of 56 caught by the rule named.
-`PressRecorder.tla` sha256 `c9c9b81be9b75f79e9a65e04cbebe180f26a478e6b6a4baf3a1bb3f168949ae5`.
+Written by `by-hand/groups.py`. 63 of 63 caught by the rule named.
+`PressRecorder.tla` sha256 `3b2825e2271db1657436434abe451254f3b94c9e1dfb75eb29f19da5b4c066d5`.
 
 | Variant | Rule | CrashLoseFull | CrashQuitRestart | CrashRefusePause | QuitFullPause | QuitLoseRefuse | RestartFullRefuse | RestartLosePause |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -13,3 +13,4 @@ Written by `by-hand/groups.py`. 56 of 56 caught by the rule named.
 | UntoldExpiryMutant | `ExpiredIsTold` | caught | caught | caught | caught | caught | caught | caught |
 | StuckSlotMutant | `TheSlotIsFreed` | caught | caught | caught | caught | caught | caught | caught |
 | StuckDrainMutant | `TheDrainEnds` | caught | caught | caught | caught | caught | caught | caught |
+| NoSignalMutant | `ReaderIsAnswered` | caught | caught | caught | caught | caught | caught | caught |

@@ -4,22 +4,9 @@ import SwiftUI
 @testable import VoiceBarUI
 import XCTest
 
-/// Lane A RED->GREEN probe. The SAME file compiles on base (849483ae) and on the lane head; only the tiny shim
-/// (LaneAProbeShim.swift, one per tree) names each tree's dismissal type. Events are posted to THIS test process's
-/// own queue (NSApp.postEvent), so the local monitors run exactly as in the app; nothing reaches the screen.
+/// Dispatch synthetic events straight to this process's AppKit monitors.
 @MainActor
 final class LaneARedProbeTests: XCTestCase {
-    /// Pumps this process's event queue the way NSApplication.run does: local monitors run inside
-    /// `NSApplication.sendEvent`, which a test process never calls on its own.
-    private func drain(_ seconds: TimeInterval = 0.2) {
-        let deadline = Date().addingTimeInterval(seconds)
-        while Date() < deadline {
-            guard let event = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.02),
-                                              inMode: .default, dequeue: true) else { continue }
-            NSApp.sendEvent(event)
-        }
-    }
-
     private func window(_ style: NSWindow.StyleMask) -> NSWindow {
         let window = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: 40, height: 40),
                               styleMask: style, backing: .buffered, defer: false)
@@ -31,38 +18,41 @@ final class LaneARedProbeTests: XCTestCase {
     /// Etan: History closes on a click on VoiceBar's own Settings window.
     func testProbeAClickOnVoiceBarsOwnSettingsWindowClosesHistory() throws {
         _ = NSApplication.shared
-        var closes = 0
-        let dismissal = LaneAProbeShim.dismissal { closes += 1 }
         let settings = window([.titled])
-        defer { settings.close(); LaneAProbeShim.stop(dismissal) }
-        LaneAProbeShim.start(dismissal)
+        defer { settings.close() }
         let down = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
             windowNumber: settings.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        NSApp.postEvent(down, atStart: false)
-        drain()
-        XCTAssertEqual(closes, 1, "a mouse-down in VoiceBar's Settings window must close History")
+        let other = window([.titled])
+        defer { other.close() }
+        let unrelated = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
+            windowNumber: other.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+        let reasons = LaneAProbeShim.dismissals(for: down) { dismissal in
+            // Same input as the global monitor, without sending anything to another app.
+            dismissal.handleGlobalMouseDown(windowNumber: 0, screenPoint: .zero)
+            NSApp.sendEvent(unrelated)
+        }
+        XCTAssertEqual(reasons, [.outsideClick], "a mouse-down in VoiceBar's Settings window must close History")
     }
 
     /// NATIVE-U4: Esc delivered to VoiceBar (here, with the Settings window as the target) must close History.
     func testProbeEscapeDeliveredToVoiceBarClosesHistory() throws {
         _ = NSApplication.shared
-        var closes = 0
-        let dismissal = LaneAProbeShim.dismissal(reason: .escape) { closes += 1 }
         let settings = window([.titled])
-        defer { settings.close(); LaneAProbeShim.stop(dismissal) }
-        LaneAProbeShim.start(dismissal)
-        // An outside click is a different dismissal, even if it arrives while this Escape probe drains events.
+        defer { settings.close() }
+        // An outside click is a different dismissal, even when aimed at Settings.
         let unrelatedClick = try XCTUnwrap(NSEvent.mouseEvent(
             with: .leftMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
             windowNumber: settings.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
-        NSApp.postEvent(unrelatedClick, atStart: false)
         let escape = try XCTUnwrap(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: settings.windowNumber,
             context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
-        NSApp.postEvent(escape, atStart: false)
-        drain()
-        XCTAssertEqual(closes, 1, "Esc reaching VoiceBar must close History")
+        let reasons = LaneAProbeShim.dismissals(for: escape) { dismissal in
+            dismissal.handleGlobalKeyDown(keyCode: 53)
+            NSApp.sendEvent(unrelatedClick)
+        }
+        XCTAssertEqual(reasons, [.escape], "Esc reaching VoiceBar must close History")
     }
 
     /// 2.4 design: six collapsed rows, eight expanded, twenty scrollable, and one shared spring.

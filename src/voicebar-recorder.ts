@@ -29,7 +29,9 @@ export interface VoiceBarRecorder {
   readonly stderr: null;
   /** Why the sound ended. Null while it runs, and for good if VoiceBar vanished without saying. */
   endReason(): string | null;
-  /** Ask for the end: VoiceBar keeps its tail, closes the microphone, sends the rest. A repeat does nothing. */
+  /** How much sound the take has after he let go, and whether the sound at the release was his. Null: not known. */
+  tail(): { ms: number | null; spokeOn: boolean | null };
+  /** Ask for the end: VoiceBar waits for the last word, closes the microphone, sends the rest. A repeat does nothing. */
   stop(): void;
   /** Nothing more is wanted: VoiceBar may forget what it still holds. */
   kill(): void;
@@ -66,7 +68,7 @@ export function openVoiceBarRecorder(
     const { promise: lateTake, resolve: arrivedLate } = Promise.withResolvers<VoiceBarRecorder | null>();
     let pending: Buffer = Buffer.alloc(0);
     let opened = false, ended = false, stopped = false, late = false;
-    let reason: string | null = null;
+    let reason: string | null = null, tail: ReturnType<VoiceBarRecorder["tail"]> = { ms: null, spokeOn: null };
     let failure = new Error("VoiceBar no longer has it. Check History, then try again.");
     let sound!: ReadableStreamDefaultController<Uint8Array>;
     const stdout = new ReadableStream<Uint8Array>({ start: (controller) => { sound = controller; } });
@@ -102,7 +104,7 @@ export function openVoiceBarRecorder(
       const recorder: VoiceBarRecorder = {
         stderr: null, stdout, exited, stop,
         sampleRate: header.rate, channels: header.channels, heldBytes: Number(header.held_bytes) || 0,
-        endReason: () => reason,
+        endReason: () => reason, tail: () => tail,
         kill: () => send({ cmd: "close" }),
       };
       if (late) arrivedLate(recorder); else resolve(recorder);
@@ -121,7 +123,12 @@ export function openVoiceBarRecorder(
           pending = pending.subarray(end);
           if (type === SOUND) { try { sound.enqueue(new Uint8Array(body)); } catch { /* Nobody reads any more. */ } }
           else if (type === READY) onReady(JSON.parse(body.toString("utf8")));
-          else if (type === END) { reason = String(JSON.parse(body.toString("utf8")).reason); finish(); }
+          else if (type === END) {
+            const last = JSON.parse(body.toString("utf8"));
+            reason = String(last.reason);
+            tail = { ms: Number.isFinite(last.tail_ms) && last.tail_ms >= 0 ? last.tail_ms : null, spokeOn: typeof last.spoke_on === "boolean" ? last.spoke_on : null };
+            finish();
+          }
         }
       } catch (error) {
         failure = error instanceof Error ? error : new Error(String(error));
@@ -133,7 +140,8 @@ export function openVoiceBarRecorder(
         socket.end();
       }
     };
-    socket.on("connect", () => send({ token: source.token }));
+    // `reads_tail`: this daemon ends a take at END and knows `tail_ms` and `spoke_on`. Without it VoiceBar waits 250 ms.
+    socket.on("connect", () => send({ token: source.token, reads_tail: true }));
     socket.on("data", onData);
     socket.on("error", () => { if (!opened) failure = new Error("VoiceBar did not send it. Check History, then try again."); });
     // The other end is gone, so its microphone client is too: macOS closes a dead process's device.

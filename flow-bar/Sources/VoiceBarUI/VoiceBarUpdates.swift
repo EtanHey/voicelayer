@@ -117,6 +117,22 @@ public protocol VoiceBarUpdateLaunching: Sendable {
     /// Whether an updater exists on this Mac at all.
     var isAvailable: Bool { get }
     func launch() throws
+    /// Launchers that own a single Process expose it here. Reusable launchers
+    /// can instead return a fresh handle for each invocation of launchTracked.
+    var child: Process { get }
+    func launchTracked() throws -> Process?
+}
+
+private let untrackedUpdateChild = Process()
+
+public extension VoiceBarUpdateLaunching {
+    var child: Process { untrackedUpdateChild }
+
+    func launchTracked() throws -> Process? {
+        try launch()
+        let launched = child
+        return launched === untrackedUpdateChild ? nil : launched
+    }
 }
 
 public struct VoiceBarUpdateLauncher: VoiceBarUpdateLaunching {
@@ -129,11 +145,11 @@ public struct VoiceBarUpdateLauncher: VoiceBarUpdateLaunching {
     ]
 
     private let fileExists: @Sendable (String) -> Bool
-    private let run: @Sendable (String, [String], [String: String]) throws -> Void
+    private let run: (@Sendable (String, [String], [String: String]) throws -> Void)?
 
     public init(
         fileExists: @escaping @Sendable (String) -> Bool = { FileManager.default.isExecutableFile(atPath: $0) },
-        run: @escaping @Sendable (String, [String], [String: String]) throws -> Void = VoiceBarUpdateLauncher.spawn
+        run: (@Sendable (String, [String], [String: String]) throws -> Void)? = nil
     ) {
         self.fileExists = fileExists
         self.run = run
@@ -145,24 +161,47 @@ public struct VoiceBarUpdateLauncher: VoiceBarUpdateLaunching {
     /// `bash -c 'nohup voicelayer update >> log &'`: the shell returns at once and the updater is re-parented to
     /// launchd, so stopping VoiceBar (which the updater does) never stops the updater.
     public func launch() throws {
+        _ = try start(tracked: false)
+    }
+
+    public func launchTracked() throws -> Process? {
+        try start(tracked: true)
+    }
+
+    private func start(tracked: Bool) throws -> Process? {
         guard let cli = cliPath else { throw CocoaError(.fileNoSuchFile) }
         let log = Self.logPath
         try? FileManager.default.createDirectory(
             atPath: (log as NSString).deletingLastPathComponent, withIntermediateDirectories: true
         )
-        let script = "nohup \"$0\" update >>\"$1\" 2>&1 </dev/null &"
+        // Keep the updater detached. Only its own shell waits for it, forwarding
+        // its status even if the CLI exits before VoiceBar starts observing.
+        let script = "nohup \"$0\" update >>\"$1\" 2>&1 </dev/null &" + (tracked ? " wait \"$!\"" : "")
         let path = ["/opt/homebrew/bin", "/usr/local/bin", NSHomeDirectory() + "/.bun/bin", "/usr/bin", "/bin",
                     "/usr/sbin", "/sbin"].joined(separator: ":")
-        try run("/bin/bash", ["-c", script, cli, log], ["PATH": path, "HOME": NSHomeDirectory()])
+        let arguments = ["-c", script, cli, log]
+        let environment = ["PATH": path, "HOME": NSHomeDirectory()]
+        if let run {
+            try run("/bin/bash", arguments, environment)
+            return nil
+        }
+        if tracked { return try Self.startProcess("/bin/bash", arguments, environment) }
+        try Self.spawn("/bin/bash", arguments, environment)
+        return nil
     }
 
-    @Sendable
-    public static func spawn(_ launchPath: String, _ arguments: [String], _ environment: [String: String]) throws {
+    private static func startProcess(_ launchPath: String, _ arguments: [String], _ environment: [String: String]) throws -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: launchPath)
         process.arguments = arguments
         process.environment = environment
         try process.run()
+        return process
+    }
+
+    @Sendable
+    public static func spawn(_ launchPath: String, _ arguments: [String], _ environment: [String: String]) throws {
+        let process = try startProcess(launchPath, arguments, environment)
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
     }
@@ -250,7 +289,7 @@ public final class NotchUpdateController {
 
     /// Runs the safe updater. Refused while dictating (the gate would wait anyway; this keeps the button honest).
     public func update() {
-        guard availableVersion != nil, phase != .updating else { return }
+        guard let version = availableVersion, phase != .updating, phase != .checking else { return }
         guard !isDictating() else {
             phase = .refused(Self.dictatingRefusal)
             return
@@ -259,9 +298,25 @@ public final class NotchUpdateController {
             phase = .refused(Self.noUpdaterRefusal)
             return
         }
+        phase = .updating
         do {
-            try launcher.launch()
-            phase = .updating
+            guard let child = try launcher.launchTracked() else { return }
+            // Waiting off main also covers a fast failure before a termination
+            // handler could be installed. Only this launch can end .updating.
+            DispatchQueue.global(qos: .utility).async { [weak self] in
+                child.waitUntilExit()
+                let succeeded = child.terminationStatus == 0
+                Task { @MainActor [weak self] in
+                    guard let self, self.phase == .updating else { return }
+                    if succeeded {
+                        // A successful no-op may leave this instance running.
+                        self.phase = .idle
+                        await self.checkForUpdates()
+                    } else {
+                        self.phase = .available(version: version)
+                    }
+                }
+            }
         } catch {
             phase = .refused("The updater did not start. See ~/Library/Logs/voicelayer/notch-update.log.")
         }

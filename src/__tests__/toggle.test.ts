@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
 import { existsSync, writeFileSync, unlinkSync } from "fs";
+import { dirname, join, resolve } from "path";
 import * as actualPaths from "../paths";
+import { micAllowed } from "../input";
 import { isTTSDisabled } from "../tts";
 
 const TEST_TTS_DISABLED_FILE = `${TEST_TMP}/voicelayer-toggle-${process.pid}-tts-disabled`;
@@ -11,6 +13,7 @@ mock.module("../paths", () => ({
   ...actualPaths,
   TTS_DISABLED_FILE: TEST_TTS_DISABLED_FILE,
   MIC_DISABLED_FILE: TEST_MIC_DISABLED_FILE,
+  VOICE_DISABLED_FILE: join(TEST_TMP, `voicelayer-toggle-${process.pid}-all-disabled`),
 }));
 
 describe("toggle voice", () => {
@@ -27,11 +30,13 @@ describe("toggle voice", () => {
 
   describe("flag files", () => {
     it("uses an isolated TTS flag path for this test file", () => {
-      expect(TEST_TTS_DISABLED_FILE).toContain("voicelayer-toggle");
+      expect(actualPaths.TTS_DISABLED_FILE).toBe(TEST_TTS_DISABLED_FILE);
+      expect(dirname(resolve(actualPaths.TTS_DISABLED_FILE))).toBe(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "tmp"));
     });
 
     it("uses an isolated mic flag path for this test file", () => {
-      expect(TEST_MIC_DISABLED_FILE).toContain("voicelayer-toggle");
+      expect(actualPaths.MIC_DISABLED_FILE).toBe(TEST_MIC_DISABLED_FILE);
+      expect(dirname(resolve(actualPaths.MIC_DISABLED_FILE))).toBe(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "tmp"));
     });
   });
 
@@ -71,11 +76,15 @@ describe("toggle voice", () => {
     it("creating MIC flag file marks mic as disabled", () => {
       expect(existsSync(TEST_MIC_DISABLED_FILE)).toBe(false);
 
+      expect(existsSync(actualPaths.VOICE_DISABLED_FILE)).toBe(false);
+      expect(micAllowed()).toBe(true);
       writeFileSync(TEST_MIC_DISABLED_FILE, "disabled at test");
       expect(existsSync(TEST_MIC_DISABLED_FILE)).toBe(true);
+      expect(micAllowed()).toBe(false);
 
       unlinkSync(TEST_MIC_DISABLED_FILE);
       expect(existsSync(TEST_MIC_DISABLED_FILE)).toBe(false);
+      expect(micAllowed()).toBe(true);
     });
   });
 });

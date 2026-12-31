@@ -10,8 +10,8 @@ import { join } from "path";
 import { randomUUID } from "crypto";
 import { getStateDir, safeWriteFileSync } from "./paths";
 import { assertRecognizerNotDownloading, beginRecognizerTransition, beginRecognizerMaintenance, finishRecognizerTransition, configureRecognizerBusyProbe, noteRecognizerEffective,
-  noteRecognizerEngine, persistRecognizer, readRecognizerStatus, recheckRecognizerBusy, setRecognizerRecovery,
-  confirmRecognizerCleanup, markRecognizerCleanupUnconfirmed, assertRecognizerOwnerOpen, recognizerOwnerClosed, type Recognizer, type RecognizerStatus } from "./recognizer-state";
+  noteRecognizerEngine, persistRecognizer, readRecognizerStatus, recheckRecognizerBusy, recognizerRecovery, setRecognizerRecovery,
+  assertRecognizerCleanupConfirmed, confirmRecognizerCleanup, markRecognizerCleanupUnconfirmed, assertRecognizerOwnerOpen, recognizerOwnerClosed, type Recognizer, type RecognizerStatus } from "./recognizer-state";
 configureRecognizerBusyProbe(() => getRecordingState() === "recording" ? "capture-active" : residencyBusy() ? "voice-busy" : whisperLifecycleGate.isInUse || whisperLifecycleGate.isUnloading ? "transition-active" : null);
 onWhisperModelStateChange((event) => {
   const record = whisperServerLaunchRecord();
@@ -44,7 +44,9 @@ const defaults: RecognizerTransitionDeps = {
 export async function warmSelectedRecognizer(deps: RecognizerTransitionDeps = defaults) {
   const status = readRecognizerStatus();
   if (!(deps.assetsPresent?.(status.desired) ?? status.engines[status.desired].assets_present)) return;
-  const result = await setRecognizerResidency(status.desired, "load", deps);
+  const result = status.effective && status.effective !== status.desired
+    ? await selectRecognizerOwned(status.desired, deps, "warm")
+    : await setRecognizerResidency(status.desired, "load", deps);
   console.error("[voicelayer] " + JSON.stringify({ event: "recognizer_boot_warmup", engine: status.desired, outcome: result.outcome, reason: result.reason ?? null }));
   return result;
 }
@@ -77,7 +79,7 @@ export function selectRecognizer(value: Recognizer, deps: RecognizerTransitionDe
   void selected.then(() => activeSelections.delete(selected), () => activeSelections.delete(selected));
   return selected;
 }
-async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransitionDeps = defaults): Promise<{ outcome: "accept" | "reject"; reason?: string; recognizer_status: RecognizerStatus }> {
+async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransitionDeps, source: "settings" | "warm" = "settings"): Promise<{ outcome: "accept" | "reject"; reason?: string; recognizer_status: RecognizerStatus }> {
   if (value !== "parakeet" && value !== "whisper") return { outcome: "reject", reason: "invalid-recognizer", recognizer_status: readRecognizerStatus() };
   const previous = readRecognizerStatus();
   try {
@@ -90,11 +92,14 @@ async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransiti
         (deps.assetsPresent?.(value) ?? previous.engines[value].assets_present) && previous.engines[other].phase === "sleeping") {
       return { outcome: "accept", recognizer_status: previous };
     }
-    beginRecognizerTransition();
+    if (source === "warm") {
+      assertRecognizerCleanupConfirmed();
+      beginRecognizerMaintenance();
+    } else beginRecognizerTransition();
   }
   catch (error) { return { outcome: "reject", reason: error instanceof Error ? error.message : "voice-busy", recognizer_status: readRecognizerStatus() }; }
   let outcome: "accept" | "reject" = "accept", reason: string | undefined;
-  let preferenceChanged = false;
+  let resetBackend = false;
   const stop = (engine: Recognizer) => stopRecognizer(engine, deps);
   const start = (engine: Recognizer) => {
     assertRecognizerOwnerOpen();
@@ -110,9 +115,14 @@ async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransiti
     recheckRecognizerBusy();
     await stop("whisper");
     recheckRecognizerBusy();
-    try { persistRecognizer(value); preferenceChanged = true; } catch { throw new Error("settings-write-failed"); }
-    console.error("[voicelayer] " + JSON.stringify({ event: "recognizer_selection_persisted",
-      requested: value, previous_desired: previous.desired, cause: "explicit-selection" }));
+    if (source === "settings") {
+      try { persistRecognizer(value); resetBackend = true; } catch { throw new Error("settings-write-failed"); }
+      console.error("[voicelayer] " + JSON.stringify({ event: "recognizer_selection_persisted",
+        requested: value, previous_desired: previous.desired, cause: "explicit-selection" }));
+    }
+    // The cached Parakeet recovery backend captures this failed Whisper attempt.
+    // A warm return clears it without writing a preference.
+    if (recognizerRecovery()?.engine === "parakeet") resetBackend = true;
     setRecognizerRecovery(null); noteRecognizerEffective(null);
     noteRecognizerEngine(value, { phase: "loading", error: null });
     try {
@@ -152,7 +162,9 @@ async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransiti
       noteRecognizerEffective(null, failureReason);
       const restore = previous.effective ?? previous.desired;
       if (restore !== value) {
-        recheckRecognizerBusy(); noteRecognizerEngine(restore, { phase: "loading", error: null });
+        // Maintenance still excludes decodes. A take waiting on this load needs the restored engine.
+        if (source === "settings") recheckRecognizerBusy();
+        noteRecognizerEngine(restore, { phase: "loading", error: null });
         try {
           await start(restore);
           assertRecognizerOwnerOpen();
@@ -172,7 +184,7 @@ async function selectRecognizerOwned(value: Recognizer, deps: RecognizerTransiti
   } catch (error) {
     reason = error instanceof Error ? error.message : "cleanup-unconfirmed"; outcome = "reject";
     noteRecognizerEngine(value, { phase: "error", error: reason });
-  } finally { try { if (preferenceChanged) deps.reset(); } finally { finishRecognizerTransition(); } }
+  } finally { try { if (resetBackend) deps.reset(); } finally { finishRecognizerTransition(); } }
   return { outcome, ...(reason ? { reason } : {}), recognizer_status: readRecognizerStatus() };
 }
 

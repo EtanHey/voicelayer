@@ -27,6 +27,7 @@ import { homedir } from "os";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { abortErrorFor, throwIfAbortedSafe } from "../abort";
 import { beginModelUse } from "../model-residency";
+import { requireIsolatedOverride } from "../test-isolation";
 
 const DAEMON_URL = "http://127.0.0.1:8880";
 const DAEMON_TIMEOUT_MS = 30_000; // 30s timeout for synthesis
@@ -136,6 +137,15 @@ function warnOnProfileDrift(profile: VoiceProfile, requestedName: string): void 
   );
 }
 
+// The clone CLI writes JSON double-quoted YAML scalars. Keep legacy plain
+// text and manual profiles with non-JSON escapes readable.
+function profileTranscript(value: string): string {
+  if (value.startsWith('"') && value.endsWith('"')) {
+    try { return JSON.parse(value); } catch { /* legacy profile */ }
+  }
+  return value.replace(/^["']|["']$/g, "");
+}
+
 /**
  * Parse a simple YAML file into a VoiceProfile.
  * Handles the specific structure of profile.yaml without requiring a full YAML parser.
@@ -186,10 +196,7 @@ export function parseProfileYaml(content: string): VoiceProfile {
       }
       // Array item text field
       if (line.match(/^\s+text:/) && currentClip) {
-        currentClip.text = line
-          .replace(/^\s+text:\s*/, "")
-          .trim()
-          .replace(/^["']|["']$/g, "");
+        currentClip.text = profileTranscript(line.replace(/^\s+text:\s*/, "").trim());
         continue;
       }
       // End of array — next top-level key
@@ -210,6 +217,10 @@ export function parseProfileYaml(content: string): VoiceProfile {
     if (match) {
       const [, key, rawValue] = match;
       arrayKey = null;
+      if (key === "reference_text" && rawValue.trim().endsWith('"')) {
+        result[key] = profileTranscript(rawValue.trim());
+        continue;
+      }
       // Strip quotes and comments
       const value = rawValue
         .replace(/\s*#.*$/, "")
@@ -452,11 +463,13 @@ export function clearProfileCache(): void {
  * The daemon and TypeScript bridge both default to ~/.voicelayer/daemon.secret.
  */
 export function getDaemonAuthTokenFilePath(): string {
-  return (
+  const configured =
     process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE ||
-    process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE ||
-    DEFAULT_DAEMON_AUTH_TOKEN_FILE
-  );
+    process.env.VOICELAYER_TTS_AUTH_TOKEN_FILE;
+  if (configured) return configured;
+  // An isolated test that lost its redirect must not present the resident token.
+  requireIsolatedOverride(process.env, "VOICELAYER_TTS_AUTH_TOKEN_FILE");
+  return DEFAULT_DAEMON_AUTH_TOKEN_FILE;
 }
 
 /**

@@ -1,13 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { acknowledgeVoiceDrain, captureVoiceAdmission, updateVoiceGate, withVoiceAdmission } from "../update-gate-admission";
+import { restoreEnv } from "./setup/child-env";
 import { runGatedInstall } from "../update-gate-installer";
 import { createVoiceDrainControl } from "../update-gate-native-participant";
 import { createInstallerParticipant, type InstallerParticipant } from "../update-gate-installer-participant";
 
 const saved = { ...process.env };
-afterEach(() => { process.env = { ...saved }; });
+afterEach(() => { restoreEnv(saved); });
 function fixture() {
   const root = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "user-block-")), gate = join(root, "gate"), proof = join(root, "proof");
   mkdirSync(gate + ".admissions");
@@ -119,17 +120,26 @@ test("native-only UNKNOWN names the native withholder without blaming an idle da
 test("an unsettled PREPARED recheck cancels within the short swap window", async () => {
   const f = fixture(); process.env.VOICELAYER_UPDATE_DRAIN_TIMEOUT_MS = "5000";
   let rounds = 0;
-  const started = performance.now();
-  await expect(runGatedInstall(["must-never-run"], {
-    async refresh(lease) {
-      if (++rounds > 1) return new Promise(() => {});
-      const ack = { lease, activeOperations: 0 as const, openArchives: 0 as const };
-      return { ready: true, phase: "idle", native: ack, daemon: ack,
-        participants: [{ participant: "native" as const, pid: 101, reply: "ACKNOWLEDGED" },
-          { participant: "daemon" as const, pid: 102, reply: "ACKNOWLEDGED" }] };
-    }, verify: () => true, quit: async () => { throw Error("must never quit"); },
-  })).rejects.toThrow("prepared recheck timed out");
-  expect(performance.now() - started).toBeLessThan(4500);
+  let now = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  try {
+    await expect(runGatedInstall(["must-never-run"], {
+      async refresh(lease) {
+        if (++rounds > 1) {
+          // Advance only once the swap window has begun. The real watchdog
+          // must cancel even though this participant never settles.
+          now = 2_000;
+          return new Promise(() => {});
+        }
+        const ack = { lease, activeOperations: 0 as const, openArchives: 0 as const };
+        return { ready: true, phase: "idle", native: ack, daemon: ack,
+          participants: [{ participant: "native" as const, pid: 101, reply: "ACKNOWLEDGED" },
+            { participant: "daemon" as const, pid: 102, reply: "ACKNOWLEDGED" }] };
+      }, verify: () => true, quit: async () => { throw Error("must never quit"); },
+    })).rejects.toThrow("prepared recheck timed out after 2000 ms");
+  } finally {
+    clock.mockRestore();
+  }
   expect(JSON.parse(readFileSync(f.gate, "utf8")).kind).toBe("OPEN");
   expect(rounds).toBe(2);
 });

@@ -156,8 +156,10 @@ Sample Rate    : 48000
   // and a real mic — every other suite mocks it), so the assertion sits on the
   // one call it makes synchronously before spawning the recorder.
   it("keeps the warm lookup off the probe's critical path", () => {
+    let probes = 0;
     __setNativeInputFormatProbesForTests({
       sync: () => {
+        probes++;
         Bun.sleepSync(200);
         return { stderr: PROBE_OUTPUT, stdout: "" };
       },
@@ -165,11 +167,14 @@ Sample Rate    : 48000
 
     detectNativeInputFormat(); // cold: pays the probe
 
-    const started = performance.now();
-    detectNativeInputFormat();
-    const warmMs = performance.now() - started;
-
-    expect(warmMs).toBeLessThan(5);
+    // Allow one descheduled sample, but never a second probe.
+    const samples = Array.from({ length: 5 }, () => {
+      const started = performance.now();
+      detectNativeInputFormat();
+      return performance.now() - started;
+    });
+    expect(probes).toBe(1);
+    expect(samples.sort((a, b) => a - b)[3]).toBeLessThan(5);
   });
 
   it("falls back to the default format without caching a failed probe", () => {

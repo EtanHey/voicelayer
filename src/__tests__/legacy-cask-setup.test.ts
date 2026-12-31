@@ -1,16 +1,21 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { installerProcessIdentity } from "../update-gate-installer-participant";
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
+import { isolatedCases, runIsolated } from "./setup/isolated-cases";
+const brewTest = isolatedCases(30_000);
 const saved = { ...process.env };
 const outsideFixtures: string[] = [];
-afterEach(() => {
+function restoreFixtureEnvironment() {
   for (const path of outsideFixtures.splice(0)) rmSync(path, { recursive: true, force: true });
   for (const key of ["VOICELAYER_UPDATE_GATE_PATH", "VOICELAYER_TEST_INSTALL_PROOF"])
     if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
-});
-const caskTest = (name: string, body: () => void | Promise<void>) => test(name, body, 30000);
+}
+
+const caskTest = (name: string, body: () => void | Promise<void>) => test.serial(name, async () => {
+  try { await body(); } finally { restoreFixtureEnvironment(); }
+}, 30000);
 const lease = { generation: 1, operationId: "11111111-1111-4111-8111-111111111111",
   ownerId: "22222222-2222-4222-8222-222222222222", targetSha: "a".repeat(40) };
 
@@ -18,12 +23,20 @@ const lease = { generation: 1, operationId: "11111111-1111-4111-8111-11111111111
 // env -i strips the operation and test flags. Only the fixture Bun launcher
 // reinstates host simulation/isolation keys, NEVER the stripped operation.
 function fixture(fault = "", formula = false) {
+  const f = brewFixture(fault, formula);
+  // Direct invocations need the preload to copy these keys. Keep them serial.
+  process.env.VOICELAYER_UPDATE_GATE_PATH = f.gate;
+  process.env.VOICELAYER_TEST_INSTALL_PROOF = f.proof;
+  return f;
+}
+
+function brewFixture(fault = "", formula = false) {
   const fixtureRoot = mkdtempSync(join(bundleFixtureRoot(), "cask-"));
   const root = formula ? join(fixtureRoot, "opt/homebrew/Cellar/voicelayer/2.2.61/libexec/lib/node_modules/voicelayer-mcp") : fixtureRoot;
   const bin = join(root, "bin"), home = join(root, "home"), app = join(root, "Applications/VoiceBar.app");
   const agents = join(home, "Library/LaunchAgents"), gate = join(root, "gate");
   for (const dir of [bin, app, agents, join(root, "src/cli"), join(root, "scripts/lib"), join(root, "launchd")]) mkdirSync(dir, { recursive: true });
-  for (const tool of ["bash", "cat", "chmod", "cp", "dirname", "basename", "id", "mkdir", "readlink", "rm", "mv", "sleep", "env"])
+  for (const tool of ["bash", "cat", "chmod", "cp", "dirname", "basename", "id", "mkdir", "mktemp", "readlink", "rm", "mv", "sleep", "env"])
     symlinkSync(Bun.which(tool)!, join(bin, tool));
   for (const file of ["src/update-gate-installer.ts", "src/update-gate-admission.ts", "src/update-gate-storage.ts", "src/paths.ts"])
     symlinkSync(join(process.cwd(), file), join(root, file));
@@ -37,10 +50,10 @@ function fixture(fault = "", formula = false) {
       // production environment flag can turn an arbitrary root into a keg.
       .replaceAll("^/(opt/homebrew|usr/local)/Cellar/", `^${fixtureRoot}/(opt/homebrew|usr/local)/Cellar/`), { mode: 0o755 });
   const proof = join(root, "proof"); writeFileSync(proof, JSON.stringify({ phase: "idle", ready: true }));
-  process.env.VOICELAYER_UPDATE_GATE_PATH = gate; process.env.VOICELAYER_TEST_INSTALL_PROOF = proof;
   const simulation = { ROOT: root, APP: app, FAULT: fault, VOICEBAR_LAUNCH_WAIT_ATTEMPTS: "2", VOICEBAR_LEGACY_LOG_DIR: join(root, "legacy"),
     VOICELAYER_TEST_BUN_CANDIDATES: join(bin, "bun"), ...Object.fromEntries(Object.entries(process.env)
-      .filter(([key, value]) => typeof value === "string" && ((key.startsWith("VOICELAYER_") && !["VOICELAYER_INSTALL_OPERATION", "VOICELAYER_SUPERVISED_BOOTSTRAP", "VOICELAYER_UPDATE_TARGET_SHA"].includes(key)) || key.startsWith("QA_VOICE_")))) };
+      .filter(([key, value]) => typeof value === "string" && ((key.startsWith("VOICELAYER_") && !["VOICELAYER_INSTALL_OPERATION", "VOICELAYER_SUPERVISED_BOOTSTRAP", "VOICELAYER_UPDATE_TARGET_SHA"].includes(key)) || key.startsWith("QA_VOICE_")))),
+    VOICELAYER_UPDATE_GATE_PATH: gate, VOICELAYER_TEST_INSTALL_PROOF: proof };
   const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'";
   const preamble = Object.entries(simulation).map(([k, v]) => `export ${k}=${quote(v!)}`).join("\n");
   const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${preamble}\n${body}\n`, { mode: 0o755 });
@@ -103,7 +116,7 @@ exit "$status"`);
   const command = [join(bin, "brew"), "upgrade", "--cask", "voicebar"];
   const run = (extra: Record<string, string> = {}) => Bun.spawnSync(command, { env: { ...process.env, ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 25000 });
   const setup = (extra: Record<string, string> = {}, flag = "") => Bun.spawnSync([join(bin, "bun"), join(root, "src/cli/setup.ts"), root, ...(flag ? [flag] : [])], { env: { ...process.env, ...env, ...extra }, stdout: "pipe", stderr: "pipe", timeout: 25000 });
-  return { root, gate, app, agents, bin, home, env, command, run, setup };
+  return { root, gate, proof, app, agents, bin, home, env, command, run, setup };
 }
 function restored(f: ReturnType<typeof fixture>, agentsLoaded = true) {
   for (const label of ["com.voicelayer.voicebar", "com.voicelayer.f5-to-f18-hidutil"]) {
@@ -115,8 +128,8 @@ function restored(f: ReturnType<typeof fixture>, agentsLoaded = true) {
   expect(readFileSync(join(f.app, "version"), "utf8").trim()).toBe("2.2.60");
   expect(existsSync(join(f.agents, "com.voicelayer.mcp-daemon.plist"))).toBe(false);
 }
-for (const fault of ["", "open"]) for (const flag of ["", "--cask-postflight"]) caskTest(`cask ${fault || "absent"} gate upgrades with ${flag || "legacy no-flag"} after env -i`, () => {
-  const f = fixture(fault), r = f.run({ HOMEBREW_TEST_POSTFLIGHT_FLAG: flag });
+for (const fault of ["", "open"]) for (const flag of ["", "--cask-postflight"]) brewTest(`cask ${fault || "absent"} gate upgrades with ${flag || "legacy no-flag"} after env -i`, async () => {
+  const f = brewFixture(fault), r = await runIsolated(f.command, { ...f.env, HOMEBREW_TEST_POSTFLIGHT_FLAG: flag }, 25_000);
   expect({ exit: r.exitCode, err: r.stderr.toString() }).toMatchObject({ exit: 0 });
   expect(JSON.parse(readFileSync(f.gate, "utf8"))).toEqual({ version: 1, kind: "OPEN", generation: 0, released: null });
   expect(r.stderr.toString()).not.toContain("RECOVERY_REQUIRED");
@@ -125,9 +138,9 @@ for (const fault of ["", "open"]) for (const flag of ["", "--cask-postflight"]) 
   expect(calls.lastIndexOf("remove ")).toBeLessThan(calls.indexOf("delete ")); expect(calls.lastIndexOf("delete ")).toBeLessThan(calls.indexOf("quit"));
 });
 for (const fault of ["malformed", "locked", "locked-open", "supervisor", "bootstrap", "diagnostic", "ledger", "controller", "closed", "plist", "relay", "persistent"])
-  caskTest(`postflight ${fault} keeps the final bundle and preserves gate evidence`, () => {
-    const f = fixture(fault); if (fault === "closed") writeFileSync(f.gate, JSON.stringify({ version: 1, kind: "DRAINING", lease }));
-    const before = existsSync(f.gate) ? readFileSync(f.gate, "utf8") : null, r = f.run();
+  brewTest(`postflight ${fault} keeps the final bundle and preserves gate evidence`, async () => {
+    const f = brewFixture(fault); if (fault === "closed") writeFileSync(f.gate, JSON.stringify({ version: 1, kind: "DRAINING", lease }));
+    const before = existsSync(f.gate) ? readFileSync(f.gate, "utf8") : null, r = await runIsolated(f.command, f.env, 25_000);
     expect({ exit: r.exitCode, err: r.stderr.toString() }).toMatchObject({ exit: 0 }); expect(r.stderr.toString()).toContain("RECOVERY_REQUIRED"); restored(f, fault !== "persistent");
     if (before !== null) expect(readFileSync(f.gate, "utf8")).toBe(before);
     else if (["locked", "supervisor", "bootstrap", "diagnostic", "ledger", "controller"].includes(fault)) expect(existsSync(f.gate)).toBe(false);

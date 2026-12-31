@@ -27,6 +27,11 @@ ROWS = {
     "voice-ask-lock-suspends-timeout": ("a2e25844fd98be78293ff3133122a6df0b0a50c8",
                                          "7677d52e5045970485f0dd5c141f8c069f66e9d9"),
 }
+# The one build command of every row. A kept app is only taken for exactly these arguments.
+APP_BUILD = ("--package-path", "flow-bar", "--product", "VoiceBar", "-j", "2")
+# Variables that make the same swift command build something else.
+APP_BUILD_ENV = ("CC", "CPATH", "CPLUS_INCLUDE_PATH", "CXX", "C_INCLUDE_PATH", "DEVELOPER_DIR", "LIBRARY_PATH",
+                 "MACOSX_DEPLOYMENT_TARGET", "OBJC_INCLUDE_PATH", "SDKROOT", "SWIFTFLAGS", "SWIFT_EXEC", "TOOLCHAINS")
 
 
 def command(args, **kwargs):
@@ -134,7 +139,7 @@ class DaemonLifetime:
         self.check()
         return max(.001, min(seconds, self.deadline - time.monotonic()))
 
-    def wait(self, predicate, timeout):
+    def wait(self, predicate, timeout, error='deadline expired; missing binary/socket/event is FAIL'):
         end = time.monotonic() + self.budget(timeout)
         while time.monotonic() < end:
             self.check()
@@ -142,7 +147,7 @@ class DaemonLifetime:
                 return
             time.sleep(min(.05, self.budget(.05)))
         self.check()
-        raise RuntimeError('deadline expired; missing binary/socket/event is FAIL')
+        raise RuntimeError(error)
 
     def finish(self):
         if self.proc.poll() is None:
@@ -158,18 +163,180 @@ class DaemonLifetime:
         self.timer.join(1)
 
 
+def scratch_root(prefix="pdv-"):
+    parent = Path.home() / ".vlv"
+    parent.mkdir(mode=0o700, exist_ok=True)
+    if parent.is_symlink() or parent.resolve() != parent:
+        raise RuntimeError("scratch parent must be a physical absolute path")
+    return Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
+
+
+def file_sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def find_swift():
+    found = shutil.which("swift")
+    return Path(os.path.abspath(found)) if found else None
+
+
+def app_identity(source, ref, swift):
+    """Everything that decides which app the build makes. Raises when the checkout is not exactly ref."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = ["git", "-C", str(source)]
+    commit = command([*git, "rev-parse", "HEAD"], env=env)
+    if commit != ref:
+        raise RuntimeError("the row checkout is at " + commit + ", not at the measured commit")
+    # Files git ignores count only in flow-bar, where the build could read them.
+    for options in (["--", "."], ["--ignored", "--", "flow-bar"]):
+        changed = command([*git, "status", "--porcelain", "--untracked-files=all", *options,
+                           ":(exclude)flow-bar/.build"], env=env)
+        if changed:
+            raise RuntimeError("the row checkout is not as committed: " + ", ".join(changed.splitlines()[:5]))
+    return build_identity(source, ref, swift)
+
+
+def build_identity(source, ref, swift):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = ["git", "-C", str(source)]
+    if command([*git, "rev-parse", "HEAD"], env=env) != ref:
+        raise RuntimeError("the measured commit changed during the build")
+    tools = ([str(swift), "--version"], ["xcode-select", "-p"], ["xcrun", "--show-sdk-path"],
+             ["xcrun", "--show-sdk-build-version"])
+    return dict(commit=ref,
+                inputs=command([*git, "rev-parse", "HEAD:flow-bar"], env=env),
+                compiler=dict(path=str(swift), sha256=file_sha256(swift)),
+                toolchain=[command(tool, cwd=source, stderr=subprocess.STDOUT) for tool in tools],
+                environment={key: os.environ[key] for key in APP_BUILD_ENV if key in os.environ},
+                flags=list(APP_BUILD))
+
+
+class BuildSeed:
+    """One serial head measurement. SwiftPM sees the same absolute paths on every fresh checkout."""
+    def __init__(self, root):
+        self.source = root / "source"
+        self.package = self.source / "flow-bar"
+        self.build = self.package / ".build"
+        self.snapshot = root / "plain-build"
+        self.identity = None
+
+    def files(self, root):
+        # Never follow directory links. SwiftPM's debug alias is a relative link inside .build.
+        result = {}
+        for path in root.rglob("*"):
+            if path.is_symlink():
+                if not path.resolve(strict=True).is_relative_to(root) or path.readlink().is_absolute():
+                    raise ValueError("external build link")
+                result[path.relative_to(root)] = str(path.readlink())
+            elif path.is_file():
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                        digest.update(chunk)
+                result[path.relative_to(root)] = digest.hexdigest()
+            elif not path.is_dir():
+                raise ValueError("unexpected build entry")
+        return result
+
+    def keep(self, identity, product):
+        if self.identity is not None or self.build.resolve() != self.build or self.snapshot.exists():
+            return
+        self.product = product.resolve(strict=True).relative_to(self.build)
+        self.build.rename(self.snapshot)
+        self.inputs = self.files(self.package)
+        self.times = {name: (self.package / name).stat().st_mtime_ns for name in self.inputs}
+        self.artifacts = self.files(self.snapshot)
+        self.identity = identity
+
+    def restore(self, identity, changed):
+        if (identity != self.identity or self.package.resolve() != self.package
+                or self.snapshot.resolve() != self.snapshot or self.build.exists() or self.build.is_symlink()):
+            raise ValueError("no matching clean seed")
+        if self.files(self.package) != self.inputs:
+            raise ValueError("package contents differ")
+        with tempfile.TemporaryDirectory(dir=self.snapshot.parent) as folder:
+            clone = Path(folder) / "build"
+            subprocess.run(["/bin/cp", "-Rcp", self.snapshot, clone], check=True)
+            if self.files(clone) != self.artifacts:
+                raise ValueError("build copy differs")
+            # Never let a no-op compiler leave an executable or a patched input's old object.
+            outputs = [self.product]
+            for name in changed:
+                target, file = name.split("/")
+                outputs.append(self.product.parent / (target + ".build") / (file + ".swift.o"))
+            for name in outputs:
+                path = clone / name
+                if path.resolve(strict=True) != path or not path.is_file():
+                    raise ValueError("unexpected output path")
+                path.unlink()
+            for name, mtime in self.times.items():
+                path = self.package / name
+                if not path.is_symlink():
+                    os.utime(path, ns=(path.stat().st_atime_ns, mtime))
+            clone.rename(self.build)
+        return outputs
+
+    def verify(self, product, outputs):
+        if product.resolve(strict=True) != self.build / self.product:
+            raise ValueError("unexpected product path")
+        for name in outputs:
+            path = self.build / name
+            if path.resolve(strict=True) != path or file_sha256(path) == self.artifacts[name]:
+                raise ValueError("patched output was not rebuilt")
+
+
+class PlainApp:
+    """The first unpatched app of one commit, kept for the later plain rows of one Ratchet call.
+
+    The folder is private to that call. An app whose receipt or bytes differ is never taken.
+    """
+    def __init__(self, root, *, serial=False):
+        status = root.lstat()
+        if root.is_symlink() or not root.is_dir() or status.st_uid != os.getuid() or status.st_mode & 0o077:
+            raise RuntimeError("the folder for the plain app is not private")
+        self.root, self.receipt = root, root / "receipt.json"
+        self.seed = BuildSeed(root) if serial else None
+
+    def take(self, identity, target):
+        """Copy the kept app to target. Returns its SHA-256, or None and why it was not taken."""
+        if not self.receipt.exists():
+            return None, "no plain app kept yet"
+        try:
+            kept = json.loads(self.receipt.read_text())
+            changed = [key for key in identity if kept[key] != identity[key]]
+            if changed:
+                return None, "the kept app has a different " + ", ".join(changed)
+            shutil.copyfile(self.root / ("VoiceBar-" + kept["sha256"]), target)
+            if file_sha256(target) == kept["sha256"]:
+                target.chmod(0o700)
+                return kept["sha256"], None
+            reason = "the kept app does not match its receipt"
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            reason = "the kept app is not readable (" + type(error).__name__ + ")"
+        target.unlink(missing_ok=True)
+        return None, reason
+
+    def keep(self, identity, binary, digest):
+        # The receipt is written last and names the bytes, so an interrupted write is never taken.
+        for name, write in (("VoiceBar-" + digest, lambda path: shutil.copyfile(binary, path)),
+                            (self.receipt.name, lambda path: path.write_text(
+                                json.dumps(dict(identity, sha256=digest), indent=2) + "\n"))):
+            partial = self.root / (name + "." + str(os.getpid()) + ".partial")
+            write(partial)
+            os.replace(partial, self.root / name)
+
+
 class Run:
-    def __init__(self, ref, output):
-        self.ref, self.output = sha(ref), output
+    def __init__(self, ref, output, plain=None, swift=None):
+        self.ref, self.output, self.plain, self.swift = sha(ref), output, plain, swift
         output.write_text("")
-        parent = Path.home() / ".vlv"
-        parent.mkdir(mode=0o700, exist_ok=True)
-        if parent.is_symlink() or parent.resolve() != parent:
-            raise RuntimeError("scratch parent must be a physical absolute path")
-        self.root = Path(tempfile.mkdtemp(prefix="pdv-", dir=parent))
+        self.root = scratch_root()
         self.procs, self.files, self.caps = [], [], []
-        self.source = self.root / "source"
+        self.seed = plain.seed if plain else None
+        self.source = self.seed.source if self.seed else self.root / "source"
+        self.seed_outputs = None
         self.overlay_hash = None
+        self.overlay_row = None
         try:
             self.setup(output)
         except BaseException:
@@ -229,10 +396,25 @@ class Run:
         server.chmod(0o700)
         self.env["PATH"] = str(self.root / "bin") + ":" + self.env["PATH"]
 
+    def prepare_overlay(self, changed):
+        if not self.seed or not self.seed.identity or not self.swift:
+            return
+        identity = app_identity(self.source, self.ref, self.swift)
+        try:
+            self.seed_outputs = self.seed.restore(identity, changed)
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            if self.seed.build.exists() or self.seed.build.is_symlink():
+                raise RuntimeError("overlay scratch path is not empty") from error
+            self.note("cold overlay build (" + type(error).__name__ + ")")
+        else:
+            self.note("restored the plain build before applying the overlay")
+
     def instrument(self):
+        self.overlay_row = "socket-isolation"
         policy = self.source / "flow-bar/Sources/VoiceBar/SocketBindingPolicy.swift"
         patch = ""
         if policy.exists():
+            self.prepare_overlay(["VoiceBar/SocketBindingPolicy"])
             original = policy.read_text()
             needle = '["/tmp/voicelayer.sock", "/tmp/voicelayer-mcp.sock"]'
             assert original.count(needle) == 1, "protected-path seam drifted"
@@ -245,15 +427,80 @@ class Run:
         self.output.with_suffix(".overlay.patch").write_text(patch)
         self.overlay_hash = hashlib.sha256(patch.encode()).hexdigest()
 
+    def report_overlay(self, *, restored):
+        if self.overlay_row in ("socket-isolation", "recents-newest-after-retranscribe"):
+            outcome = "restored" if restored else "cold overlay build"
+            print(f"[ratchet] {self.overlay_row} {outcome}", file=sys.stderr, flush=True)
+
     def build(self):
-        with self.output.open("a") as log:
-            subprocess.run(["swift", "build", "--package-path", "flow-bar", "--product", "VoiceBar", "-j", "2"],
-                           cwd=self.source, stdout=log, stderr=log, check=True)
-        path = command(["swift", "build", "--package-path", "flow-bar", "--show-bin-path"], cwd=self.source)
         # Outside a repo/bundle: app cannot autolaunch a second, sanitized daemon.
         self.binary = self.root / "VoiceBar"
-        shutil.copy2(Path(path) / "VoiceBar", self.binary)
-        self.binary_hash = hashlib.sha256(self.binary.read_bytes()).hexdigest()
+        if self.swift is None:
+            raise RuntimeError("missing swift is FAIL")
+        if self.overlay_hash is not None:
+            # A patched row neither takes nor keeps the plain app.
+            self.note("building the app: this row patches it")
+            if not self.seed_outputs:
+                self.report_overlay(restored=False)
+                return self.compile()
+            restored = False
+            try:
+                product = self.compile()
+                self.seed.verify(product, self.seed_outputs)
+                restored = True
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                self.note("retrying overlay cold (" + type(error).__name__ + ")")
+                if self.seed.build.exists() or self.seed.build.is_symlink():
+                    self.seed.build.rename(self.root / "discarded-build")
+                self.binary.unlink(missing_ok=True)
+                self.report_overlay(restored=False)
+                self.compile()
+            if build_identity(self.source, self.ref, self.swift) != self.seed.identity:
+                raise RuntimeError("the tools changed during the overlay build")
+            if restored:
+                self.report_overlay(restored=True)
+            return
+        identity = app_identity(self.source, self.ref, self.swift)
+        self.binary_hash, reason = (self.plain.take(identity, self.binary) if self.plain else
+                                    (None, "this row does not share its app"))
+        if self.binary_hash:
+            self.note("took the plain app of this commit, SHA-256 " + self.binary_hash)
+        else:
+            self.note("building the app: " + reason)
+            product = self.compile()
+            if app_identity(self.source, self.ref, self.swift) != identity:
+                raise RuntimeError("the tools changed during the build")
+            if self.seed:
+                try:
+                    self.seed.keep(identity, product)
+                except (OSError, ValueError) as error:
+                    self.note("no build seed (" + type(error).__name__ + ")")
+            if self.plain:
+                try:
+                    self.plain.keep(identity, self.binary, self.binary_hash)
+                    self.note("kept the plain app, SHA-256 " + self.binary_hash)
+                except OSError as error:
+                    self.note("could not keep the app (" + type(error).__name__ + "); the next plain row builds its own")
+        self.output.with_suffix(".plain-app.json").write_text(json.dumps(
+            dict(identity, sha256=self.binary_hash, built_by_this_row=reason is not None), indent=2) + "\n")
+
+    def note(self, text):
+        with self.output.open("a") as log:
+            log.write("[ratchet] " + text + "\n")
+
+    def compile(self):
+        with self.output.open("a") as log:
+            subprocess.run([str(self.swift), "build", *APP_BUILD], cwd=self.source, stdout=log, stderr=log, check=True)
+        built = Path(command([str(self.swift), "build", *APP_BUILD[:2], "--show-bin-path"], cwd=self.source)) / "VoiceBar"
+        if self.seed_outputs and built.resolve(strict=True) != self.seed.build / self.seed.product:
+            raise ValueError("unexpected overlay scratch path")
+        self.binary_hash = file_sha256(built)
+        shutil.copy2(built, self.binary)
+        return built
+
+    def check_app(self):
+        if file_sha256(self.binary) != self.binary_hash:
+            raise RuntimeError("the row's app is not the app that was built for it")
 
     def launch(self, argv, env=None, logname="app"):
         env = env or self.env
@@ -270,9 +517,11 @@ class Run:
         return proc
 
     def app(self, env=None):
+        self.check_app()
         return self.launch([str(self.binary)], env)
 
     def daemon(self, socket_path, pressure=False, logname="daemon"):
+        self.check_app()
         argv = ["bun", "run", "src/mcp-server-daemon.ts"]
         if pressure:
             argv = ["bun", "run", "--preload", str(self.root / "pressure.ts"), "src/mcp-server-daemon.ts"]
@@ -631,6 +880,8 @@ def lock_case(run, ending, client_script):
     try:
         cap.wait(lambda: (run.root / 'm.sock').exists(), 3)
         result_path = run.root / ('sdk-' + ending + '.json')
+        ask_path = Path(str(result_path) + '.ask')
+        ask_path.unlink(missing_ok=True)
         rec_path = run.root / 'rec.json'
         rec_path.unlink(missing_ok=True)
         client = run.launch(['bun', str(client_script), str(result_path)], logname='sdk-' + ending)
@@ -638,7 +889,11 @@ def lock_case(run, ending, client_script):
             if faults or client.poll() not in (None, 0):
                 raise RuntimeError('missing lock boundary: ' + repr(faults) + run.log('sdk-' + ending))
             return any(predicate(frame) for _, frame in frames)
-        cap.wait(lambda: has_frame(lambda f: f.get('type') == 'state' and f.get('state') == 'recording'), 6)
+        # 45 s cap - 17 s startup - 6 s capture leaves 22 s for the 21 s hold and overhead.
+        cap.wait(ask_path.exists, 17, 'the test client did not start')
+        marker_age = max(0, time.time() - ask_path.stat().st_mtime)
+        cap.wait(lambda: has_frame(lambda f: f.get('type') == 'state' and f.get('state') == 'recording'),
+                 6 - marker_age)
         capture_started = next(when for when, frame in frames
                                if frame.get('type') == 'state' and frame.get('state') == 'recording')
         command_id = 'lock-' + ending
@@ -696,6 +951,8 @@ def lock_case(run, ending, client_script):
 
 def instrument_recents(run):
     """Scratch-only input/observation/path seams; leave reducers byte-identical."""
+    run.overlay_row = "recents-newest-after-retranscribe"
+    run.prepare_overlay(["VoiceBarUI/VoiceState", "VoiceBar/SocketServer"])
     import difflib
     patches = []
     state = run.source / "flow-bar/Sources/VoiceBarUI/VoiceState.swift"
@@ -876,24 +1133,36 @@ def resident_defaults_fingerprint():
                 sha256=hashlib.sha256(result.stdout + b"\0" + result.stderr).hexdigest())
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--ref", default="HEAD")
     # The measured row is judged from its committed M1 receipt (ratchet/dictation_ready.py);
     # it is not in ROWS, which hosted CI executes and caches as behaviour rows.
     parser.add_argument("--row", choices=[*ROWS, "dictation-ready-le20s"])
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    parser.add_argument("--plain-app", type=Path,
+                        help="private folder that --row calls of one commit share their plain app in; its maker removes it")
+    args = parser.parse_args(argv)
     args.output.mkdir(parents=True, exist_ok=True)
     if args.row == "dictation-ready-le20s":
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import dictation_ready
         return dictation_ready.main(["check", "--ref", args.ref, "--output", str(args.output / "result.json")])
-    results = []
+    if args.row or args.plain_app:
+        return measure(args, PlainApp(args.plain_app) if args.plain_app else None)
+    folder = scratch_root("pdv-app-")
+    try:
+        return measure(args, PlainApp(folder, serial=True))
+    finally:
+        shutil.rmtree(folder)
+
+
+def measure(args, plain):
+    results, swift = [], find_swift()
     for row in ([args.row] if args.row else ROWS):
         run, value, error, defaults_before = None, 1, None, None
         try:
-            run = Run(args.ref, args.output / (row + ".build.log"))
+            run = Run(args.ref, args.output / (row + ".build.log"), plain, swift)
             if row == "socket-isolation":
                 run.instrument()
             if row == "recents-newest-after-retranscribe":

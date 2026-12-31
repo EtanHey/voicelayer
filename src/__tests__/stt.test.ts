@@ -1,9 +1,11 @@
 import { writeFileSync, rmSync } from "fs";
 import { testTmp } from "./setup/test-tmp";
-import { describe, it, expect, beforeEach, afterEach } from "bun:test";
+import { describe, it, expect, beforeEach, afterEach, spyOn } from "bun:test";
+import * as recognizer from "../recognizer-state";
 import { join } from "path";
 import {
   WhisperCppBackend,
+  WhisperCliError,
   WhisperServerBackend,
   WisprFlowBackend,
   getBackend,
@@ -873,6 +875,32 @@ describe("STT backends", () => {
       expect(result.text).toBe(", the brass lantern is another ornament");
       expect(result.backend).toBe("whisper-server");
     });
+
+    for (const [resident, interruption] of [
+      [", keep every word from this complete recording", "timed out"],
+      [", keep every word from this complete recording", "cancelled"],
+      ["", "timed out"],
+    ] as const) {
+      it(`resident ${resident ? "head check" : "empty fallback"} ${interruption} never retries the CLI`, async () => {
+        const wavPath = testTmp("interrupted-resident-check.wav");
+        await Bun.write(wavPath, makePcm16Wav(8));
+        const failure = new WhisperCliError({ stdout: "partial", stderr: "", exitCode: 1 }, interruption);
+        let attempts = 0;
+        const backend = new WhisperServerBackend({
+          isServerAvailable: () => true,
+          transcribeViaServer: async () => resident,
+          fallbackBackend: {
+            name: "whisper.cpp",
+            isAvailable: async () => true,
+            transcribe: async () => { attempts++; throw failure; },
+          },
+        });
+        const result = backend.transcribe(wavPath);
+        if (resident && interruption === "timed out") expect((await result).text).toBe(resident);
+        else await expect(result).rejects.toBe(failure);
+        expect(attempts).toBe(1);
+      });
+    }
 
     it("falls back to whisper-cli when resident head retry keeps leading punctuation", async () => {
       const wavPath =
@@ -2516,15 +2544,30 @@ describe("STT backends", () => {
   });
 
   describe("getBackend", () => {
-    it("caches the backend on repeated calls", async () => {
+    async function withAutoResident(check: () => Promise<void>) {
+      const saved = process.env.QA_VOICE_STT_BACKEND;
+      const preference = spyOn(recognizer, "recognizerPreference").mockReturnValue({
+        recognizer: "whisper", source: "default",
+      });
+      const recovery = spyOn(recognizer, "recognizerRecovery").mockReturnValue(null);
+      const available = spyOn(WhisperServerBackend.prototype, "isAvailable").mockResolvedValue(true);
       try {
-        const b1 = await getBackend();
-        const b2 = await getBackend();
-        expect(b1).toBe(b2); // Same instance
-      } catch {
-        // If no backend is available on this machine, that's OK for CI
+        process.env.QA_VOICE_STT_BACKEND = "auto";
+        await check();
+        expect(available).toHaveBeenCalledTimes(1);
+      } finally {
+        available.mockRestore();
+        recovery.mockRestore();
+        preference.mockRestore();
+        if (saved === undefined) delete process.env.QA_VOICE_STT_BACKEND;
+        else process.env.QA_VOICE_STT_BACKEND = saved;
       }
-    }, SUBPROCESS_TEST_TIMEOUT_MS);
+    }
+
+    it("caches the backend on repeated calls", () => withAutoResident(async () => {
+      const first = await getBackend();
+      expect(await getBackend()).toBe(first);
+    }), SUBPROCESS_TEST_TIMEOUT_MS);
 
     it("throws clear error when wispr explicitly requested but key missing", async () => {
       const savedBackend = process.env.QA_VOICE_STT_BACKEND;
@@ -2555,22 +2598,9 @@ describe("STT backends", () => {
       }
     }, SUBPROCESS_TEST_TIMEOUT_MS);
 
-    it("respects QA_VOICE_STT_BACKEND=auto", async () => {
-      const saved = process.env.QA_VOICE_STT_BACKEND;
-      process.env.QA_VOICE_STT_BACKEND = "auto";
-      try {
-        // Should not throw — picks whatever is available
-        const backend = await getBackend();
-        expect(["whisper-server", "whisper.cpp", "wispr-flow"]).toContain(
-          backend.name,
-        );
-      } catch {
-        // If nothing is available, that's OK for CI
-      } finally {
-        if (saved) process.env.QA_VOICE_STT_BACKEND = saved;
-        else delete process.env.QA_VOICE_STT_BACKEND;
-      }
-    }, SUBPROCESS_TEST_TIMEOUT_MS);
+    it("respects QA_VOICE_STT_BACKEND=auto", () => withAutoResident(async () => {
+      expect((await getBackend()).name).toBe("whisper-server");
+    }), SUBPROCESS_TEST_TIMEOUT_MS);
 
     it("supports explicit QA_VOICE_STT_BACKEND=whisper-server", async () => {
       const saved = process.env.QA_VOICE_STT_BACKEND;

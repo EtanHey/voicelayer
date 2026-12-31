@@ -1,5 +1,4 @@
-import { createHash } from "crypto";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mergeChunkTranscripts, mergeChunkTranscriptsWithSegments, type TimedChunkTranscript } from "../stt";
 
 const earlier = "Several violet robots near the orchard will build a wooden bridge.";
@@ -21,30 +20,19 @@ function fixture(startS = 0, endS = 4.96): TimedChunkTranscript[] {
 }
 
 describe("timestamp-supported near-repeat seams", () => {
-  test("folds a near-repeat fully covered by the shared audio, selecting stride context", () => {
-    const result = mergeChunkTranscriptsWithSegments(fixture());
-    expect(result.text).toBe(`We agreed. ${later} ${continuation}`);
-    expect(result.segments.map(s => s.text).join(" ")).toBe(result.text);
-    expect(result.segments.at(-1)).toEqual({ text: continuation, startS: 31, endS: 33 });
+  test("live acoustic overlap keeps both readings of a disputed word byte for byte", () => {
+    const chunks = fixture();
+    const expected = chunks.map(chunk => chunk.text).join(" ");
+    const live = mergeChunkTranscriptsWithSegments(chunks);
+    expect(Buffer.from(live.text)).toEqual(Buffer.from(expected));
   });
 
-  test("logs only hashes and the zero-based disagreement position", () => {
-    const log = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      mergeChunkTranscriptsWithSegments(fixture());
-      expect(log).toHaveBeenCalledTimes(1);
-      const line = String(log.mock.calls[0]![0]);
-      const diagnostic = JSON.parse(line.slice(line.indexOf("{")));
-      expect(diagnostic.disagreements).toEqual([{
-        position: 6,
-        earlierTokenHash: createHash("sha256").update("will").digest("hex"),
-        laterTokenHash: createHash("sha256").update("we'll").digest("hex"),
-      }]);
-      expect(line).not.toContain("will");
-      expect(line).not.toContain("we'll");
-    } finally {
-      log.mockRestore();
-    }
+  test("default merge also keeps both readings of a disputed word", () => {
+    const chunks = fixture();
+    const result = mergeChunkTranscriptsWithSegments(chunks);
+    expect(result.text).toBe(chunks.map(chunk => chunk.text).join(" "));
+    expect(result.segments.map(s => s.text).join(" ")).toBe(result.text);
+    expect(result.segments.at(-1)).toEqual({ text: continuation, startS: 31, endS: 33 });
   });
 
   test.each(["earlier", "later"])("restores the untimed merge when %s segments invert outside the seam", side => {
@@ -59,15 +47,6 @@ describe("timestamp-supported near-repeat seams", () => {
     expect(mergeChunkTranscriptsWithSegments(chunks)).toEqual({
       text: mergeChunkTranscripts(chunks.map(c => c.text)), segments: [],
     });
-  });
-
-  test("keeps the later terminal question mark on matched words", () => {
-    const chunks = fixture();
-    chunks[1]!.text = chunks[1]!.text.replace("bridge.", "bridge?");
-    chunks[1]!.segments[0]!.text = chunks[1]!.segments[0]!.text.replace("bridge.", "bridge?");
-    const result = mergeChunkTranscriptsWithSegments(chunks);
-    expect(result.text).toBe(`We agreed. ${later.replace("bridge.", "bridge?")} ${continuation}`);
-    expect(result.segments.map(s => s.text).join(" ")).toBe(result.text);
   });
 
   test.each([[5, 9.96], [0, 5.01], [3, 4.96]])("keeps a copy with separate or crossing acoustic support (%s,%s)", (start, end) => {
@@ -154,16 +133,6 @@ describe("timestamp-supported near-repeat seams", () => {
     expect(mergeChunkTranscriptsWithSegments(chunks).text).toBe(`${chunks[0]!.text} ${chunks[1]!.text}`);
   });
 
-  test("folds a later reading split at touching segment boundaries", () => {
-    const chunks = fixture();
-    chunks[1]!.segments = [
-      { text: "Several violet robots near the orchard", startS: 0, endS: 2 },
-      { text: "we'll build a wooden bridge.", startS: 2, endS: 4.96 },
-      { text: continuation, startS: 6, endS: 8 },
-    ];
-    expect(mergeChunkTranscriptsWithSegments(chunks).text).toBe(`We agreed. ${later} ${continuation}`);
-  });
-
   test("does not fill a retained gap by widening an instantaneous segment", () => {
     const chunks = fixture();
     chunks[0]!.segments = [
@@ -173,16 +142,6 @@ describe("timestamp-supported near-repeat seams", () => {
       { text: "build a wooden bridge.", startS: 29, endS: 30 },
     ];
     expect(mergeChunkTranscriptsWithSegments(chunks).text).toBe(`${chunks[0]!.text} ${chunks[1]!.text}`);
-  });
-
-  test.each([4.88, 4.80, 4.88])("retains target removal with recorded relative segment timings ending at %s", end => {
-    const chunks = fixture(0, end);
-    // Recorded requests 6/7 start at 75/100: retained union [99.72,105).
-    chunks[0]!.startSeconds = 75;
-    chunks[1]!.startSeconds = 100;
-    const result = mergeChunkTranscriptsWithSegments(chunks);
-    expect(result.text).toBe(`We agreed. ${later} ${continuation}`);
-    expect(chunks.map(c => c.text).join(" ").split(/\s+/).length - result.text.split(/\s+/).length).toBe(11);
   });
 
   test("keeps the untimed merge unchanged", () => {

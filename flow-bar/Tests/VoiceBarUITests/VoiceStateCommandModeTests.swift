@@ -1,44 +1,44 @@
+import AppKit
 @testable import VoiceBarUI
 import XCTest
 
 final class VoiceStateCommandModeTests: XCTestCase {
-    func testCommandModeApplyUsesNativeSelectionHelper() {
-        let state = VoiceState()
-        var appliedText: String?
-        state.commandModeApplyHandler = { text in
-            appliedText = text
-            return .axVerified("Applied to selection")
+    @MainActor
+    func testUnknownCommandModeEventLeavesTextAndClipboardUnchanged() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        XCTAssertTrue(board.setString("original clipboard", forType: .string))
+        let changeCount = board.changeCount
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in },
+            pasteboard: board
+        )
+        state.transcript = "original text"
+        state.isCollapsed = true
+        state.pasteHandler = { _ in XCTFail("Unexpected paste"); return false }
+
+        // Drain setup notifications before observing the event.
+        let ready = expectation(description: "initial layout settled")
+        DispatchQueue.main.async { ready.fulfill() }
+        wait(for: [ready], timeout: 1)
+        state.onPanelLayoutChange = { XCTFail("Unexpected layout change") }
+
+        for type in ["unknown", "command_mode"] {
+            state.handleEvent([
+                "type": type, "phase": "applying", "operation": "replace_selection",
+                "replacement_text": "sample",
+            ])
+            XCTAssertEqual(state.transcript, "original text")
+            XCTAssertEqual(board.changeCount, changeCount)
+            XCTAssertEqual(board.string(forType: .string), "original clipboard")
+            XCTAssertTrue(state.isCollapsed)
+            XCTAssertNil(state.confirmationText)
         }
-
-        state.handleEvent([
-            "type": "command_mode",
-            "phase": "applying",
-            "operation": "replace_selection",
-            "replacement_text": "const answer = 42",
-            "prompt": "Rewrite selection",
-        ])
-
-        XCTAssertEqual(appliedText, "const answer = 42")
-        XCTAssertEqual(state.commandModeState?.phase, .done)
-        XCTAssertEqual(state.confirmationText, "Applied to selection")
-    }
-
-    func testCommandModeApplyFallsBackToClipboardStatus() {
-        let state = VoiceState()
-        state.commandModeApplyHandler = { _ in
-            .clipboardFallback("Pasted fallback")
-        }
-
-        state.handleEvent([
-            "type": "command_mode",
-            "phase": "applying",
-            "operation": "replace_selection",
-            "replacement_text": "fallback text",
-            "prompt": "Rewrite selection",
-        ])
-
-        XCTAssertEqual(state.commandModeState?.phase, .fallback)
-        XCTAssertEqual(state.confirmationText, "Pasted fallback")
+        let settled = expectation(description: "event layout settled")
+        DispatchQueue.main.async { settled.fulfill() }
+        wait(for: [settled], timeout: 1)
     }
 
     func testClipMarkerEventsAreStoredForThePillAndPanel() {
@@ -55,15 +55,6 @@ final class VoiceStateCommandModeTests: XCTestCase {
         XCTAssertEqual(state.activeClipMarker?.id, "clip-22")
         XCTAssertEqual(state.activeClipMarker?.label, "Action item")
         XCTAssertEqual(state.activeClipMarker?.source, "command")
-    }
-
-    func testCommandModeEventRequestsPanelLayoutRefresh() {
-        assertVoiceStateEventTriggersPanelLayoutRefresh([
-            "type": "command_mode",
-            "phase": "capturing",
-            "operation": "replace_selection",
-            "prompt": "Rewrite selection",
-        ])
     }
 
     func testClipMarkerEventRequestsPanelLayoutRefresh() {

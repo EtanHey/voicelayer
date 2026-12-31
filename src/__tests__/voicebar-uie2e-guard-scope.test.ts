@@ -25,6 +25,15 @@ describe("UIE2E no-device guard covers every GATE2245 scenario (C2)", () => {
     const flow = read("flow-bar", "UIE2E", "VoiceBarUIE2ETests", "VoiceBarFlowTests.swift");
     expect(flow).toContain('if gate2245Enabled || ["hide1", "gate2246"].contains(scenario) {');
     expect(flow).not.toContain('if scenario == "gate2246" {');
+    // Bind both environment writes to their controlling blocks before the sole launch.
+    const setup = flow.split('if gate2245Enabled || ["hide1", "gate2246"].contains(scenario) {')[1].split("\n        }")[0];
+    expect(setup.trim().split("\n").map(line => line.split("//")[0].trim())).toEqual([
+      'let library = try XCTUnwrap(env["VOICEBAR_UIE2E_DEVICE_GUARD"])',
+      "XCTAssertTrue(FileManager.default.fileExists(atPath: library))",
+      'app.launchEnvironment["DYLD_INSERT_LIBRARIES"] = library',
+      "guardRequired = true",
+    ]);
+    expect(flow).toMatch(/func launchQA\(\) throws \{\s*if guardRequired \{[^{}]*app\.launchEnvironment\["VOICEBAR_UIE2E_GUARD_RECEIPT"\] = receipt\.path\s*\}\s*try mutate \{ app\.launch\(\) \}/);
     const gate = read("flow-bar", "UIE2E", "VoiceBarUIE2ETests", "Gate2245Tests.swift");
     for (const prefix of ["HIDE1VIS", "GATE2246"]) {
       expect(gate).toContain(`step("${prefix} no-device guard installed before fixtures", evidenceContract: "hidden-alive")`);
@@ -107,7 +116,7 @@ describe("QA-only sources are compiled in CI (C1)", () => {
     }
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
-  test("the compile check derives its flags from build-app.sh for hide1 and gate2246", () => {
+  test("both QA builds keep release defines, use isolated scratch and disable optimization last", () => {
     const result = Bun.spawnSync(["bash", join(repoRoot, "scripts", "check-voicebar-qa-compile.sh")], {
       env: { ...process.env, VOICEBAR_QA_COMPILE_DRY_RUN: "1" },
       stdout: "pipe",
@@ -116,8 +125,8 @@ describe("QA-only sources are compiled in CI (C1)", () => {
     expect(result.exitCode).toBe(0);
     const lines = result.stdout.toString().trim().split("\n");
     expect(lines).toEqual([
-      "hide1: swift build -c release --package-path flow-bar --product VoiceBar -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245",
-      "gate2246: swift build -c release --package-path flow-bar --product VoiceBar -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -DVOICEBAR_UIE2E_GATE2246_CAPTURE",
+      "hide1: swift build -c release --package-path flow-bar --product VoiceBar --scratch-path .build.noindex/qa-compile -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -Onone",
+      "gate2246: swift build -c release --package-path flow-bar --product VoiceBar --scratch-path .build.noindex/qa-compile -Xswiftc -DVOICEBAR_QA -Xswiftc -DVOICEBAR_UIE2E_GATE2245 -Xswiftc -DVOICEBAR_UIE2E_GATE2246_CAPTURE -Xswiftc -Onone",
     ]);
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 

@@ -1,7 +1,7 @@
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
-import { join } from "path";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 import { createHash } from "crypto";
 import { bundleDigest, checkProof, PROOF_HOSTS_FILE } from "../../scripts/t3-optf5-proof";
 
@@ -52,6 +52,8 @@ function writeInfoPlist(path: string, fields: Record<string, string>) {
 // it is gone (or after 10 minutes), so an interrupted hook cannot leak it or its fixture parent
 // (the parent shell's `wait` returns when this child exits).
 const SYNTHETIC_DAEMON = `const owner = ${process.pid};
+import { writeFileSync } from "node:fs";
+writeFileSync(process.env.FIXTURE_READY!, String(process.pid));
 setInterval(() => { try { process.kill(owner, 0); } catch { process.exit(0); } }, 250);
 setTimeout(() => process.exit(0), 600_000); // synthetic daemon
 `;
@@ -381,17 +383,26 @@ describe("release delivery refuses without a matching T3 Option+F5 proof", () =>
 describe("promote-voicebar-release.sh is the only delivery path and requires the proof", () => {
   const FORMULA_BYTES = "synthetic published npm tarball";
   const FORMULA_SHA = sha256(FORMULA_BYTES);
+  const branch = `release/voicebar-${version}`;
+  const fixtureEnv = () => ({
+    HOME: dir, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_ALLOW_PROTOCOL: "file",
+    GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
+  });
   const git = (cwd: string, ...args: string[]) =>
     Bun.spawnSync(["git", ...args], {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
-      env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" },
+      env: { ...process.env, ...fixtureEnv() },
     });
 
   // A tap clone with a bare "origin", at the previous release, and a gh stub whose uploads
   // land in a local "release" store that `release download` serves back.
   function promoteFixture(postflight = "postflight") {
+    const temporary = mkdtempSync(join(bundleFixtureRoot(), "tap-"));
+    rmSync(dir, { recursive: true });
+    dir = temporary + ".noindex";
+    renameSync(temporary, dir);
     makeReleaseFixture();
     const remote = join(dir, "tap-remote.git");
     git(dir, "init", "-q", "--bare", "-b", "main", remote);
@@ -409,6 +420,7 @@ describe("promote-voicebar-release.sh is the only delivery path and requires the
     git(tap, "add", ".");
     git(tap, "commit", "-q", "-m", "previous release");
     git(tap, "push", "-q", "origin", "HEAD:main");
+    writeFileSync(join(remote, "hooks", "update"), '#!/bin/sh\nif [ "$1" = refs/heads/main ]; then echo "GH013 protected main" >&2; exit 1; fi\n', { mode: 0o755 });
     const store = join(dir, "release-store");
     mkdirSync(store);
     writeFileSync(
@@ -421,6 +433,15 @@ if [[ "$1 $2" == "release upload" ]]; then
   cp "$4" "${store}/VoiceBar.zip"; exit 0
 fi
 if [[ "$1 $2" == "release download" ]]; then cat "${store}/VoiceBar.zip"; exit 0; fi
+if [[ "$1 $2" == "pr list" ]]; then
+  if [[ -f "${store}/pr" ]]; then cat "${store}/pr"; fi
+  exit 0
+fi
+if [[ "$1 $2" == "pr create" ]]; then
+  [[ ! -f "${store}/pr" ]] || exit 1
+  echo https://example.invalid/tap/pull/7 | tee "${store}/pr"
+  exit 0
+fi
 exit 2
 `,
     );
@@ -446,8 +467,8 @@ exit 2
         stderr: "pipe",
         env: {
           ...process.env,
-          PATH: `${join(dir, "bin")}:${process.env.PATH}`,
-          GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t",
+          PATH: `${join(dir, "bin")}:${dirname(process.execPath)}:${process.env.PATH}`,
+          ...fixtureEnv(),
         },
       },
     );
@@ -508,8 +529,11 @@ exit 2
     expect(formula).toContain(`sha256 "${FORMULA_SHA}"`);
     expect(formula).toContain('license "Apache-2.0"');
     expect(git(tap, "status", "--porcelain").stdout.toString()).toBe("");
-    expect(remoteLog(remote)).toContain(version);
-    const pushed = git(remote, "show", "--name-only", "--format=", "main").stdout.toString();
+    expect(remoteLog(remote).trim()).toBe("previous release");
+    expect(r.gh).toContain(`pr create --repo EtanHey/homebrew-layers --base main --head ${branch}`);
+    expect(r.out).toContain("https://example.invalid/tap/pull/7");
+    expect(r.out).not.toContain("[promote-voicebar-release] PASS:");
+    const pushed = git(remote, "show", "--name-only", "--format=", branch).stdout.toString();
     expect(pushed).toContain("Casks/voicebar.rb");
     expect(pushed).toContain("Formula/voicelayer.rb");
   }, SUBPROCESS_TEST_TIMEOUT_MS);
@@ -573,17 +597,52 @@ puts "bundle retained"
     const head = git(tap, "rev-parse", "HEAD").stdout.toString().trim();
     expect(git(tap, "log", "-1", "--format=%s").stdout.toString()).toContain(version);
     expect(remoteLog(remote).trim()).toBe("previous release");
+    // Reproduce a checkout left by the previous direct-to-main script.
+    expect(git(tap, "branch", "-m", "saved-release").exitCode).toBe(0);
+    expect(git(tap, "checkout", "-q", "main").exitCode).toBe(0);
+    expect(git(tap, "merge", "--ff-only", head).exitCode).toBe(0);
     rmSync(hook);
     const retry = runPromote(args);
     expect(retry.err).toBe("");
     expect(retry.code).toBe(0);
-    expect(git(remote, "rev-parse", "main").stdout.toString().trim()).toBe(head);
+    expect(git(remote, "rev-parse", branch).stdout.toString().trim()).toBe(head);
     expect(git(tap, "rev-parse", "HEAD").stdout.toString().trim()).toBe(head);
     expect(retry.gh.match(/release upload/g)?.length).toBe(1);
     // A retry after a lost successful push response is also harmless.
-    expect(runPromote(args).code).toBe(0);
-    expect(git(remote, "rev-parse", "main").stdout.toString().trim()).toBe(head);
-  }, SUBPROCESS_TEST_TIMEOUT_MS);
+    const pending = runPromote(args);
+    expect(pending.code).toBe(0);
+    expect(pending.gh.match(/pr create/g)?.length).toBe(1);
+    expect(pending.out).toContain("PENDING:");
+    expect(remoteLog(remote).trim()).toBe("previous release");
+  }, 45_000);
+
+  for (const changed of [false, true]) test(`protected main after squash merge, changed recipe = ${changed}`, () => {
+    const { tap, remote } = promoteFixture();
+    const args = ["--t3-proof", writeProof(proof())];
+    const pending = runPromote(args);
+    expect(pending.code).toBe(0);
+    expect(pending.out).toContain(`After merge run: ${promoteScript} --version ${version} --app ${dir}/VoiceBar.app --zip ${dir}/VoiceBar.zip --tap-root ${tap} --formula-sha256 ${FORMULA_SHA} --t3-proof ${args[1]}`);
+    // Simulate the server's squash merge without a client push to main.
+    const reviewer = join(dir, "reviewer");
+    expect(git(dir, "clone", "-q", remote, reviewer).exitCode).toBe(0);
+    expect(git(reviewer, "merge", "--squash", `origin/${branch}`).exitCode).toBe(0);
+    if (changed) writeFileSync(join(reviewer, "Formula/voicelayer.rb"), "# extra byte\n", { flag: "a" });
+    expect(git(reviewer, "commit", "-am", "squash").exitCode).toBe(0);
+    expect(git(remote, "fetch", reviewer, "main:main").exitCode).toBe(0);
+    const result = runPromote(args);
+    expect(result.gh.match(/pr create/g)?.length).toBe(1);
+    expect(result.gh.match(/release upload/g)?.length).toBe(1);
+    if (changed) {
+      expect(result.code).not.toBe(0);
+      expect(result.err).toContain("origin/main");
+      expect(result.out).not.toContain("[promote-voicebar-release] PASS:");
+    } else {
+      expect(result.err).toBe("");
+      expect(result.code).toBe(0);
+      expect(result.out).toContain("[promote-voicebar-release] PASS:");
+      expect(git(tap, "rev-parse", "HEAD").stdout.toString()).toBe(git(remote, "rev-parse", "main").stdout.toString());
+    }
+  }, 30_000);
 
   test("unrelated unpushed tap commits are refused before upload", () => {
     const { tap, remote } = promoteFixture();
@@ -689,12 +748,19 @@ const liveFakeVoiceBars = new Set<ReturnType<typeof Bun.spawn>>();
 function launchFakeVoiceBar(app: string, interpreter = "/bin/bash", script = join(app, "Contents", "Resources", "src", "mcp-server-daemon.ts")) {
   mkdirSync(join(app, "Contents", "MacOS"), { recursive: true });
   if (!existsSync(join(app, "Contents", "MacOS", "VoiceBar"))) symlinkSync(interpreter, join(app, "Contents", "MacOS", "VoiceBar"));
+  // Darwin uses microsecond kernel start times. Finish installing before
+  // spawning, then wait for the actual script to load before replacing it.
+  const ready = join(runtimeRoot, crypto.randomUUID());
   const proc = Bun.spawn(
     [join(app, "Contents", "MacOS", "VoiceBar"), "-c", '"$1" run "$2" & wait', "fixture", fixtureBun(), script],
-    { stdout: "ignore", stderr: "ignore", env: process.env },
+    { stdout: "ignore", stderr: "ignore", env: { ...process.env, FIXTURE_READY: ready } },
   );
   liveFakeVoiceBars.add(proc);
-  sleepSync(300); // let the daemon-like child appear
+  const deadline = Date.now() + 10_000;
+  while (!existsSync(ready)) {
+    if (proc.exitCode !== null || Date.now() >= deadline) throw Error("fixture daemon did not load");
+    sleepSync(10);
+  }
   return proc;
 }
 
@@ -933,7 +999,7 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     ], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...producerEnv() } });
     try {
       const deadline = Date.now() + 5000;
-      while (!existsSync(ready) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
+      while ((!existsSync(ready) || existsSync(`${ready}.pending`)) && child.exitCode === null && Date.now() < deadline) await Bun.sleep(25);
       expect(existsSync(ready)).toBe(true);
       expect(existsSync(`${ready}.pending`)).toBe(false);
       expect(statSync(ready).mode & 0o777).toBe(0o600);
@@ -1116,7 +1182,8 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     const swapped = makeApp(join(dir, "swapped"));
     const old = launchFakeVoiceBar(swapped);
     try {
-      sleepSync(1_100);
+      // Non-Darwin probes only see whole seconds. Keep the original separation there.
+      if (process.platform !== "darwin") sleepSync(1_100);
       // Re-install the bundle under the running process.
       writeInfoPlist(join(swapped, "Contents", "Info.plist"), {
         CFBundleShortVersionString: version,
@@ -1140,7 +1207,6 @@ describe("t3-optf5-proof producer reads the installed app's real artifacts", () 
     mkdirSync(join(staged, "Contents", "MacOS"), { recursive: true });
     symlinkSync("/bin/zsh", join(staged, "Contents", "MacOS", "VoiceBar"));
     const live = makeApp(join(root, "live"));
-    sleepSync(1_100);
     const old = launchFakeVoiceBar(live);
     try {
       Bun.spawnSync(["mv", live, join(root, "live-old.app")], { env: process.env });
@@ -1171,14 +1237,13 @@ exec /bin/ps "$@"
 
   macosProcessTest("a stale daemon after its script is replaced refuses even with an unchanged plist and executable", async () => {
     const app = makeApp(join(dir, "daemon-swap"));
-    sleepSync(1_100);
     const old = launchFakeVoiceBar(app);
     try {
-      sleepSync(1_100);
       writeFileSync(join(app, "Contents", "Resources", "src", "mcp-server-daemon.ts"), "// newer daemon\n");
       const r = start(producerFixture(app));
       expect(r.code).not.toBe(0);
       expect(r.err).toContain("mcp-server-daemon");
+      expect(r.err).toContain("older than the installed daemon script");
       expect(existsSync(join(dir, "state.json"))).toBe(false);
     } finally {
       await stopFakeVoiceBar(old);
@@ -1187,7 +1252,6 @@ exec /bin/ps "$@"
 
   macosProcessTest("a daemon child using a script outside the installed Resources refuses", async () => {
     const app = makeApp(join(dir, "outside-daemon"));
-    sleepSync(1_100);
     const outside = join(dir, "mcp-server-daemon.ts");
     writeFileSync(outside, SYNTHETIC_DAEMON);
     const child = launchFakeVoiceBar(app, "/bin/bash", outside);
@@ -1195,6 +1259,7 @@ exec /bin/ps "$@"
       const r = start(producerFixture(app));
       expect(r.code).not.toBe(0);
       expect(r.err).toContain("mcp-server-daemon");
+      expect(r.err).toContain("is not running bun run");
     } finally {
       await stopFakeVoiceBar(child);
     }
@@ -1207,7 +1272,6 @@ exec /bin/ps "$@"
     writeFileSync(outside, `${SYNTHETIC_DAEMON}// outside bundle\n`);
     rmSync(script);
     symlinkSync(outside, script);
-    sleepSync(1_100);
     const child = launchFakeVoiceBar(app);
     try {
       const r = start(producerFixture(app));

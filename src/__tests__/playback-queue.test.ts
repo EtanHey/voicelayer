@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 /**
  * P0-1 playback queue tests + P0-2 awaitCurrentPlayback queue awareness.
  *
@@ -27,6 +28,8 @@ import * as booking from "../session-booking";
 import { handleVoiceAsk } from "../handlers";
 import { hasActiveVoiceOperation } from "../voice-operation-reservation";
 import { fixtureCheckpoint } from "./long-read-fixture-barriers";
+
+useFixtureEdgePython();
 
 // Real subprocesses: standalone p95 <= 335 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
@@ -684,7 +687,7 @@ describe("playback queue — P0-1 sequential playback", () => {
 
   it("FX-2 r2 late real speak synthesis failure cannot idle foreign playback", async () => {
     const synthesis = Promise.withResolvers<number>(), deadlines = controlAskDeadlines();
-    const queueSpawn = Bun.spawn, queueSpawnSync = Bun.spawnSync;
+    const queueSpawn = Bun.spawn;
     let attempts = 0;
     // Exercise real speak -> Edge retry/failure handling; never launch a synthesizer.
     Bun.spawn = ((cmd: string[], opts: any) => {
@@ -694,9 +697,6 @@ describe("playback queue — P0-1 sequential playback", () => {
       }
       return queueSpawn(cmd, { ...opts, env: { ...process.env, ...opts?.env } });
     }) as typeof Bun.spawn;
-    Bun.spawnSync = ((cmd: string[], opts: any) => cmd.includes("import edge_tts; print('ok')")
-      ? { exitCode: 0, stdout: Buffer.from("ok"), stderr: Buffer.alloc(0) }
-      : queueSpawnSync(cmd, { ...opts, env: { ...process.env, ...opts?.env } })) as typeof Bun.spawnSync;
     const capture = spyOn(input, "waitForInput").mockResolvedValue("must not capture");
     const spies = [capture, spyOn(input, "clearInput").mockImplementation(() => {}),
       spyOn(booking, "clearStopSignal").mockImplementation(() => {}),
@@ -721,7 +721,7 @@ describe("playback queue — P0-1 sequential playback", () => {
       synthesis.resolve(2); await request; await waitFor(failed, "synthesis fixture cleanup");
       for (const player of playerMocks) player.resolveExit();
       await Bun.sleep(0); for (const spy of spies.reverse()) spy.mockRestore();
-      Bun.spawn = queueSpawn; Bun.spawnSync = queueSpawnSync; deadlines.restore();
+      Bun.spawn = queueSpawn; deadlines.restore();
     }
   });
 

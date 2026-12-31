@@ -51,13 +51,27 @@ for (const data of ["{broken", JSON.stringify({ ...initial, generation: 7 })]) t
 });
 test("cross-process lock contention preserves voice without calling it a closed gate", async () => {
   fixture();
-  const source = `import { withUpdateGateLock } from ${JSON.stringify(join(import.meta.dir, "..", "update-gate-storage.ts"))}; import {writeFileSync} from 'fs'; withUpdateGateLock(p=>{writeFileSync(p+'.ready','1');Bun.sleepSync(80);});`;
+  const source = `
+    import { withUpdateGateLock } from ${JSON.stringify(join(import.meta.dir, "..", "update-gate-storage.ts"))};
+    import { existsSync, unlinkSync, writeFileSync } from "fs";
+    withUpdateGateLock(p => {
+      writeFileSync(p + ".lock/holder", "1");
+      writeFileSync(p + ".ready", "1");
+      const deadline = Date.now() + 4000;
+      while (!existsSync(p + ".release")) {
+        if (Date.now() > deadline) throw Error("missing parent acknowledgement");
+        Bun.sleepSync(5);
+      }
+      unlinkSync(p + ".lock/holder");
+    });`;
   const child = withChildFixtureEnv(process.env, () => Bun.spawn([process.execPath, "-e", source], { env: process.env, stdout: "pipe", stderr: "pipe" }));
   try {
     const deadline = Date.now() + 2000;
     while (!fs.existsSync(path + ".ready")) { if (Date.now() > deadline) throw Error("barrier"); await Bun.sleep(1); }
-    expect(gate.withVoiceAdmission(() => 1)).toBe(1);
+    expect(gate.withVoiceAdmission(() => fs.existsSync(path + ".lock/holder"))).toBe(true);
+    fs.writeFileSync(path + ".release", "1");
     expect(await child.exited).toBe(0);
+    expect(fs.existsSync(path + ".lock")).toBe(false);
   } finally { child.kill(); }
 });
 test("release survives more than 100 lock collisions and ownership mismatch never orphans the lock", () => {

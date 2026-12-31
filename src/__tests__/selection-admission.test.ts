@@ -7,6 +7,7 @@ import { z } from "zod";
 import { selectionIdentity } from "../speech-identity";
 import * as tts from "../tts";
 import * as input from "../input";
+import * as recordingState from "../recording-state";
 import * as client from "../socket-client";
 import * as archive from "../speech-archive-live";
 import { ALREADY_READING, handleSocketCommand, resetSelectionReadQueueForTests } from "../socket-handlers";
@@ -18,7 +19,7 @@ test("selection admission preserves unrelated reads and never emits QUEUE_CLEARE
   const started: string[] = [];
   const counts: number[] = [];
   spies.push(spyOn(input, "getRecordingState").mockReturnValue("idle"),
-    spyOn(input, "getEffectiveRecordingState").mockReturnValue("idle"),
+    spyOn(recordingState, "getEffectiveRecordingState").mockReturnValue("idle"),
     spyOn(tts, "prepareSelectionReadStart").mockImplementation(() => new Promise(() => {})),
     spyOn(tts, "speakText").mockImplementation((text) => {
       started.push(text);
@@ -82,7 +83,7 @@ for (const row of identities) test(`shared selection identity: ${row.name}`, () 
 
 test("canonical equivalents deduplicate through daemon admission", async () => {
   spies.push(spyOn(input, "getRecordingState").mockReturnValue("idle"),
-    spyOn(input, "getEffectiveRecordingState").mockReturnValue("idle"),
+    spyOn(recordingState, "getEffectiveRecordingState").mockReturnValue("idle"),
     spyOn(tts, "prepareSelectionReadStart").mockImplementation(() => new Promise(() => {})),
     spyOn(tts, "speakText").mockImplementation(() => ({ id: "read", generation: 1, done: Promise.resolve(),
       playerExited: Promise.resolve(), started: Promise.resolve({}), completion: Promise.resolve({}) })));
@@ -95,7 +96,7 @@ test("canonical equivalents deduplicate through daemon admission", async () => {
 test("marker-only Markdown cannot enqueue empty speech or clear a valid following read", async () => {
   const started: string[] = [];
   spies.push(spyOn(input, "getRecordingState").mockReturnValue("idle"),
-    spyOn(input, "getEffectiveRecordingState").mockReturnValue("idle"),
+    spyOn(recordingState, "getEffectiveRecordingState").mockReturnValue("idle"),
     spyOn(tts, "prepareSelectionReadStart").mockImplementation(() => new Promise(() => {})),
     spyOn(tts, "speakText").mockImplementation(text => {
       started.push(text);
@@ -120,7 +121,7 @@ test("a paused same-text read dedupes (keeps its position) while paused queued d
   let paused = false;
   const started: string[] = [];
   spies.push(spyOn(input, "getRecordingState").mockReturnValue("idle"),
-    spyOn(input, "getEffectiveRecordingState").mockReturnValue("idle"),
+    spyOn(recordingState, "getEffectiveRecordingState").mockReturnValue("idle"),
     spyOn(tts, "isPlaybackPaused").mockImplementation(() => paused),
     spyOn(tts, "prepareSelectionReadStart").mockImplementation(() => new Promise(() => {})),
     spyOn(tts, "speakText").mockImplementation(text => {
@@ -150,7 +151,7 @@ for (let offset = 0; offset < rows.length; offset += batchSize) {
     let depth = 0, count = 0;
     const started: string[] = [];
     spies.push(spyOn(input, "getRecordingState").mockReturnValue("idle"),
-      spyOn(input, "getEffectiveRecordingState").mockReturnValue("idle"),
+      spyOn(recordingState, "getEffectiveRecordingState").mockReturnValue("idle"),
       spyOn(tts, "getPlaybackQueueDepth").mockImplementation(() => depth),
       spyOn(tts, "stopPlayback").mockImplementation(() => { depth = 0; return true; }),
       spyOn(tts, "awaitCurrentPlayback").mockResolvedValue(undefined),

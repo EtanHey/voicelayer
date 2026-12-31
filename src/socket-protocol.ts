@@ -156,6 +156,9 @@ export interface TranscriptionEvent extends RecordingJobIdentity {
   recording_created_at?: string;
   /** True only for the newest published dictation archive, checked at delivery. */
   recording_is_latest?: boolean;
+  /** Copy-only History result after a failed save. Keep its original time out of
+   * the saved-recording fields so older clients cannot promote it to Paste Last. */
+  unsaved_recovery?: { created_at?: string };
   /** Durations for a newly completed, archived VoiceBar dictation. */
   dictation_receipt?: DictationReceiptMetadata;
   /** Whether the optional LLM polish layer produced the final candidate. */
@@ -379,22 +382,6 @@ export interface PlaybackSessionEvent {
   speed: number;
 }
 
-export type CommandModePhase =
-  | "listening"
-  | "capturing"
-  | "applying"
-  | "fallback"
-  | "done"
-  | "error";
-
-export interface CommandModeEvent {
-  type: "command_mode";
-  phase: CommandModePhase;
-  operation: "replace_selection" | "insert_below";
-  prompt?: string;
-  replacement_text?: string;
-}
-
 export interface ClipMarkerEvent {
   type: "clip_marker";
   marker_id: string;
@@ -423,11 +410,11 @@ export type AckCommand =
   | "retranscribe_recording"
   | "toggle"
   | "record"
-  | "command"
   | "mark_clip"
   | "vocab_add"
   | "vocab_remove"
   | "vocab_add_term"
+  | "vocab_rename_term"
   | "vocab_remove_term"
   | "set_recording_hold"
   | "set_recording_pause"
@@ -528,7 +515,6 @@ export type SocketEvent = RecordingJobIdentity & (
   | PlaybackSessionEvent
   | PlaybackPositionEvent
   | PlaybackDurationEvent
-  | CommandModeEvent
   | ClipMarkerEvent
   | AckEvent
   | ModelStatusEvent
@@ -645,13 +631,6 @@ export interface HealthCommand extends SocketCommandBase {
   cmd: "health";
 }
 
-export interface CommandModeCommand extends SocketCommandBase {
-  cmd: "command";
-  operation: "replace_selection" | "insert_below";
-  text: string;
-  prompt?: string;
-}
-
 export interface MarkClipCommand extends SocketCommandBase {
   cmd: "mark_clip";
   label: string;
@@ -671,6 +650,14 @@ export interface VocabListCommand extends SocketCommandBase {
 export interface VocabRemoveCommand extends SocketCommandBase {
   cmd: "vocab_remove";
   from: string;
+}
+
+export interface VocabRenameTermCommand extends SocketCommandBase {
+  cmd: "vocab_rename_term";
+  from: string;
+  to: string;
+  remove: string[];
+  add: string;
 }
 
 export interface VocabAddTermCommand extends SocketCommandBase {
@@ -778,12 +765,12 @@ export type SocketCommand =
   | ToggleCommand
   | RecordCommand
   | HealthCommand
-  | CommandModeCommand
   | MarkClipCommand
   | VocabAddCommand
   | VocabListCommand
   | VocabRemoveCommand
   | VocabAddTermCommand
+  | VocabRenameTermCommand
   | VocabRemoveTermCommand
   | SetRecordingHoldCommand
   | SetRecordingPauseCommand
@@ -1113,28 +1100,6 @@ export function parseCommand(line: string): SocketCommand | null {
       }
       case "health":
         return withCommandId<HealthCommand>({ cmd: "health" }, id);
-      case "command": {
-        if (
-          typeof parsed.text !== "string" ||
-          parsed.text.trim().length === 0
-        ) {
-          return null;
-        }
-        const operation =
-          parsed.operation === "insert_below"
-            ? "insert_below"
-            : "replace_selection";
-        return withCommandId<CommandModeCommand>(
-          {
-            cmd: "command",
-            operation,
-            text: parsed.text,
-            prompt:
-              typeof parsed.prompt === "string" ? parsed.prompt : undefined,
-          },
-          id,
-        );
-      }
       case "mark_clip": {
         if (
           typeof parsed.label !== "string" ||
@@ -1175,6 +1140,16 @@ export function parseCommand(line: string): SocketCommand | null {
             from,
           },
           id,
+        );
+      }
+      case "vocab_rename_term": {
+        const from = parseRequiredString(parsed.from);
+        const to = parseRequiredString(parsed.to);
+        const { remove, add } = parsed;
+        if (!from || !to || typeof add !== "string" || !Array.isArray(remove) ||
+            !remove.every((item) => parseRequiredString(item))) return null;
+        return withCommandId<VocabRenameTermCommand>(
+          { cmd: "vocab_rename_term", from, to, remove, add: add.trim() }, id,
         );
       }
       case "vocab_add_term": {

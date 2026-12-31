@@ -291,7 +291,6 @@ final class VoiceBarNotchContrastTests: XCTestCase {
             hotkeyEnabled: true,
             errorMessage: nil,
             transcribingStatusText: nil,
-            commandModeState: nil,
             activeClipMarker: nil
         )
         let modelLoad = VoiceBarPresentation.liveStatusText(
@@ -302,7 +301,6 @@ final class VoiceBarNotchContrastTests: XCTestCase {
             hotkeyEnabled: true,
             errorMessage: nil,
             transcribingStatusText: "Loading speech model",
-            commandModeState: nil,
             activeClipMarker: nil
         )
 

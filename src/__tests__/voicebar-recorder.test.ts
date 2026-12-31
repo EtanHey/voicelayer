@@ -3,20 +3,26 @@
 import { afterEach, expect, it, spyOn } from "bun:test";
 import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { testSocket } from "./setup/test-tmp";
+import { RecordingWindows } from "../recording-windows";
+import * as recognizerWake from "../recognizer-wake";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import * as stt from "../stt";
+import * as vad from "../vad";
 import { createWavBuffer, lateSoundRetry } from "../input";
+import { STOP_POLL_MS } from "../physical-stop-input";
 import { openVoiceBarRecorder } from "../voicebar-recorder";
 import * as socketClient from "../socket-client";
 import * as trace from "../capture-lifecycle";
+import * as controlLayer from "../control-layer-journal";
 import { MIC_DISABLED_FILE, retainedRecordingFilePath } from "../paths";
 import { handleSocketCommand } from "../socket-handlers";
 import { parseCommand } from "../socket-protocol";
 import { setRecordingState } from "../recording-state";
 import { recordingJobsSnapshot } from "../recording-jobs";
+import { speechAroundTheRelease } from "./made-up-sound";
 import { clearStopSignal, clearCancelSignal } from "../session-booking";
 import type { SocketEvent } from "../socket-protocol";
 
@@ -39,6 +45,7 @@ function frame(type: "A" | "R" | "E", body: Buffer | object): Buffer {
 class FakeVoiceBar {
   readonly token = randomUUID();
   readonly messages: string[] = [];
+  hello: Record<string, unknown> = {};
   connection: Socket | null = null;
   // Connected with the right token; no header sent yet.
   waiting: Socket | null = null;
@@ -56,6 +63,7 @@ class FakeVoiceBar {
           if (message.token !== undefined) {
             if (message.token !== this.token) { socket.destroy(); return; }
             this.waiting = socket;
+            this.hello = message;
             if (!this.answers) continue;
             this.connection = socket;
             socket.write(JSON.stringify({ v: 1, rate: RATE, channels: 1, transport: "built-in", held_bytes: heldSamples * 2 }) + "\n");
@@ -68,7 +76,7 @@ class FakeVoiceBar {
   }
   get source() { return { path: this.path, token: this.token }; }
   play(from: number, samples: number) { this.connection!.write(frame("A", sound(from, samples))); }
-  end(reason: string) { this.connection!.write(frame("E", { reason })); }
+  end(reason: string, after: { tail_ms?: unknown; spoke_on?: boolean | null } = {}) { this.connection!.write(frame("E", { reason, ...after })); }
   // The header, sent late: this bar was built with `answers = false`.
   answer(heldSamples = 0) {
     this.waiting!.write(JSON.stringify({ v: 1, rate: RATE, channels: 1, transport: "bluetooth", held_bytes: heldSamples * 2 }) + "\n");
@@ -116,12 +124,13 @@ afterEach(async () => {
 function harness() {
   const events: SocketEvent[] = [];
   const lifecycle: { event: string; fields: Record<string, unknown> }[] = [];
+  const heard: Buffer[] = []; // What the recognizer got.
   const write = trace.captureLifecycle;
   spies.push(spyOn(trace, "captureLifecycle").mockImplementation((event, fields) => { lifecycle.push({ event, fields }); write(event, fields); }));
   spies.push(spyOn(socketClient, "broadcast").mockImplementation(event => { events.push(event); }));
   spies.push(spyOn(stt, "getBackend").mockResolvedValue({ name: "synthetic", isAvailable: async () => true,
-    transcribe: async () => ({ text: "", backend: "synthetic", durationMs: 0 }) }));
-  return { events, lifecycle, since: Date.now() - 1, take: randomUUID(),
+    transcribe: async (path: string) => { heard.push(readFileSync(path).subarray(44)); return { text: "", backend: "synthetic", durationMs: 0 }; } }));
+  return { events, lifecycle, heard, since: Date.now() - 1, take: randomUUID(),
     recorders: () => lifecycle.filter(row => row.event === "spawn").map(row => row.fields.recorder) };
 }
 /** Through the wire format, as VoiceBar sends it. */
@@ -131,6 +140,10 @@ async function send(command: Record<string, unknown>) {
   return await handleSocketCommand(parsed!) as { outcome?: string } | undefined;
 }
 const record = (take: string, bar: FakeVoiceBar) => send({ cmd: "record", take_id: take, press_to_talk: true, recorder: bar.source });
+// Made-up sound is no speech to Silero, which would keep it from the recognizer.
+const soundsLikeSpeech = () => spies.push(spyOn(vad, "processVADChunk").mockResolvedValue(0.9));
+const finished = (run: ReturnType<typeof harness>, take: string) =>
+  run.lifecycle.find(row => row.event === "finish" && row.fields.take_id === take);
 const settled = () => until(() => recordingJobsSnapshot().recording_jobs.length === 0, "take settled", 12_000);
 const captureID = (events: SocketEvent[]) => (events.find(e => e.type === "state" && (e as any).capture_id !== undefined) as any)?.capture_id;
 
@@ -150,6 +163,114 @@ describe("VoiceBar's own recorder", () => {
     expect(take.pcm.subarray(0, marker.length).equals(marker)).toBe(true);
     expect(take.pcm.equals(sound(0, RATE + 4000))).toBe(true);
     expect(run.recorders()).toEqual(["voicebar"]);
+  });
+
+  async function reachSilenceLimit() {
+    const run = harness();
+    const bar = new FakeVoiceBar(nextSocket());
+    const real = globalThis.setTimeout;
+    let expire: (() => void) | undefined;
+    spies.push(spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms: number, ...args: unknown[]) => {
+      if (ms === 600_000 && fn.name === "onTimeout") expire = fn;
+      return real(fn, ms, ...args);
+    }) as typeof setTimeout));
+    const classify = spyOn(vad, "processVADChunk").mockResolvedValue(0);
+    spies.push(classify);
+    await record(run.take, bar);
+    await until(() => bar.connection !== null && !!expire, "silence timer");
+    bar.play(0, 512);
+    await until(() => classify.mock.calls.length > 0, "first sound classified");
+    const clock = spyOn(Date, "now").mockReturnValue(Date.now() + 600_001);
+    try { expire!(); } finally { clock.mockRestore(); }
+    await until(() => bar.messages.length > 0, "recorder command");
+    expect(bar.messages).toEqual(["stop"]);
+    expect(finished(run, run.take)).toBeUndefined();
+    return { run, bar, classify };
+  }
+
+  it("the silence deadline drains VoiceBar's held samples into the same take", async () => {
+    const { run, bar, classify } = await reachSilenceLimit();
+    bar.play(512, 7001);
+    bar.end("stopped");
+    await settled();
+    expect(run.lifecycle.filter(row => row.event === "finish").map(row => row.fields.silence_timeout)).toEqual([true]);
+    expect(archived(run.since).map(file => file.pcm)).toEqual([sound(0, 7513)]);
+    expect(classify.mock.calls).toHaveLength(15); // Includes the short final block.
+    expect(run.heard).toEqual([]);
+  });
+
+  for (const mode of ["immediate", "delayed", "quiet", "failed", "stop", "cancel"] as const) {
+    it(`silence limit with held sound and ${mode} END`, async () => {
+      const { run, bar, classify } = await reachSilenceLimit();
+      const gate = Promise.withResolvers<void>();
+      classify.mockImplementation(async () => {
+        if (mode === "stop" || mode === "cancel") await gate.promise;
+        await Bun.sleep(5);
+        if (mode === "failed") throw new Error("synthetic VAD failure");
+        return mode === "quiet" ? 0 : 0.9;
+      });
+      bar.play(512, 7168);
+      if (mode === "delayed") await Bun.sleep(400);
+      bar.end("stopped");
+      if (mode === "stop" || mode === "cancel") {
+        try {
+          await until(() => classify.mock.calls.length > 1 || !!finished(run, run.take), "held sound");
+          expect(finished(run, run.take)).toBeUndefined();
+          await send({ cmd: mode, take_id: run.take });
+          await until(() => !!finished(run, run.take), "finish before VAD returns", 1000);
+        } finally { gate.resolve(); }
+      }
+      await settled();
+      expect(run.lifecycle.filter(row => row.event === "finish")).toHaveLength(1);
+      expect(archived(run.since).map(file => file.pcm)).toEqual([sound(0, 7680)]);
+      if (mode === "quiet") expect(classify.mock.calls).toHaveLength(15);
+      expect(run.heard.map(bytes => bytes.length)).toEqual(mode === "quiet" || mode === "cancel" ? [] : [15360]);
+      if (run.heard.length) expect(run.heard[0]).toEqual(sound(0, 7680));
+    });
+  }
+
+  it("silence limit keeps the received samples once on a closed connection", async () => {
+    const { run, bar, classify } = await reachSilenceLimit();
+    classify.mockResolvedValue(0.9);
+    bar.play(512, 7168);
+    bar.connection!.end();
+    await settled();
+    expect(run.lifecycle.filter(row => row.event === "finish")).toHaveLength(1);
+    expect(archived(run.since).map(file => file.pcm)).toEqual([sound(0, 7680)]);
+    expect(run.heard).toEqual([sound(0, 7680)]);
+  });
+
+  it("silence limit keeps the full decode if classification exceeds the drain limit", async () => {
+    const { run, bar, classify } = await reachSilenceLimit();
+    const gate = Promise.withResolvers<number>();
+    classify.mockImplementation(() => gate.promise);
+    bar.play(512, 7168);
+    bar.end("stopped");
+    try {
+      await until(() => classify.mock.calls.length > 1, "pending classification");
+      await until(() => !!finished(run, run.take), "bounded finish", 6500);
+    } finally { gate.resolve(0); }
+    await settled();
+    expect(run.heard).toEqual([sound(0, 7680)]);
+  }, 9000);
+
+  it("ordinary Stop finishes at END while Silero is still busy", async () => {
+    const run = harness(), bar = new FakeVoiceBar(nextSocket());
+    const gate = Promise.withResolvers<number>();
+    const classify = spyOn(vad, "processVADChunk").mockImplementationOnce(() => gate.promise).mockResolvedValue(0.9);
+    spies.push(classify);
+    await record(run.take, bar);
+    await until(() => !!bar.connection, "connected");
+    bar.play(0, RATE);
+    try {
+      await until(() => classify.mock.calls.length > 0, "busy VAD");
+      await send({ cmd: "stop", take_id: run.take });
+      await until(() => bar.messages.includes("stop"), "stop");
+      bar.end("stopped");
+      await until(() => !!finished(run, run.take), "finish before VAD returns", 1000);
+    } finally { gate.resolve(0.9); }
+    await settled();
+    expect(run.lifecycle.filter(row => row.event === "finish")).toHaveLength(1);
   });
 
   it("a stop that overtakes the sound still keeps every byte", async () => {
@@ -183,6 +304,182 @@ describe("VoiceBar's own recorder", () => {
     expect(archived(run.since)[0].pcm.equals(sound(0, RATE))).toBe(true);
     expect(run.events.some(event => event.type === "mic_disconnected")).toBe(false);
     expect(run.lifecycle.find(row => row.event === "finish")!.fields).toMatchObject({ stop_reason: "stop-signal", physical_press: true });
+  });
+
+  // w146: VoiceBar decides how long the microphone stays open after the release; the daemon adds no wait of its own.
+  it("the take ends at VoiceBar's end signal, not after a wait of the daemon's own", async () => {
+    const run = harness();
+    const waits: number[] = [];
+    for (let round = 0; round < 3; round++) { // The best of three, so a busy Mac does not decide.
+      const take = randomUUID();
+      const bar = new FakeVoiceBar(nextSocket());
+      bar.onMessage = (command) => { if (command === "stop") setTimeout(() => bar.end("stopped", { tail_ms: 40 }), 40); };
+      await record(take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.play(0, RATE);
+      const stopped = performance.now();
+      await send({ cmd: "stop", take_id: take });
+      await until(() => finished(run, take) !== undefined, "finished");
+      waits.push(performance.now() - stopped);
+      await settled();
+    }
+    expect(Math.min(...waits)).toBeLessThan(150);
+    expect(archived(run.since).map(take => take.pcm.equals(sound(0, RATE)))).toEqual([true, true, true]);
+  });
+
+  it("a longer wait of VoiceBar's is waited for: he was still speaking", async () => {
+    const run = harness();
+    soundsLikeSpeech();
+    const bar = new FakeVoiceBar(nextSocket());
+    bar.onMessage = (command) => { if (command === "stop") setTimeout(() => { bar.play(RATE, 9600); bar.end("stopped", { tail_ms: 600, spoke_on: true }); }, 600); };
+    await record(run.take, bar);
+    await until(() => bar.connection !== null, "daemon connected");
+    bar.play(0, RATE);
+    await send({ cmd: "stop", take_id: run.take, physical_press: true });
+    await settled();
+    const complete = sound(0, RATE + 9600);
+    expect(archived(run.since)[0].pcm.equals(complete)).toBe(true);
+    expect(run.heard).toHaveLength(1);
+    expect(run.heard[0]!.equals(complete)).toBe(true);
+  });
+
+  it("an end signal that comes before the stop command ends the take as soon as the command is there", async () => {
+    const run = harness();
+    const waits: number[] = [];
+    for (let round = 0; round < 5; round++) {
+      const take = randomUUID();
+      const bar = new FakeVoiceBar(nextSocket());
+      await record(take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.play(0, RATE); bar.end("stopped", { tail_ms: 40 });
+      await Bun.sleep(120);
+      expect(finished(run, take)).toBeUndefined();
+      const stopped = performance.now();
+      await send({ cmd: "stop", take_id: take, physical_press: true });
+      await until(() => finished(run, take) !== undefined, "finished");
+      waits.push(performance.now() - stopped);
+      expect(finished(run, take)!.fields).toMatchObject({ stop_reason: "stop-signal", physical_press: true });
+      await settled();
+    }
+    expect(Math.min(...waits)).toBeLessThan(150);
+  }, 10_000);
+
+  // The daemon looks for a stop at an interval. Here a look happens only when the test asks for one, so no clock decides.
+  const looksByHand = (...held: number[]) => {
+    const looks: { ms: number; look: () => void }[] = [];
+    const real = globalThis.setInterval;
+    spies.push(spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms: number) => {
+      if (!held.includes(ms)) return real(look, ms);
+      looks.push({ ms, look });
+      return real(() => {}, 1_000_000);
+    }) as typeof setInterval));
+    return looks;
+  };
+
+  it("VoiceBar's end signal ends the take by itself, without the next look for a stop", async () => {
+    const looks = looksByHand(STOP_POLL_MS);
+    const run = harness();
+    const bar = new FakeVoiceBar(nextSocket());
+    bar.onMessage = (command) => { if (command === "stop") bar.end("stopped", { tail_ms: 80 }); };
+    await record(run.take, bar);
+    await until(() => bar.connection !== null && looks.length > 0, "recording");
+    bar.play(0, 200); // Less than one chunk: the sound loop, which looks after every chunk, has nothing to do.
+    await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sound arrived");
+    await send({ cmd: "stop", take_id: run.take });
+    looks.at(-1)!.look();
+    await until(() => finished(run, run.take) !== undefined, "finished without another look", 3000);
+    await settled();
+    expect(archived(run.since)[0].pcm.equals(sound(0, 200))).toBe(true);
+  });
+
+  it("with VoiceBar's end already here, the look that finds the stop ends the take", async () => {
+    const looks = looksByHand(STOP_POLL_MS, 5);
+    const run = harness();
+    const log = spyOn(console, "error");
+    spies.push(log);
+    const bar = new FakeVoiceBar(nextSocket());
+    await record(run.take, bar);
+    await until(() => bar.connection !== null, "daemon connected");
+    bar.play(0, 200); bar.end("stopped", { tail_ms: 80 });
+    await until(() => looks.some(({ ms }) => ms === 5), "the end was read");
+    expect(finished(run, run.take)).toBeUndefined();
+    await send({ cmd: "stop", take_id: run.take });
+    looks.at(-1)!.look();
+    await until(() => finished(run, run.take) !== undefined, "finished without another look", 3000);
+    await settled();
+    expect(archived(run.since)[0].pcm.equals(sound(0, 200))).toBe(true);
+    const marker = ` take_id=${run.take} stage_timings_ms=`;
+    const timings = () => log.mock.calls.map(([line]) => String(line)).filter(line => line.includes(marker));
+    await until(() => timings().length > 0, "timing for the stopped take");
+    expect(timings()).toHaveLength(1);
+    expect(JSON.parse(timings()[0]!.split(marker)[1]!).stop_seen_to_capture_end).toBeGreaterThanOrEqual(0);
+  });
+
+  // A final "t": 20 ms of noise after a closure, 200 ms before the end of the take. The key made no sound.
+  for (const [name, after, click, removedMs] of [
+    ["a short wait: the sound 200 ms before the end is his", { tail_ms: 80, spoke_on: false }, 200, 0],
+    ["the length after the release is not known", {}, 200, 0],
+    ["he spoke on after the release", { tail_ms: 250, spoke_on: true }, 200, 0],
+    ["the wait ran out before it was quiet", { tail_ms: 250, spoke_on: null }, 250, 0],
+    ["a short wait that ended in quiet: the key's click at the release goes", { tail_ms: 80, spoke_on: false }, 80, 85],
+    ["the full wait that ended in quiet: the key's click goes", { tail_ms: 250, spoke_on: false }, 250, 255],
+  ] as const) {
+    it(`the click cut follows the real wait (${name})`, async () => {
+      const run = harness();
+      const events = spyOn(controlLayer, "appendControlLayerEvent");
+      spies.push(events);
+      soundsLikeSpeech();
+      const bar = new FakeVoiceBar(nextSocket());
+      const pcm = Buffer.alloc(RATE * 2 * 2);
+      for (let i = 0; i < RATE * 2; i++) {
+        const age = i - (2000 - click) * 16;
+        const voice = i < RATE * 1.6 ? Math.sin(i * Math.PI / 40) * 1500 : 10;
+        pcm.writeInt16LE(Math.trunc(voice + (age >= 0 && age < 320 ? (i % 2 ? -1 : 1) * 9000 * Math.exp(-age / 55) : 0)), i * 2);
+      }
+      bar.onMessage = (command) => { if (command === "stop") bar.end("stopped", after); };
+      await record(run.take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.connection!.write(frame("A", pcm));
+      await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sound arrived");
+      await send({ cmd: "stop", take_id: run.take, physical_press: true });
+      await settled();
+      const cut = events.mock.calls.find(([event]) => event === "capture.physical_stop_input")![1] as any;
+      expect(cut.removed_frames / 16).toBe(removedMs);
+      expect(archived(run.since)[0].pcm.equals(pcm)).toBe(true);
+      expect(run.heard[0]!.equals(pcm.subarray(0, pcm.length - removedMs * 32))).toBe(true);
+    });
+  }
+
+  // w175: with the search limited to the time around the release, 255 ms of his words were cut from the recognizer's copy.
+  for (const [hum, tail_ms] of [[true, 250], [false, 240]] as const) {
+    it(`a sound just before the release keeps the recognizer's copy whole (his voice after it: ${hum})`, async () => {
+      const run = harness();
+      soundsLikeSpeech();
+      const bar = new FakeVoiceBar(nextSocket());
+      const pcm = speechAroundTheRelease(hum);
+      bar.onMessage = (command) => { if (command === "stop") bar.end("stopped", { tail_ms, spoke_on: false }); };
+      await record(run.take, bar);
+      await until(() => bar.connection !== null, "daemon connected");
+      bar.connection!.write(frame("A", pcm));
+      await until(() => run.lifecycle.some(row => row.event === "first-pcm"), "sound arrived");
+      await send({ cmd: "stop", take_id: run.take, physical_press: true });
+      await settled();
+      expect(run.heard.map(heard => heard.length)).toEqual([pcm.length]);
+      expect(run.heard[0]!.equals(pcm)).toBe(true);
+      expect(archived(run.since)[0].pcm.equals(pcm)).toBe(true);
+    });
+  }
+
+  it("tells VoiceBar that it knows a wait that is not 250 ms", async () => {
+    const run = harness();
+    const bar = new FakeVoiceBar(nextSocket());
+    bar.onMessage = (command) => { if (command === "stop") bar.end("stopped"); };
+    await record(run.take, bar);
+    await until(() => bar.connection !== null, "daemon connected");
+    expect(bar.hello).toEqual({ token: bar.token, reads_tail: true });
+    bar.play(0, RATE);
+    await send({ cmd: "stop", take_id: run.take });
+    await settled();
   });
 
   it("a lost stop command ends the take after five seconds, with the sound", async () => {
@@ -353,8 +650,9 @@ describe("VoiceBar's own recorder", () => {
     await settled();
   }, 40_000);
 
-  for (const [name, late] of [
-    ["the rest of a take after the wait", async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
+  // Archive timestamps can overlap between cases. Give each late take distinct PCM.
+  for (const [name, from, late] of [
+    ["the rest of a take after the wait", 1, async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
       await record(run.take, bar);
       await until(() => bar.connection !== null, "daemon connected");
       bar.play(RATE, RATE);
@@ -362,7 +660,7 @@ describe("VoiceBar's own recorder", () => {
       await until(() => run.lifecycle.some(row => row.event === "finish"), "gave up waiting", 10_000);
       await until(() => archived(run.since).length === 1, "the first part is archived");
     }],
-    ["a whole take whose header came too late", async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
+    ["a whole take whose header came too late", 2, async (run: ReturnType<typeof harness>, bar: FakeVoiceBar) => {
       void Promise.resolve(record(run.take, bar)).catch(() => {});
       await until(() => bar.messages.includes("stop"), "told to stop", 12_000);
       await until(() => run.events.some(event => event.type === "error"), "the failure is shown", 12_000);
@@ -383,14 +681,14 @@ describe("VoiceBar's own recorder", () => {
       writeFileSync(blocked, "");
       process.env.QA_VOICE_RECORDINGS_DIR = blocked;
       try {
-        bar.play(0, 7001); bar.end("stopped");
+        bar.play(from, 7001); bar.end("stopped");
         await settled();
         await until(() => kept().length === 1 && kept()[0].endsWith(".wav"), "kept in a file", 2000);
       } finally { process.env.QA_VOICE_RECORDINGS_DIR = recordings; rmSync(blocked, { force: true }); }
       const file = join(folder, kept()[0]);
-      expect(readFileSync(file).subarray(44).equals(sound(0, 7001))).toBe(true);
+      expect(readFileSync(file).subarray(44).equals(sound(from, 7001))).toBe(true);
       expect(statSync(file).mode & 0o777).toBe(0o600);
-      const same = () => archived(run.since).filter(take => take.pcm.equals(sound(0, 7001)));
+      const same = () => archived(run.since).filter(take => take.pcm.equals(sound(from, 7001)));
       expect(same()).toEqual([]);
       archiveKeptTakes();
       expect(same().map(take => take.metadata.transcription_status)).toEqual(["captured"]);
@@ -494,7 +792,14 @@ describe("VoiceBar's own recorder", () => {
 
   it("Resume inside a chunk keeps every sample after the click", async () => {
     const run = harness();
-    const bar = new FakeVoiceBar(nextSocket());
+    const bar = new FakeVoiceBar(nextSocket(), 20_480);
+    const wakeEvents: string[] = [];
+    spies.push(spyOn(recognizerWake, "wakeRecognizerAtRecordingStart").mockImplementation(() => {
+      wakeEvents.push("wake");
+      return { captureEnded: () => wakeEvents.push("end"), settled: Promise.resolve() };
+    }));
+    const windows = spyOn(RecordingWindows.prototype, "keep");
+    spies.push(windows);
     bar.onMessage = (command) => { if (command === "stop") bar.end("stopped"); };
     await record(run.take, bar);
     await until(() => captureID(run.events) !== undefined, "capture state");
@@ -503,10 +808,18 @@ describe("VoiceBar's own recorder", () => {
     await pause(true, 20_480);
     await pause(false, 40_961); // One sample into a chunk of 512.
     for (let from = 0; from < 51_200; from += 5120) bar.play(from, 5120);
-    await send({ cmd: "stop", take_id: run.take });
-    await settled();
-    expect(archived(run.since)[0].pcm.equals(Buffer.concat([sound(0, 20_480 + 3584), sound(40_961, 51_200 - 40_961)]))).toBe(true);
-  });
+    const expected = Buffer.concat([sound(0, 20_480 + 3584), sound(40_961, 51_200 - 40_961)]);
+    try {
+      await until(() => windows.mock.calls.at(-1)?.[1] === expected.length, "all kept audio reaches early recognition");
+      expect(Buffer.concat(windows.mock.calls.at(-1)![0]).equals(expected)).toBe(true);
+      expect(wakeEvents).toEqual(["wake"]);
+    } finally {
+      await send({ cmd: "stop", take_id: run.take });
+      await settled();
+    }
+    expect(wakeEvents).toEqual(["wake", "end"]);
+    expect(archived(run.since)[0].pcm.equals(expected)).toBe(true);
+  }, 15_000);
 
   for (const [name, bytes] of [
     ["a header without an end", Buffer.alloc(5000, 0x20)],

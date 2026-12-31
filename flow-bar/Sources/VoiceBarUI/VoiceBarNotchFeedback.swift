@@ -52,7 +52,7 @@ public struct VoiceBarNotchFeedback: Equatable {
     ///   in a compact notch ("Typed", "Copied"), is instead the right wing's own label.
     /// - N4: an empty diagnostic is hidden; no "Error" or "Details below" copy is invented.
     /// - N5: an error diagnostic and a busy-selection note each carry Open History inline.
-    /// Operational labels (F5 hints, recording command/clip names) stay in the wing unless they overflow it.
+    /// Operational labels (F5 hints, recording clip names) stay in the wing unless they overflow it.
     public static func resolve(input: VoiceBarNotchOperationalInput,
                                presentation: VoiceBarNotchPresentation) -> Self? {
         guard input.mode != .transcribing else { return nil }
@@ -78,10 +78,10 @@ public struct VoiceBarNotchFeedback: Equatable {
             !overflow && note == nil && presentation.visualState == .compactStatus
         let isNotice = input.mode == .error || (input.mode == .idle && !confirmation.isEmpty && !isWingConfirmation)
         // Recording/teleprompter controls carry the primary state; expose their named status only when
-        // it is long or explicitly a command/clip label.
+        // it is long or explicitly a clip label.
         let eligible = presentation.visualState == .compactStatus || isNotice ||
-            (input.mode == .recording && (input.commandModeState != nil || input.activeClipMarker != nil)) ||
-            (presentation.visualState == .history && (input.commandModeState != nil || input.activeClipMarker != nil))
+            (input.mode == .recording && input.activeClipMarker != nil) ||
+            (presentation.visualState == .history && input.activeClipMarker != nil)
         // 2.3 U2: reading aloud has no wing label (the time and Stop carry it), so its status never overflows
         // into a tab under the notch; a note still shows.
         let status = !text.isEmpty && eligible && (overflow || isNotice) && input.mode != .speaking ? text : nil

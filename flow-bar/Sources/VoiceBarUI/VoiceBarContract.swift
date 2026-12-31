@@ -84,12 +84,6 @@ public struct SocketAckEvent {
     }
 }
 
-public enum CommandModeApplyResult: Equatable {
-    case axVerified(String)
-    case clipboardFallback(String)
-    case failed(String)
-}
-
 public protocol BarCommandRouting {
     func handlePrimaryTap()
     func handleCancel()

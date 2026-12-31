@@ -7,6 +7,21 @@ import XCTest
 /// visibility wiring (its notch surface, its drawer context, its VoiceState).
 @MainActor
 final class NotchDrawerRecognizerVisibilityTests: XCTestCase {
+    func testOpeningEmbeddedSettingsStartsF5HelperRead() throws {
+        let app = AppDelegate()
+        _ = app.notchSettingsDrawerContextForTesting()
+        let surface = app.notchSurfaceForTesting
+        // Completion returns to main, so the in-flight flag cannot race this synchronous check.
+        func readingHelper() throws -> Bool {
+            try XCTUnwrap(Mirror(reflecting: app).descendant("relaySetupStatusRefreshInFlight") as? Bool)
+        }
+        XCTAssertFalse(try readingHelper())
+        surface.send(.openSettings(.general))
+        XCTAssertEqual(surface.drawer, .settings(.general))
+        XCTAssertNil(app.settingsWindowForTesting)
+        XCTAssertTrue(try readingHelper(), "Opening the drawer should refresh the cached F5 helper status")
+    }
+
     func testTheTranscriptionDrawerReadsRecognizerStatusWithTheWindowClosed() {
         let app = AppDelegate()
         var sent: [String] = []

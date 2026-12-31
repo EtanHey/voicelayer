@@ -158,24 +158,32 @@ describe("input module", () => {
       },
     );
 
-    const startedAt = performance.now();
-    warmPolishEndpointAtRecordingStart({
-      env: {},
-      warm: () => warmup,
-      appendEvent: (type, payload, options) => {
-        events.push({ type, payload, options });
-      },
+    // Keep the 20 ms budget on the median. Every call must start work
+    // synchronously and return before the pending warmup can complete.
+    const samples = Array.from({ length: 3 }, () => {
+      let started = false;
+      const start = performance.now();
+      const returned = warmPolishEndpointAtRecordingStart({
+        env: {},
+        warm: () => { started = true; return warmup; },
+        appendEvent: (type, payload, options) => {
+          events.push({ type, payload, options });
+        },
+      });
+      const elapsed = performance.now() - start;
+      expect(started).toBe(true);
+      expect(returned).toBeUndefined();
+      return elapsed;
     });
-
-    expect(performance.now() - startedAt).toBeLessThan(20);
+    expect(samples.sort((a, b) => a - b)[1]).toBeLessThan(20);
     expect(events).toEqual([]);
 
     resolveWarmup?.({ status: "warmed", latencyMs: 12.4 });
     await warmup;
-    await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(events).toEqual([
-      {
+    expect(events).toHaveLength(samples.length);
+    for (const event of events) {
+      expect(event).toEqual({
         type: "transcription.polish.warmup",
         payload: {
           status: "warmed",
@@ -183,8 +191,8 @@ describe("input module", () => {
           error: null,
         },
         options: { topic: "voice.transcription" },
-      },
-    ]);
+      });
+    }
   });
 
   describe("VoiceBar recording archive", () => {

@@ -22,16 +22,15 @@ scripts/voicelayer-deploy-check.sh
 
 ## What it checks (and why)
 
-Each signal is machine-observable; the verdict logic is the deterministic core
-in `src/deploy-check.ts`, gated by a CI RED→GREEN suite
-(`src/__tests__/deploy-check.test.ts`) that proves it CATCHES every flavor of
-"not actually deployed".
+`src/deploy-check.ts` evaluates these signals separately.
 
 | Check | Signal | Why it matters |
 |-------|--------|----------------|
 | `app-present` | `/Applications/VoiceBar.app` exists | Nothing was ever deployed here. |
 | `app-build-provenance` | bundled `Contents/Resources/package.json` version == repo version | `voicelayer build-app` copies the repo `package.json` into the bundle, so a mismatch means the merged code never rebuilt the app. |
 | `app-plist-version` | `Info.plist` `CFBundleShortVersionString` == repo version | The marketing version users/agents see is stale. |
+| `app-git-commit` | Installed `GitCommit` equals checkout HEAD | Without a checkout this check skips. Compare the stamp with the release tag. |
+| `app-build-time-utc` | Installed `BuildTimeUTC` exists and parses | Process freshness depends on the build timestamp. |
 | `voicebar-running` | `VoiceBar` process alive | A fresh app that isn't running is still stale at runtime. |
 | `voicebar-process-fresh` | oldest matching `VoiceBar` process start time is not older than the installed bundle | A rebuilt app on disk is not deployed until the running app has restarted from it. |
 | `daemon-child-alive` | `mcp-server-daemon` child alive | The audio path is down even if the app is up. |
@@ -41,9 +40,9 @@ in `src/deploy-check.ts`, gated by a CI RED→GREEN suite
 
 1. **Deploy the merged code to this machine:**
    ```bash
-   voicelayer update            # cross-machine updater: package → rebuild app → restart stack
+   voicelayer update            # uses cask sync on a Homebrew-managed Mac
    ```
-   or, for a local checkout:
+   or, for a source installation without a registered cask:
    ```bash
    voicelayer build-app         # rebuild + reinstall /Applications/VoiceBar.app, then restarts the stack
    ```
@@ -58,9 +57,7 @@ in `src/deploy-check.ts`, gated by a CI RED→GREEN suite
 
 ## Notes
 
-- Version sync: `flow-bar/bundle/Info.plist` `CFBundleShortVersionString` is
-  hand-maintained — bump it together with `package.json` so `app-plist-version`
-  stays green after a release.
+- The builder stamps the installed plist version from `package.json`. Checking source versions alone cannot establish which build is installed.
 - Override the app location with `VOICEBAR_APP_PATH=/path/to/VoiceBar.app`.
 - Force the off-target verdict with `VOICELAYER_DEPLOY_CHECK_APPLICABLE=0`
   (auto-detected on CI / non-macOS).

@@ -124,7 +124,12 @@ const defaultProbe: NativeInputFormatProbe = () => {
     const probe = Bun.spawnSync(args, {
       stdout: "pipe",
       stderr: "pipe",
+      // Device open normally takes 160–220 ms. Bound the cold path even if
+      // the driver stalls before recording timers and Stop polling start.
+      timeout: 1000,
+      killSignal: "SIGKILL",
     });
+    if (probe.exitedDueToTimeout || probe.signalCode) return null;
     return {
       // Device preamble (Input File, Channels, Sample Rate) goes to stderr
       stderr: probe.stderr.toString("utf-8"),

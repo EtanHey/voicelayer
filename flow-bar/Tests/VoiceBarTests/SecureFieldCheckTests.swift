@@ -148,6 +148,55 @@ final class SecureFieldCheckTests: XCTestCase {
         }
     }
 
+    func testLastTypingCheckKeepsTheOriginalFieldAndWindow() throws {
+        for change in ["none", "field", "window", "password", "fast"] {
+            let kit = DictationPasteAfterRelaunchTests.Kit()
+            kit.world.launch("com.example.browser", chromium: true, axOn: true)
+            let pid = try XCTUnwrap(kit.world.front?.app.processIdentifier)
+            let first = AXUIElementCreateApplication(pid), second = AXUIElementCreateApplication(pid + 1)
+            var field = first, window = AXUIElementCreateApplication(pid + 2)
+            var rounds = 0, reads = 0, sleeps = 0, focuses = 0, windows = 0
+            kit.state.focusedTargetEligibilityProvider = {
+                CommandModeAXHelper.captureFocusedTargetEligibility(requiresWritableAX: false,
+                    trusted: { true }, frontPID: { pid }, query: { focuses += 1; return (.success, field) },
+                    windowOf: { _ in windows += 1; return window },
+                    inspect: { element, _, lost, matches in
+                        XCTAssertTrue(CFEqual(element, first))
+                        rounds += 1
+                        var failed = 0
+                        let evidence = SecureFieldEvidence.read(attribute: { name, _ in
+                            reads += 1
+                            if change != "fast", failed < 3 { failed += 1; return (.cannotComplete, nil) }
+                            if change == "password", rounds == 6, name == SecureFieldEvidence.protectedAttribute {
+                                return (.success, kCFBooleanTrue)
+                            }
+                            return (.noValue, nil)
+                        }, sleep: { _ in
+                            sleeps += 1
+                            guard rounds == 6, failed == 3 else { return }
+                            if change == "field" { field = second }
+                            if change == "window" { window = AXUIElementCreateApplication(pid + 3) }
+                        })
+                        return CommandModeAXHelper.typingEligibility(processIdentifier: pid, role: "AXTextField",
+                            subrole: nil, enabled: true, editable: true, selectedTextSettable: true,
+                            valueSettable: true, protectedContent: evidence.protectedContent,
+                            secureReadError: evidence.unresolvedError, secureStateLost: lost, matchesCurrentFocus: matches)
+                    })
+            }
+            let text = "keep this entire sentence"
+            kit.final(try kit.start(), text: text)
+            let allowed = change == "none" || change == "fast"
+            XCTAssertEqual(kit.typed.count, allowed ? 1 : 0, change)
+            XCTAssertEqual(kit.writes, [])
+            XCTAssertEqual(kit.state.latestReusableTranscript, text)
+            XCTAssertEqual(kit.state.latestDictationInsertionStatus, allowed ? .typed : .notInserted)
+            if !allowed { XCTAssertEqual(kit.state.confirmationText, PasteRecoveryFeedback.notInserted) }
+            XCTAssertEqual(rounds, 6)
+            if change == "fast" { XCTAssertEqual([reads, sleeps, focuses, windows], [12, 0, 6, 6]) }
+            else { XCTAssertEqual([reads, sleeps], [30, 18]) }
+        }
+    }
+
     // MARK: Speak Selection
 
     /// A frontmost app whose focus is unreadable for the first `unreadable` queries.
@@ -158,6 +207,8 @@ final class SecureFieldCheckTests: XCTestCase {
         var front = Desk.browser
         /// Who owns the focused element, which can differ from the app in front for a moment.
         var focusOwner = Desk.browser.pid
+        // Distinct opaque handles. The decoded owner below stays the same for both fields.
+        var secondField = false
         /// Uses the production selection read on an element of `readOwner` instead of the canned `selection`.
         var readOwner: pid_t?
         /// Answers only a patient query, like an app that is slow but healthy.
@@ -172,6 +223,7 @@ final class SecureFieldCheckTests: XCTestCase {
         /// Runs before each question about the app in front.
         var onFront: (Int) -> Void = { _ in }
         var fronts = 0
+        var frontsAtCopy = 0
         var onRead: () -> Void = {}
         var onSnapshot: () -> Void = {}
         /// What the AX selection read returns; nil sends the capture on to Copy.
@@ -184,7 +236,7 @@ final class SecureFieldCheckTests: XCTestCase {
                     onQuery(queries)
                     guard queries > unreadable else { return (.noValue, nil) }
                     let query = queries - unreadable
-                    return SelectionFocusAX.decodeFocus(AXUIElementCreateApplication(focusOwner)) { key in
+                    var result = SelectionFocusAX.decodeFocus(AXUIElementCreateApplication(secondField ? 9999 : focusOwner)) { key in
                         switch key {
                         case kAXRoleAttribute as String: return (.success, "AXTextField" as CFString)
                         case kAXSubroleAttribute as String:
@@ -192,6 +244,8 @@ final class SecureFieldCheckTests: XCTestCase {
                         default: return self.protected(query)
                         }
                     }
+                    result.1?.ownerPID = focusOwner
+                    return result
             }
             var ax = SelectionFocusAX(
                 secureInputEnabled: { false }, trusted: { true }, queryFocus: { query(patient: false) },
@@ -203,12 +257,12 @@ final class SecureFieldCheckTests: XCTestCase {
             return ax
         }
 
-        func read(_ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionRead {
+        func read(_ pinnedApp: SelectionFocusAX.AppIdentity?, field: SelectionFocusAX.Field?) -> SelectionRead {
             reads += 1
             onRead()
             guard let readOwner else { return .text(selection) }
             return SpeakSelectionCapture.readFocusedSelectedText(
-                pinnedApp: pinnedApp, trusted: { true }, secureInputEnabled: { false },
+                pinnedApp: pinnedApp, field: field, trusted: { true }, secureInputEnabled: { false },
                 focusedElement: { AXUIElementCreateApplication(readOwner) },
                 attribute: { [self] _, name in
                     asked.append(name)
@@ -230,6 +284,7 @@ final class SecureFieldCheckTests: XCTestCase {
             focusAX: desk.ax, snapshotReader: { desk.onSnapshot(); return [[(.string, Data("clipboard".utf8))]] },
             readSelection: desk.read, pasteboard: board,
             postCopy: {
+                desk.frontsAtCopy = desk.fronts
                 desk.copies += 1
                 board.clearContents()
                 board.setString("copied words", forType: .string)
@@ -321,6 +376,31 @@ final class SecureFieldCheckTests: XCTestCase {
         }
     }
 
+    func testSameAppSwitchDuringRetryOrBeforeCopyIsRefused() {
+        for stage in ["retry", "copy", "same"] {
+            let desk = Desk()
+            desk.subrole = { $0 == 1 ? (.cannotComplete, nil) : (.noValue, nil) }
+            desk.onSleep = { [unowned desk] _ in desk.secondField = stage == "retry" }
+            if stage == "copy" {
+                desk.selection = nil
+                desk.onSnapshot = { [unowned desk] in desk.secondField = true }
+            }
+            let result = capture(desk)
+            XCTAssertEqual(result.text, stage == "same" ? "selected words" : nil, stage)
+            if stage != "same" { XCTAssertEqual(result.outcome, .captureFailed, stage) }
+            XCTAssertEqual([desk.reads, desk.copies], [stage == "retry" ? 0 : 1, 0], stage)
+        }
+    }
+
+    func testFreshSelectionReadRejectsAnotherFieldBeforeAskingForText() {
+        let current = AXUIElementCreateApplication(Desk.browser.pid)
+        let first = SelectionFocusAX.Field(element: AXUIElementCreateApplication(9999))
+        let result = SpeakSelectionCapture.readFocusedSelectedText(pinnedApp: Desk.browser, field: first,
+            trusted: { true }, secureInputEnabled: { false }, focusedElement: { current },
+            attribute: { _, _ in XCTFail("No attributes of the replacement field"); return (.noValue, nil) })
+        XCTAssertEqual(result, .otherApp)
+    }
+
     func testAppSwitchedToWhileTheFieldIsCheckedAgainIsNotReadOrCopied() {
         let desk = Desk()
         desk.subrole = { $0 == 1 ? (.cannotComplete, nil) : (.noValue, nil) }
@@ -409,7 +489,8 @@ final class SecureFieldCheckTests: XCTestCase {
         XCTAssertEqual(capture(control).text, "copied words")
         let last = Desk()
         last.selection = nil
-        last.onFront = { if $0 == control.fronts { last.front = Desk.textEdit } }
+        // Polling also checks focus after Cmd+C. Switch at the last pre-Copy check.
+        last.onFront = { if $0 == control.frontsAtCopy { last.front = Desk.textEdit } }
         let refused = capture(last)
         XCTAssertEqual(refused.outcome, .captureFailed)
         XCTAssertEqual(refused.diagnosticDetails["app_changed_at"], "copy")

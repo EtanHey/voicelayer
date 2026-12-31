@@ -21,8 +21,9 @@ eighty shekels per hour”), numeric rates (`2.50/kg` becomes “two point five 
 per kilogram”), decimals and section numbers (`10.3` becomes “ten point three”).
 Fractional digits are spoken individually. Existing filename rules produce
 “reply draft dot M D” for `reply-draft.md`. Display text and source ranges stay
-attached to the original text; fractions, times and dotted calendar dates stay
-lexical.
+attached to the original text. Fractions and dotted calendar dates stay
+lexical. The shared speech projection expands explicit AM/PM and clearly
+24-hour times, leaving ambiguous times such as `10:30` unchanged.
 
 Checked Markdown list items (`[x]` or `[X]`) end in `, done.`; unchecked
 `[ ]` items remain plain. Raw Markdown projections keep the captured display
@@ -110,7 +111,7 @@ measurement label apply.
 Clone health uses an authenticated, 500ms `/health` probe on localhost:8880,
 coalesced and cached for five seconds. It never starts or loads a model. The
 synchronous health snapshot starts a background refresh; its next poll observes
-the result (initially down). Up requires `status: "ok"` and `model_loaded: true`.
+the result (initially down). A successful response with `status: "ok"` counts as up even when `model_loaded` is false.
 
 Each successful player spawn logs one line:
 `[tts] first_audio_ms=N profile=short engine=edge-tts voice=... chars=N`.

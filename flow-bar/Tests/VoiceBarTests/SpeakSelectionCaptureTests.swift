@@ -5,6 +5,44 @@ import VoiceBarUI
 import XCTest
 
 final class SpeakSelectionCaptureTests: XCTestCase {
+    func testSingleForeignCopyAfterFocusSwitchSurvivesWithoutSpeech() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        XCTAssertTrue(board.setString("original", forType: .string))
+        let start = board.changeCount
+        var ax = clipboardFocus()
+        var app = SelectionFocusAX.AppIdentity(pid: 42, startTime: 1)
+        ax.frontmostApp = { app }
+        ax.bundleIdentifier = { _ in "com.t3tools.t3code" }
+        var time = 0.0
+        var copies = 0
+        let capture = makeCapture(focusAX: ax, snapshotReader: { [[(.string, Data("original".utf8))]] },
+                                  readAXSelection: { "" }, pasteboard: board, postCopy: {
+            copies += 1
+            return true // The editor ignored Copy with no selection.
+        }, schedule: { delay, poll in
+            if time == 0 {
+                app = SelectionFocusAX.AppIdentity(pid: 43, startTime: 2)
+                board.clearContents()
+                XCTAssertTrue(board.setString("foreign", forType: .string))
+                XCTAssertEqual(board.changeCount, start + 1)
+            }
+            time += delay
+            poll()
+        }, now: { time })
+        let done = expectation(description: "foreign copy rejected")
+        capture.capture { result in
+            XCTAssertEqual(copies, 1)
+            XCTAssertNil(result.text)
+            XCTAssertEqual(self.reportToState(result).commands, 0)
+            XCTAssertEqual(board.string(forType: .string), "foreign")
+            XCTAssertEqual(board.changeCount, start + 1)
+            done.fulfill()
+        }
+        wait(for: [done], timeout: 2)
+    }
+
     func testTimedOutCopyDistinguishesEmptyAndUnreadableAX() {
         for axText: String? in ["", nil] {
             let board = NSPasteboard.withUniqueName()

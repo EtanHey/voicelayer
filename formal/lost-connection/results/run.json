@@ -1,0 +1,88 @@
+{
+  "complete": true,
+  "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
+  "hashes": {
+    "formal/lost-connection/LostConnection.tla": "1f994abf384e719fedd64c6e7e9fd8e64068ca04f30236afe6fd6673f25e489d",
+    "formal/lost-connection/checks.json": "bd13d754d12ea92336ac68c22f23a616f755849584562ac69673fc07ce718c5e",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
+    "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
+    "formal/lost-connection/ForgetOwedMutant.cfg": "bd103a4c65ad30c0981080c8dc39f4cebb3057c90e4ab9a69acd68d87edd9ef7",
+    "formal/lost-connection/Complete.cfg": "c7f88cb8066f9000649f40380e0770b8b1728b10818b2428ff7ed4f345229457",
+    "formal/lost-connection/ForgetReachMutant.cfg": "ba0ae7caaf5441d79af626398267783c8a73d13e25520dcaa94a1b29873b533e",
+    "formal/lost-connection/ForgetReleaseMutant.cfg": "339fef384056af3a2ddcc078ad3ede19ffb35fad1d2b744464c72fdb0d867b68",
+    "formal/lost-connection/ForgetOwnerMutant.cfg": "a46ec135c435a07cbf7aa40ad3aa37cd90e3d2c5cd39e93e3bb5072865a1496f",
+    "formal/lost-connection/AnyoneDecidesMutant.cfg": "cc1a89444b867229fce47c4aeaa4f623e37dbca098be6cfc470cb6e78f7cd994",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
+    "flow-bar/Sources/VoiceBar/SocketServer.swift": "e7e13e84380cfb8b4c3ba4e3fdd3943552970e2058394e16992722e975d3038c",
+    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift": "12cb93eae069dbcb5369d7567eef1b4ae74813485b6c160bd22e30b32f91a74f",
+    "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
+  },
+  "mutants": {
+    "ReleaseCloses": [
+      "ForgetReleaseMutant"
+    ],
+    "HeldIsReachable": [
+      "ForgetReachMutant"
+    ],
+    "EndedIsOwed": [
+      "ForgetOwedMutant"
+    ],
+    "OwnerHears": [
+      "ForgetOwnerMutant"
+    ],
+    "OnlyTheOwnerDecides": [
+      "AnyoneDecidesMutant"
+    ]
+  },
+  "graphHashes": {},
+  "checks": {
+    "Complete": {
+      "role": "positive",
+      "kind": "pass",
+      "target": null,
+      "status": "PASS",
+      "generated": 20195,
+      "distinct": 6235
+    },
+    "ForgetReleaseMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "ReleaseCloses",
+      "status": "EXPECTED_FAIL",
+      "generated": 72,
+      "distinct": 49
+    },
+    "ForgetReachMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "HeldIsReachable",
+      "status": "EXPECTED_FAIL",
+      "generated": 22,
+      "distinct": 18
+    },
+    "ForgetOwedMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "EndedIsOwed",
+      "status": "EXPECTED_FAIL",
+      "generated": 72,
+      "distinct": 49
+    },
+    "ForgetOwnerMutant": {
+      "role": "mutant",
+      "kind": "temporal",
+      "target": "OwnerHears",
+      "status": "EXPECTED_FAIL",
+      "generated": 12169,
+      "distinct": 3463
+    },
+    "AnyoneDecidesMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "OnlyTheOwnerDecides",
+      "status": "EXPECTED_FAIL",
+      "generated": 206,
+      "distinct": 120
+    }
+  }
+}

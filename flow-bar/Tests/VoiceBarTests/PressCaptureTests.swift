@@ -913,6 +913,429 @@ import XCTest
         XCTAssertGreaterThan(app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0, PacedMicrophone.rate * 8 / 10)
     }
 
+    // MARK: He lets go while nobody shows the bar his take
+
+    /// The two connections fail apart from each other. The daemon goes on reading his sound after the bar has lost it, or
+    /// after another daemon has taken over, so the bar no longer shows this take when he lets go.
+    func testLettingGoEndsATakeTheDaemonStillReadsAfterTheConnectionWasLost() throws {
+        for takeover in [false, true] {
+            for waited in [false, true] {
+                let label = "\(takeover ? "another daemon" : "connection lost"), \(waited ? "had waited" : "the first one")"
+                sent = []
+                let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+                if waited {
+                    play([(0, .down), (300, .up)], context)
+                    runMain { !self.stops.isEmpty }
+                    play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+                    runMain { app.voiceState.queuedRecordingTakeID != nil }
+                    showJobs(app, "idle", microphone: nil) // The first one is done, so this one is asked for.
+                } else { play([(0, .down)], context) }
+                runMain { self.records.count == (waited ? 2 : 1) }
+                let takeID = try XCTUnwrap(records.last?["take_id"] as? String, label)
+                let reader = DrainingReader(try XCTUnwrap(RecorderReader(records.last?["recorder"]), label))
+                runMain { reader.received > 3200 }
+                if takeover { app.voiceState.prepareForCommandOwner(readsPressRecorder: true) } else { app.voiceState.setConnectionStatus(false) }
+                let lostAt = reader.received
+                runMain { reader.received > lostAt + 3200 }
+                XCTAssertTrue(microphone.isOpen, "\(label): he still holds the key")
+
+                let said = try XCTUnwrap(app.pressCapture.recorder?.capturedSamples(takeID: takeID), label)
+                play([(0, .up)], context)
+                runMain(3) { reader.isDone && !microphone.isOpen }
+                XCTAssertEqual(reader.reason, "stopped", "\(label): the daemon reads the end")
+                XCTAssertFalse(microphone.isOpen, "\(label): the microphone")
+                XCTAssertGreaterThanOrEqual(reader.samples.count, said, "\(label): all he said")
+                XCTAssertLessThan(reader.samples.count, said + PacedMicrophone.rate * 3 / 2, "\(label): and nothing after the tail")
+                XCTAssertNil(PacedMicrophone.gap(in: reader.samples), label)
+                XCTAssertNil(app.voiceState.activeCaptureTakeID, label)
+                XCTAssertNotEqual(app.voiceState.mode, .recording, label)
+
+                // The same daemon comes back and says that it still has this take. It never heard of the release.
+                if !takeover { app.voiceState.prepareForCommandOwner(readsPressRecorder: true) }
+                app.voiceState.setConnectionStatus(true)
+                let before = sent.count
+                showJobs(app, "recording", microphone: takeID)
+                showJobs(app, "recording", microphone: takeID)
+                XCTAssertEqual(sent.dropFirst(before).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String },
+                               [takeID], "\(label): told once")
+                XCTAssertNotEqual(app.voiceState.mode, .recording, "\(label): it does not look like a recording again")
+                XCTAssertFalse(microphone.isOpen, label)
+                showJobs(app, "idle", microphone: nil)
+
+                // The next press is an ordinary one.
+                let count = records.count
+                play([(200, .down), (900, .up)], context)
+                runMain(3) { self.records.count == count + 1 && self.stops.last?["take_id"] as? String == self.records.last?["take_id"] as? String }
+                XCTAssertEqual(records.count, count + 1, label)
+                XCTAssertEqual(stops.last?["take_id"] as? String, records.last?["take_id"] as? String, label)
+                runMain(2) { !microphone.isOpen }
+                XCTAssertFalse(microphone.isOpen, label)
+            }
+        }
+    }
+
+    /// He presses again before the daemon that came back has said which take it still has. Then it says so: the old one is
+    /// ended there, and letting go of the new one still ends that one. TLC found this order (formal/lost-connection).
+    func testAPressBeforeTheDaemonSaysWhatItStillHasIsEndedByItsOwnRelease() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down)], context)
+        runMain { self.records.count == 1 }
+        let first = try XCTUnwrap(records.last?["take_id"] as? String)
+        let reader = DrainingReader(try XCTUnwrap(RecorderReader(records.last?["recorder"])))
+        runMain { reader.received > 3200 }
+        app.voiceState.setConnectionStatus(false)
+        play([(0, .up)], context)
+        runMain(3) { reader.isDone && !microphone.isOpen }
+        XCTAssertFalse(microphone.isOpen)
+
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        app.voiceState.setConnectionStatus(true)
+        play([(200, .down)], context)
+        runMain { self.records.count == 2 }
+        let second = try XCTUnwrap(records.last?["take_id"] as? String)
+        XCTAssertNotEqual(first, second)
+        let next = DrainingReader(try XCTUnwrap(RecorderReader(records.last?["recorder"])))
+        runMain { next.received > 3200 }
+        let before = sent.count
+        func stopped() -> [String] { sent.dropFirst(before).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String } }
+        showJobs(app, "recording", microphone: first)
+        XCTAssertEqual(stopped(), [first])
+        XCTAssertTrue(microphone.isOpen, "he holds the key for the second one")
+        play([(0, .up)], context)
+        runMain(3) { next.isDone && !microphone.isOpen }
+        XCTAssertEqual(next.reason, "stopped")
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertEqual(stopped().filter { $0 == second }, [second])
+    }
+
+    /// Hands-free, the press that unlocks it is how he lets go.
+    func testThePressThatUnlocksEndsATakeTheDaemonStillReadsAfterTheConnectionWasLost() throws {
+        for mouse in [false, true] {
+            let label = mouse ? "side button" : "double tap"
+            let microphone = PacedMicrophone(), (app, context, takeID) = try startHandsFree(microphone, mouse: mouse)
+            let reader = DrainingReader(try XCTUnwrap(RecorderReader(records.last?["recorder"]), label))
+            runMain { reader.received > 3200 }
+            app.voiceState.setConnectionStatus(false)
+            runMain(0.2)
+            XCTAssertTrue(microphone.isOpen, label)
+            play(mouse ? [(0, .mouseDown), (70, .mouseUp)] : [(0, .down), (70, .up)], context)
+            runMain(3) { reader.isDone && !microphone.isOpen }
+            XCTAssertEqual(reader.reason, "stopped", label)
+            XCTAssertFalse(microphone.isOpen, label)
+            XCTAssertFalse(app.commandRouter.hasWaitingPress, "\(label): that press was the end of this one, not a new one")
+            app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+            app.voiceState.setConnectionStatus(true)
+            let before = sent.count
+            showJobs(app, "recording", microphone: takeID)
+            XCTAssertEqual(sent.dropFirst(before).filter { $0["cmd"] as? String == "stop" }.compactMap { $0["take_id"] as? String }, [takeID], label)
+        }
+    }
+
+    /// He still holds the key when the daemon is back, so the bar shows his take again and his release ends it once.
+    func testATakeHeStillHoldsWhenTheDaemonComesBackIsEndedByHisRelease() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down)], context)
+        runMain { !self.records.isEmpty }
+        let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+        let reader = DrainingReader(try XCTUnwrap(RecorderReader(records.first?["recorder"])))
+        runMain { reader.received > 3200 }
+        app.voiceState.setConnectionStatus(false)
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        app.voiceState.setConnectionStatus(true)
+        showJobs(app, "recording", microphone: takeID)
+        XCTAssertEqual(app.voiceState.mode, .recording)
+        XCTAssertTrue(stops.isEmpty, "he has not let go")
+        let backAt = reader.received
+        runMain { reader.received > backAt + 3200 }
+        play([(0, .up)], context)
+        runMain(3) { reader.isDone && !microphone.isOpen }
+        XCTAssertEqual(reader.reason, "stopped")
+        showJobs(app, "recording", microphone: takeID)
+        XCTAssertEqual(stops.compactMap { $0["take_id"] as? String }, [takeID])
+        XCTAssertFalse(microphone.isOpen)
+    }
+
+    /// Another daemon takes over while a second take waits behind the first. He lets go before that daemon has said a word.
+    func testLettingGoOfAWaitingTakeJustAfterAnotherDaemonTookOver() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down), (300, .up)], context)
+        runMain { !self.stops.isEmpty }
+        let first = try XCTUnwrap(records.first?["take_id"] as? String)
+        play([(GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { app.voiceState.queuedRecordingTakeID != nil }
+        let second = try XCTUnwrap(app.voiceState.queuedRecordingTakeID)
+        showJobs(app, "recording", microphone: first)
+        XCTAssertEqual(app.voiceState.queuedRecordingTakeID, second)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > 3200 }
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        play([(0, .up)], context)
+        runMain(3) { !microphone.isOpen }
+        XCTAssertFalse(microphone.isOpen, "his key is up")
+        showJobs(app, "idle", microphone: nil)
+        XCTAssertEqual(records.last?["take_id"] as? String, second)
+        XCTAssertNotEqual(app.voiceState.mode, .recording)
+        let reader = try XCTUnwrap(RecorderReader(records.last?["recorder"])).readFrames()
+        XCTAssertEqual(reader.reason, "stopped", "what he said still gets to the new daemon")
+        XCTAssertGreaterThan(reader.samples.count, 3200)
+        app.voiceState.handleEvent(["type": "state", "state": "recording", "mode": "ptt", "bar_owned": true, "take_id": second,
+                                    "mic_take_id": second, "recording_jobs": [["take_id": second, "kind": "live", "phase": "capturing"]]])
+        XCTAssertEqual(stops.compactMap { $0["take_id"] as? String }, [first, second])
+    }
+
+    /// One microphone, every sample numbered: what the daemon got of the one he held through a lost connection and what is
+    /// kept of the next one are the whole sequence, from the first sample to the end of what he said.
+    func testNoSampleIsLostFromTheFetchToTheNextPress() throws {
+        let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+        play([(0, .down)], context)
+        runMain { !self.records.isEmpty }
+        let reader = DrainingReader(try XCTUnwrap(RecorderReader(records.first?["recorder"])))
+        runMain { reader.received > 3200 }
+        app.voiceState.setConnectionStatus(false)
+        let lostAt = reader.received
+        runMain { reader.received > lostAt + 3200 }
+        app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+        app.voiceState.setConnectionStatus(true)
+        runMain(0.1)
+        // Let go, and press again while the tail of the first one still has the microphone open.
+        play([(0, .up), (GestureStateMachine.stopReleaseDebounceMs + 20, .down)], context)
+        runMain { self.records.count == 2 }
+        let second = try XCTUnwrap(records.last?["take_id"] as? String)
+        runMain { (app.pressCapture.recorder?.capturedSamples(takeID: second) ?? 0) > 6400 }
+        play([(0, .up)], context)
+        runMain { self.stops.contains { $0["take_id"] as? String == second } }
+        let releasedAt = microphone.delivered
+        runMain { !microphone.isOpen }
+        app.voiceState.setConnectionStatus(false) // Nobody came for the second one.
+        let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+        runMain { reader.isDone && !KeptFile.all(beside: path).isEmpty }
+        let kept = try XCTUnwrap(KeptFile.all(beside: path).first { $0.name.contains(second) })
+        XCTAssertEqual(reader.reason, "stopped")
+        XCTAssertEqual(microphone.opens, 1, "one sequence")
+        let whole = reader.samples + kept.samples
+        XCTAssertEqual(whole.first, 0, "the first sample")
+        XCTAssertNil(PacedMicrophone.gap(in: whole), "none lost, none twice")
+        XCTAssertGreaterThanOrEqual(whole.count, releasedAt, "the last sample before he let go")
+        XCTAssertEqual(whole.last, PacedMicrophone.value(whole.count - 1))
+    }
+
+    // MARK: Two daemons on the command socket
+
+    /// The app with its real command socket and a daemon on it.
+    private func makeServedApp(_ microphone: PacedMicrophone) throws -> (AppDelegate, TapContext, SocketServer, CommandClient, String) {
+        let (app, context) = try makeApp(microphone: microphone, connected: false)
+        let path = try ((XCTUnwrap(app.pressCapture.recorder?.socketPath) as NSString).deletingLastPathComponent as NSString).appendingPathComponent("v.sock")
+        let server = SocketServer(state: app.voiceState, socketPath: path)
+        app.voiceState.sendCommand = { [weak server] in server?.sendCommandToOwner(command: $0) }
+        server.start()
+        addTeardownBlock { await MainActor.run { app.voiceState.sendCommand = nil; server.stop() } }
+        runMain { FileManager.default.fileExists(atPath: path) }
+        let daemon = try XCTUnwrap(CommandClient(path: path, pid: 111))
+        runMain { app.voiceState.isConnected && app.voiceState.readsPressRecorder }
+        XCTAssertTrue(app.voiceState.isConnected)
+        runMain(0.05)
+        return (app, context, server, daemon, path)
+    }
+
+    /// The daemon that was replaced keeps its connection and sends what it still had to say about the last take. The one he
+    /// speaks into belongs to the new daemon: his release ends it, once. The text of the last one still arrives.
+    func testWhatAReplacedDaemonStillSaysCannotTakeHisReleaseAway() throws {
+        for late in ["capturing", "empty", "opened", "failed"] {
+            for opened in [false, true] {
+                let label = "\(late), \(opened ? "microphone confirmed" : "just asked for")"
+                let microphone = PacedMicrophone(), (app, context, server, old, path) = try makeServedApp(microphone)
+                play([(0, .down), (400, .up)], context)
+                runMain { !old.commands("stop").isEmpty }
+                let before = try XCTUnwrap(old.commands("record").first, label), beforeID = try XCTUnwrap(before["take_id"] as? String)
+                old.accept(before)
+                let beforeReader = DrainingReader(try XCTUnwrap(RecorderReader(before["recorder"]), label))
+                runMain { beforeReader.isDone && !microphone.isOpen }
+
+                let new = try XCTUnwrap(CommandClient(path: path, pid: 222))
+                runMain { server.registeredClientRolesForTesting().count == 2 && !app.voiceState.isRecordingDrainPending }
+                new.sendJobs([])
+                runMain(0.2)
+                play([(0, .down)], context)
+                runMain { !new.commands("record").isEmpty }
+                let record = try XCTUnwrap(new.commands("record").first, label), takeID = try XCTUnwrap(record["take_id"] as? String)
+                XCTAssertEqual(old.commands("record").count, 1, label)
+                let reader = DrainingReader(try XCTUnwrap(RecorderReader(record["recorder"]), label))
+                runMain { reader.received > 1600 }
+                if opened {
+                    new.sendJobs([(takeID, "capturing")])
+                    new.accept(record)
+                    new.sendOpened(takeID)
+                    runMain { app.voiceState.microphoneTakeID == takeID && app.voiceState.pendingIntent == nil }
+                }
+
+                switch late {
+                case "capturing": old.sendJobs([(beforeID, "capturing")])
+                case "empty": old.sendJobs([])
+                case "opened": old.sendOpened(beforeID)
+                default: old.send(["type": "error", "message": "Recording failed: synthetic.", "recoverable": true, "take_id": beforeID, "job_kind": "live"])
+                }
+                old.sendText("Synthetic text of the earlier one", of: beforeID) // Read after it, on the same connection.
+                runMain { app.voiceState.recentTranscriptionEntries.first?.text == "Synthetic text of the earlier one" }
+                XCTAssertEqual(app.voiceState.recentTranscriptionEntries.first?.text, "Synthetic text of the earlier one", "\(label): his words arrive")
+                XCTAssertEqual(app.voiceState.activeCaptureTakeID, takeID, label)
+                XCTAssertEqual(app.voiceState.mode, .recording, label)
+
+                play([(0, .up)], context)
+                runMain(3) { reader.isDone && !microphone.isOpen && !new.commands("stop").isEmpty }
+                XCTAssertEqual(reader.reason, "stopped", label)
+                XCTAssertFalse(microphone.isOpen, "\(label): the microphone")
+                runMain(0.1)
+                XCTAssertEqual(new.commands("stop").compactMap { $0["take_id"] as? String }, [takeID], "\(label): one stop")
+                XCTAssertEqual(old.commands("stop").compactMap { $0["take_id"] as? String }, [beforeID], label)
+                old.hangUp()
+                new.hangUp()
+            }
+        }
+    }
+
+    func testReleasedOpeningSoxTakeStopsOnOldSocket() throws {
+        let microphone = PacedMicrophone(), (app, _, server, old, path) = try makeServedApp(microphone)
+        defer { old.hangUp() }
+        let state = app.voiceState
+        state.pressRecording = nil // SoX owns the sound.
+        let router = VoiceBarCommandRouter(voiceState: state)
+        state.record(pressToTalk: true)
+        state.stop()
+        router.handleHotkeyHoldStart()
+        runMain { !old.commands("record").isEmpty }
+        let a = try XCTUnwrap(old.commands("record").first)
+        old.send(["type": "ack", "command": "record", "outcome": "reject", "reason": "busy", "id": a["id"] ?? ""])
+        runMain { old.commands("record").count == 2 }
+        XCTAssertEqual(old.commands("record").count, 2)
+        let record = try XCTUnwrap(old.commands("record").last)
+        XCTAssertNil(record["recorder"])
+        let b = try XCTUnwrap(record["take_id"] as? String)
+        router.handleHotkeyHoldEnd(holdDuration: 1)
+        func stopsForB() -> [[String: Any]] { old.commands("stop").filter { $0["take_id"] as? String == b } }
+        XCTAssertTrue(stopsForB().isEmpty)
+        let new = try XCTUnwrap(CommandClient(path: path, pid: 222))
+        defer { new.hangUp() }
+        runMain { server.registeredClientRolesForTesting().count == 2 && !state.hasWaitingTake }
+        new.sendJobs([])
+        runMain(0.1)
+        state.record(pressToTalk: true)
+        runMain { !new.commands("record").isEmpty }
+        let c = try XCTUnwrap(new.commands("record").first?["take_id"] as? String)
+        new.sendOpened(c)
+        runMain { state.microphoneTakeID == c }
+        old.sendJobs([(b, "capturing")])
+        old.accept(record)
+        old.sendOpened(b)
+        old.sendOpened(b)
+        runMain { !stopsForB().isEmpty }
+        let stop = try XCTUnwrap(stopsForB().first)
+        XCTAssertEqual(stop["scope"] as? String, "capture")
+        XCTAssertEqual(stop["physical_press"] as? Bool, true)
+        old.sendJobs([(b, "draining")])
+        old.sendJobs([])
+        runMain(0.1)
+        XCTAssertEqual(stopsForB().count, 1)
+        XCTAssertTrue(new.commands("stop").isEmpty)
+        XCTAssertEqual(state.microphoneTakeID, c)
+        XCTAssertEqual(state.mode, .recording)
+        XCTAssertEqual(microphone.opens, 0)
+    }
+
+    /// The replaced daemon still records the take he holds. His release reaches that daemon, not the new one.
+    func testHisReleaseReachesTheReplacedDaemonThatStillRecordsHim() throws {
+        let microphone = PacedMicrophone(), (app, context, server, old, path) = try makeServedApp(microphone)
+        play([(0, .down)], context)
+        runMain { !old.commands("record").isEmpty }
+        let record = try XCTUnwrap(old.commands("record").first), takeID = try XCTUnwrap(record["take_id"] as? String)
+        old.sendJobs([(takeID, "capturing")])
+        old.accept(record)
+        old.sendOpened(takeID)
+        let reader = DrainingReader(try XCTUnwrap(RecorderReader(record["recorder"])))
+        runMain { app.voiceState.microphoneTakeID == takeID && reader.received > 1600 }
+        let new = try XCTUnwrap(CommandClient(path: path, pid: 222))
+        runMain { server.registeredClientRolesForTesting().count == 2 && app.voiceState.microphoneTakeID == nil }
+        new.sendJobs([])
+        runMain(0.1)
+        XCTAssertTrue(microphone.isOpen)
+        play([(0, .up)], context)
+        runMain(3) { reader.isDone && !microphone.isOpen && !old.commands("stop").isEmpty }
+        XCTAssertEqual(reader.reason, "stopped")
+        XCTAssertFalse(microphone.isOpen)
+        XCTAssertEqual(old.commands("stop").compactMap { $0["take_id"] as? String }, [takeID])
+        XCTAssertEqual(old.commands("stop").first?["physical_press"] as? Bool, true)
+        XCTAssertTrue(new.commands("stop").isEmpty)
+        old.hangUp()
+        new.hangUp()
+    }
+
+    /// An Ask that the replaced daemon had on screen is shown to its end: the bar must not stay on it.
+    func testAnAskOfTheReplacedDaemonStillEndsOnScreen() throws {
+        let microphone = PacedMicrophone(), (app, _, server, old, path) = try makeServedApp(microphone)
+        old.sendJobs([])
+        old.send(["type": "state", "state": "recording", "mode": "vad", "silence_mode": "thoughtful", "bar_owned": false])
+        runMain { app.voiceState.isAskCapture }
+        let new = try XCTUnwrap(CommandClient(path: path, pid: 222))
+        runMain { server.registeredClientRolesForTesting().count == 2 }
+        runMain(0.1)
+        XCTAssertTrue(app.voiceState.isAskCapture)
+        old.send(["type": "state", "state": "idle", "source": "recording"])
+        runMain { app.voiceState.mode == .idle }
+        XCTAssertEqual(app.voiceState.mode, .idle)
+        old.hangUp()
+        new.hangUp()
+    }
+
+    // MARK: He is told
+
+    /// The connection goes away while nobody has fetched his take. It is kept, and he hears so once the bar is back.
+    func testHeIsToldAboutATakeKeptBecauseTheConnectionWasLost() throws {
+        for cancelled in [false, true] {
+            let label = cancelled ? "cancelled" : "held"
+            sent = []
+            let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)
+            play([(0, .down)], context)
+            runMain { !self.records.isEmpty }
+            let takeID = try XCTUnwrap(records.first?["take_id"] as? String)
+            runMain { (app.pressCapture.recorder?.capturedSamples(takeID: takeID) ?? 0) > 3200 }
+            if cancelled { app.voiceState.cancel() }
+            app.voiceState.setConnectionStatus(false)
+            let path = try XCTUnwrap(app.pressCapture.recorder?.socketPath)
+            runMain { !KeptFile.all(beside: path).isEmpty }
+            play([(0, .up)], context)
+            runMain(0.2)
+            XCTAssertNil(app.voiceState.errorMessage, "\(label): not while the bar says that it is disconnected")
+            app.voiceState.prepareForCommandOwner(readsPressRecorder: true)
+            app.voiceState.setConnectionStatus(true)
+            showJobs(app, "idle", microphone: nil)
+            runMain(1) { app.voiceState.errorMessage != nil }
+            XCTAssertEqual(app.voiceState.errorMessage, cancelled ? nil : Self.kept, label)
+        }
+    }
+
+    /// `VOICELAYER_RECORDER=sox`: the bar has no recorder of its own, and he is told all the same.
+    func testWithSoxHeIsToldAboutAStartNoDaemonConfirmed() throws {
+        setenv("VOICELAYER_RECORDER", "sox", 1)
+        defer { unsetenv("VOICELAYER_RECORDER") }
+        _ = NSApplication.shared
+        let app = AppDelegate(), microphone = PacedMicrophone()
+        app.voiceState.isConnected = true
+        app.voiceState.frontmostAppProvider = { nil }
+        app.voiceState.sendCommand = { [weak self] in self?.sent.append($0) }
+        app.startPressRecorder(device: microphone, directory: FileManager.default.temporaryDirectory.path)
+        XCTAssertNil(app.pressCapture.recorder)
+        app.voiceState.record(pressToTalk: true)
+        app.voiceState.stop()
+        app.voiceState.record(pressToTalk: true)
+        try answerRecord(app, "reject", "busy")
+        XCTAssertEqual(records.count, 2)
+        app.voiceState.setConnectionStatus(false)
+        app.voiceState.prepareForCommandOwner()
+        app.voiceState.setConnectionStatus(true)
+        showJobs(app, "idle", microphone: nil)
+        runMain(1) { app.voiceState.errorMessage != nil }
+        XCTAssertEqual(app.voiceState.errorMessage, "VoiceLayer hasn’t confirmed whether recording started.")
+        XCTAssertEqual(microphone.opens, 0)
+    }
+
     /// An older daemon would open a second microphone, so a take that waits is never handed to it.
     func testAWaitingTakeIsKeptWhenTheNextDaemonCannotReadIt() throws {
         let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone)

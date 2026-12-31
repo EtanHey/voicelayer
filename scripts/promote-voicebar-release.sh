@@ -11,6 +11,7 @@ TAP_ROOT="${VOICEBAR_HOMEBREW_TAP_ROOT:-}"
 T3_PROOF=""
 FORMULA_SHA256=""
 REPO="EtanHey/voicelayer"
+TAP_REPO="EtanHey/homebrew-layers"
 
 usage() {
     cat <<'EOF'
@@ -25,8 +26,8 @@ Delivers a verified VoiceBar build to users, refusing at the first failed step:
   3. bump Formula/voicelayer.rb (npm tarball url + --formula-sha256, the sha256 of the
      PUBLISHED voicelayer-mcp-VERSION.tgz) and Casks/voicebar.rb (version + ZIP sha256);
   4. rerun the tap-check verification with the proof;
-  5. commit both files together and push the tap default branch; on retry, reuse
-     only the identical pending release commit. An already-pushed release is a no-op.
+  5. push one release commit to a branch and open a tap PR against main.
+     Repeat after merge to verify both recipes on origin/main and finish.
 
 The tap must be clean. Do not write to the tap by hand. There is no bypass.
 EOF
@@ -84,18 +85,28 @@ fi
 "$PACKAGE_ROOT/scripts/verify-voicebar-release.sh" \
     --version "$VERSION" --app "$APP_PATH" --zip "$ZIP_PATH" --skip-tap-check --t3-proof "$T3_PROOF"
 
-# The tap must be on origin's default branch, with no unrelated unpublished commits.
+# Keep local main as the original rendering base, even across a squash merge.
+BRANCH="release/voicebar-$VERSION"
+tap() { git -C "$TAP_ROOT" "$@"; }
 DEFAULT_REF="$(git -C "$TAP_ROOT" ls-remote --symref origin HEAD | awk '$1 == "ref:" && $3 == "HEAD" {print $2}')"
-[[ "$DEFAULT_REF" == refs/heads/* ]] || die "cannot determine the tap origin default branch"
-[ "$(git -C "$TAP_ROOT" symbolic-ref -q HEAD)" = "$DEFAULT_REF" ] || die "tap must be on $DEFAULT_REF"
+[[ "$DEFAULT_REF" == refs/heads/main ]] || die "expected tap origin default branch main"
+CURRENT="$(tap symbolic-ref -q HEAD)" || die "tap must be on a branch"
+[[ "$CURRENT" == "$DEFAULT_REF" || "$CURRENT" == "refs/heads/$BRANCH" ]] || die "tap must be on main or $BRANCH"
 git -C "$TAP_ROOT" fetch -q origin "$DEFAULT_REF"
 REMOTE_HEAD="$(git -C "$TAP_ROOT" rev-parse FETCH_HEAD)"
-git -C "$TAP_ROOT" merge-base --is-ancestor "$REMOTE_HEAD" HEAD || die "tap diverged from origin; reconcile it before retrying"
-AHEAD="$(git -C "$TAP_ROOT" rev-list --count "$REMOTE_HEAD..HEAD")"
+BASE="$REMOTE_HEAD"
+if [[ "$CURRENT" != "$DEFAULT_REF" ]]; then
+    BASE="$(tap rev-parse refs/heads/main)"
+    tap merge-base --is-ancestor "$BASE" "$REMOTE_HEAD" || die "tap main diverged from origin"
+elif ! tap merge-base --is-ancestor "$REMOTE_HEAD" HEAD; then
+    die "tap diverged from origin; reconcile it before retrying"
+fi
+AHEAD="$(tap rev-list --count "$BASE..HEAD")"
 MESSAGE="Update VoiceLayer formula and VoiceBar cask to $VERSION"
-if [ "$AHEAD" != 0 ]; then
+if [[ "$AHEAD" != 0 || "$CURRENT" != "$DEFAULT_REF" ]]; then
+    tap merge-base --is-ancestor "$BASE" HEAD || die "pending tap branch diverged from main"
     [ "$AHEAD" = 1 ] && [ "$(git -C "$TAP_ROOT" log -1 --format=%s)" = "$MESSAGE" ] \
-        && [ "$(git -C "$TAP_ROOT" rev-list --count --merges "$REMOTE_HEAD..HEAD")" = 0 ] \
+        && [ "$(tap rev-list --count --merges "$BASE..HEAD")" = 0 ] \
         || die "tap has unrelated unpushed commits; only this version's release commit may be retried"
     case "$(git -C "$TAP_ROOT" diff-tree --no-commit-id --name-only -r HEAD)" in
         Casks/voicebar.rb|Formula/voicelayer.rb|$'Casks/voicebar.rb\nFormula/voicelayer.rb') ;;
@@ -103,12 +114,12 @@ if [ "$AHEAD" != 0 ]; then
     esac
 fi
 
-# Prepare exactly the release delta on the remote tip, so an existing local commit must
+# Prepare exactly the release delta on the original base, so an existing local commit must
 # match BOTH the version/checksums and every other byte before we will push it.
 PREPARED="$(mktemp -d)"
 trap 'rm -rf "$PREPARED"' EXIT
-git -C "$TAP_ROOT" show "$REMOTE_HEAD:Formula/voicelayer.rb" > "$PREPARED/formula-base"
-git -C "$TAP_ROOT" show "$REMOTE_HEAD:Casks/voicebar.rb" > "$PREPARED/cask-base"
+tap show "$BASE:Formula/voicelayer.rb" > "$PREPARED/formula-base"
+tap show "$BASE:Casks/voicebar.rb" > "$PREPARED/cask-base"
 ZIP_SHA256="$(shasum -a 256 "$ZIP_PATH" | awk '{print $1}')"
 
 # Prepare formula and cask. The formula's first sha256 is the npm tarball's.
@@ -145,9 +156,21 @@ awk -v version="$VERSION" -v sha="$ZIP_SHA256" '
 
 grep -F "sha256 \"$FORMULA_SHA256\"" "$PREPARED/formula" >/dev/null || die "could not update the formula sha256"
 
+matches_recipes() {
+    tap show "$1:Formula/voicelayer.rb" | cmp -s "$PREPARED/formula" - &&
+        tap show "$1:Casks/voicebar.rb" | cmp -s "$PREPARED/cask" -
+}
 if [ "$AHEAD" = 1 ]; then
-    cmp -s "$PREPARED/formula" "$FORMULA" && cmp -s "$PREPARED/cask" "$CASK" \
+    matches_recipes HEAD \
         || die "pending tap release commit does not match this version and checksums"
+fi
+MERGED=false
+if matches_recipes "$REMOTE_HEAD"; then
+    MERGED=true
+elif [[ "$BASE" != "$REMOTE_HEAD" ]]; then
+    die "origin/main advanced without matching both expected tap recipes; reconcile before retrying"
+elif [[ "$CURRENT" == "$DEFAULT_REF" ]] && tap show-ref --verify --quiet "refs/heads/$BRANCH"; then
+    die "local $BRANCH already exists; inspect it before resuming promotion"
 fi
 
 # Verify published bytes, including the npm tarball (not a local npm pack).
@@ -171,11 +194,38 @@ if ! "$PACKAGE_ROOT/scripts/verify-voicebar-release.sh" \
     die "tap-check verification failed; tap edits reverted, nothing committed"
 fi
 
-# 5. Commit both together and push.
+# 5. A successful branch push is never proof of delivery.
+if [[ "$MERGED" == true ]]; then
+    if [[ "$CURRENT" != "$DEFAULT_REF" ]]; then
+        tap checkout -q main
+        tap merge -q --ff-only "$REMOTE_HEAD"
+    fi
+    printf '[promote-voicebar-release] PASS: VoiceBar %s promoted (asset %s, both recipes verified on origin/main)\n' "$VERSION" "$ZIP_SHA256"
+    exit 0
+fi
 git -C "$TAP_ROOT" add Formula/voicelayer.rb Casks/voicebar.rb
 if ! git -C "$TAP_ROOT" diff --cached --quiet; then
+    tap checkout -q -b "$BRANCH"
     git -C "$TAP_ROOT" commit -q -m "$MESSAGE"
+elif [[ "$CURRENT" == "$DEFAULT_REF" && "$AHEAD" == 1 ]]; then
+    # A direct push rejected by the previous script left the validated commit
+    # on local main. Preserve it on the PR branch before restoring main's base.
+    pending="$(tap rev-parse HEAD)"
+    tap checkout -q -b "$BRANCH"
+    tap update-ref refs/heads/main "$BASE" "$pending"
 fi
-PROMOTION_HEAD="$(git -C "$TAP_ROOT" rev-parse HEAD)"
-git -C "$TAP_ROOT" push -q origin "$PROMOTION_HEAD:$DEFAULT_REF"
-printf '[promote-voicebar-release] PASS: VoiceBar %s promoted (asset %s, tap pushed)\n' "$VERSION" "$ZIP_SHA256"
+PROMOTION_HEAD="$(tap rev-parse HEAD)"
+[[ "$(tap log -1 --format=%P "$PROMOTION_HEAD")" == "$BASE" ]] || die "expected one release commit"
+tap diff --quiet "$BASE" "$PROMOTION_HEAD" -- . ':!Formula/voicelayer.rb' ':!Casks/voicebar.rb' \
+    || die "release commit changes unrelated files"
+matches_recipes "$PROMOTION_HEAD" || die "committed tap recipes differ from the verified release"
+tap push -q origin "$PROMOTION_HEAD:refs/heads/$BRANCH"
+PR="$(gh pr list --repo "$TAP_REPO" --base main --head "$BRANCH" --state open --json url --jq '.[0].url // empty')"
+if [[ -z "$PR" ]]; then
+    PR="$(gh pr create --repo "$TAP_REPO" --base main --head "$BRANCH" --title "$MESSAGE" \
+        --body "Verified VoiceBar $VERSION release. Update both Homebrew recipes together.")"
+fi
+[[ -n "$PR" ]] || die "tap PR URL missing"
+printf -v RESUME '%q ' "$SCRIPT_DIR/promote-voicebar-release.sh" --version "$VERSION" --app "$APP_PATH" \
+    --zip "$ZIP_PATH" --tap-root "$TAP_ROOT" --formula-sha256 "$FORMULA_SHA256" --t3-proof "$T3_PROOF"
+printf '[promote-voicebar-release] PENDING: tap PR %s open. After merge run: %s\n' "$PR" "${RESUME% }"

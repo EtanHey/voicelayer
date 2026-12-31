@@ -416,6 +416,7 @@ public struct BarView: View {
     private enum DrawerBodyDragSource { case body, tabRow }
     /// Only one recognizer owns the pull when both AppKit hosting views receive the same drag.
     @State private var drawerBodyDragSource: DrawerBodyDragSource?
+    @State private var drawerBodyLastTranslationY: CGFloat = 0
     @State private var isDismissedDrawerGesture = false
     @State private var drawerPullDismissalGeneration = 0
     @State private var drawerBodyDragEndedAt: TimeInterval = -1
@@ -739,7 +740,6 @@ public struct BarView: View {
             isPlaybackPaused: state.isPlaybackPaused,
             readQueueLeadingSlotCount: VoiceBarPresentation.playbackLeadingSlotCount(for: state),
             confirmationText: state.confirmationText,
-            commandModeState: state.commandModeState,
             activeClipMarker: state.activeClipMarker,
             queueDepth: state.queueDepth,
             keepsPasteFlowEnvelope: state.keepsPasteFlowEnvelope,
@@ -957,12 +957,19 @@ public struct BarView: View {
                     drawerPullDismissalGeneration = surface.dismissalGeneration
                     historyPull.press(y: value.startLocation.y, progress: historyProgress, time: time)
                 }
+                drawerBodyLastTranslationY = value.translation.height
                 followHistoryPull(y: value.location.y, time: time, openHeight: notchPresentationOpenHistoryHeight)
             }
-            .onEnded { _ in
+            .onEnded { value in
                 guard drawerBodyDragSource == nil || drawerBodyDragSource == source else { return }
                 defer { isDismissedDrawerGesture = false }
                 guard !isDismissedDrawerGesture, isDrawerBodyDragActive else { return }
+                // Mouse-up may be the only sample carrying the last movement. Replaying an
+                // unchanged vertical position would damp the flick, including on sideways wobble.
+                if value.translation.height != drawerBodyLastTranslationY {
+                    followHistoryPull(y: value.location.y, time: value.time.timeIntervalSinceReferenceDate,
+                                      openHeight: notchPresentationOpenHistoryHeight)
+                }
                 endHistoryPull(cancelled: false)
                 drawerBodyDragSource = nil
                 drawerBodyDragEndedAt = NotchHistoryClock.now()
@@ -2197,7 +2204,6 @@ public struct BarView: View {
             hotkeyEnabled: state.hotkeyEnabled,
             errorMessage: state.errorMessage,
             transcribingStatusText: state.transcribingStatusText,
-            commandModeState: state.commandModeState,
             activeClipMarker: state.activeClipMarker
         )
     }
@@ -2206,7 +2212,6 @@ public struct BarView: View {
         VoiceBarPresentation.transcriptPreviewText(
             mode: state.mode,
             confirmationText: state.confirmationText,
-            commandModeState: state.commandModeState,
             activeClipMarker: state.activeClipMarker
         )
     }

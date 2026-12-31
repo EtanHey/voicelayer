@@ -13,7 +13,9 @@ model = here.parent
 work = model.parent.parent / ".build.noindex/press-recorder/groups"
 checks = json.loads((model / "checks.json").read_text())["checks"]
 # "alone" is not in these groups, so the one rule about it (NobodyElseEnds) is left to LeftAlone.
-variants = [(n, c["target"]) for n, c in checks.items() if c["kind"] == "temporal" and c["target"] != "NobodyElseEnds"]
+# UnsaidRefusalMutant needs a refused microphone, which only three groups have.
+variants = [(n, c["target"]) for n, c in checks.items() if c["kind"] == "temporal" and c["target"] != "NobodyElseEnds"
+            and n != "UnsaidRefusalMutant"]
 groups = {p.stem: re.search(r"Rare = (\{.*?\})", p.read_text()).group(1) for p in sorted(model.glob("Progress*.cfg"))}
 
 

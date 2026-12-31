@@ -93,6 +93,31 @@
       "role": "mutant",
       "target": "PausedSpansClosed",
       "kind": "invariant"
+    },
+    "AsBuiltMutant": {
+      "role": "mutant",
+      "target": "RawAccurate",
+      "kind": "invariant"
+    },
+    "CutsBlindMutant": {
+      "role": "mutant",
+      "target": "RawAccurate",
+      "kind": "invariant"
+    },
+    "CloseAtLimitMutant": {
+      "role": "mutant",
+      "target": "HeldAtLimitIsSaved",
+      "kind": "invariant"
+    },
+    "FinishesTwiceMutant": {
+      "role": "mutant",
+      "target": "FinishedOnce",
+      "kind": "invariant"
+    },
+    "WaitsForEverMutant": {
+      "role": "mutant",
+      "target": "DrainEnds",
+      "kind": "temporal"
     }
   },
   "acceptance": [
@@ -108,6 +133,9 @@
     "UnpausedRetained",
     "NoTimeoutDuringPause",
     "StopCancelFromPaused",
-    "PausedSpansClosed"
+    "PausedSpansClosed",
+    "HeldAtLimitIsSaved",
+    "FinishedOnce",
+    "DrainEnds"
   ]
 }

@@ -59,7 +59,7 @@ VoiceLayer is an MCP server for Claude Code. Install Claude Code from [Anthropic
 
 ### whisper.cpp (local speech-to-text)
 
-Local transcription — fast on Apple Silicon (~300ms for a 5-second clip), no cloud dependency.
+Transcription on your Mac, fast on Apple Silicon (~300ms for a 5-second clip). The recording isn't sent anywhere.
 
 === "macOS"
 

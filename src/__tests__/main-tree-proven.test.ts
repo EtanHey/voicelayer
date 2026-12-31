@@ -22,6 +22,7 @@ beforeAll(() => {
   git("init", "-q", "-b", "main");
   for (const file of [CI, FORMAL, E2E]) put(file, `name: ${file}\n`);
   put("formal/one/check.sh"); put("formal/two/check.sh"); put("formal/two/deep/check.sh"); put("formal/README.md");
+  put("scripts/formal-groups.json", JSON.stringify([["short", "one", 1], ["short", "two", 2]]));
   put("src/a.ts", "main\n");
   main0 = commit("base");
   git("checkout", "-q", "-b", "pr");
@@ -58,16 +59,16 @@ const tree = (sha: string) => git("rev-parse", `${sha}^{tree}`);
 // ---- GitHub's side ---------------------------------------------------------------------------
 
 type Job = { name: string; conclusion: string | null; steps: { name: string; conclusion: string | null }[] };
-type Run = { id: number; path: string; event: string; head_sha: string; run_number: number; status: string; conclusion: string | null };
+type Run = { id: number; path: string; event: string; head_sha: string; run_number: number; run_attempt: number; status: string; conclusion: string | null };
 type Hub = {
   runs: Run[]; jobs: Record<number, Job[]>; tested: { tree: { sha: string }; parents: { sha: string }[] };
   runsTotal?: number; jobsTotal?: number; fault?: (path: string) => Response | Promise<Response> | undefined; asked: string[];
 };
-const SWIFT_STEP = "Swift tests", MODEL_STEP = "Check formal runner, including exact-property mutants";
+const SWIFT_STEP = "Swift tests";
 const E2E_STEP = "Run bash scripts/e2e-2.4.sh --report .build.noindex/e2e-2.4/report.json";
 const green = (name: string, step: string): Job => ({ name, conclusion: "success", steps: [{ name: "Set up job", conclusion: "success" }, { name: step, conclusion: "success" }] });
 const stamp = (sha = TESTED): Job => green(`Tested commit ${sha}`, "Run echo");
-const run = (over: Partial<Run> = {}): Run => ({ id: 7, path: CI, event: "pull_request", head_sha: prHead, run_number: 70, status: "completed", conclusion: "success", ...over });
+const run = (over: Partial<Run> = {}): Run => ({ id: 7, path: CI, event: "pull_request", head_sha: prHead, run_number: 70, run_attempt: 1, status: "completed", conclusion: "success", ...over });
 
 let hub: Hub;
 let server: ReturnType<typeof Bun.serve>;
@@ -87,7 +88,9 @@ beforeAll(() => {
         const runs = hub.runs.filter((each) => each.head_sha === url.searchParams.get("head_sha"));
         return Response.json({ total_count: hub.runsTotal ?? runs.length, workflow_runs: runs });
       }
-      const jobs = path.match(/^actions\/runs\/(\d+)\/jobs$/);
+      const current = hub.runs.find((each) => path === "actions/runs/" + each.id);
+      if (current) return Response.json(current);
+      const jobs = path.match(/^actions\/runs\/(\d+)\/(?:attempts\/(\d+)\/)?jobs$/);
       if (jobs) { const list = hub.jobs[Number(jobs[1])] ?? []; return Response.json({ total_count: hub.jobsTotal ?? list.length, jobs: list }); }
       if (path === `git/commits/${TESTED}`) return Response.json({ sha: TESTED, ...hub.tested });
       return new Response("{}", { status: 404 });
@@ -122,6 +125,11 @@ describe("proven: the PR's own run tested exactly the files now on main", () => 
     expect(r.out).toContain("SAME FILES ALREADY TESTED::run 7 tested the same files");
     expect({ code: r.code, answer: r.answer }).toEqual({ code: 0, answer: "proven=true\n" });
   });
+  test("a stable successful rerun uses that attempt's jobs", async () => {
+    hub.runs = [run({ run_attempt: 3 })];
+    expect((await decide()).answer).toBe("proven=true\n");
+    expect(hub.asked).toEqual(["actions/runs", "actions/runs/7/attempts/3/jobs", "git/commits/" + TESTED, "actions/runs/7"]);
+  });
   test("e2e-2.4.yml", async () => {
     hub.runs = [run({ path: E2E })];
     hub.jobs[7] = [stamp(), green("isolated", E2E_STEP)];
@@ -129,9 +137,11 @@ describe("proven: the PR's own run tested exactly the files now on main", () => 
   });
   test("formal.yml, every model in the merged tree", async () => {
     hub.runs = [run({ path: FORMAL })];
-    hub.jobs[7] = [stamp(), green("TLC and conformance (one)", MODEL_STEP), green("TLC and conformance (two)", MODEL_STEP)];
+    hub.jobs[7] = [stamp(), green("TLC and conformance (short)", "Check one")];
+    hub.jobs[7][1]!.steps.push({ name: "Check two", conclusion: "success" });
+    hub.jobs[7][1]!.steps.push({ name: "Verify every model ran", conclusion: "success" });
     const r = await decide({ workflow: FORMAL });
-    expect(r.out).toContain("all 2 job(s)");
+    expect(r.out).toContain("all 1 job(s)");
     expect(r.answer).toBe("proven=true\n");
   });
   test("the newest run counts, not an older red one", async () => {
@@ -157,10 +167,19 @@ describe("a red, cancelled or missing PR run leads to a full run on main", () =>
     hub.jobs[7]![2]!.steps[1]!.conclusion = "skipped";
     await expectFullRun("without running 'Swift tests'");
   });
-  test("one model of two is missing", async () => {
+  test("the group skipped its final audit", async () => {
     hub.runs = [run({ path: FORMAL })];
-    hub.jobs[7] = [stamp(), green("TLC and conformance (one)", MODEL_STEP)];
-    await expectFullRun("TLC and conformance (two) was missing", { workflow: FORMAL });
+    hub.jobs[7] = [stamp(), green("TLC and conformance (short)", "Check one")];
+    hub.jobs[7][1]!.steps.push({ name: "Check two", conclusion: "success" });
+    await expectFullRun("without running 'Verify every model ran'", { workflow: FORMAL });
+  });
+  for (const result of ["missing", "skipped", "failure", "duplicate"]) test(`green group with ${result} model evidence`, async () => {
+    hub.runs = [run({ path: FORMAL })];
+    hub.jobs[7] = [stamp(), green("TLC and conformance (short)", "Check one")];
+    const steps = hub.jobs[7][1]!.steps;
+    if (result === "duplicate") steps.push(...Array(2).fill({ name: "Check two", conclusion: "success" }));
+    else if (result !== "missing") steps.push({ name: "Check two", conclusion: result });
+    await expectFullRun("without running 'Check two'", { workflow: FORMAL });
   });
 });
 
@@ -205,8 +224,15 @@ describe("other files, or proof that something else wrote", () => {
 });
 
 describe("a fault or a doubt", () => {
+  test("pending rerun during tested commit lookup requires a full run", async () => {
+    hub.fault = (path) => {
+      if (path === "git/commits/" + TESTED) hub.runs = [run({ run_attempt: 2, status: "queued", conclusion: null })];
+      return undefined;
+    };
+    await expectFullRun("run 7 changed");
+  });
   test("GitHub refuses or answers nonsense, at each question", async () => {
-    for (const question of ["actions/runs", "actions/runs/7/jobs", `git/commits/${TESTED}`]) {
+    for (const question of ["actions/runs", "actions/runs/7/attempts/1/jobs", `git/commits/${TESTED}`, "actions/runs/7"]) {
       for (const answer of [() => new Response("no", { status: 503 }), () => new Response("<html>"), () => Response.json({})]) {
         hub.fault = (path) => (path === question ? answer() : undefined);
         await expectFullRun("");
@@ -228,8 +254,9 @@ describe("a fault or a doubt", () => {
 type WorkflowJob = { name?: string; needs?: string | string[]; if?: string; permissions?: Record<string, string>; steps?: { name?: string; run?: string; uses?: string; if?: string; id?: string; "continue-on-error"?: boolean; with?: Record<string, string> }[] };
 const jobs = (path: string) => (Bun.YAML.parse(readFileSync(join(repoRoot, path), "utf8")) as { jobs: Record<string, WorkflowJob> }).jobs;
 /** Evaluate a job condition the way GitHub does, for the few names these conditions use. */
-function runs(condition: string, s: { event: string; base?: string; proven?: string; cancelled?: boolean; runners?: string }): boolean {
+function runs(condition: string, s: { event: string; base?: string; proven?: string; cancelled?: boolean; runners?: string; labels?: string[] }): boolean {
   const js = condition.replace(/^\$\{\{|\}\}$/g, "").replace(/github\.event_name/g, "s.event").replace(/github\.base_ref/g, "(s.base ?? '')")
+    .replaceAll("contains(github.event.pull_request.labels.*.name, 'mac-models')", "(s.labels ?? []).includes('mac-models')")
     .replace(/needs\.tested\.outputs\.proven/g, "(s.proven ?? '')").replace(/needs\.runners\.result/g, "s.runners").replace(/cancelled\(\)/g, "!!s.cancelled");
   if (/github|needs/.test(js)) throw new Error(`cannot evaluate ${condition}`);
   return new Function("s", `return (${js})`)(s);
@@ -249,6 +276,13 @@ describe("the workflows skip on main only, and only when proven", () => {
       expect(runs(job.if!, { event: "push", cancelled: true })).toBe(false);
     });
   }
+
+  test("integration PRs need mac-models at startup for a full run", () => {
+    const condition = jobs(FORMAL).runners!.if!;
+    const event = { event: "pull_request", base: "integration/2.4" };
+    expect(runs(condition, event)).toBe(false);
+    expect(runs(condition, { ...event, labels: ["mac-models"] })).toBe(true);
+  });
 
   test("the models follow `runners`, also when `tested` failed", () => {
     const formal = jobs(FORMAL).formal!;
@@ -273,18 +307,41 @@ describe("the workflows skip on main only, and only when proven", () => {
   });
 
   test("the skippable jobs test the merge commit itself, and contain the step the rule looks for", () => {
-    for (const [file, id, step] of [[CI, "swift", SWIFT_STEP], [E2E, "isolated", E2E_STEP], [FORMAL, "formal", MODEL_STEP]] as const) {
+    for (const [file, id, step] of [[CI, "swift", SWIFT_STEP], [E2E, "isolated", E2E_STEP], [FORMAL, "formal", "Verify every model ran"]] as const) {
       const steps = jobs(file)[id]!.steps!;
       expect(steps.some((each) => (each.name ?? `Run ${each.run ?? each.uses}`) === step), step).toBe(true);
       expect(steps.find((each) => each.uses?.startsWith("actions/checkout@"))!.with?.ref).toBeUndefined();
     }
     expect(jobs(CI).swift!.name).toBe("Swift (VoiceBar)");
     expect(jobs(E2E).isolated!.name).toBeUndefined();
-    expect(jobs(FORMAL).formal!.name).toBe("TLC and conformance (${{ matrix.runner }})");
+    expect(jobs(FORMAL).formal!.name).toBe("TLC and conformance (${{ matrix.group }})");
   });
 
   test("the Bun suite and the ratchet still run on every merge, and a release never uses the shortcut", () => {
     expect(jobs(CI).test!.needs).toBe("changes");
     for (const file of ["ratchet.yml", "publish.yml"]) expect(readFileSync(join(repoRoot, ".github/workflows", file), "utf8")).not.toContain("main_tree_proven");
   });
+});
+
+// GitHub's model job runs these too. Without them here, a change to the rule fails only after the push.
+test("the Python tests of the rule and the model groups pass", () => {
+  const r = Bun.spawnSync(["python3", "-B", "scripts/test_formal_routing.py"], { cwd: repoRoot, stdout: "pipe", stderr: "pipe", env: process.env });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+});
+
+test("every budget has one named step that still runs after a sibling failure", () => {
+  const rows: [string, string, number][] = JSON.parse(readFileSync(join(repoRoot, "scripts/formal-groups.json"), "utf8"));
+  const steps = jobs(FORMAL).formal!.steps!;
+  const checks = steps.filter(step => step.name?.startsWith("Check "));
+  expect(checks).toHaveLength(rows.length);
+  expect(new Set(rows.map(([group]) => group)).size).toBeLessThanOrEqual(8);
+  for (const [, model] of rows) {
+    expect(checks.filter(step => step.id === model)).toEqual([{
+      name: `Check ${model}`,
+      id: model,
+      if: `\${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, '${model}') }}`,
+      run: `python3 -B scripts/formal_groups.py ${model}`,
+    }]);
+  }
+  expect(steps.find(step => step.name === "Verify every model ran")?.if).toBe("${{ !cancelled() }}");
 });

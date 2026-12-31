@@ -10,7 +10,7 @@ export function userVoicePresent(): void { presenceGeneration++; }
 
 function session(context?: VoiceToolContext): Session | undefined {
   if (!context) return; // Internal callers without an MCP session keep their contract.
-  const key = context.disconnectSignal ?? context;
+  const key = context.connectionSignal ?? context.disconnectSignal ?? context;
   let state = sessions.get(key);
   if (!state || state.generation !== presenceGeneration) {
     state = { generation: presenceGeneration, phase: "ready" };

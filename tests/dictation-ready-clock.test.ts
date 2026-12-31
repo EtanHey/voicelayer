@@ -1,7 +1,7 @@
 // dictation-ready-le20s, bench side: the paced fake recorder plays a clip at real-time pace,
 // the take clock runs from key release, and a clock started at clip start is refused by the
 // same receipt check hosted CI runs (ratchet/dictation_ready.py).
-import { describe, expect, it } from "bun:test";
+import { describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { FootprintPeak, TakeClock, buildReceipt, claimParakeetOwner, treeFootprint, groupOf, identityDigest, passPlan, readPass, receiptTake, shipsRecognizer, summarize, type RecorderReceipt, type RealtimeTake } from "../scripts/dictation-realtime";
@@ -207,11 +207,27 @@ describe("dictation-ready-le20s memory: the quantity heavy-run limits", () => {
     } finally { owned.kill(); loose.kill(); }
   });
 
-  it("keeps the highest sampled total of a take, not the last one", async () => {
+  it("keeps the highest sampled total of a take, not the last one", () => {
     const values = [5000, 9000, 6000];
     let i = 0;
-    const peak = new FootprintPeak(() => ({ total: values[Math.min(i++, values.length - 1)], roles: {}, other: 0 }), () => {});
-    await Bun.sleep(2300);
-    expect(peak.stop()?.total).toBe(9000);
+    let tick: (() => void) | undefined;
+    const interval = spyOn(globalThis, "setInterval").mockImplementation(((callback: () => void) => {
+      tick = callback;
+      return 0;
+    }) as unknown as typeof setInterval);
+    let peak: FootprintPeak | undefined;
+    try {
+      peak = new FootprintPeak(() => ({ total: values[i++], roles: {}, other: 0 }), () => {});
+      expect(i).toBe(1);
+      expect(interval).toHaveBeenCalledWith(expect.any(Function), 1000);
+      tick!();
+      tick!();
+      expect(i).toBe(3);
+      expect(peak.stop()?.total).toBe(9000);
+      peak = undefined;
+    } finally {
+      peak?.stop();
+      interval.mockRestore();
+    }
   });
 });

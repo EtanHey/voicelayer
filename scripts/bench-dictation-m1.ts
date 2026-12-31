@@ -19,14 +19,14 @@ function health() {
 
 /** A fresh isolated HOME and its allowlisted environment for one benchmark worker. `processing: false`
  * leaves the product's default processing switches instead of copying the live ones. */
-export function isolatedWorker(prefix: string, extra: Record<string, string> = {}, options: { processing?: boolean } = {}) {
+export function isolatedWorker(prefix: string, extra: Record<string, string> = {}, options: { processing?: boolean; createHome?: (prefix: string) => string } = {}) {
   const state = join(homedir(), ".local/state/voicelayer");
   const cache = join(homedir(), ".cache");
   const settings = JSON.parse(readFileSync(join(state, "stt-settings.json"), "utf8"));
   if (settings.version !== 1 || settings.recognizer !== "parakeet") throw new Error("This M1 benchmark requires the saved Parakeet selection");
   const runtime = JSON.parse(readFileSync(join(state, "parakeet-runtime.json"), "utf8"));
   mkdirSync(root, { recursive: true });
-  const home = mkdtempSync(join(root, prefix));
+  const home = options.createHome ? options.createHome(prefix) : mkdtempSync(join(root, prefix));
   const tmp = join(home, "tmp");
   mkdirSync(tmp);
   mkdirSync(join(home, "state"));
@@ -146,6 +146,7 @@ async function realtimeMain(name: string, flags: string[]) {
     const expected = () => existsSync(switches)
       ? identityDigest({ ...identity, settings: JSON.parse(readFileSync(switches, "utf8")).settings }) : null;
     const passes: { load1_before: number; load1_after: number; takes: ReturnType<typeof readPass> }[] = [];
+    let measured = false;
     for (let pass = 0; pass < passesNeeded(passLoads(passes)); pass++) {
       const session = join(directory, `rt-session-${pass}.json`);
       if (!existsSync(session)) writeFileSync(session, JSON.stringify({ load1_before: loadavg()[0], load1_after: null }));
@@ -155,6 +156,7 @@ async function realtimeMain(name: string, flags: string[]) {
         await realtimeWorker(selected, directory, pass, start);
         const saved = readPass(directory, selected, pass, expected()).length;
         if (saved <= start) throw new Error("No observations saved");
+        measured = true;
         start = saved;
       }
       const loads = JSON.parse(readFileSync(session, "utf8"));
@@ -170,11 +172,13 @@ async function realtimeMain(name: string, flags: string[]) {
     if (ran.mlx_lm_version !== provenance.runtime.mlx_lm_version || ran.polish_model !== DEFAULT_POLISH_MODEL) {
       throw new Error("Workers ran a different polish runtime than the provenance names");
     }
+    const local = join(directory, "receipt.json");
+    if (!measured && !existsSync(local)) throw new Error("Missing original measurement receipt. Use a fresh run name.");
     const receipt = buildReceipt({ clips, selected, passes, settings: ran.settings,
+      previous: measured ? undefined : JSON.parse(readFileSync(local, "utf8")),
       provenance: { ...provenance, measured_at: new Date().toISOString() },
       memory: { free_percent_before: memoryBefore, free_percent_after: freePercent() } });
     if (closure.dirty) receipt.complete = false;
-    const local = join(directory, "receipt.json");
     writeFileSync(local, JSON.stringify(receipt, null, 2) + "\n");
     console.log(ROW, "value", receipt.value_ms, "groups", JSON.stringify(receipt.groups),
       "plain words", JSON.stringify(receipt.plain_words), "complete", receipt.complete);

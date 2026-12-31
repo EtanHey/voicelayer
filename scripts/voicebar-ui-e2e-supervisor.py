@@ -833,7 +833,9 @@ class NativeHost:
                 for flag, value in zip(argv[1:], argv[2:]))
         return bool(re.fullmatch(python, pathlib.Path(argv[0]).name)) and (
             argv[1:3] == ['-m', 'mlx_lm.server'] or
-            len(argv) > 1 and pathlib.Path(argv[1]).name == 'mlx_lm.server')
+            len(argv) > 1 and pathlib.Path(argv[1]).name == 'mlx_lm.server' or
+            # polishCommand() in src/stt-polish-server.ts: the same server script behind the copy-ahead launcher.
+            argv[1:2] == ['-B'] and [pathlib.Path(arg).name for arg in argv[2:4]] == ['polish_copy_ahead.py', 'mlx_lm.server'])
 
     def resident_inventory(self, attempt):
         rows = self.process_rows()

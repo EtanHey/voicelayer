@@ -1,11 +1,10 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { mergeChunkTranscriptsWithSegments, type TimedChunkTranscript } from "../stt";
+import { mergeChunkTranscripts, mergeChunkTranscriptsWithSegments, type TimedChunkTranscript } from "../stt";
 import { privateCorpusPaths } from "./setup/private-specimens";
 
-// Production mode requires timing; legacy text-only callers retain their API.
-const merge = (chunks: TimedChunkTranscript[]) => mergeChunkTranscriptsWithSegments(chunks, [], { requireAcousticOverlap: true }).text;
+const merge = (chunks: TimedChunkTranscript[]) => mergeChunkTranscriptsWithSegments(chunks).text;
 const phrase = "Keep the same paragraph because I actually said it again.";
 test("equal text outside the shared audio window is genuine repeated speech", () => {
   const chunks = [
@@ -72,7 +71,7 @@ for (const name of ["R2", "R3", "R4", "R5"]) {
     const chunks: TimedChunkTranscript[] = JSON.parse(readFileSync(join(privatePaths!.recordings, `${name}-chunks.json`), "utf8"));
     // Same captured decodes on both arms. These sparse real recordings exposed
     // the rejected containment rule's extra repeated overlap at ordinary seams.
-    expect(merge(chunks)).toBe(mergeChunkTranscriptsWithSegments(chunks).text);
+    expect(merge(chunks)).toBe(mergeChunkTranscripts(chunks.map(chunk => chunk.text)));
   });
 }
 

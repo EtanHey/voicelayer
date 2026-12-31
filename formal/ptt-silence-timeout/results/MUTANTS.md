@@ -1,11 +1,14 @@
 | Property | Exact-property failing mutant configs |
 | --- | --- |
+| DrainEnds | WaitsForEverMutant |
 | EveryEndedTakeRetained | DropArchiveMutant |
+| FinishedOnce | FinishesTwiceMutant |
+| HeldAtLimitIsSaved | CloseAtLimitMutant |
 | NoPausedAudio | AppendWhilePausedMutant |
 | NoTimeoutDuringPause | PauseCountsTowardTimeoutMutant, TimeoutWhilePausedMutant |
 | NoTimeoutDuringSpeech | WallClockMutant |
 | PausedSpansClosed | OpenSpanMutant |
-| RawAccurate | TrimWordsMutant |
+| RawAccurate | TrimWordsMutant, AsBuiltMutant, CutsBlindMutant |
 | RecurringSpeechNeverTimesOut | ReintroducedCapMutant |
 | SettlesAfterSilence | StallMutant |
 | SilenceTimesOut | NoTimeoutMutant |

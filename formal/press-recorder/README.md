@@ -28,8 +28,20 @@ away. And whatever happens to the older take, the one he speaks stays on the bar
 (`HisTakeIsShown`). The model did not have this wait until a review found that a refused start left the next dictation waiting
 for ever.
 
+A take can be over before its microphone was opened: he let go while something was read aloud, or before the recorder's queue
+came to it. Then nothing opens, a later fetch gets an empty answer (`AnswerNothing`) and there is no tail. If the opening has
+already begun when he lets go (`begun`), it goes on and the take ends with its normal tail. `LetGo` has both. The model takes a
+queued stop and the opening it overtakes as one step where the device is already open.
+
+If a dictation's microphone does not open, the recorder says "nothing" once (`denied`), also when he has let go and the bar no
+longer shows it. Main learns of it only from that word, or through the daemon if one has asked for the take (`HeardOfIt`). `EndIsToldOnce`:
+the recorder's last word about such a take, or about one whose limit ran out, is said (`finals`), and nothing comes after it, also
+no "lost". A "lost" may come before it: the sound still waits for the daemon then, and "kept" may follow.
+
+A daemon that has asked for a take is never left waiting (`ReaderIsAnswered`): the microphone opens, or it hears that nothing comes.
+
 Status 2026-12-26: `results/run.json` is the receipt, recorded on an M4 in 14 minutes: 11 configs pass and each of the 32
-broken variants breaks its rule. It counts only if its hashes match these files; the shared checker says so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
+broken variants of that day breaks its rule. It counts only if its hashes match these files; the shared checker says so. Before `LeftAlone` and `KeepAlone` were added, the full sizes were run once, with every rare event of that time allowed: two takes and three sounds (3,690,794 states), three takes and one sound (8,706,843 states), both with
 every invariant, and `Progress` (133,492 states). With them, `Progress` was run once more by hand with every rare event and
 a take left alone, against every temporal rule: 282,309 states, no error. The larger of the first two did not fit the 180 s per config of that time, so the
 committed `Overlap` and `ThirdPress` leave the rare events out (`Rare`: a crash, quit, daemon restart, lost or refused
@@ -44,15 +56,17 @@ Run: `bash formal/press-recorder/check.sh`.
 
 `Progress` used to be one config with all seven rare events. With the rules of 25 December it no longer fitted the 180 s per
 config. This folder has 600 s since 26 December, for GitHub's slower Macs; the whole config would still be too slow there. The seven configs keep every temporal rule and split the rare events in threes, so that every single event and every
-pair of events is checked. Each of the eight broken variants of these rules is caught in each of the seven groups:
+pair of events is checked. Each of nine broken variants of these rules is caught in each of the seven groups
+(the tenth, `UnsaidRefusalMutant`, needs a refused microphone and has its own config only):
 `by-hand/GROUPS.md` has the table and the hash of the model it was made from, `by-hand/groups.py` makes it again.
 
 No committed config checks the temporal rules with four or more kinds of rare event in one run, or with these threes:
 crash + quit + lose; crash + quit + full; crash + quit + refuse; crash + quit + pause; crash + restart + lose; crash + restart + full; crash + restart + refuse; crash + restart + pause; crash + lose + refuse; crash + lose + pause; crash + full + refuse; crash + full + pause; quit + restart + lose; quit + restart + full; quit + restart + refuse; quit + restart + pause; quit + lose + full; quit + lose + pause; quit + full + refuse; quit + refuse + pause; restart + lose + full; restart + lose + refuse; restart + full + pause; restart + refuse + pause; lose + full + refuse; lose + full + pause; lose + refuse + pause; full + refuse + pause.
 The invariants are not affected: `Complete` has all seven events together.
 
-The whole config was run once by hand on 25 December 2026 with the model as in commit `6342e638e`: 231,322 states, every rule holds.
-It is `by-hand/ProgressWhole.cfg`, listed under `unusedConfigs`, and takes about six minutes. After a change to the model,
+The whole config was last run by hand on 31 December 2026, with the model whose hash is in `by-hand/GROUPS.md`: 259,614 states,
+every rule holds.
+It is `by-hand/ProgressWhole.cfg`, listed under `unusedConfigs`, and takes about eight minutes. After a change to the model,
 run it again from this folder:
 
     bash ../tlc.sh -workers 1 -metadir ../../.build.noindex/press-recorder/whole -config by-hand/ProgressWhole.cfg PressRecorder.tla
@@ -86,6 +100,11 @@ run it again from this folder:
 | ThirdRecordsMutant (a refused third press still wants the microphone) | `NothingFailsSilently` fails |
 | SilentFailureMutant (a start without a header fails without its reason) | `NothingFailsSilently` fails |
 | AnyRecoveryMutant (a failed start offers an earlier take's recovery file) | `RecoveryIsItsOwn` fails |
+| OpensForNothingMutant (a fetch after the release asks for the microphone of a take that never opened) | `NeverOpensForNothing` fails |
+| EndToldTwiceMutant (the check a claim leaves behind reports a refused take again, as "lost") | `EndIsToldOnce` fails |
+| UntoldRefusalMutant (a claimed take whose microphone may not open is dropped without a word) | `EndIsToldOnce` fails |
+| NoSignalMutant (a stop before the opening does not wake the thread that answers the daemon) | `ReaderIsAnswered` fails (temporal) |
+| UnsaidRefusalMutant (a claimed take whose microphone may not open is dropped without a word) | `TheSlotIsFreed` fails (temporal) |
 | EndFirstMutant (the end is announced before the device is closed) | `EndMeansClosed` fails |
 | CloseAlwaysMutant (dropping one take closes the device under another) | `NeverCutByAnother` fails |
 | LateDiscardMutant (a late discard also ends a claimed take) | `ClaimedIsNeverDiscarded` fails |
@@ -127,6 +146,9 @@ them. A review of 26 December listed them:
   press was refused. In the model `DaemonGone` ends that take in one step, so it could not show this. Tests cover it:
   `testAStartItsDaemonNeverConfirmedDoesNotHoldUpEveryLaterPress` (`RecordingJobOwnershipTests`) and
   `testATakeItsDaemonNeverConfirmedKeepsItsSoundAndLetsGoOfTheBarAtOnce` (`PressCaptureTests`).
+- **A lost or replaced command connection.** The sound has a connection of its own, so a daemon can go on reading a take the bar
+  has lost sight of. Here `DaemonGone` ends both at once. A second review found that letting go then ended nothing.
+  `formal/lost-connection` is the small model for that; in this one it would multiply the states of `Progress`.
 - **Two takes that end.** The model lets the second dictation be claimed before the first has ended, and keeps every take he
   has ended in one set (`drain`), also one that still waits. The code has one stopping take and holds back the stop of the
   second until its microphone is open.
@@ -141,6 +163,11 @@ Lost by design, and only there: what a process had in its memory or on the line 
 
 Assumed: a daemon needs longer to restart than VoiceBar's own queue needs to close a microphone it no longer uses. Without
 that, a daemon that dies and comes back at once could start sox a moment before the close (`Closing`).
+
+How long the microphone stays open after Stop is not in the model: `TailEnds` may come at any moment after `Stop`, so
+every length the sound may choose (`ReleaseTail.swift`, w146) is covered. The daemon ends a take only at `Over` or
+`StopLimit`, never by a clock that starts at Stop. That it may hear the end before the stop command, and then waits for
+the command, is not modelled; `voicebar-recorder.test.ts` tests it.
 
 Outside the model: sound before the device has opened (measured, see the PR), the 200 ms kept after a Pause click, which
 press main claims and which key or button may end it (`PressCaptureTests`), late sound on a full disk, which can be neither written nor

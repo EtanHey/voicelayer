@@ -18,8 +18,9 @@ A manual Python override must provide the MLX runtime and `mlx_audio`. The integ
 tested with the SPEED lane's local Parakeet TDT 0.6b v3, mlx-audio 0.6.3, MLX 0.32.4
 and Python 3.12. Model configuration, weights and tokenizer must already exist
 locally; this backend never downloads assets. Whisper CLI and a local Whisper
-model are still needed for fallback. Parakeet stays resident by default. Settings “Unload when idle (saves ~3 GB)”
-opts into the configured idle timeout (600 seconds by default).
+model are still needed for fallback. **Unload when idle** opts into ordinary
+idle eviction (600 seconds by default). The separate [away policy](model-residency.md)
+can park Parakeet even with that setting off.
 
 The native picker uses daemon-owned `recognizer=parakeet|whisper`, persisted in
 `stt-settings.json`, with `set_recognizer` / `get_recognizer_status` and
@@ -35,11 +36,12 @@ VoiceBar owns its MCP daemon. After the daemon validates its parent and acquires
 its singleton process lock, it registers as the Parakeet owner. Registration
 and later launches require both the matching VoiceBar parent and current
 ownership of the daemon PID file. After its command sockets are ready, the daemon
-warms the selected installed recognizer in the background. Capture remains
+warms the selected installed recognizer unless booting while away. Capture remains
 available during warm-up; inference waits for that same load and PID-bound
 health reply. If sleeping, the next eligible request starts the private child. There is no shared TCP port, foreign-process
-adoption or separate service installation. `voicelayer transcribe` sends its
-file to this daemon over the authenticated local socket. The daemon uses its
+adoption or separate service installation. `voicelayer transcribe` sends a
+local file path over the authenticated socket. The daemon must be able to
+read that file. It uses its
 current recognizer and the dictation finalizer. File requests are admitted one
 at a time when capture is idle. The CLI retries a busy response until its
 request deadline or a signal. Playback and speech queues allow file decode.

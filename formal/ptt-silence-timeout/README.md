@@ -46,6 +46,7 @@ and Cancel now end takes too.
 | `Frame` gate | `src/input.ts` pipe reader: `pauseGate.admit()` before `chunkQueue.push` |
 | click tail | `src/recording-pause.ts`: `RECORDING_PAUSE_TAIL_BYTES` (200 ms) |
 | paused `Tick` / `Timeout` guard | `src/input.ts`: `activeNow()` deadline clock, `onTimeout` pause guard, re-arm on resume |
+| `Timeout`, `Drain*` | `src/input.ts`: `onTimeout`, `finishIfPushToEndStopDrainComplete`, `pttUncheckedAudio` |
 | `Finish` from paused | the unchanged Stop/Cancel signal path; `finish()` closes spans into `paused_spans` |
 
 Run through the recording-stack entrypoint, which preserves the full union:
@@ -89,3 +90,33 @@ timeout. Two mutants restore the pre-fix routes and must fail it:
 
 `NoTimeoutDuringSpeech` now constrains takes the timeout ended (`endedBy = "timeout"`), since a take can also end
 through its scoped stop. Its mutant (`WallClockMutant`) still fails it.
+
+## The limit reads on to VoiceBar's end (2026-12-30)
+
+With VoiceBar's recorder the ten-minute limit asks for the end of the take and reads on (phase `draining`); sox still ends
+at once. `Timeout` chooses freely between the two. What VoiceBar still held (`held`) and one more frame belong to the same
+take. The take ends at END, once Silero has seen everything that was read. It ends at END without that if Silero fails
+(`DrainFails`) or he presses Stop or cancels, and with what it has after five seconds without sound or a lost connection
+(`DrainGivesUp`); what comes later is a recording of its own (`late`). A pause is refused.
+Not modelled: VoiceBar dies with sound in its memory. `DrainGivesUp` also stands for the five seconds after END in which Silero
+does not answer; the code then decodes the whole take, as here.
+
+What is decoded follows from two things, as in the code: the last speech Silero saw (`lastWord`) and the flag that something was
+not checked (`unchecked`, in the code `pttUncheckedAudio`). Without the flag the text ends at the last speech (the code adds
+three seconds), or there is none. `RawAccurate` looks at neither: after the limit no word of his may be missing from the text.
+Quiet at the end may be. For every other ending the text is the whole take, as before.
+
+The four frames of `PcmBound` hold until the limit. The two that can come after it always have room, so no held word is cut.
+
+| Property | Killed by |
+| --- | --- |
+| `HeldAtLimitIsSaved` | `CloseAtLimitMutant` (the old way: VoiceBar is told to forget what it holds) |
+| `FinishedOnce` (exactly once) | `FinishesTwiceMutant` (a Stop during the wait ends the take, and END ends it again) |
+| `DrainEnds` | `WaitsForEverMutant` (END never comes and nothing limits the wait) |
+| `RawAccurate` | `AsBuiltMutant` (`526a4442c`: ends at END before Silero has seen the held word, no flag), `CutsBlindMutant` (Silero fails, and the flag is not set for it) |
+
+That the take waits for Silero, and does not decode ten quiet minutes instead, is no property here:
+`src/__tests__/voicebar-recorder.test.ts` covers it.
+
+Three properties changed: `RawAccurate` (above), `EveryEndedTakeRetained` and `UnpausedRetained`. `EveryEndedTakeRetained` leaves out `draining`: that take has not ended. `UnpausedRetained` counts what
+is held as part of the take, and stops at its end, where `HeldAtLimitIsSaved` takes over.

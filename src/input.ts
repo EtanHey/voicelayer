@@ -32,13 +32,17 @@ import { withCaptureVoiceAdmission, withAsyncVoiceAdmission, withVoiceAdmission,
 import { applyPauseParagraphs, MIN_PARAGRAPH_CHARS, pauseParagraphsEnabled } from "./stt-paragraphs";
 import { applyCoherentParagraphFallback, coherentParagraphsEnabled, hasParagraphCodeBlock, preservesInlineCode } from "./stt-coherent-paragraphs";
 import { processingEnv } from "./processing-settings";
-import { physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
+import { wakeRecognizerAtRecordingStart, type RecognizerWake } from "./recognizer-wake";
+import { RecordingWindows } from "./recording-windows";
+import { pauseDecoder, PausePolish, pauseReady } from "./pause-polish";
+import { clickWindowMs, physicalStopInput, STOP_CAPTURE_DRAIN_MS as PUSH_TO_END_STOP_CAPTURE_DRAIN_MS, STOP_POLL_MS } from "./physical-stop-input";
 import { createHash, randomBytes } from "crypto";
 import {
   closeSync,
   existsSync,
   fstatSync,
   fsyncSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -68,6 +72,7 @@ import {
 import { getBackend } from "./stt";
 import {
   recordingFilePath,
+  requireMediaDirectory,
   retainedRecordingFilePath,
   retainedRecordingMetadataFilePath,
   keptTakesDirectory,
@@ -88,7 +93,7 @@ import {
 } from "./vad";
 import { broadcastInputEvent as broadcast, setInputRecordingState as setRecordingState,
   finishBarCapture, ownsRecordingJob, ownsHistoryJob, ownsBarCapture, mayUpdateRetainedCapture, noteRetainedCapture,
-  recordingJobCancelled, deliverInputTranscription, registerBarRecorderExit, recordingJobsSnapshot, ownsClientNamedCapture } from "./recording-jobs";
+  recordingJobCancelled, recordingJobSignal, deliverInputTranscription, registerBarRecorderExit, recordingJobsSnapshot, ownsClientNamedCapture } from "./recording-jobs";
 import {
   calculateRMS,
   detectNativeInputFormat,
@@ -96,7 +101,7 @@ import {
   noteRecorderStderrForNativeInputFormat,
   resamplePCM16,
 } from "./audio-utils";
-import { cleanupTranscriptionText } from "./stt-cleanup";
+import { captureSTTDictionary, cleanupTranscriptionText, type STTDictionary } from "./stt-cleanup";
 import type { STTAttemptEvidence, TextToSpeechEngine } from "./soundlayer";
 import { restoreSentencePunctuation } from "./stt-punctuation";
 import {
@@ -104,12 +109,13 @@ import {
   getSTTCorrectorMode,
   type STTCorrectorEnv,
 } from "./stt-corrector";
-import { reserveArchiveRetranscription } from "./voice-operation-reservation";
+import { hasActiveVoiceOperation, reserveArchiveRetranscription } from "./voice-operation-reservation";
 import { computePauseMap } from "./stt-pause-map";
 import type { PauseSpan } from "./stt-pause-map";
 import type { TranscriptSegment } from "./stt-transcript-alignment";
 import {
   polishTranscriptionText,
+  DEFAULT_POLISH_ENDPOINT, DEFAULT_POLISH_MODEL, getSTTPolishEndpoint, getSTTPolishMode,
   warmPolishEndpoint,
   type STTPolishEnv,
   type STTPolishWarmupResult,
@@ -234,37 +240,6 @@ function persistRetainedPolishSurface(
   }
 }
 
-function retainedPolishSurfaceForRetranscription(): STTPolishSurface {
-  const metadataPath = retainedRecordingMetadataFilePath();
-  if (!existsSync(metadataPath)) return "dictation";
-
-  try {
-    const metadata: unknown = JSON.parse(readFileSync(metadataPath, "utf8"));
-    if (
-      metadata &&
-      typeof metadata === "object" &&
-      "schema_version" in metadata &&
-      "polish_surface" in metadata &&
-      "audio_sha256" in metadata &&
-      metadata.schema_version === 1 &&
-      (metadata.polish_surface === "dictation" ||
-        metadata.polish_surface === "voice_ask") &&
-      metadata.audio_sha256 ===
-        createHash("sha256")
-          .update(readFileSync(retainedRecordingFilePath()))
-          .digest("hex")
-    ) {
-      return metadata.polish_surface;
-    }
-  } catch (err) {
-    console.error(
-      `[voicelayer] Failed to read retained recording metadata: ${archiveDiagnosticReason(err)}`,
-    );
-  }
-
-  return "dictation";
-}
-
 function retainedRecordingAudioSha256(): string {
   return createHash("sha256")
     .update(readFileSync(retainedRecordingFilePath()))
@@ -286,10 +261,12 @@ function readRetainedRecordingMetadata(): RetainedRecordingMetadata | null {
       metadata.schema_version === 1 &&
       (metadata.polish_surface === "dictation" ||
         metadata.polish_surface === "voice_ask") &&
-      typeof metadata.audio_sha256 === "string" &&
-      (!("archive_audio_path" in metadata) ||
-        typeof metadata.archive_audio_path === "string")
+      typeof metadata.audio_sha256 === "string"
     ) {
+      // A damaged link does not invalidate the capture's polish surface.
+      if ("archive_audio_path" in metadata && typeof metadata.archive_audio_path !== "string") {
+        delete metadata.archive_audio_path;
+      }
       return metadata as RetainedRecordingMetadata;
     }
   } catch (err) {
@@ -341,31 +318,22 @@ export function linkRetainedCaptureToArchive(archiveAudioPath: string): void {
   }
 }
 
-function retainedArchiveAudioPath(): string | null {
-  const metadata = readRetainedRecordingMetadata();
-  if (!metadata?.archive_audio_path?.trim()) return null;
-  if (metadata.audio_sha256 !== retainedRecordingAudioSha256()) return null;
+function matchingLinkedArchive(
+  audioPath: string | undefined,
+  expectedHash: string | undefined,
+): { path: string; sha256: string } | null {
+  if (!audioPath?.trim()) return null;
   try {
-    const archivedPath = requireArchivedRecordingAudioPath(
-      metadata.archive_audio_path,
-    );
-    // AIDEV-NOTE: the retained hash only proves WHICH capture we still hold, not
-    // that the archive folder still holds that same capture. Archive and retained
-    // bytes are NOT required to be identical, so this compares against the hash
-    // taken of the ARCHIVED file at link time. Without it, a replaced audio.wav
-    // takes this retranscription and another recording's transcript is
-    // overwritten. Links written before this field existed have nothing to
-    // compare and keep the old trust-the-path behavior.
-    if (
-      metadata.archive_audio_sha256 !== undefined &&
-      metadata.archive_audio_sha256 !== archivedAudioSha256(archivedPath)
-    ) {
+    // Retained and archived bytes can differ. Legacy links have no archive hash,
+    // so pin the archived bytes at the start of this retry even for those links.
+    const sha256 = archivedAudioSha256(requireArchivedRecordingAudioPath(audioPath));
+    if (expectedHash !== undefined && expectedHash !== sha256) {
       console.error(
         "[voicelayer] Linked archive no longer matches the retained capture; skipping archive update",
       );
       return null;
     }
-    return metadata.archive_audio_path;
+    return { path: audioPath, sha256 };
   } catch (err) {
     console.error(
       `[voicelayer] Ignoring invalid linked archive audio path: ${archiveDiagnosticReason(err)}`,
@@ -410,6 +378,24 @@ function readWavPcmData(wavPath: string): Uint8Array {
   return new Uint8Array(wavData.subarray(44));
 }
 
+function writeDecoderCopy(data: Uint8Array): string {
+  try {
+    requireMediaDirectory();
+    const path = recordingFilePath(process.pid, Date.now() + Math.random());
+    // Only unlink after our exclusive open succeeded. A collision belongs to someone else.
+    const fd = openSync(path, "wx", 0o600);
+    try {
+      try { writeFileSync(fd, data); } finally { closeSync(fd); }
+      return path;
+    } catch (error) {
+      unlinkSync(path);
+      throw error;
+    }
+  } catch (error) {
+    throw new Error("Cannot prepare private transcription copy. Audio kept for retry.", { cause: error });
+  }
+}
+
 function prepareRetranscribeWavForSTT(
   sourceWavPath: string,
   pushToEnd: boolean,
@@ -430,11 +416,14 @@ function prepareRetranscribeWavForSTT(
     };
   }
 
-  const tempPath = recordingFilePath(process.pid, Date.now());
-  writeFileSync(tempPath, createWavBuffer(sttTrim.pcmData));
   console.error(
     `[voicelayer] Trimmed trailing silence before retranscription: raw=${sttTrim.rawDurationMs}ms, transcribed=${sttTrim.transcribedDurationMs}ms`,
   );
+  return prepareRetranscriptionCopy(createWavBuffer(sttTrim.pcmData), sttTrim.transcribedDurationMs);
+}
+
+function prepareRetranscriptionCopy(wav: Uint8Array, transcribedDurationMs: number) {
+  const tempPath = writeDecoderCopy(wav);
   return {
     sttWavPath: tempPath,
     cleanup: () => {
@@ -442,7 +431,7 @@ function prepareRetranscribeWavForSTT(
         if (existsSync(tempPath)) unlinkSync(tempPath);
       } catch {}
     },
-    transcribedDurationMs: sttTrim.transcribedDurationMs,
+    transcribedDurationMs,
   };
 }
 
@@ -465,15 +454,16 @@ export function isChunkedSTTEnabled(): boolean {
 export function finalizeTranscriptionText(
   text: string,
   env: STTCorrectorEnv = process.env,
+  dictionary?: STTDictionary,
 ): string {
   const mode = getSTTCorrectorMode(env);
   // identity mode is the baseline-eval escape hatch: return raw text untouched,
   // with no cleanup AND no punctuation restoration, so eval baselines stay pure.
-  if (mode === "identity") return correctTranscriptionText(text, { mode }).text;
+  if (mode === "identity") return text;
   const cleaned =
     mode === "off"
-      ? cleanupTranscriptionText(text, env)
-      : correctTranscriptionText(text, { mode, env }).text;
+      ? cleanupTranscriptionText(text, env, dictionary)
+      : correctTranscriptionText(text, { mode, env, dictionary }).text;
   // Deterministic terminal-punctuation floor — guarantees punctuation-rich
   // output even when the optional LLM polish server is unavailable. See
   // src/stt-punctuation.ts for the regression this closes.
@@ -563,13 +553,20 @@ export interface FinalizedTranscriptionResult {
   polishReason?: string;
 }
 
+function preparePolishText(raw: string, env: STTFinalizeEnv) {
+  return canonicalDeliveryInput(finalizeTranscriptionText(raw, env));
+}
+
 export async function finalizeTranscriptionResultForSurface(
   rawText: string,
   surface: STTPolishSurface | null,
   env: STTFinalizeEnv = processingEnv(),
   boundaryContext?: BoundaryContext,
+  pause?: PausePolish,
 ): Promise<FinalizedTranscriptionResult> {
-  const cleanedText = measureTakeStage("dictionary_rules", () => canonicalDeliveryInput(finalizeTranscriptionText(rawText, env)));
+  const dictionary = rawText.trim() ? measureTakeStage("dictionary_rules", () => captureSTTDictionary(env)) : undefined;
+  const clean = (raw: string) => canonicalDeliveryInput(finalizeTranscriptionText(raw, env, dictionary));
+  const cleanedText = measureTakeStage("dictionary_rules", () => clean(rawText));
   // A long unformatted final needs paragraphs regardless of polish state.
   // Existing layout and safe acoustic boundaries win; the floor changes only whitespace.
   const paragraphText = (text: string): string => measureTakeStage("dictionary_rules", () => {
@@ -585,10 +582,14 @@ export async function finalizeTranscriptionResultForSurface(
   });
   if (!surface) return { text: paragraphText(cleanedText) };
   const polished = await measureTakeStageAsync("polish", () => polishTranscriptionText({
+    signal: recordingJobSignal(),
+    pause,
     rawText,
     cleanedText,
     surface,
     env,
+    clean,
+    dictionaryCommands: dictionary?.commands,
   }));
   appendControlLayerEvent(
     "transcription.polish",
@@ -693,18 +694,27 @@ export interface NoSpeechGateResult {
 }
 
 export interface RecordingCaptureState {
+  pause?: PausePolish;
+  windows?: RecordingWindows;
+  onStopSeen?: () => void;
   inputDevice?: RecordingInputDevice | null;
   inputDeviceSnapshot?: Promise<RecordingInputDevice | null>;
   recorderExited?: Promise<void>;
   physicalPressStop?: boolean;
+  /** Only with VoiceBar's recorder: how far back from the end the click of that press may be. Null: nowhere. */
+  clickWindowMs?: number | null;
   /** Locked PTT silence expiry keeps the complete archive and bounds only STT input. */
   pttSilenceTimeout?: true;
+  /** The native silence drain ended without reliable classification of every sample. */
+  pttUncheckedAudio?: true;
   /** End-exclusive sample offset of the last Silero speech chunk in captured mono 16 kHz PCM. */
   pttLastSpeechEndSample?: number;
   vadSpeechDetected?: boolean;
   noAnswerExpired?: "silence" | "unclassified";
   noAnswerStartedAtMs?: number;
   onCaptureStart?: () => void;
+  /** Once, after the take's first captured chunk is kept: work that must not delay the microphone. */
+  onFirstAudio?: () => void;
   onSpeechStart?: () => void;
   onRecordingHoldChange?: (engaged: boolean) => void;
   /** MICDROP2/3: a labelled loss. EOF evidence, or a CoreAudio report confirmed by a flat tail. */
@@ -842,7 +852,7 @@ function readReceiptMonotonicNow(clock?: () => number): number | undefined {
 }
 
 function invokeCaptureObserver(
-  observerName: "capture_start" | "speech_start" | "recording_hold" | "no_speech" | "no_answer" | "phase_change",
+  observerName: "capture_start" | "first_audio" | "speech_start" | "recording_hold" | "no_speech" | "no_answer" | "phase_change",
   observer: (() => void) | undefined,
 ): void {
   if (!observer) return;
@@ -1089,7 +1099,7 @@ function repairRetainedWavHeader(
   path: string,
   data: Buffer,
   dataSize: number,
-): void {
+): Buffer {
   if (dataSize > 0xffffffff - 36) {
     throw new Error(
       `Retained recording is too large to repair as WAV: ${path} has ${dataSize} audio bytes on disk.`,
@@ -1099,9 +1109,10 @@ function repairRetainedWavHeader(
   repaired.writeUInt32LE(36 + dataSize, 4);
   repaired.writeUInt32LE(dataSize, 40);
   atomicWriteFile(path, repaired);
+  return repaired;
 }
 
-function requireValidRetainedWav(path: string): void {
+function requireValidRetainedWav(path: string): { data: Buffer; repaired: boolean } {
   let data: Buffer;
   try {
     data = readFileSync(path);
@@ -1119,8 +1130,9 @@ function requireValidRetainedWav(path: string): void {
   const headerDataSize = data.readUInt32LE(40);
   const audioBytesOnDisk = data.byteLength - 44;
   if (audioBytesOnDisk > headerDataSize) {
-    repairRetainedWavHeader(path, data, audioBytesOnDisk);
+    return { data: repairRetainedWavHeader(path, data, audioBytesOnDisk), repaired: true };
   }
+  return { data, repaired: false };
 }
 
 function retainedRetranscriptionError(path: string, err: unknown): Error {
@@ -1530,10 +1542,6 @@ export function finalizeVoiceAskArchive(
   if (archive.metadata.transcription_status !== "captured") {
     throw new Error(`voice_ask archive is already finalized: ${archivePath}`);
   }
-  atomicWriteFile(
-    join(archive.path, VOICE_ASK_ARTIFACT_NAMES.user_transcript),
-    input.transcript,
-  );
   const metadata: VoiceAskRecordingMetadata = {
     ...archive.metadata,
     app_build: archive.metadata.app_build ?? recordingAppBuild({}),
@@ -1555,11 +1563,7 @@ export function finalizeVoiceAskArchive(
     }),
     schema_version: archive.metadata.prompt_delivery === "text-only" ? 5 : 4,
   };
-  atomicWriteFile(
-    join(archive.path, "metadata.json"),
-    `${JSON.stringify(metadata, null, 2)}\n`,
-  );
-  fsyncPath(archive.path);
+  commitTranscriptPair(archive.path, input.transcript, metadata);
   return archivePath;
 }
 
@@ -2594,7 +2598,9 @@ export async function recordToBuffer(
     let firstSpeechChunkIndex = -1;
     let readBuffer: Uint8Array[] = [];
     let readBufferLen = 0;
+    const nativeFrameBytes = nativeChannels * BYTES_PER_SAMPLE;
     const pcmChunks: Uint8Array[] = [];
+    let pttChunksSent = 0;
     const chunkQueue: Uint8Array[] = [];
     let resolved = false;
     let deviceSnapshots: ReturnType<typeof startRecordingInputDeviceSnapshots> | undefined;
@@ -2620,7 +2626,10 @@ export async function recordToBuffer(
     // Its cuts count in the recorder's own bytes, and VoiceBar's sound may be older than this moment.
     const nativeBytesPerMs = (nativeRate * nativeChannels * BYTES_PER_SAMPLE) / 1000;
     const pauseGate = pushToEnd ? new RecordingPauseGate(
-      Date.now() - (native ? Math.round(native.heldBytes / nativeBytesPerMs) : 0), RECORDING_PAUSE_TAIL_MS * nativeBytesPerMs) : null;
+      Date.now() - (native ? Math.round(native.heldBytes / nativeBytesPerMs) : 0),
+      RECORDING_PAUSE_TAIL_MS * nativeBytesPerMs,
+      native ? undefined : (nativeRate / SAMPLE_RATE) * nativeFrameBytes,
+    ) : null;
     // Silence deadlines run on this clock, which stands still while the take is paused.
     const activeNow = () => pauseGate ? pauseGate.activeNow(Date.now()) : Date.now();
     const silencePolicy = new RecordingSilenceAutoClosePolicy({
@@ -2628,18 +2637,16 @@ export async function recordToBuffer(
       postSpeechSilenceChunks: silenceChunksNeeded,
     });
 
-    const drainPendingCapturedPcm = (): Uint8Array[] => {
-      const pendingChunks = chunkQueue.splice(0);
-      if (readBufferLen === 0) return pendingChunks;
+    const queueFinalPcm = () => {
+      if (readBufferLen === 0) return;
 
       const pendingNativePcm = flattenChunks(readBuffer);
       readBuffer = [];
       readBufferLen = 0;
-      const nativeFrameBytes = nativeChannels * BYTES_PER_SAMPLE;
       const alignedBytes =
         Math.floor(pendingNativePcm.byteLength / nativeFrameBytes) *
         nativeFrameBytes;
-      if (alignedBytes === 0) return pendingChunks;
+      if (alignedBytes === 0) return;
 
       const nativeTail = pendingNativePcm.slice(0, alignedBytes);
       const monoTail = needsDownmix
@@ -2649,14 +2656,18 @@ export async function recordToBuffer(
         ? resamplePCM16(monoTail, nativeRate, SAMPLE_RATE)
         : monoTail;
       const keptTail = pauseGate ? pauseGate.admit(normalizedTail, alignedBytes) : normalizedTail;
-      if (keptTail && keptTail.byteLength > 0) pendingChunks.push(keptTail);
-      return pendingChunks;
+      if (keptTail && keptTail.byteLength > 0) chunkQueue.push(keptTail);
+    };
+    const drainPendingCapturedPcm = (): Uint8Array[] => {
+      queueFinalPcm();
+      return chunkQueue.splice(0);
     };
 
     let consumedStopTakeID: string | null = null;
     let controlCancelled = false, controlPhysicalPress = false;
     let spawnedAt: number | null = null, firstPCMAt: number | null = null;
     const traceConsumedStop = (applyPhysicalStop = false) => {
+      captureState?.onStopSeen?.();
       try {
         const control = JSON.parse(readFileSync(STOP_FILE, "utf8"));
         consumedStopTakeID = typeof control.take_id === "string" ? control.take_id : null;
@@ -2670,33 +2681,50 @@ export async function recordToBuffer(
         job_cancelled: recordingJobCancelled() ?? false,
         frames_at_stop: capturedPcmBytesSoFar / BYTES_PER_SAMPLE });
     };
-    const beginPushToEndStopDrain = () => {
-      if (pushToEndStopRequestedAtMs !== null) return;
+    const beginPushToEndStopDrain = (silenceTimeout = false) => {
+      if (pushToEndStopRequestedAtMs !== null) {
+        if (native && !silenceTimeout && captureState?.pttSilenceTimeout) {
+          traceConsumedStop();
+          captureState.pttUncheckedAudio = true;
+        }
+        return;
+      }
       // A press while paused is not in the take's audio, so it can never mark where the take ends.
-      traceConsumedStop(!pauseGate?.isPaused());
+      captureState?.windows?.end();
+      captureState?.pause?.release();
+      if (!silenceTimeout) traceConsumedStop(!pauseGate?.isPaused());
+      if (silenceTimeout || controlCancelled || recordingJobCancelled()) captureState?.pause?.discard();
       pushToEndStopRequestedAtMs = Date.now();
       native?.stop();
       console.error(
-        `[voicelayer] Stop signal received — capturing ${PUSH_TO_END_STOP_CAPTURE_DRAIN_MS}ms push-to-end tail before ending recording`,
+        silenceTimeout ? "[voicelayer] Silence timeout — waiting for VoiceBar's last samples"
+          : native ? "[voicelayer] Stop signal received — the take ends when VoiceBar's recorder does"
+          : `[voicelayer] Stop signal received — capturing ${PUSH_TO_END_STOP_CAPTURE_DRAIN_MS}ms push-to-end tail before ending recording`,
       );
     };
 
     // Set once every byte VoiceBar's recorder held has been read. sox has no end to wait for.
     let nativeReadToEndAtMs: number | null = null;
     let nativeEnded = false, lastSoundAtMs = 0;
+    let readerDone = false;
     // What still arrives from VoiceBar after this take had to end without it: a recording of its own.
     let lateParts: Uint8Array[] | null = null;
     const finishIfPushToEndStopDrainComplete = () => {
       if (
         pushToEndStopRequestedAtMs !== null &&
-        isPushToEndStopDrainComplete(pushToEndStopRequestedAtMs, Date.now())
+        (native || isPushToEndStopDrainComplete(pushToEndStopRequestedAtMs, Date.now()))
       ) {
-        // The daemon may be behind: the take ends at VoiceBar's last byte, not after a fixed wait.
+        // VoiceBar owns the microphone and decides how long it stays open: the take ends at its last byte.
         if (native && nativeReadToEndAtMs === null) {
           // While sound still comes, however slowly, the take goes on. Only silence on the line ends the wait.
           if (Date.now() - Math.max(pushToEndStopRequestedAtMs, lastSoundAtMs) < RECORDER_END_LIMIT_MS) return false;
           console.error("[voicelayer] VoiceBar's recorder never confirmed its end — keeping what arrived; the rest becomes its own recording");
         }
+        // Only a silence decision needs VAD evidence. The existing stop poll bounds this wait.
+        if (native && captureState?.pttSilenceTimeout && !captureState.pttUncheckedAudio &&
+            nativeReadToEndAtMs !== null && pttSpeechDetectionAvailable &&
+            (!readerDone || chunkQueue.length > 0 || pttVadPending) &&
+            Date.now() - nativeReadToEndAtMs < RECORDER_END_LIMIT_MS) return false;
         console.error(
           "[voicelayer] push-to-end tail capture complete — ending recording",
         );
@@ -2709,6 +2737,10 @@ export async function recordToBuffer(
     const finish = (error?: Error, stopReason = "capture-policy") => {
       if (resolved) return;
       resolved = true;
+      captureState?.windows?.end();
+      if (captureState?.pause && (error || captureState.pttSilenceTimeout || pushToEndStopRequestedAtMs === null ||
+          recordingJobCancelled() || hasCancelSignal())) captureState.pause.discard();
+      captureState?.pause?.release();
       const recorderPid = recorder?.pid ?? null;
       deviceSnapshots?.finish();
       if (activeDeviceLoss?.captureId === captureId) activeDeviceLoss = null;
@@ -2728,6 +2760,7 @@ export async function recordToBuffer(
       }
 
       if (captureState) {
+        if (native) captureState.clickWindowMs = clickWindowMs(native.tail());
         captureState.recorderExited = (recorder?.exited ?? Promise.resolve()).then(async () => { if (!voiceAsk) await processingSettled; });
         // Observe rejection now without converting the original exit proof to success.
         // The queue still receives that rejected promise and keeps admission closed.
@@ -2750,6 +2783,8 @@ export async function recordToBuffer(
       }
 
       let finishError = error;
+      if (native && captureState?.pttSilenceTimeout && (!readerDone || !pttSpeechDetectionAvailable ||
+          pttVadPending || chunkQueue.length > 0 || readBufferLen > 0)) captureState.pttUncheckedAudio = true;
       const capturedChunks = [...pcmChunks, ...drainPendingCapturedPcm()];
       if (captureState && pauseGate) {
         if (pauseGate.isPaused()) captureState.endedWhilePaused = true;
@@ -2762,10 +2797,11 @@ export async function recordToBuffer(
         0,
       );
       captureLifecycle("finish", { capture_id: captureId, recorder_pid: recorderPid,
-        stop_reason: error ? stopReason === "abort" ? "abort" : "error" : pushToEndStopRequestedAtMs !== null ? "stop-signal" : stopReason,
+        stop_reason: error ? stopReason === "abort" ? "abort" : "error"
+          : pushToEndStopRequestedAtMs !== null && !captureState?.pttSilenceTimeout ? "stop-signal" : stopReason,
         error: error?.message ?? null, take_id: takeID, stop_take_id: consumedStopTakeID,
         no_answer_expired: captureState?.noAnswerExpired ?? null, silence_timeout: captureState?.pttSilenceTimeout ?? false,
-        frames_written: capturedPcmBytes / BYTES_PER_SAMPLE,
+        frames_written: capturedPcmBytes / BYTES_PER_SAMPLE, tail_ms: native?.tail().ms ?? null, spoke_on: native?.tail().spokeOn ?? null,
         first_pcm_ms: firstPCMAt === null || spawnedAt === null ? null : firstPCMAt - spawnedAt,
         control_cancelled: controlCancelled, physical_press: controlPhysicalPress,
         job_cancelled: recordingJobCancelled() ?? false,
@@ -2806,6 +2842,13 @@ export async function recordToBuffer(
       } else {
         if (!pushToEnd && captureState) {
           captureState.vadSpeechDetected = hasSpeech;
+        }
+        // Stop can land during VAD, with whole blocks queued or a partial block
+        // still in the reader. Feed only the unsent suffix of the saved take.
+        if (pushToEnd && chunkedSession) {
+          for (let i = pttChunksSent; i < capturedChunks.length; i++) {
+            chunkedSession.pushChunk(capturedChunks[i]!, true);
+          }
         }
         const selectedChunks =
           !pushToEnd && hasSpeech && firstSpeechChunkIndex >= 0
@@ -2918,7 +2961,13 @@ export async function recordToBuffer(
           return;
         }
       }
+      if (native && pushToEnd && pushToEndStopRequestedAtMs !== null) return;
       if (captureState && (pushToEnd || held)) captureState.pttSilenceTimeout = true;
+      if (native && pushToEnd) {
+        beginPushToEndStopDrain(true);
+        finishIfPushToEndStopDrainComplete();
+        return;
+      }
       finish();
     };
     // PTT and MCP VAD start their silence budget only once the microphone opens.
@@ -2931,7 +2980,7 @@ export async function recordToBuffer(
       }
       signal.addEventListener("abort", abortHandler, { once: true });
     }
-    stopSignalPoll = setInterval(() => {
+    const pollStop = () => {
       synchronizeRecordingHold();
       if (pushToEnd && finishIfPushToEndStopDrainComplete()) return;
       if (!hasStopSignal()) {
@@ -2943,14 +2992,20 @@ export async function recordToBuffer(
       if (pushToEnd) {
         beginPushToEndStopDrain();
         clearStopSignal();
+        finishIfPushToEndStopDrainComplete(); // VoiceBar's end can be here before its stop command.
         return;
       }
       traceConsumedStop();
       clearStopSignal();
       console.error("[voicelayer] Stop signal received — ending recording");
       finish(undefined, "stop-signal");
-    }, STOP_POLL_MS);
-    stopSignalPoll.unref?.();
+    };
+    const pollStopEvery = (ms: number) => {
+      clearInterval(stopSignalPoll);
+      stopSignalPoll = setInterval(pollStop, ms);
+      stopSignalPoll.unref?.();
+    };
+    pollStopEvery(STOP_POLL_MS);
     // MICDROP3: CoreAudio can name the wrong device (Sol R2 #1), so its report only notes evidence.
     activeDeviceLoss = { captureId, sink: (reason) => {
       if (resolved || deviceReport) return;
@@ -3024,9 +3079,14 @@ export async function recordToBuffer(
         // Stop already asked for the push-to-end tail; a late Pause must not drop it.
         if (pushToEndStopRequestedAtMs !== null) return { outcome: "noop", reason: "stopping" };
         const now = Date.now();
-        const clickedAt = native && recorderSamples !== undefined ? recorderSamples * BYTES_PER_SAMPLE : undefined;
+        // Without a recorder timestamp the click includes every byte already read,
+        // even a frame whose remaining channels arrive in the next pipe write.
+        const clickedAt = native && recorderSamples !== undefined
+          ? recorderSamples * BYTES_PER_SAMPLE
+          : pauseGate.readPosition(Math.ceil(readBufferLen / nativeFrameBytes) * nativeFrameBytes);
         if (paused) {
           if (!pauseGate.pause(now, clickedAt)) return { outcome: "noop", reason: "already paused" };
+          captureState?.pause?.discard();
           clearTimeout(timer);
           timer = undefined;
           console.error("[voicelayer] Recording paused — keeping a 200 ms tail, then no audio joins the take");
@@ -3123,7 +3183,6 @@ export async function recordToBuffer(
       // ONNX inference (5-50ms) in processVADChunk blocks reader.read(),
       // causing Bun to recycle pipe buffers before JS consumes them → rms=0.
       // Split into: pipeReader (tight loop, no ONNX awaits) + chunkProcessor (VAD).
-      let readerDone = false;
       let inputDeviceChecked = false;
 
       // pipeReader: reads sox stdout as fast as possible, extracts 16kHz chunks
@@ -3133,7 +3192,15 @@ export async function recordToBuffer(
           if (done) nativeEnded = true;
           // Our own teardown sets `resolved` first; EOF before that is the recorder dying.
           if (done && !resolved) {
-            if (native?.endReason() === "stopped") nativeReadToEndAtMs = Date.now();
+            if (native?.endReason() === "stopped") {
+              // wholeVADChunk pads only Silero's copy of the final short chunk.
+              if (captureState?.pttSilenceTimeout) queueFinalPcm();
+              readerDone = true;
+              nativeReadToEndAtMs = Date.now();
+              // All the sound is here. He waits for the text now, so this no longer goes in steps of 50 ms.
+              pollStopEvery(5);
+              pollStop();
+            }
             else noteMicLoss("recorder-ended");
           }
           if (done || (resolved && !lateParts)) break;
@@ -3202,8 +3269,10 @@ export async function recordToBuffer(
 
           pcmChunks.push(chunk);
           processedPcmBytes += chunk.byteLength;
+          captureState?.windows?.keep(pcmChunks, processedPcmBytes);
           totalChunksProcessed++;
           recoveryWriter.appendCapturedChunk(chunk, pcmChunks);
+          if (totalChunksProcessed === 1) invokeCaptureObserver("first_audio", captureState?.onFirstAudio);
 
           // Broadcast audio level every ~100ms (3 chunks × 32ms)
           if (totalChunksProcessed % 3 === 0) {
@@ -3221,6 +3290,7 @@ export async function recordToBuffer(
               try {
                 const detected = isSpeech(await processVADChunk(wholeVADChunk(chunk)));
                 if (resolved) continue;
+                if (!pauseGate?.isPaused()) captureState?.pause?.observe(detected, pcmChunks, processedPcmBytes);
                 if (detected) {
                   pttLastSpeechAtMs = activeNow();
                   if (!resolved) userVoicePresent();
@@ -3234,12 +3304,16 @@ export async function recordToBuffer(
                 }
               } catch {
                 pttSpeechDetectionAvailable = false;
+                captureState?.pause?.discard();
                 clearTimeout(timer);
                 console.error("[voicelayer] PTT speech detection failed; silence timeout disabled");
               } finally { pttVadPending = false; }
               if (resolved) continue;
             }
-            chunkedSession?.pushChunk(chunk, true);
+            if (chunkedSession) {
+              chunkedSession.pushChunk(chunk, true);
+              pttChunksSent++;
+            }
             if (hasStopSignal()) {
               beginPushToEndStopDrain();
               clearStopSignal();
@@ -3359,6 +3433,10 @@ export async function waitForInput(
   options: WaitForInputOptions = {},
 ): Promise<string | null> {
   const timings = new TakeStageTimings();
+  let windows: RecordingWindows | undefined;
+  // The microphone can belong to a newer take by the time delivery is acknowledged.
+  const timingTakeID = ownsBarCapture() ? recordingJobsSnapshot().mic_take_id : null;
+  let pause: PausePolish | undefined;
   const archives = new Set<string>();
   const onArchiveCreated = options.onArchiveCreated;
   let pausedSpans: RecordingPauseSpan[] | undefined;
@@ -3390,6 +3468,7 @@ export async function waitForInput(
   // Record audio to buffer
   let pcmData: Uint8Array | null;
   const captureState: RecordingCaptureState = {
+    onStopSeen: () => timings.stopSeen(),
     archiveSource: options.archiveSource,
     recorder: options.recorder,
     noAnswerStartedAtMs: Date.now(),
@@ -3397,9 +3476,46 @@ export async function waitForInput(
     onSpeechStart: options.onSpeechStart,
     onRecordingHoldChange: options.onRecordingHoldChange,
   };
+  // c8-M3: a take with a hole is never presented as complete. The count is final at the recorder's
+  // stderr EOF: stamp at archive creation if it is already final, otherwise once at EOF.
+  const overrunArchives = new Set<string>();
+  const writeCaptureOverruns = (archivePath: string) => {
+    const overruns = captureState.captureOverruns;
+    if (!overruns?.count) return false;
+    updateArchivedRecordingMetadata(join(archivePath, "audio.wav"), (metadata) => {
+      metadata.capture_overruns = { count: overruns.count };
+      metadata.capture_overrun_note = captureOverrunNote(overruns);
+    });
+    return true;
+  };
+  const stampCaptureOverruns = (archivePath: string) => {
+    overrunArchives.add(archivePath);
+    if (captureState.captureOverrunsFinal) writeCaptureOverruns(archivePath);
+  };
+  captureState.onCaptureOverrunsFinal = () => {
+    for (const path of overrunArchives) {
+      if (writeCaptureOverruns(path)) broadcast({ type: "archive_metadata_updated", recording_path: join(path, "audio.wav") });
+    }
+  };
   const chunkedSession = isChunkedSTTEnabled()
     ? new ChunkedRecordingSession(SAMPLE_RATE, silenceMode)
     : undefined;
+  if (!chunkedSession) windows = captureState.windows = RecordingWindows.start(createWavBuffer, () =>
+    !options.signal?.aborted && !hasStopSignal() && !hasCancelSignal());
+  if (pushToEnd && options.archiveSource === "voicebar" && !chunkedSession && process.env.VOICELAYER_STT_POLISH_IN_PAUSE !== "0") {
+    pause = captureState.pause = new PausePolish(pauseDecoder(createWavBuffer), rawText => {
+      const env = processingEnv();
+      return { rawText, cleanedText: preparePolishText(rawText, env), env };
+    }, () => {
+      const env = processingEnv();
+      return !options.signal?.aborted && !recordingJobCancelled() && !recordingJobsSnapshot().processing_count &&
+        !hasActiveVoiceOperation() && !hasStopSignal() && !hasCancelSignal() && pauseReady() &&
+        getSTTPolishMode(env) === "on" && getSTTPolishEndpoint(env) === DEFAULT_POLISH_ENDPOINT &&
+        (!env.QA_VOICE_STT_POLISH_MODEL?.trim() || env.QA_VOICE_STT_POLISH_MODEL.trim() === DEFAULT_POLISH_MODEL);
+    });
+  }
+  let recognizerWake: RecognizerWake | undefined;
+  captureState.onFirstAudio = () => { recognizerWake = wakeRecognizerAtRecordingStart(); };
   try {
     try {
       pcmData = await recordToBuffer(
@@ -3411,7 +3527,7 @@ export async function waitForInput(
         options.archiveSource !== undefined,
         captureState,
       );
-    } finally { pausedSpans = captureState.pausedSpans; }
+    } finally { recognizerWake?.captureEnded(); pausedSpans = captureState.pausedSpans; }
     timings.captureEnded();
     captureState.inputDevice = await captureState.inputDeviceSnapshot;
   } catch (err) {
@@ -3452,6 +3568,7 @@ export async function waitForInput(
             );
           }
         }
+        stampCaptureOverruns(archivePath);
         invokeArchiveCreatedObserver(archivePath, options.onArchiveCreated);
         if (ownsBarCapture()) await finishBarCapture(captureState.recorderExited ?? Promise.resolve(), archivePath, async () => {});
       } catch (archiveErr) {
@@ -3529,27 +3646,6 @@ export async function waitForInput(
       ? { type: "error", message: micNote, recoverable: true, show_during_bar_recording: true }
       : { type: "mic_disconnected", at_ms: micDisconnect.atMs, reason: micDisconnect.reason, message: micNote });
   }
-  // c8-M3: a take with a hole is never presented as complete. The count is final at the recorder's
-  // stderr EOF: stamp at archive creation if it is already final, otherwise once at EOF.
-  const overrunArchives = new Set<string>();
-  const writeCaptureOverruns = (archivePath: string) => {
-    const overruns = captureState.captureOverruns;
-    if (!overruns?.count) return false;
-    updateArchivedRecordingMetadata(join(archivePath, "audio.wav"), (metadata) => {
-      metadata.capture_overruns = { count: overruns.count };
-      metadata.capture_overrun_note = captureOverrunNote(overruns);
-    });
-    return true;
-  };
-  const stampCaptureOverruns = (archivePath: string) => {
-    overrunArchives.add(archivePath);
-    if (captureState.captureOverrunsFinal) writeCaptureOverruns(archivePath);
-  };
-  captureState.onCaptureOverrunsFinal = () => {
-    for (const path of overrunArchives) {
-      if (writeCaptureOverruns(path)) broadcast({ type: "archive_metadata_updated", recording_path: join(path, "audio.wav") });
-    }
-  };
   const stampMicDisconnect = (archivePath: string) => {
     stampCaptureOverruns(archivePath);
     if (!micDisconnect) return;
@@ -3583,7 +3679,7 @@ export async function waitForInput(
   const retainedWavData = createWavBuffer(pcmData);
   const isPhysicalStop = pushToEnd && options.archiveSource === "voicebar" &&
     captureState.physicalPressStop === true && !hasCancelSignal();
-  const pressInput = physicalStopInput(pcmData, isPhysicalStop);
+  const pressInput = physicalStopInput(pcmData, isPhysicalStop, SAMPLE_RATE, captureState.clickWindowMs);
   if (captureState.physicalPressStop) {
     console.error(`[voicelayer] Physical stop input: ${pressInput.reason}; candidates=${pressInput.candidateFrames.length}`);
     appendControlLayerEvent("capture.physical_stop_input", {
@@ -3597,11 +3693,12 @@ export async function waitForInput(
   // MICDROP3 R1 (Sol): any loss evidence (EOF, or a CoreAudio report confirmed or not) decodes the
   // complete kept capture: no trimmer, so the backend WAV, the rebuilt session and recovery are whole.
   const hasMicLossEvidence = micDisconnect !== null || unconfirmedDeviceLoss !== null;
-  const pttNoSpeech = captureState.pttSilenceTimeout === true && captureState.pttLastSpeechEndSample === undefined;
+  const pttNoSpeech = captureState.pttSilenceTimeout === true && !captureState.pttUncheckedAudio &&
+    captureState.pttLastSpeechEndSample === undefined;
   const pttDecodeEndBytes = captureState.pttLastSpeechEndSample === undefined ? 0 : Math.min(
     pcmData.byteLength, (captureState.pttLastSpeechEndSample + 3 * SAMPLE_RATE) * BYTES_PER_SAMPLE,
   );
-  const pttDecodePcm = pcmData.subarray(0, pttDecodeEndBytes);
+  const pttDecodePcm = captureState.pttUncheckedAudio ? pcmData : pcmData.subarray(0, pttDecodeEndBytes);
   const sttTrim = captureState.pttSilenceTimeout ? {
     pcmData: pttDecodePcm, trimmed: pttDecodePcm.byteLength < pcmData.byteLength,
     rawDurationMs: pcmDurationMs(pcmData),
@@ -3858,8 +3955,19 @@ export async function waitForInput(
     }
   }
 
-  return finishBarCapture(captureState.recorderExited ?? Promise.resolve(), voiceBarArchivePath, async () => {
+  return finishBarCapture(captureState.recorderExited ?? Promise.resolve(), voiceBarArchivePath, async takeSignal => {
   throwIfWaitForInputAborted(options.signal);
+  const decodeSignal = takeSignal && options.signal ? AbortSignal.any([takeSignal, options.signal]) : takeSignal ?? options.signal;
+  const discardCancelledTranscript = () => {
+    if (voiceBarArchivePath) {
+      updateArchivedRecordingMetadata(join(voiceBarArchivePath, "audio.wav"), metadata => {
+        metadata.transcription_status = "cancelled";
+      });
+    }
+    setRecordingState("idle");
+    broadcast({ type: "state", state: "idle", source: "recording" });
+    return null;
+  };
   // Broadcast transcribing state to Voice Bar
   invokeCaptureObserver(
     "phase_change",
@@ -3878,15 +3986,18 @@ export async function waitForInput(
   });
 
   // Save as WAV to temp file
-  const wavPath = recordingFilePath(process.pid, Date.now());
+  let decoderCopy: string | undefined;
   try {
     const sttWavData = sttTrim.trimmed
       ? createWavBuffer(sttTrim.pcmData)
       : retainedWavData;
     // MICDROP2: after loss evidence the session may lack chunks VAD never reached; rebuild it whole (Sol R1 #2).
-    if (chunkedSession && (sttTrim.trimmed || hasMicLossEvidence)) {
+    if (chunkedSession && (sttTrim.trimmed || hasMicLossEvidence || captureState.pttUncheckedAudio)) {
       chunkedSession.replaceWithPCM(sttTrim.pcmData, true);
     }
+    const takeSignal = recordingJobSignal();
+    const decodeSignal = takeSignal && options.signal
+      ? AbortSignal.any([takeSignal, options.signal]) : takeSignal ?? options.signal;
     const useChunkedTranscription = !!chunkedSession;
     retainLastCaptureForRecovery(
       retainedWavData,
@@ -3895,11 +4006,12 @@ export async function waitForInput(
     if (voiceBarArchivePath) {
       linkRetainedCaptureToArchive(join(voiceBarArchivePath, "audio.wav"));
     }
-    writeFileSync(wavPath, sttWavData);
+    const wavPath = writeDecoderCopy(sttWavData);
+    decoderCopy = wavPath;
 
     // Transcribe with selected backend
     const backend = await measureTakeStageAsync("decode", () => getBackend());
-    throwIfWaitForInputAborted(options.signal);
+    throwIfWaitForInputAborted(decodeSignal);
     broadcast({
       type: "transcription_status",
       status: "transcribing",
@@ -3924,19 +4036,17 @@ export async function waitForInput(
       const rawText = await transcribeChunkSequenceRaw(
         segments,
         async (chunk, prompt) => {
-          const chunkPath = recordingFilePath(
-            process.pid,
-            Date.now() + Math.random(),
-          );
+          throwIfWaitForInputAborted(options.signal);
+          const chunkPath = writeDecoderCopy(createWavBuffer(chunk));
           try {
-            throwIfWaitForInputAborted(options.signal);
-            writeFileSync(chunkPath, createWavBuffer(chunk));
+            throwIfWaitForInputAborted(decodeSignal);
             const result = await measureTakeStageAsync("decode", () => backend.transcribe(chunkPath, {
+              signal: decodeSignal,
               promptOverride: prompt,
             }));
             chunkBackendLabels.add(result.backend);
             noteGateRemoval(result.attemptEvidence);
-            throwIfWaitForInputAborted(options.signal);
+            throwIfWaitForInputAborted(decodeSignal);
             return result.text;
           } finally {
             try {
@@ -3956,10 +4066,11 @@ export async function waitForInput(
         sttBackendLabel = `mixed(${[...chunkBackendLabels].join("|")})`;
       }
     } else {
-      const result = await measureTakeStageAsync("decode", () => backend.transcribe(wavPath));
+      const result = await measureTakeStageAsync("decode", () =>
+        backend.transcribe(wavPath, { signal: decodeSignal, windows: windows?.counts.sent ? windows.counts : undefined }));
       sttBackendLabel = result.backend;
       noteGateRemoval(result.attemptEvidence);
-      throwIfWaitForInputAborted(options.signal);
+      throwIfWaitForInputAborted(decodeSignal);
       // Built BEFORE the finalize call, and abortable: the pause map is a
       // whole-file VAD pass, and a cancelled voice_ask must settle now rather
       // than after it (Macroscope round 1, HIGH).
@@ -3970,15 +4081,16 @@ export async function waitForInput(
             result.segments,
             result.segmentsAudioSha256,
             finalizeEnv,
-            options.signal,
+            decodeSignal,
           ))
         : undefined;
-      throwIfWaitForInputAborted(options.signal);
+      throwIfWaitForInputAborted(decodeSignal);
       finalized = await finalizeTranscriptionResultForSurface(
         result.text,
         polishSurfaceForWaitOptions(options),
         finalizeEnv,
         boundaryContext,
+        pause,
       );
       if (result.text.trim() && !finalized.text) {
         console.error(
@@ -4009,22 +4121,7 @@ export async function waitForInput(
       linkRetainedCaptureToArchive(join(voiceBarArchivePath, "audio.wav"));
     }
 
-    if (consumeCancelSignalForRecording()) {
-      if (voiceBarArchivePath) {
-        updateArchivedRecordingMetadata(
-          join(voiceBarArchivePath, "audio.wav"),
-          (metadata) => {
-            metadata.transcription_status = "cancelled";
-          },
-        );
-      }
-      console.error(
-        "[voicelayer] Recording cancelled during transcription — discarding transcript",
-      );
-      setRecordingState("idle");
-      broadcast({ type: "state", state: "idle", source: "recording" });
-      return null;
-    }
+    if (consumeCancelSignalForRecording()) return discardCancelledTranscript();
 
     throwIfWaitForInputAborted(options.signal);
     const gateArchive = voiceBarArchivePath ?? voiceAskArchivePath;
@@ -4039,7 +4136,6 @@ export async function waitForInput(
             transcribedDurationMs: sttTrim.transcribedDurationMs,
             processingDurationMs: dictationReceipt?.processing_duration_ms,
             polishStatus: finalized.polishStatus,
-            requireMetadataUpdate: true,
           });
           archivedRecordingPath = voiceBarArchivePath;
         } else {
@@ -4138,6 +4234,7 @@ export async function waitForInput(
 
     return text || null;
   } catch (err) {
+    if (takeSignal?.aborted) return discardCancelledTranscript();
     setRecordingState("idle");
     if (options.signal?.aborted) {
       throw err;
@@ -4162,19 +4259,21 @@ export async function waitForInput(
   } finally {
     // Clean up temp file
     try {
-      if (existsSync(wavPath)) unlinkSync(wavPath);
+      if (decoderCopy) unlinkSync(decoderCopy);
     } catch {}
   }
   });
   });
   } finally {
+    windows?.finish();
+    pause?.finish();
     const stageTimings = timings.snapshot();
     for (const path of archives) {
       updateArchivedRecordingMetadata(join(path, "audio.wav"), metadata => {
         metadata.stage_timings_ms = stageTimings;
       });
     }
-    console.error(`[voicelayer] archive_ids=${JSON.stringify([...archives].map(path => basename(path)))} stage_timings_ms=${JSON.stringify(stageTimings)}`);
+    console.error(timings.logLine([...archives].map(path => basename(path)), timingTakeID, stageTimings));
     appendControlLayerEvent("transcription.stage_timings", { archive_source: options.archiveSource ?? null,
       stage_timings_ms: stageTimings }, { topic: "voice.transcription" });
   }
@@ -4258,49 +4357,62 @@ export function updateArchivedTranscript(
     processingDurationMs?: number;
     polishStatus?: STTPolishStatus | null;
     provenanceProbe?: RecordingProvenanceProbe;
-    requireMetadataUpdate?: boolean;
+    legacyWithoutMetadata?: boolean;
   },
 ): void {
-  const transcriptPath = join(dirname(audioPath), "voicelayer-transcript.txt");
-  atomicWriteFile(transcriptPath, text);
-
-  updateArchivedRecordingMetadata(audioPath, (metadata) => {
-    tagTranscription(metadata);
-    metadata.backend = transcription.backend;
-    metadata.language_mode = transcription.languageMode;
-    metadata.transcription_status = "transcribed";
-    delete metadata.not_transcribed_reason;
-    delete metadata.not_transcribed_detail;
-    delete metadata.last_stt_gate_removal;
-    if (transcription.transcribedDurationMs !== undefined) {
-      metadata.transcribed_duration_ms = transcription.transcribedDurationMs;
-    }
-    // The processing time belongs to the transcript now stored, including a
-    // new re-transcription attempt rather than the original capture's receipt.
-    if (transcription.processingDurationMs !== undefined) {
-      metadata.processing_duration_ms = transcription.processingDurationMs;
-    }
-    metadata.voicelayer_transcript_chars = text.length;
-    if (metadata.source === "voice_ask") {
-      metadata.user_transcript_chars = text.length;
-    }
-    // Keep the provenance block honest about the backend that produced the
-    // transcript now on disk. A pre-provenance recording is left as it is —
-    // backfilling this machine's facts onto an old recording would be a lie.
-    const provenance = metadata.provenance;
-    if (provenance && typeof provenance === "object") {
-      metadata.provenance = rebuildTranscriptionProvenance(
-        provenance as Record<string, unknown>,
-        {
-          backend: transcription.backend,
-          languageMode: transcription.languageMode,
-          polishStatus: transcription.polishStatus,
-          probe: transcription.provenanceProbe,
-        },
-      );
-    }
-    metadata.audio_sha256 = archivedAudioSha256(audioPath);
-  }, transcription.requireMetadataUpdate);
+  const archivePath = dirname(audioPath);
+  const metadataPath = join(archivePath, "metadata.json");
+  // Some legacy History entries never had a metadata file. Never downgrade
+  // a paired archive to this path when its metadata disappears during STT.
+  if (transcription.legacyWithoutMetadata && !existsSync(metadataPath)) {
+    atomicWriteFile(join(archivePath, "voicelayer-transcript.txt"), text);
+    return;
+  }
+  let metadata: Record<string, unknown>;
+  try {
+    metadata = JSON.parse(readFileSync(metadataPath, "utf8"));
+  } catch (error) {
+    // Parser diagnostics can include fragments of archived text.
+    const message = `Failed to update archived recording metadata: ${archiveDiagnosticReason(error)}`;
+    console.error(`[voicelayer] ${message}`);
+    throw new Error(message);
+  }
+  tagTranscription(metadata);
+  metadata.backend = transcription.backend;
+  metadata.language_mode = transcription.languageMode;
+  metadata.transcription_status = "transcribed";
+  delete metadata.not_transcribed_reason;
+  delete metadata.not_transcribed_detail;
+  delete metadata.last_stt_gate_removal;
+  if (transcription.transcribedDurationMs !== undefined) {
+    metadata.transcribed_duration_ms = transcription.transcribedDurationMs;
+  }
+  // The processing time belongs to the transcript now stored, including a
+  // new re-transcription attempt rather than the original capture's receipt.
+  if (transcription.processingDurationMs !== undefined) {
+    metadata.processing_duration_ms = transcription.processingDurationMs;
+  }
+  metadata.voicelayer_transcript_chars = text.length;
+  if (metadata.source === "voice_ask") {
+    metadata.user_transcript_chars = text.length;
+  }
+  // Keep the provenance block honest about the backend that produced the
+  // transcript now on disk. A pre-provenance recording is left as it is —
+  // backfilling this machine's facts onto an old recording would be a lie.
+  const provenance = metadata.provenance;
+  if (provenance && typeof provenance === "object") {
+    metadata.provenance = rebuildTranscriptionProvenance(
+      provenance as Record<string, unknown>,
+      {
+        backend: transcription.backend,
+        languageMode: transcription.languageMode,
+        polishStatus: transcription.polishStatus,
+        probe: transcription.provenanceProbe,
+      },
+    );
+  }
+  metadata.audio_sha256 = archivedAudioSha256(audioPath);
+  commitTranscriptPair(archivePath, text, metadata);
 }
 
 function archivedAudioSha256(audioPath: string): string {
@@ -4480,10 +4592,7 @@ interface VoiceAskArchiveSnapshot {
   archiveId: string;
   archivePath: string;
   audioPath: string;
-  transcriptPath: string;
-  metadataPath: string;
   metadata: Record<string, unknown>;
-  metadataBytes: Buffer;
   metadataHash: string;
   audioBytes: Buffer;
   audioHash: string;
@@ -4633,10 +4742,7 @@ function loadVoiceAskArchiveSnapshot(
     archiveId,
     archivePath,
     audioPath,
-    transcriptPath,
-    metadataPath,
     metadata,
-    metadataBytes,
     metadataHash: createHash("sha256").update(metadataBytes).digest("hex"),
     audioBytes,
     audioHash,
@@ -4682,8 +4788,7 @@ function prepareFullVoiceAskWavForSTT(
     completeCopy.writeUInt32LE(36 + fullPcmBytes, 4);
     completeCopy.writeUInt32LE(fullPcmBytes, 40);
   }
-  const path = recordingFilePath(process.pid, Date.now());
-  writeFileSync(path, completeCopy, { mode: 0o600 });
+  const path = writeDecoderCopy(completeCopy);
   return {
     path,
     durationMs: Math.round(
@@ -4706,7 +4811,7 @@ function fsyncPathStrict(path: string): void {
   }
 }
 
-function stageAskCommitFile(
+function stageCommitFile(
   archivePath: string,
   token: string,
   label: "transcript" | "metadata",
@@ -4731,83 +4836,94 @@ function stageAskCommitFile(
   }
 }
 
-function restoreAskTranscriptPair(
-  snapshot: VoiceAskArchiveSnapshot,
-  previousTranscript: Buffer | null,
-): void {
-  if (previousTranscript === null) {
-    if (existsSync(snapshot.transcriptPath)) unlinkSync(snapshot.transcriptPath);
-  } else {
-    atomicWriteFile(snapshot.transcriptPath, previousTranscript);
+function backupCommitFile(source: string, backup: string): void {
+  try {
+    linkSync(source, backup);
+    return;
+  } catch {
+    // Some archive volumes cannot create hard links. Open exclusively so a
+    // collision never makes an unrelated file ours to overwrite or remove.
+    const fd = openSync(backup, "wx", 0o600);
+    try {
+      try {
+        writeFileSync(fd, readFileSync(source));
+        fsyncSync(fd);
+      } finally { closeSync(fd); }
+    } catch (error) {
+      unlinkSync(backup);
+      throw error;
+    }
   }
-  atomicWriteFile(snapshot.metadataPath, snapshot.metadataBytes);
-  fsyncPathStrict(snapshot.archivePath);
 }
 
-function commitVoiceAskTranscriptPair(
-  snapshot: VoiceAskArchiveSnapshot,
-  transcript: string,
-  metadata: Record<string, unknown>,
-): void {
-  const previousTranscript = existsSync(snapshot.transcriptPath)
-    ? readFileSync(snapshot.transcriptPath)
-    : null;
+function commitTranscriptPair(archivePath: string, transcript: string, metadata: object): void {
+  const transcriptPath = join(archivePath, VOICE_ASK_ARTIFACT_NAMES.user_transcript);
+  const metadataPath = join(archivePath, "metadata.json");
   const token = `${process.pid}-${Date.now()}-${randomBytes(4).toString("hex")}`;
-  let stagedTranscript: string | null = null;
-  let stagedMetadata: string | null = null;
-  let commitStarted = false;
+  const oldTranscript = join(archivePath, `.retranscribe-${token}-transcript.old`);
+  const oldMetadata = join(archivePath, `.retranscribe-${token}-metadata.old`);
+  const cleanup = new Set<string>();
+  let textChanged = false;
+  let metadataChanged = false;
   try {
-    stagedTranscript = stageAskCommitFile(
-      snapshot.archivePath,
-      token,
-      "transcript",
-      transcript,
-    );
-    stagedMetadata = stageAskCommitFile(
-      snapshot.archivePath,
-      token,
-      "metadata",
-      `${JSON.stringify(metadata, null, 2)}\n`,
-    );
-    fsyncPathStrict(snapshot.archivePath);
-    commitStarted = true;
-    renameSync(stagedTranscript, snapshot.transcriptPath);
-    stagedTranscript = null;
-    renameSync(stagedMetadata, snapshot.metadataPath);
-    stagedMetadata = null;
-    fsyncPathStrict(snapshot.archivePath);
+    const nextText = stageCommitFile(archivePath, token, "transcript", transcript);
+    cleanup.add(nextText);
+    const nextMetadata = stageCommitFile(archivePath, token, "metadata", `${JSON.stringify(metadata, null, 2)}\n`);
+    cleanup.add(nextMetadata);
+    // Finish both backups before replacing either file.
+    if (existsSync(transcriptPath)) {
+      backupCommitFile(transcriptPath, oldTranscript);
+      cleanup.add(oldTranscript);
+    }
+    backupCommitFile(metadataPath, oldMetadata);
+    cleanup.add(oldMetadata);
+    fsyncPathStrict(archivePath);
+    renameSync(nextText, transcriptPath);
+    textChanged = true;
+    renameSync(nextMetadata, metadataPath);
+    metadataChanged = true;
+    fsyncPathStrict(archivePath);
   } catch (error) {
-    if (commitStarted) {
+    if (textChanged) {
+      const hadText = cleanup.delete(oldTranscript);
+      cleanup.delete(oldMetadata);
       try {
-        restoreAskTranscriptPair(snapshot, previousTranscript);
+        if (hadText) renameSync(oldTranscript, transcriptPath);
+        else unlinkSync(transcriptPath);
+        if (metadataChanged) renameSync(oldMetadata, metadataPath);
+        else unlinkSync(oldMetadata);
+        fsyncPathStrict(archivePath);
       } catch (rollbackError) {
-        throw new Error(
-          `voice_ask transcript pair commit failed (${error instanceof Error ? error.message : String(error)}) and rollback failed (${rollbackError instanceof Error ? rollbackError.message : String(rollbackError)})`,
-        );
+        // Leave any unrestored originals available for recovery.
+        throw new Error(`Transcript commit failed (${error}) and rollback failed (${rollbackError})`);
       }
     }
     throw error;
   } finally {
-    for (const path of [stagedTranscript, stagedMetadata]) {
-      if (!path) continue;
-      try {
-        if (existsSync(path)) unlinkSync(path);
-      } catch {}
+    for (const path of cleanup) {
+      try { if (existsSync(path)) unlinkSync(path); } catch {}
     }
   }
 }
 
 let voiceAskRetranscriptionOwner: symbol | null = null;
 
-export const retranscribeVoiceAskArchive = async (...args: Parameters<typeof retranscribeVoiceAskArchiveAdmitted>): ReturnType<typeof retranscribeVoiceAskArchiveAdmitted> =>
-  withAsyncVoiceAdmission(() => retranscribeVoiceAskArchiveAdmitted(...args), { kind: "capture" });
+type VoiceAskRetryOptions = {
+  delivery?: "return-only" | "history";
+  expectedAudioPath?: string;
+};
+
+// MCP always gets text or an error. Only a cancelled History job can finish silently.
+export function retranscribeVoiceAskArchive(archiveId: string, options?: VoiceAskRetryOptions & { delivery?: "return-only" }): Promise<string>;
+export function retranscribeVoiceAskArchive(archiveId: string, options?: VoiceAskRetryOptions): Promise<string | null>;
+export async function retranscribeVoiceAskArchive(archiveId: string, options: VoiceAskRetryOptions = {}) {
+  return withAsyncVoiceAdmission(() => retranscribeVoiceAskArchiveAdmitted(archiveId, options), { kind: "capture" });
+}
+
 async function retranscribeVoiceAskArchiveAdmitted(
   archiveId: string,
-  options: {
-    delivery?: "return-only" | "history";
-    expectedAudioPath?: string;
-  } = {},
-): Promise<string> {
+  options: VoiceAskRetryOptions,
+): Promise<string | null> {
   let owner: symbol | null = null;
   let operationReservation: ReturnType<
     typeof reserveArchiveRetranscription
@@ -4846,7 +4962,8 @@ async function retranscribeVoiceAskArchiveAdmitted(
     const processingStartedAtMs = performance.now();
     working = prepareFullVoiceAskWavForSTT(snapshot);
     const backend = await getBackend();
-    const result = await backend.transcribe(working.path);
+    const result = await backend.transcribe(working.path, { signal: recordingJobSignal() });
+    if (options.delivery === "history" && recordingJobCancelled()) return null;
     const text = result.text.trim();
     if (!text) {
       if (result.attemptEvidence?.gateRemoval) {
@@ -4857,7 +4974,6 @@ async function retranscribeVoiceAskArchiveAdmitted(
         `voice_ask archive ${archiveId} produced an empty retranscription`,
       );
     }
-    if (recordingJobCancelled()) throw new Error("History retranscription cancelled; audio saved");
     revalidateVoiceAskArchiveSnapshot(snapshot);
     const languageMode = getLanguageModeFromEnv();
     const metadata: Record<string, unknown> = {
@@ -4885,7 +5001,7 @@ async function retranscribeVoiceAskArchiveAdmitted(
     delete metadata.last_stt_gate_removal;
     delete metadata.not_transcribed_reason;
     delete metadata.not_transcribed_detail;
-    commitVoiceAskTranscriptPair(snapshot, text, metadata);
+    commitTranscriptPair(snapshot.archivePath, text, metadata);
     recordArchivedGateRemoval(snapshot.audioPath, result.attemptEvidence?.gateRemoval);
     // MCP's return-only retry must evict the original Ask's cached History row
     // after the pair is durable, without delivering a dictation/paste event.
@@ -4907,6 +5023,7 @@ async function retranscribeVoiceAskArchiveAdmitted(
     return text;
   } catch (error) {
     if (options.delivery === "history") {
+      if (recordingJobCancelled()) return null;
       broadcast({
         type: "error",
         message: error instanceof Error ? error.message : String(error),
@@ -4979,8 +5096,7 @@ async function retranscribeRecordingCaptureAdmitted(
   try {
     wavPath = requireArchivedRecordingAudioPath(audioPath);
     voiceAskReceipt = voiceAskReceiptForArchivedAudio(wavPath);
-    if (!voiceAskReceipt) {
-      requireValidRetainedWav(wavPath);
+    if (!voiceAskReceipt && requireValidRetainedWav(wavPath).repaired) {
       refreshArchivedAudioChecksum(wavPath);
     }
   } catch (err) {
@@ -5009,6 +5125,8 @@ async function retranscribeRecordingCaptureAdmitted(
     message: "Loading speech model",
   });
 
+  const legacyWithoutMetadata = !existsSync(join(dirname(wavPath), "metadata.json"));
+  let decoding = true;
   const processingStartedAtMs = performance.now();
   try {
     const backend = await getBackend();
@@ -5020,13 +5138,16 @@ async function retranscribeRecordingCaptureAdmitted(
     console.error(
       `[voicelayer] Retranscribing archived recording with ${backend.name}: recording_present=true`,
     );
+    decoding = false;
     const { sttWavPath, cleanup, transcribedDurationMs } =
       prepareRetranscribeWavForSTT(
         wavPath,
         pushToEndForArchivedAudio(wavPath),
       );
     try {
-      const result = await backend.transcribe(sttWavPath);
+      decoding = true;
+      const result = await backend.transcribe(sttWavPath, { signal: recordingJobSignal() });
+      if (recordingJobCancelled()) return null;
       const finalizeEnv = processingEnv();
       const finalized = await finalizeTranscriptionResultForSurface(
         result.text,
@@ -5041,6 +5162,7 @@ async function retranscribeRecordingCaptureAdmitted(
             )
           : undefined,
       );
+      if (recordingJobCancelled()) return null;
       const text = finalized.text.trim() ? finalized.text : "";
       if (result.text.trim() && !text) {
         console.error(
@@ -5048,11 +5170,11 @@ async function retranscribeRecordingCaptureAdmitted(
         );
       }
       console.error(`[voicelayer] Archived retranscription: chars=${text.length} bytes=${Buffer.byteLength(text, "utf8")}`);
-      if (!text) recordArchivedGateRemoval(wavPath, result.attemptEvidence?.gateRemoval);
 
-      if (recordingJobCancelled()) return null;
       if (text) {
+        decoding = false;
         updateArchivedTranscript(wavPath, text, {
+          legacyWithoutMetadata,
           backend: result.backend,
           processingDurationMs: Math.round(Math.max(0, performance.now() - processingStartedAtMs)),
           languageMode: getLanguageModeFromEnv(),
@@ -5069,6 +5191,7 @@ async function retranscribeRecordingCaptureAdmitted(
           ...transcriptionPolishMetadata(finalized),
         });
       } else {
+        recordArchivedGateRemoval(wavPath, result.attemptEvidence?.gateRemoval);
         // A silent capture re-decoded to nothing: the original reason says more.
         markArchivedRecordingNotTranscribed(wavPath, "empty-transcript", {
           keepExisting: true,
@@ -5082,9 +5205,12 @@ async function retranscribeRecordingCaptureAdmitted(
       cleanup();
     }
   } catch (err) {
+    // A decoder can reject on cancellation. Only the job owner can distinguish that from a backend abort.
+    if (decoding && recordingJobCancelled()) return null;
     setRecordingState("idle");
     const detail = err instanceof Error ? err.message : String(err);
-    markArchivedRecordingNotTranscribed(wavPath, "transcription-failed", {
+    // Storage failures must leave the previous diagnosis intact.
+    if (decoding) markArchivedRecordingNotTranscribed(wavPath, "transcription-failed", {
       detail,
       eventPath: eventAudioPath,
     });
@@ -5108,8 +5234,9 @@ async function retranscribeLastCaptureAdmitted(): Promise<string | null> {
   if (!existsSync(wavPath)) {
     return null;
   }
+  let retained: Buffer;
   try {
-    requireValidRetainedWav(wavPath);
+    retained = requireValidRetainedWav(wavPath).data;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     broadcast({
@@ -5131,28 +5258,33 @@ async function retranscribeLastCaptureAdmitted(): Promise<string | null> {
 
   const processingStartedAtMs = performance.now();
   try {
-    const backend = await getBackend();
-    broadcast({
-      type: "transcription_status",
-      status: "transcribing",
-      message: "Transcribing",
-    });
-    console.error(
-      `[voicelayer] Retranscribing last capture with ${backend.name}...`,
-    );
-    const archivedAudioPath = retainedArchiveAudioPath();
-    const sourceWavPath = archivedAudioPath ?? wavPath;
-    const pushToEnd = archivedAudioPath
-      ? pushToEndForArchivedAudio(archivedAudioPath)
-      : false;
-    const { sttWavPath, cleanup, transcribedDurationMs } =
-      prepareRetranscribeWavForSTT(sourceWavPath, pushToEnd);
+    // A new F5 can replace both retained files as soon as we yield to the backend.
+    const metadata = readRetainedRecordingMetadata();
+    const capture = metadata && metadata.audio_sha256 === createHash("sha256").update(retained).digest("hex")
+      ? metadata : null;
+    const surface = capture?.polish_surface ?? "dictation";
+    const linked = matchingLinkedArchive(capture?.archive_audio_path, capture?.archive_audio_sha256);
+    const legacyWithoutMetadata = !!linked &&
+      !existsSync(join(dirname(linked.path), "metadata.json"));
+    const { sttWavPath, cleanup, transcribedDurationMs } = linked
+      ? prepareRetranscribeWavForSTT(linked.path, pushToEndForArchivedAudio(linked.path))
+      : prepareRetranscriptionCopy(retained, pcmDurationMs(retained.subarray(44)));
     try {
-      const result = await backend.transcribe(sttWavPath);
+      const backend = await getBackend();
+      broadcast({
+        type: "transcription_status",
+        status: "transcribing",
+        message: "Transcribing",
+      });
+      console.error(
+        `[voicelayer] Retranscribing last capture with ${backend.name}...`,
+      );
+      const result = await backend.transcribe(sttWavPath, { signal: recordingJobSignal() });
+      if (recordingJobCancelled()) return null;
       const finalizeEnv = processingEnv();
       const finalized = await finalizeTranscriptionResultForSurface(
         result.text,
-        retainedPolishSurfaceForRetranscription(),
+        surface,
         finalizeEnv,
         shouldBuildBoundaryContext(result.text, finalizeEnv)
           ? await buildBoundaryContext(
@@ -5163,6 +5295,7 @@ async function retranscribeLastCaptureAdmitted(): Promise<string | null> {
             )
           : undefined,
       );
+      if (recordingJobCancelled()) return null;
       const text = finalized.text.trim() ? finalized.text : "";
       if (result.text.trim() && !text) {
         console.error(
@@ -5170,27 +5303,46 @@ async function retranscribeLastCaptureAdmitted(): Promise<string | null> {
         );
       }
       console.error(`[voicelayer] Retranscription: chars=${text.length} bytes=${Buffer.byteLength(text, "utf8")}`);
+      // Recheck the original link after finalization. F5 may already own the retained files.
+      const archivedAudioPath = linked && (text || result.attemptEvidence?.gateRemoval)
+        ? matchingLinkedArchive(linked.path, linked.sha256)?.path ?? null
+        : null;
       if (!text) recordArchivedGateRemoval(archivedAudioPath, result.attemptEvidence?.gateRemoval);
 
-      if (recordingJobCancelled()) return null;
       if (text) {
+        let savedPath: string | undefined;
         if (archivedAudioPath) {
-          updateArchivedTranscript(archivedAudioPath, text, {
-            backend: result.backend,
-            processingDurationMs: Math.round(Math.max(0, performance.now() - processingStartedAtMs)),
-            languageMode: getLanguageModeFromEnv(),
-            transcribedDurationMs,
-            polishStatus: finalized.polishStatus,
-          });
-          recordArchivedGateRemoval(archivedAudioPath, result.attemptEvidence?.gateRemoval);
+          try {
+            updateArchivedTranscript(archivedAudioPath, text, {
+              legacyWithoutMetadata,
+              backend: result.backend,
+              processingDurationMs: Math.round(Math.max(0, performance.now() - processingStartedAtMs)),
+              languageMode: getLanguageModeFromEnv(),
+              transcribedDurationMs,
+              polishStatus: finalized.polishStatus,
+            });
+            savedPath = archivedAudioPath;
+          } catch (error) {
+            const detail = `voicebar archive finalization failed: ${archiveDiagnosticReason(error)}`;
+            broadcast({
+              type: "error",
+              message: ownsHistoryJob() ? `Transcript not saved. Right-click VoiceBar to copy. (${detail})` : detail,
+              recoverable: true,
+            });
+          }
         }
+        if (savedPath) recordArchivedGateRemoval(savedPath, result.attemptEvidence?.gateRemoval);
         await deliverInputTranscription({
           type: "transcription",
           text,
-          ...(archivedAudioPath ? {
-            recording_path: archivedAudioPath,
-            recording_created_at: archivedRecordingCreatedAt(archivedAudioPath),
-            recording_is_latest: archivedRecordingIsLatest(archivedAudioPath),
+          ...(savedPath ? {
+            recording_path: savedPath,
+            recording_created_at: archivedRecordingCreatedAt(savedPath),
+            recording_is_latest: archivedRecordingIsLatest(savedPath),
+          } : ownsHistoryJob() ? {
+            unsaved_recovery: archivedAudioPath
+              ? { created_at: archivedRecordingCreatedAt(archivedAudioPath) }
+              : {},
           } : {}),
           ...transcriptionPolishMetadata(finalized),
         });
@@ -5202,6 +5354,7 @@ async function retranscribeLastCaptureAdmitted(): Promise<string | null> {
       cleanup();
     }
   } catch (err) {
+    if (recordingJobCancelled()) return null;
     setRecordingState("idle");
     const retryableError = retainedRetranscriptionError(wavPath, err);
     broadcast({

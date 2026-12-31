@@ -76,11 +76,11 @@ Briefs are saved to `~/.voicelayer/briefs/` by default.
 
 ## Live Thinking Log
 
-During the call, the agent's think notes are written to `/tmp/voicelayer-thinking.md`. Open this in a split-screen editor to see real-time insights:
+During the call, the agent appends notes to `~/.local/state/voicelayer/media/voicelayer-thinking.md`. You can follow them in a second terminal.
 
 ```bash
 # In another terminal, watch the thinking log
-tail -f /tmp/voicelayer-thinking.md
+tail -f ~/.local/state/voicelayer/media/voicelayer-thinking.md
 ```
 
 This lets you glance at the agent's observations without interrupting the conversation.

@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { it, expect, beforeEach, afterEach, mock } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
 // AIDEV-NOTE: R-014 — this file can reach the microphone, the recorder
@@ -7,6 +8,8 @@ import { describeMicTouching as describe } from "./setup/live-host-guard";
 import { platform } from "os";
 import { existsSync, unlinkSync, readFileSync, writeFileSync } from "fs";
 import * as actualPaths from "../paths";
+
+useFixtureEdgePython();
 
 // Real subprocesses: standalone p95 <= 94 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;

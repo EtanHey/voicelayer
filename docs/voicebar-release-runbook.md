@@ -6,8 +6,8 @@
 2.2.45 shipped with Option+F5 broken in T3 Code. Back then the T3 check was an acceptance
 rule, and nothing in the release path consumed it. Now VoiceBar reaches users through one
 script, `scripts/promote-voicebar-release.sh`, and that script **refuses** without a matching
-installed-candidate T3 Option+F5 PASS proof. It does both delivery steps itself: the
-release-asset upload, and the `EtanHey/homebrew-layers` formula and cask commit and push.
+installed-candidate T3 Option+F5 PASS proof. It uploads the release asset, opens the
+`EtanHey/homebrew-layers` formula and cask PR, and verifies the merged recipes on rerun.
 
 - **Never write the tap by hand**: no hand edit, commit or push of `Formula/voicelayer.rb` or
   `Casks/voicebar.rb`, and no raw `gh release upload` of `VoiceBar.zip`. Those skip the gate.
@@ -49,7 +49,11 @@ the real app by `record` and again by promotion, which must be given the committ
 1. **Build the candidate.** `scripts/release-voicebar.sh --skip-tap-check`. It prints the
    zip sha256 and stamps the clean candidate’s version in `VoiceBarReleaseVersion` before signing.
    Do NOT tag yet.
-2. **Install exactly that build on the M1** (see "Where the proof runs: the M1"). Install it
+   Open the pull request to main with this commit now, and let its required checks pass before the
+   install. GitHub's Linux runs the test files in another order than a Mac: 2.4.25 passed on the M1,
+   was tagged, and then failed there in `publish.yml`.
+2. **Install exactly that build on the M1** (see "Where the proof runs: the M1"). Check
+   old helper shutdown as described below before allowing the candidate to start. Install it
    from that `VoiceBar.zip` or app through the M1's update gate, not through the cask: the
    cask is what reaches users, so it cannot come first. Confirm with
    `scripts/voicelayer-deploy-check.sh` → `DEPLOYED`.
@@ -65,7 +69,12 @@ the real app by `record` and again by promotion, which must be given the committ
    then tag it with `scripts/tag-voicebar-release.sh X.Y.Z` (never `git tag` by hand). Push
    the tag it printed only when you mean to publish; CI's gate passes and publishes the npm
    package.
-5. **Promote** with the committed file as the proof:
+5. **Create the GitHub release** once the tag has published successfully. If the release
+   already exists, verify the tag and reuse it. Leave the ZIP upload to promotion.
+   ```bash
+   gh release create vX.Y.Z --repo EtanHey/voicelayer --verify-tag --generate-notes
+   ```
+6. **Open the tap PR** with the committed file as the proof:
    ```bash
    NPM_SHA="$(curl -fsSL https://registry.npmjs.org/voicelayer-mcp/-/voicelayer-mcp-X.Y.Z.tgz | shasum -a 256 | awk '{print $1}')"
    scripts/promote-voicebar-release.sh --version X.Y.Z \
@@ -77,20 +86,30 @@ the real app by `record` and again by promotion, which must be given the committ
    ```
    The tap must be clean. In order, the script:
    1. verifies the artifact against the proof;
-   2. requires the tap to be on the origin default branch with no unrelated unpushed commits;
+   2. requires a clean tap on up-to-date main or this version's pending release branch,
+      with no unrelated unpushed commits;
    3. verifies the published npm tarball checksum and uploads the ZIP only if absent, then
       downloads the published ZIP and requires it to be byte-identical (never overwrites it);
    4. writes the formula (npm url + sha256) and the cask (version + ZIP sha256);
    5. runs the tap-check verification with the proof;
-   6. commits both files and pushes that commit to the tap default branch.
+   6. commits both files on `release/voicebar-X.Y.Z`, pushes that branch and opens or
+      reuses a pull request against main. The script never merges it.
 
    Retry the same command after a push failure. The script reuses the single pending release
    commit only when its version, both checksums and full file contents match the intended
-   release delta. An already-pushed release is a no-op. A diverged tap or unrelated pending
+   release delta. A diverged tap or unrelated pending
    commit is refused; reconcile it before retrying.
 
    Any failure stops it. The tap is not touched before the published asset is confirmed, and
    its edits are reverted if the tap check fails.
+
+7. **Verify the merge.** A `PENDING` line means delivery is incomplete. Keep the tap
+   checkout as the script left it. Review and merge the linked PR through the tap's normal
+   process, then run the printed command from the same directory. It checks the proof and
+   published artifacts again and compares both recipes on origin/main byte for byte with
+   the expected files. Only `[promote-voicebar-release] PASS` confirms delivery.
+   If main advanced with different
+   recipes, stop and inspect the difference before retrying.
 
 ### Release-only branch pushes and PRs
 
@@ -142,6 +161,14 @@ notarized candidate bundle as the M4, so the bundle digest it proves is the one 
 
 **Preconditions (all checked by the lead before the press):**
 
+- **Old helper shutdown.** At idle, before the update, record the old VoiceBar PID and
+  its recognizer, polish and voice helper PIDs and parent relationships with
+  `ps -axo pid,ppid,etime,pcpu,rss,comm`. During the gated shutdown, confirm those
+  processes have exited before starting new helpers. If one survives, hold the relaunch
+  and proof. Recheck its PID, start time and executable against the old process, then
+  use the owner's normal shutdown procedure. If ownership is unclear or it persists,
+  stop and escalate. Never terminate by process name. Recheck after relaunch for a
+  second recognizer, polish or voice process left by the older VoiceBar before proving.
 - The candidate is installed at `/Applications/VoiceBar.app` through the M1's update gate
   (`src/update-gate-installer.ts COMMAND`, the way candidates 9 and 10 were installed), only
   at idle: no take, no read, no `rec`. Never rsync or unzip into `/Applications` by hand and
@@ -297,7 +324,7 @@ A driver-made proof cannot test this because the driver enables the tree itself
    - a `utf16_count` equal to the expected paragraph's length (one trailing newline from a
      triple-click is tolerated), which ties the capture to the paragraph without logging text;
    - exactly one `speak_text` command UUID since `start`, and it comes after the capture;
-   - exactly one new TTS history entry (`/tmp/voicelayer-history.json`), within 30 s of the
+   - exactly one new TTS history entry (`~/.local/state/voicelayer/media/voicelayer-history.json`), within 30 s of the
      capture.
 
    It stores hashes only, never the paragraph text (RULINGS 2026-10-18T02:53Z: request logs
@@ -309,7 +336,7 @@ Any failure means the release is NOT live. Fix forward; do not edit the proof.
 
 **Release vs test receipts.** A proof is a `release` receipt only when it is collected from
 the resident's real paths: `/Applications/VoiceBar.app`, the VoiceBar log and
-`/tmp/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
+`~/.local/state/voicelayer/media/voicelayer-history.json`. The `--app`, `--voicebar-log` and `--history-file`
 overrides work only under the bun test preload. Their proofs are `test` receipts, and the
 gate rejects those.
 

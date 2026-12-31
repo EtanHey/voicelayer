@@ -5,6 +5,9 @@ import type { SpeakArchiveContext } from "./speak-archive";
 import type { SpeechState } from "./speech-state";
 
 const liveArchives = new Map<string, LiveSpeechArchive>();
+// One shared durability wait gets a finite backoff budget. Exhaustion keeps
+// the writes and audio holds for explicit recovery and refuses update admission.
+const MAX_DURABILITY_RETRIES = 12;
 const deterministicWriteFailures = new Set(["CONFLICT", "FINALIZED", "INVALID_INPUT", "UNSAFE_PATH", "CORRUPT_METADATA"]);
 const writeFailureCodes = new Set([...deterministicWriteFailures, "IO_ERROR", "WRITE_UNCERTAIN", "SYNC_UNCERTAIN", "ARCHIVE_WORKER_FAILED", "ARCHIVE_IO_FAILED"]);
 
@@ -123,13 +126,14 @@ export class LiveSpeechArchive {
   }
   private async retryUntilDurable(): Promise<void> {
     let delay = 10;
-    for (;;) {
+    for (let retries = 0; ; retries++) {
       await this.settled();
       if (this.droppedWrite) throw Error("UPDATE_GATE_ARCHIVE_UNKNOWN");
       if (!this.failures.length) return;
+      if (retries >= MAX_DURABILITY_RETRIES) throw Error("UPDATE_GATE_ARCHIVE_UNKNOWN");
       await this.retryFailed();
       if (this.droppedWrite) throw Error("UPDATE_GATE_ARCHIVE_UNKNOWN");
-      if (!this.failures.length) continue;
+      if (!this.failures.length || retries + 1 === MAX_DURABILITY_RETRIES) continue;
       // Keep driving transient failures without a busy loop or another ingress.
       await new Promise<void>(resolve => {
         const ready = () => { clearTimeout(timer); this.durableWaiters.delete(ready); resolve(); };

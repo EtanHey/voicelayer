@@ -4,6 +4,42 @@ import AppKit
 import XCTest
 
 final class ReadyTimePasteTests: XCTestCase {
+    func testStopTimingOverlappingTakesFinishInReverseOrder() {
+        var clock = DictationTiming()
+        let a = "00000000-0000-4000-8000-000000000001"
+        let b = "00000000-0000-4000-8000-000000000002"
+        clock.begin(a, .init(.release, timestamp: 10_000_000, observed: 12_000_000))
+        clock.sent(a, 13_000_000)
+        clock.begin(b, .init(.press, timestamp: 20_000_000, observed: 21_000_000))
+        clock.sent(b, 25_000_000)
+        clock.finalReceived(a, 41_000_000)
+        clock.finalReceived(b, 44_000_000)
+        clock.inserting(b, 48_000_000)
+        clock.inserting(a, 52_000_000)
+        XCTAssertEqual(clock.finish(b, 60_000_000)?.line(.typed, characters: 9),
+            "dictation_latency take_id=\(b) trigger=press stop_sent_ms=5 final_ms=24 insert_start_ms=28 insert_return_ms=40 method=typed chars=9")
+        XCTAssertEqual(clock.finish(a, 65_000_000)?.line(.pasted, characters: 2),
+            "dictation_latency take_id=\(a) trigger=release stop_sent_ms=3 final_ms=31 insert_start_ms=42 insert_return_ms=55 method=pasted chars=2")
+        XCTAssertNil(clock.finish(a, 70_000_000))
+    }
+
+    func testStopTimingCancellationMissingAndReversedStages() {
+        let id = UUID().uuidString
+        var clock = DictationTiming()
+        for sent in [nil, 15, 25] as [UInt64?] {
+            clock.begin(id, .init(.button, observed: 10))
+            if let sent { clock.sent(id, sent) }
+            clock.finalReceived(id, 20)
+            clock.inserting(id, 30)
+            if sent == 15 { clock.retain([]) }
+            XCTAssertNil(clock.finish(id, 40))
+        }
+        for stamp in [0, 11, 500_000_011] as [UInt64] {
+            let seen: UInt64 = stamp == 11 ? 10 : 1_000_000_000
+            XCTAssertEqual(DictationTiming.Stop(.release, timestamp: stamp, observed: seen).time, seen)
+        }
+    }
+
     private final class App: NSRunningApplication, @unchecked Sendable {
         let name: String?
         let pid: pid_t
@@ -63,6 +99,81 @@ final class ReadyTimePasteTests: XCTestCase {
                 "delivery_id": id, "text": text])
         }
     }
+    func testDeliverySafetyShiftF5SwitchAfterActivation() throws {
+        let kit = Kit()
+        kit.front = App("com.apple.TextEdit", 10002)
+        kit.state.chromiumFamilyAppDetector = { _ in false }
+        kit.state.handleEvent(["type": "transcription", "text": "Synthetic single line"])
+        var pending: [() -> Void] = []
+        var activated: [pid_t] = []
+        var recipients: [pid_t] = []
+        kit.state.targetAppActivator = { activated.append($0.processIdentifier) }
+        kit.state.pasteScheduler = { _, work in pending.append(work) }
+        kit.state.textTypingHandler = { [unowned kit] _ in
+            recipients.append(kit.front?.processIdentifier ?? -1)
+            return true
+        }
+
+        kit.state.repasteLastTranscript(source: "shift_f5")
+        let activate = try XCTUnwrap(pending.popLast())
+        activate()
+        XCTAssertEqual(activated, [10002])
+        XCTAssertTrue(recipients.isEmpty)
+        let deliver = try XCTUnwrap(pending.popLast())
+        kit.front = App("test.other", 10003)
+        deliver()
+        XCTAssertEqual(recipients, [], "Global typing would reach the newly frontmost app")
+        XCTAssertEqual(kit.writes, [])
+    }
+
+    func testDeliverySafetyReplayRetainsDroppedRefusal() throws {
+        let kit = Kit(), id = try kit.start()
+        kit.state.chromiumFamilyAppDetector = { _ in false }
+        kit.front = nil
+        var dropped: [[String: Any]] = []
+        kit.state.sendCommand = { if $0["cmd"] as? String == "dictation_delivered" { dropped.append($0) } }
+        kit.final(id)
+        XCTAssertEqual(dropped.count, 1)
+        XCTAssertEqual(dropped.first?["take_id"] as? String, id)
+        XCTAssertEqual(dropped.first?["delivery_id"] as? String, id)
+        XCTAssertEqual(dropped.first?["outcome"] as? String, "not_inserted")
+
+        // The replacement connection replays the same final with a writable field now available.
+        kit.front = App("test.ready", 10002)
+        var replayed: [[String: Any]] = []
+        kit.state.sendCommand = { if $0["cmd"] as? String == "dictation_delivered" { replayed.append($0) } }
+        kit.final(id)
+        XCTAssertEqual(kit.writes, [])
+        XCTAssertEqual(kit.typed, [])
+        XCTAssertEqual(kit.state.latestDictationInsertionStatus, .notInserted)
+        XCTAssertEqual(replayed.count, 1)
+        XCTAssertEqual(replayed.first?["take_id"] as? String, id)
+        XCTAssertEqual(replayed.first?["delivery_id"] as? String, id)
+        XCTAssertEqual(replayed.first?["outcome"] as? String, "not_inserted")
+    }
+
+    func testDeliverySafetyOwnedTypingFailsBeforePosting() throws {
+        let kit = Kit(), id = try kit.start()
+        kit.front = App("com.apple.Terminal", 10004)
+        var attempts: [pid_t] = []
+        kit.state.ownedTextTypingHandler = { _, pid, matches in
+            XCTAssertTrue(matches())
+            attempts.append(pid)
+            return .failed
+        }
+        kit.final(id, text: "Synthetic single line")
+        XCTAssertEqual(attempts, [10004])
+        XCTAssertEqual(kit.writes, [])
+        XCTAssertEqual(kit.state.latestDictationInsertionStatus, .failed)
+        let receipts = kit.commands.filter { $0["cmd"] as? String == "dictation_delivered" }
+        XCTAssertEqual(receipts.count, 1)
+        XCTAssertEqual(receipts.first?["take_id"] as? String, id)
+        XCTAssertEqual(receipts.first?["delivery_id"] as? String, id)
+        let outcome = receipts.first?["outcome"] as? String
+        XCTAssertTrue(outcome == "not_inserted" || outcome == "unverified",
+            "A pre-post failure needs a daemon-recognized warning, got \(String(describing: outcome))")
+    }
+
     func testMovedDuringTranscriptionDeliversToReadyFocusExactlyOnce() throws {
         let kit = Kit(), id = try kit.start()
         kit.front = App("test.ready", 10002); kit.field = "ready"

@@ -153,21 +153,6 @@ public struct QueueItemState: Equatable {
     public var progress: Double
 }
 
-public enum CommandModePhase: String, Equatable {
-    case listening
-    case capturing
-    case applying
-    case fallback
-    case done
-    case error
-}
-
-public struct CommandModeState: Equatable {
-    public var phase: CommandModePhase
-    public var operation: String
-    public var prompt: String?
-}
-
 public struct ClipMarkerState: Equatable {
     public var id: String
     public var label: String
@@ -210,6 +195,8 @@ public struct DictationFocusedTargetEligibility {
     public let diagnosticDetails: [String: String]
     /// Revalidates the captured element's identity and eligibility before typing.
     public let matchesCurrentFocus: () -> Bool
+    /// Compares the list worker's candidate with the captured field before reading its value.
+    public var listTarget: (accepts: (AnyObject) -> Bool, isFocused: () -> Bool)?
 
     public init(
         processIdentifier: pid_t, role: String?, isEditable: Bool, isSecure: Bool,
@@ -1084,10 +1071,6 @@ public final class VoiceState {
         return queueItems.filter { !$0.isCurrent }.count
     }
 
-    public var commandModeState: CommandModeState? {
-        didSet { notifyPanelLayoutChangedIfNeeded(oldValue != commandModeState) }
-    }
-
     public var activeClipMarker: ClipMarkerState? {
         didSet { notifyPanelLayoutChangedIfNeeded(oldValue != activeClipMarker) }
     }
@@ -1139,10 +1122,18 @@ public final class VoiceState {
     private var recordStartLateRecoveryTask: Task<Void, Never>?
     private var transcribingStartedAt: Date?
     private var pendingIdleAfterAutoPasteCompletion = false
-    private var pendingRecoveredTranscriptionPaste = false
+    private var pendingLatestRetryID: String?
     private var historyRetranscriptionRequest = HistoryRetranscriptionRequest()
     /// Presentation-only, bounded in-memory observation; never persisted into the archive.
     public private(set) var historyRunLog = SettingsHistoryRunLog()
+    /// Failed saves belong to the retry that decoded them, never to the current recording or Paste Last.
+    struct UnsavedRecovery {
+        let takeID: String
+        let createdAt: Date?
+        let text: String
+    }
+    private(set) var unsavedRecoveries: [UnsavedRecovery] = []
+    private var receivedUnsavedRecoveryIDs: Set<String> = []
     private var canRecoverLateRecordStart = false
 
     public var isHistoryRetranscriptionPending: Bool {
@@ -1217,6 +1208,11 @@ public final class VoiceState {
     // recovered by a new app instance might already have been written before a
     // lost ack: retain it rather than dispatching a second attempt.
     private var locallyStartedDictationTakes: Set<String> = []
+    private var dictationTiming = DictationTiming()
+
+    public func dictationStopSent(_ id: String, at time: UInt64) {
+        dictationTiming.sent(id, time)
+    }
     private struct DeferredBarRecording {
         let takeID: String
         let pressToTalk: Bool
@@ -1224,6 +1220,7 @@ public final class VoiceState {
         var recorder: [String: Any]?
         var stopOnOpen = false
         var physicalStop = false
+        var awaitingOwnerReplay = false
     }
     private enum DeferredBarRecordingPhase {
         case queued(DeferredBarRecording)
@@ -1251,6 +1248,14 @@ public final class VoiceState {
     }
     private var recordingNotice: String?
     private var activeBarTakeID: String?
+    /// His takes the bar lost sight of together with their daemon: its connection went away, or another daemon took over.
+    /// That daemon may go on recording them, and he has not let go yet.
+    private var unseenTakeIDs: Set<String> = []
+    /// He let go of these, and no daemon has said that it heard so. One that says it is recording such a take is told.
+    /// The value preserves whether the stop came from the physical key.
+    private var owedStops: [String: Bool] = [:]
+    private var physicalStopTakeID: String?
+    private var timedOutStart: PendingIntent?
     public private(set) var displayedProcessingTakeID: String?
     public private(set) var isRecordingDrainPending = false
     /// A new press waits behind the take that is finishing. Never while an Ask records: there a press means the Ask.
@@ -1265,7 +1270,20 @@ public final class VoiceState {
     private var processingJobIDs: [String] = []
     private var historyJobIDs: Set<String> = []
     private var ownedPasteOperations: [UUID: (takeID: String, deliveryID: String, path: String?, text: String)] = [:]
-    private var completedDictationDeliveries: Set<String> = []
+    private enum DeliveryReceipt {
+        case delivered, notInserted, unverified
+
+        func command(takeID: String, deliveryID: String) -> [String: Any] {
+            var receipt = ["cmd": "dictation_delivered", "take_id": takeID, "delivery_id": deliveryID]
+            switch self {
+            case .delivered: break
+            case .notInserted: receipt["outcome"] = "not_inserted"
+            case .unverified: receipt["outcome"] = "unverified"
+            }
+            return receipt
+        }
+    }
+    private var completedDictationDeliveries: [String: DeliveryReceipt] = [:]
     public private(set) var processingTakeCount = 0 {
         didSet {
             // N1 review D2: the recording wing's earlier-take spinner slot follows the job count, which changes with
@@ -1342,7 +1360,6 @@ public final class VoiceState {
 
     /// Test seam for paste side effects. When set, bypasses system paste.
     public var pasteHandler: ((String) -> Bool)?
-    public var commandModeApplyHandler: ((String) -> CommandModeApplyResult)?
 
     /// Delay before sending Cmd+V after activating the target app.
     public var pasteConfirmationDelay: TimeInterval = 0.25
@@ -1371,7 +1388,7 @@ public final class VoiceState {
     /// pasteboard. Printable text only, line breaks as Shift+Return; see
     /// `SynthesizedTyping`. Returns false when nothing was posted (e.g.
     /// Accessibility not granted). See the AIDEV-NOTE at the paste call site.
-    public var listTypingHandler: ((String, pid_t, @escaping (ListDeliveryMachine.Outcome) -> Void) -> Void)?
+    public var listTypingHandler: ((String, pid_t, DictationFocusedTargetEligibility?, @escaping (ListDeliveryMachine.Outcome) -> Void) -> Void)?
     public var listDeliveryActive: () -> Bool = { false }
     public var drainListDelivery: (() -> Void)?
     public var closeListDelivery: (() -> Void)?
@@ -1833,6 +1850,9 @@ public final class VoiceState {
 
     // MCP/Ask takes can need minutes of chunked STT, just like bar and History takes.
     public var transcriptionTimeout: Duration = .seconds(900)
+    @ObservationIgnored var transcriptionSleep: @MainActor (Duration) async throws -> Void = {
+        try await Task.sleep(for: $0)
+    }
     public var barInitiatedTranscriptionTimeout: Duration = .seconds(900)
     public var barInitiatedSafetyTimeout: Duration = .seconds(3660)
     public var recordStartAckTimeout: Duration = .seconds(2)
@@ -1850,7 +1870,9 @@ public final class VoiceState {
     private var acceptedTakeID: String?
     private var acceptedTakeLimit: Task<Void, Never>?
     /// He is told about a dictation that became a file as soon as nothing else has the bar.
-    private var keptDictationNotice: (message: String, seconds: TimeInterval)?
+    private var keptDictationNotice: (message: String, seconds: TimeInterval)? { didSet { unansweredTakeID = nil } }
+    /// The take that notice is about, when all it says is that no daemon answered. One may still turn out to have it.
+    private var unansweredTakeID: String?
     public var recordStartLateRecoveryWindow: Duration = .seconds(10)
     public var recordingIdleFinalTranscriptGrace: Duration = .seconds(2)
 
@@ -2360,6 +2382,48 @@ public final class VoiceState {
         sendCommand?(["cmd": "health"])
     }
 
+    /// He let go of a take the bar does not show as the one being recorded. It ends by its own id: here at once, with its
+    /// tail, and at the daemon as soon as one says that it has it. Nothing else ends. Returns whether it had yet to end.
+    @discardableResult
+    public func endTake(_ takeID: String) -> Bool {
+        if deferredRecordingTakeID == takeID {
+            guard !deferredTakeHasEnded else { return false }
+            stop(physicalPress: true, theAsk: false)
+            return true
+        }
+        pressRecording?.finish(takeID: takeID, keepsTail: true)
+        let isAskedFor = stoppingBarTakeID != takeID && ((microphoneTakeID == takeID && !isRecordingDrainPending) ||
+            acceptedTakeID == takeID || (pendingIntent?.command == .record && activeBarTakeID == takeID))
+        guard unseenTakeIDs.remove(takeID) != nil || isAskedFor else { return false }
+        if locallyStartedDictationTakes.contains(takeID), let stop = DictationTiming.hotkey {
+            dictationTiming.begin(takeID, stop)
+        }
+        owedStops[takeID] = true
+        if isAskedFor || timedOutStart?.takeID == takeID { stoppingBarTakeID = takeID }
+        sendOwedStop(takeID)
+        return true
+    }
+
+    /// Whether this take is still being recorded although the bar may not show it, so the press that unlocks it ends it.
+    public func stillRecords(_ takeID: String) -> Bool {
+        if deferredRecordingTakeID == takeID { return !deferredTakeHasEnded }
+        if microphoneTakeID == takeID { return !isRecordingDrainPending } // Something else is on screen over it.
+        return unseenTakeIDs.contains(takeID) && pressRecording?.holds(takeID: takeID) == true
+    }
+
+    /// To the connection this take belongs to. Without one it stays owed.
+    private func sendOwedStop(_ takeID: String) {
+        guard let physical = owedStops[takeID] else { return }
+        sendCommand?(["cmd": "stop", "scope": "capture", "take_id": takeID, "physical_press": physical, "id": UUID().uuidString])
+    }
+
+    /// The connection to the daemon that was asked for this take is gone or replaced.
+    private func loseSight(of takeID: String?, ended: Bool = false) {
+        guard let takeID, takeID != queuedRecordingTakeID, owedStops[takeID] == nil else { return }
+        if ended || takeID == stoppingBarTakeID { owedStops[takeID] = physicalStopTakeID == takeID }
+        else { unseenTakeIDs.insert(takeID) }
+    }
+
     /// Ends what he sees. While an Ask records beside a take of his that nobody has fetched, that is the Ask. Only letting
     /// go of the key (or the press that unlocks it) still means his own take, until that one has been stopped.
     public func stop(physicalPress: Bool = false) {
@@ -2371,6 +2435,11 @@ public final class VoiceState {
         supersedePendingSpeechSeek()
         // His own take ends beside the Ask, which goes on and stays on screen.
         let besideTheAsk = isAskCapture && !theAsk && (deferredRecordingTakeID ?? activeBarTakeID) != nil
+        let target = theAsk ? microphoneTakeID : besideTheAsk ? activeBarTakeID : microphoneTakeID ?? activeBarTakeID
+        if !theAsk, let id = deferredRecordingTakeID ?? target, locallyStartedDictationTakes.contains(id) {
+            let stop = physicalPress ? (DictationTiming.hotkey ?? .init(.release)) : DictationTiming.Stop(.button)
+            dictationTiming.begin(id, stop)
+        }
         if !theAsk, let deferred = deferredBarRecording {
             // He let go now, whenever the daemon gets to this take.
             if let deferredRecordingTakeID { pressRecording?.finish(takeID: deferredRecordingTakeID, keepsTail: true) }
@@ -2397,7 +2466,7 @@ public final class VoiceState {
         let retainsReadQueue = stopRetainsReadQueue && shouldExitInterruptedPlayback && readQueueCount > 0
         var payload: [String: Any] = ["cmd": "stop"]
         if shouldShowTranscribing { payload["scope"] = "capture" }
-        if let takeID = theAsk ? microphoneTakeID : besideTheAsk ? activeBarTakeID : microphoneTakeID ?? activeBarTakeID {
+        if let takeID = target {
             payload["take_id"] = takeID
             stoppingBarTakeID = takeID
             isRecordingDrainPending = true
@@ -2407,6 +2476,7 @@ public final class VoiceState {
         if physicalPress, shouldShowTranscribing, barInitiatedRecording,
            !remoteOwnedRecording, recordingMode == "ptt" {
             payload["physical_press"] = true
+            physicalStopTakeID = payload["take_id"] as? String
         }
         if shouldExitInterruptedPlayback {
             payload["playback_elapsed_ms"] = playbackElapsedMilliseconds()
@@ -2445,7 +2515,7 @@ public final class VoiceState {
         pendingIntent = nil
         errorMessage = nil
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         clearHistoryRetranscriptionRequest(removeSuppression: true)
         clearRecordStartLateRecovery(clearPasteTarget: false)
         keepsPasteFlowEnvelope = false
@@ -2537,7 +2607,7 @@ public final class VoiceState {
         recordingIdleCleanupTask?.cancel()
         recordStartAckTimeoutTask?.cancel()
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         clearHistoryRetranscriptionRequest(removeSuppression: true)
         clearRecordStartLateRecovery(clearPasteTarget: false)
         keepsPasteFlowEnvelope = false
@@ -2653,7 +2723,7 @@ public final class VoiceState {
         MainActor.assumeIsolated {
             if !isConnected { return .unavailable("VoiceLayer is disconnected") }
             if nativeUpdateGate?.permitsNewVoice() == false { return .unavailable("An update owns VoiceBar") }
-            if hideDisabledReason != nil || pendingRecoveredTranscriptionPaste {
+            if hideDisabledReason != nil || pendingLatestRetryID != nil {
                 return .unavailable("Finish or cancel the current take and re-transcription first")
             }
             if mode == .speaking || isPlaybackPaused || isPlaybackPreparing || isAskCapture || historyPlayback.isVoiceBusy {
@@ -2670,7 +2740,6 @@ public final class VoiceState {
 
     public func retranscribeLastCapture() {
         guard historyRetranscriptionAvailability.isEnabled else { return }
-        pendingRecoveredTranscriptionPaste = true
         sendIntent(
             command: .retranscribeLast,
             payload: ["cmd": "retranscribe_last"]
@@ -2737,7 +2806,7 @@ public final class VoiceState {
         recordingIdleCleanupTask?.cancel()
         recordStartAckTimeoutTask?.cancel()
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         clearHistoryRetranscriptionRequest(removeSuppression: true)
         clearRecordStartLateRecovery(clearPasteTarget: false)
         keepsPasteFlowEnvelope = true
@@ -3438,7 +3507,10 @@ public final class VoiceState {
             "hasCapturedInsertion": boolString(recordStartInsertionHandler != nil),
             "source": source,
         ])
-        if source == "shift_f5", let current = frontmostAppProvider(),
+        let target = source == "shift_f5"
+            ? frontmostAppProvider()
+            : resolvedPasteTarget(forRepaste: true, useSettingsHistoryTarget: usesSettingsHistoryTarget)
+        if source == "shift_f5", let current = target,
            current.processIdentifier == ProcessInfo.processInfo.processIdentifier,
            current.bundleIdentifier == Bundle.main.bundleIdentifier {
             // The focused Settings editor belongs to us; a previous external
@@ -3446,15 +3518,26 @@ public final class VoiceState {
             pasteIntoReadyFocus(reusableText, operationID: nil)
             return
         }
+        // Manual terminal recovery intentionally follows focus. Other Shift+F5
+        // targets stay pinned through activation and the final key batch.
+        var matchesShortcutTarget: (() -> Bool)?
+        if source == "shift_f5", let target, !TerminalPasteTargets.isTerminal(target.bundleIdentifier) {
+            let pid = target.processIdentifier
+            let bundle = target.bundleIdentifier
+            let matchesField = dictationTargetIdentityProvider()
+            matchesShortcutTarget = { [weak self] in
+                guard let front = self?.frontmostAppProvider(), front.processIdentifier == pid,
+                      front.bundleIdentifier == bundle else { return false }
+                return matchesField?() ?? true
+            }
+        }
         pasteTranscript(
             reusableText,
-            for: resolvedPasteTarget(
-                forRepaste: true,
-                useSettingsHistoryTarget: usesSettingsHistoryTarget
-            ),
+            for: target,
             plan: .repaste,
             allowAXInsertion: usesSettingsHistoryTarget,
-            requiresEditableTarget: source != "shift_f5"
+            requiresEditableTarget: source != "shift_f5",
+            matchesShortcutTarget: matchesShortcutTarget
         )
     }
 
@@ -3475,7 +3558,20 @@ public final class VoiceState {
     /// didn't land (CodeRabbit on #161).
     @discardableResult
     public func copyTranscript(_ text: String) -> Bool {
-        let reusableText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        writeTranscriptToPasteboard(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func copyUnsavedRecovery(takeID: String) {
+        guard let index = unsavedRecoveries.firstIndex(where: { $0.takeID == takeID }) else { return }
+        let recovery = unsavedRecoveries.remove(at: index)
+        // Keep the exact final, including whitespace, until the write is confirmed.
+        if !writeTranscriptToPasteboard(recovery.text) {
+            unsavedRecoveries.insert(recovery, at: min(index, unsavedRecoveries.count))
+            showConfirmation("Copy failed. Try again.", duration: 5)
+        }
+    }
+
+    private func writeTranscriptToPasteboard(_ reusableText: String) -> Bool {
         guard !reusableText.isEmpty else { return false }
         pasteboardWriter(reusableText)
         guard pasteboardStringProvider() == reusableText else {
@@ -3506,6 +3602,12 @@ public final class VoiceState {
 
     public func removeVocabularyAlias(_ alias: STTVocabularyAliasPreview) {
         sendCommand?(STTVocabularyCommandPayload.removeAlias(alias))
+        sendCommand?(STTVocabularyCommandPayload.list())
+    }
+
+    public func renameVocabularyTerm(_ edit: DictionaryTermEdit) {
+        guard let payload = STTVocabularyCommandPayload.renameTerm(edit) else { return }
+        sendCommand?(payload)
         sendCommand?(STTVocabularyCommandPayload.list())
     }
 
@@ -3574,7 +3676,7 @@ public final class VoiceState {
         didLogFirstRecordingAudioLevel = false
         captureLive = false
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         if !supportsRecordingJobs { clearHistoryRetranscriptionRequest(removeSuppression: false) }
         clearRecordStartLateRecovery(clearPasteTarget: true)
         keepsPasteFlowEnvelope = false
@@ -3689,8 +3791,15 @@ public final class VoiceState {
     }
 
     /// The daemon was asked for this take and no daemon will come for it any more: nothing here waits for it.
-    private func forgetSentTake(_ takeID: String) {
-        locallyStartedDictationTakes.remove(takeID)
+    private func forgetSentTake(_ takeID: String, awaitingOwnerReplay: Bool = false) {
+        // Release the waiting slot immediately. The next jobs snapshot decides whether
+        // an opening take survived the disconnect and still owns its delivery.
+        if !awaitingOwnerReplay {
+            locallyStartedDictationTakes.remove(takeID)
+            dictationTiming.retain(locallyStartedDictationTakes)
+        }
+        unseenTakeIDs.remove(takeID)
+        owedStops[takeID] = nil
         if case let .opening(request) = deferredBarRecording, request.takeID == takeID { deferredBarRecording = nil }
         if acceptedTakeID == takeID { acceptedTakeID = nil }
         if heldSoundTakeID == takeID {
@@ -3706,14 +3815,32 @@ public final class VoiceState {
     }
 
     /// The daemon that was asked for a waiting take is gone or replaced, and it never said that its microphone was open. Nobody
-    /// answers for it any more. It is not sent again: the old daemon may have begun it. VoiceBar's own sound of it is kept by
-    /// the recorder, which then says so; without one, nothing was recorded. Returns whether there was such a take.
+    /// answers for it any more. It is not sent again: the old daemon may have begun it, so his release of it is still owed.
+    /// VoiceBar's own sound of it is kept by the recorder, which then says so. Returns whether there was such a take.
     private func giveUpUnconfirmedStart() -> Bool {
         guard case let .opening(request) = deferredBarRecording else { return false }
-        forgetSentTake(request.takeID)
+        forgetSentTake(request.takeID, awaitingOwnerReplay: request.awaitingOwnerReplay)
+        if request.stopOnOpen {
+            // Its original socket may still be connected. Keep the stop for replay if it isn't.
+            owedStops[request.takeID] = request.physicalStop
+            sendOwedStop(request.takeID)
+        } else { loseSight(of: request.takeID) }
         if pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
-        if request.recorder == nil { keptDictationNotice = (Self.keptNotice(hasSound: false).message, 10) } // He spoke this one.
+        if request.recorder == nil { tellNobodyAnswered(for: request.takeID) }
         return true
+    }
+
+    /// The old daemon may still report this recording.
+    private func tellNobodyAnswered(for takeID: String) {
+        keptDictationNotice = ("VoiceLayer hasn’t confirmed whether recording started.", 10)
+        unansweredTakeID = takeID
+    }
+
+    /// The first take after a quiet bar is not a waiting one, but its `record` can go unanswered in the same way.
+    private func tellAboutUnansweredFirstTake() {
+        guard case nil = deferredBarRecording, pendingIntent?.command == .record, heldSoundTakeID == nil,
+              let activeBarTakeID, microphoneTakeID != activeBarTakeID else { return }
+        tellNobodyAnswered(for: activeBarTakeID)
     }
 
     /// He has ended this take, and the daemon's microphone is not in it: nothing more has to finish before the next one.
@@ -3757,6 +3884,7 @@ public final class VoiceState {
     private func dropWaitingTake(_ request: DeferredBarRecording) {
         deferredBarRecording = nil
         locallyStartedDictationTakes.remove(request.takeID)
+        dictationTiming.retain(locallyStartedDictationTakes)
         activeBarTakeID = nil
         barInitiatedRecording = false
         barInitiatedTimeout?.cancel()
@@ -3786,11 +3914,54 @@ public final class VoiceState {
         if request.stopOnOpen { stop(physicalPress: request.physicalStop, theAsk: false) }
     }
 
+    /// A daemon says which takes it has, perhaps after a lost connection. It never heard of what he did meanwhile.
+    private func settleLostTakes(_ jobs: [[String: Any]]) {
+        guard !unseenTakeIDs.isEmpty || !owedStops.isEmpty else { return }
+        for job in jobs {
+            guard let takeID = job["take_id"] as? String, unseenTakeIDs.contains(takeID) || owedStops[takeID] != nil else { continue }
+            if timedOutStart?.takeID == takeID { timedOutStart = nil }
+            if unansweredTakeID == takeID { keptDictationNotice = nil } // It was recorded after all.
+            unseenTakeIDs.remove(takeID) // The bar shows it again.
+            guard owedStops[takeID] != nil else { continue }
+            if job["phase"] as? String != "capturing" { owedStops[takeID] = nil }
+            else if takeID == microphoneTakeID, stoppingBarTakeID != takeID { stoppingBarTakeID = takeID; sendOwedStop(takeID) }
+        }
+    }
+
+    /// What a daemon that was replaced may still tell: results, its own reading, and the end of an Ask that is on screen.
+    /// Which take is being recorded is the new daemon's word alone.
+    private func withoutCapture(_ event: [String: Any]) -> [String: Any]? {
+        let hisTakeHasTheBar = activeCaptureTakeID != nil || pendingIntent?.command == .record
+        switch event["type"] as? String {
+        case "state":
+            if hisTakeHasTheBar || event["recording_jobs"] != nil || event["take_id"] != nil { return nil }
+            switch event["state"] as? String {
+            case "recording": return nil
+            case "transcribing": return remoteOwnedRecording ? event : nil
+            case "idle" where event["source"] as? String != "playback": return remoteOwnedRecording || mode == .speaking ? event : nil
+            default: return event
+            }
+        case "audio_level", "mic_disconnected":
+            return remoteOwnedRecording && !hisTakeHasTheBar ? event : nil
+        case "error" where event["take_id"] == nil && event["source"] == nil && hisTakeHasTheBar:
+            return nil
+        case "transcription" where event["take_id"] == nil && hisTakeHasTheBar &&
+            (event["partial"] as? Bool == true || (event["text"] as? String ?? "").isEmpty): // It has no words to deliver.
+            return nil
+        default:
+            return event.filter { !["recording_jobs", "mic_take_id", "processing_count", "capture_error"].contains($0.key) }
+        }
+    }
+
     /// Snapshots project all owners. A result's take identity never becomes the current capture.
     private func handleOwnedRecordingEvent(_ event: [String: Any], type: String) -> Bool {
         if let jobs = event["recording_jobs"] as? [[String: Any]] {
             supportsRecordingJobs = true
             let histories = Set(jobs.filter { $0["kind"] as? String == "history" }.compactMap { $0["take_id"] as? String })
+            // A silent or cancelled retry can finish without a transcription event.
+            if let id = pendingLatestRetryID, historyJobIDs.contains(id), !histories.contains(id) {
+                pendingLatestRetryID = nil
+            }
             if !historyJobIDs.isEmpty, histories.isEmpty { clearHistoryRetranscriptionRequest(removeSuppression: false) }
             historyJobIDs = histories
             processingJobIDs = jobs.compactMap { job in
@@ -3805,6 +3976,7 @@ public final class VoiceState {
             }
             microphoneTakeID = event["mic_take_id"] as? String
             if microphoneTakeID != nil, microphoneTakeID == acceptedTakeID { acceptedTakeID = nil }
+            settleLostTakes(jobs)
             isRecordingDrainPending = microphoneTakeID != nil && (microphoneTakeID == stoppingBarTakeID ||
                 jobs.contains { $0["take_id"] as? String == microphoneTakeID && $0["phase"] as? String == "draining" })
             if microphoneTakeID == nil { stoppingBarTakeID = nil }
@@ -3817,6 +3989,7 @@ public final class VoiceState {
                pendingIntent?.command != .record, deferredRecordingTakeID != activeBarTakeID { self.activeBarTakeID = nil }
             let ids = Set(jobs.compactMap { $0["take_id"] as? String })
             locallyStartedDictationTakes.formIntersection(ids.union([activeBarTakeID].compactMap { $0 }))
+            dictationTiming.retain(locallyStartedDictationTakes)
             startQueuedRecordingIfCaptureReleased()
             if type == "state" {
                 if let deferredID = deferredRecordingTakeID {
@@ -3828,9 +4001,8 @@ public final class VoiceState {
                     return true
                 }
                 // The detailed mic-open event still owns capture_id, levels and device-loss observation.
-                if event["take_id"] as? String == microphoneTakeID, event["mode"] != nil {
-                    return false
-                }
+                if let microphoneTakeID, event["take_id"] as? String == microphoneTakeID, event["mode"] != nil,
+                   owedStops[microphoneTakeID] == nil { return false } // One he has let go of does not look like a recording.
                 if microphoneTakeID != nil {
                     if isRecordingDrainPending { enterTranscribingMode() }
                     else if mode != .recording { mode = .recording; onModeChange?(.recording) }
@@ -3856,27 +4028,46 @@ public final class VoiceState {
             }
             return true
         }
+        // A copy-only result must never fall through to the legacy auto-paste handler.
+        if type == "transcription", let recovery = event["unsaved_recovery"] as? [String: Any] {
+            guard event["job_kind"] as? String == "history", event["partial"] as? Bool != true,
+                  let takeID = event["take_id"] as? String, !takeID.isEmpty,
+                  let text = event["text"] as? String, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  receivedUnsavedRecoveryIDs.insert(takeID).inserted else { return true }
+            let date = (recovery["created_at"] as? String).flatMap(SettingsArchiveScanner.parseISODate)
+            let index = unsavedRecoveries.firstIndex { ($0.createdAt ?? .distantPast) <= (date ?? .distantPast) }
+            unsavedRecoveries.insert(UnsavedRecovery(takeID: takeID, createdAt: date, text: text),
+                                     at: index ?? unsavedRecoveries.endIndex)
+            // The queue's processing → idle snapshots can clear the storage warning before it draws.
+            if mode == .error, historyJobIDs.contains(takeID), microphoneTakeID == nil, let errorMessage {
+                showConfirmation(errorMessage, duration: 5)
+            }
+            return true
+        }
         guard let takeID = event["take_id"] as? String, let kind = event["job_kind"] as? String else { return false }
         if type == "transcription", event["partial"] as? Bool == true {
             if takeID == microphoneTakeID { transcript = event["text"] as? String ?? "" }
             return true
         }
         if type == "transcription", event["partial"] as? Bool != true, let text = event["text"] as? String {
+            let received = DispatchTime.now().uptimeNanoseconds
             let path = event["recording_path"] as? String
             let createdAt = (event["recording_created_at"] as? String).flatMap(SettingsArchiveScanner.parseISODate)
             let latest = event["recording_is_latest"] as? Bool == true
             if kind == "history" {
+                if takeID == pendingLatestRetryID { pendingLatestRetryID = nil }
                 rememberRecentTranscription(text, recordingPath: path, isArchiveRecovery: true,
                     insertingWhenAbsent: createdAt != nil, recordingCreatedAt: createdAt, recordingIsLatest: latest)
                 if let path { historyRetranscriptionRequest.finish(path: path); onHistoryArchiveChange?(path) }
                 return true
             }
             guard let deliveryID = event["delivery_id"] as? String else { return true }
-            if completedDictationDeliveries.contains(deliveryID) {
-                sendCommand?(["cmd": "dictation_delivered", "take_id": takeID, "delivery_id": deliveryID])
+            if let receipt = completedDictationDeliveries[deliveryID] {
+                sendCommand?(receipt.command(takeID: takeID, deliveryID: deliveryID))
                 return true
             }
             if ownedPasteOperations.values.contains(where: { $0.deliveryID == deliveryID }) { return true }
+            dictationTiming.finalReceived(takeID, received)
             let operationID = UUID()
             ownedPasteOperations[operationID] = (takeID, deliveryID, path, text)
             // Claim before History/observer callbacks can reenter with this final.
@@ -3907,7 +4098,14 @@ public final class VoiceState {
         if type == "error" {
             pressRecording?.finish(takeID: takeID, keepsTail: true) // The daemon has given it up.
             let message = event["message"] as? String ?? "Transcription failed. Audio saved."
-            if let waiting = deferredRecordingTakeID, waiting != takeID {
+            if kind == "history", takeID == pendingLatestRetryID {
+                // Keep the retry failure visible without putting the recorder into error mode.
+                pendingLatestRetryID = nil
+                showConfirmation(message, duration: 5.0)
+                return true
+            }
+            let askedFor = deferredRecordingTakeID ?? (pendingIntent?.command == .record ? activeBarTakeID : nil)
+            if let askedFor, askedFor != takeID {
                 showConfirmation(message, duration: 4) // The bar goes on saying what is being recorded.
             } else if microphoneTakeID == nil || microphoneTakeID == takeID {
                 failTranscription(message: message)
@@ -3935,8 +4133,13 @@ public final class VoiceState {
 
     public func handleEvent(
         _ event: [String: Any],
-        playbackAmplitude: PlaybackAmplitudeEnvelope? = nil
+        playbackAmplitude: PlaybackAmplitudeEnvelope? = nil,
+        fromReplacedDaemon: Bool = false
     ) {
+        if fromReplacedDaemon {
+            if let rest = withoutCapture(event) { handleEvent(rest, playbackAmplitude: playbackAmplitude) }
+            return
+        }
         guard let type = event["type"] as? String else { return }
         // A stopped legacy capture no longer delays Quit after settlement, failure,
         // or replacement. Failure/disconnect is not archive proof; the raw WAV remains.
@@ -4122,7 +4325,7 @@ public final class VoiceState {
                 selectionReadIsPreparing = isPreparing
                 selectionReadHash = event["text_hash"] as? String
                 pendingIdleAfterAutoPasteCompletion = false
-                pendingRecoveredTranscriptionPaste = false
+                pendingLatestRetryID = nil
                 clearHistoryRetranscriptionRequest(removeSuppression: false)
                 clearRecordStartLateRecovery(clearPasteTarget: true)
                 transcribingStartedAt = nil
@@ -4305,7 +4508,7 @@ public final class VoiceState {
                 }
                 clearRecordStartLateRecovery(clearPasteTarget: false)
                 pendingIdleAfterAutoPasteCompletion = false
-                pendingRecoveredTranscriptionPaste = false
+                pendingLatestRetryID = nil
                 if !supportsRecordingJobs { clearHistoryRetranscriptionRequest(removeSuppression: false) }
                 transcribingStartedAt = nil
                 transcribingStatusText = nil
@@ -4635,14 +4838,11 @@ public final class VoiceState {
                 refreshModelsBusy()
             }
 
-        case "command_mode":
-            handleCommandModeEvent(event)
-
         case "mic_disconnected":
             // MICDROP2: say it now, and again in place of this dictation's paste confirmation so the
             // notice is the last thing the pill shows. Presentation only: the capture already ended.
             let notice = MicDisconnectFeedback.pill(atMs: (event["at_ms"] as? NSNumber)?.intValue ?? 0)
-            pendingMicDisconnectNotice = notice
+            pendingMicDisconnectNotice = (event["take_id"] as? String, notice)
             showConfirmation(notice, duration: Self.micDisconnectNoticeSeconds)
 
         case "archive_metadata_updated":
@@ -4677,7 +4877,7 @@ public final class VoiceState {
             if shouldShowError {
                 transcriptionTimeoutTask?.cancel()
                 recordStartAckTimeoutTask?.cancel()
-                pendingRecoveredTranscriptionPaste = false
+                pendingLatestRetryID = nil
                 clearHistoryRetranscriptionRequest(removeSuppression: true)
             }
             // AIDEV-NOTE: NEVER reset barInitiatedRecording on error.
@@ -4761,6 +4961,8 @@ public final class VoiceState {
     }
 
     private func resetRecordingJobConnectionState() {
+        loseSight(of: microphoneTakeID)
+        loseSight(of: activeBarTakeID, ended: deferredTakeHasEnded && activeBarTakeID == deferredRecordingTakeID)
         supportsRecordingJobs = false
         microphoneTakeID = nil
         activeBarTakeID = deferredRecordingTakeID
@@ -4778,7 +4980,11 @@ public final class VoiceState {
         askedDaemonIsCurrent = false
         acceptedTakeID = nil
         let gaveUpStart = giveUpUnconfirmedStart()
-        let hadOwnedWork = gaveUpStart || microphoneTakeID != nil || !processingJobIDs.isEmpty
+        // One the old daemon was asked for: its answer decides nothing here any more.
+        let lostTake = activeBarTakeID != nil && activeBarTakeID != queuedRecordingTakeID
+        tellAboutUnansweredFirstTake()
+        if lostTake, pendingIntent?.command == .record { pendingIntent = nil; recordStartAckTimeoutTask?.cancel() }
+        let hadOwnedWork = gaveUpStart || lostTake || microphoneTakeID != nil || !processingJobIDs.isEmpty
         resetRecordingJobConnectionState()
         if hadOwnedWork { enterIdleState(clearQueue: false) }
     }
@@ -4786,6 +4992,11 @@ public final class VoiceState {
     public func setConnectionStatus(_ connected: Bool) {
         quitAwaitingLegacyArchive = false
         let previous = isConnected
+        if previous, !connected, case .opening(var request) = deferredBarRecording {
+            request.awaitingOwnerReplay = true
+            deferredBarRecording = .opening(request)
+        }
+        if !connected, previous { tellAboutUnansweredFirstTake() }
         if !connected || !previous { resetRecordingJobConnectionState() }
         if !connected { readsPressRecorder = false }
         isConnected = connected
@@ -4815,9 +5026,13 @@ public final class VoiceState {
         onConnectionChange?(connected)
         if !connected {
             // The bar says disconnected, so nothing records: what he said becomes a file for the archive.
-            pressRecording?.keepUnfetched()
+            let kept = pressRecording?.keepUnfetched() ?? [:]
+            if kept.values.contains(.kept) || kept.values.contains(.silent) {
+                keptDictationNotice = Self.keptNotice(hasSound: kept.values.contains(.kept)) // Told once the bar is back.
+            }
             if case let .queued(request) = deferredBarRecording, request.recorder != nil { dropWaitingTake(request) }
             _ = giveUpUnconfirmedStart()
+            kept.keys.forEach { unseenTakeIDs.remove($0); owedStops[$0] = nil } // No daemon can have these.
             heldSoundTakeID = nil
             acceptedTakeID = nil
         }
@@ -4854,7 +5069,7 @@ public final class VoiceState {
         recordStartAckTimeoutTask?.cancel()
         clearRecordStartLateRecovery(clearPasteTarget: false)
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         clearHistoryRetranscriptionRequest(removeSuppression: true)
         keepsPasteFlowEnvelope = false
         transcribingStartedAt = nil
@@ -5270,8 +5485,9 @@ public final class VoiceState {
         let baseTimeout = usesExtendedTimeout ? barInitiatedTranscriptionTimeout : transcriptionTimeout
         let knownAudioMs = [lastCaptureDurationMs, daemonSttAudioMs].compactMap { $0 }.max()
         let timeout = Self.transcriptionWait(base: baseTimeout, captureDurationMs: knownAudioMs)
+        let sleep = transcriptionSleep
         transcriptionTimeoutTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: timeout)
+            try? await sleep(timeout)
             guard let self, !Task.isCancelled, mode == .transcribing else { return }
             failTranscription(message: "Transcription timed out while waiting for the result.")
         }
@@ -5568,12 +5784,12 @@ public final class VoiceState {
                 && !supersededRemoteTranscriptPending
                 && !rewritesArchivedRecording
         let shouldPasteRecoveredTranscription =
-            pendingRecoveredTranscriptionPaste
+            pendingLatestRetryID != nil
                 && !remoteCaptureBlocksPaste
                 && !rewritesArchivedRecording
         let normalizedRecordingPath = recordingPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cardIsThisDictation = !rewritesArchivedRecording && !remoteCaptureBlocksPaste
-            && (barInitiatedRecording || pendingRecoveredTranscriptionPaste)
+            && (barInitiatedRecording || pendingLatestRetryID != nil)
             && recentTranscriptionEntries.first?.text == text.trimmingCharacters(in: .whitespacesAndNewlines)
             && recentTranscriptionEntries.first?.recordingPath == (normalizedRecordingPath?.isEmpty == false
                 ? normalizedRecordingPath : nil)
@@ -5584,7 +5800,7 @@ public final class VoiceState {
             latestDictationInsertionStatus = shouldAutoPaste || shouldPasteRecoveredTranscription
                 ? .pending : .notInserted
         }
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         if wasHistoryRetranscription, let recordingPath {
             historyRetranscriptionRequest.finish(path: recordingPath)
         }
@@ -5636,7 +5852,7 @@ public final class VoiceState {
         recordingIdleCleanupTask?.cancel()
         recordStartAckTimeoutTask?.cancel()
         pendingIdleAfterAutoPasteCompletion = false
-        pendingRecoveredTranscriptionPaste = false
+        pendingLatestRetryID = nil
         clearHistoryRetranscriptionRequest(removeSuppression: true)
         clearRecordStartLateRecovery(clearPasteTarget: false)
         keepsPasteFlowEnvelope = false
@@ -5680,7 +5896,8 @@ public final class VoiceState {
     /// Final-text arrival is the selection boundary. No activation/timer hop may
     /// choose a later cursor, and a possibly applied write is never retried.
     /// List delivery captures/reads/checks on its worker before any legacy AX insertion path.
-    private func beginListDelivery(_ text: String, app: NSRunningApplication?, operationID: UUID?, declined: @escaping () -> Void) -> Bool {
+    private func beginListDelivery(_ text: String, app: NSRunningApplication?, operationID: UUID?,
+                                   eligibility: DictationFocusedTargetEligibility?, declined: @escaping () -> Void) -> Bool {
         guard let app, let listTypingHandler else { return false }
         let bundle = app.bundleIdentifier ?? ""
         guard TerminalPasteTargets.isTerminal(bundle) || Self.richHostTypingBundleIdentifiers.contains(bundle) || chromiumFamilyAppDetector(app) else { return false }
@@ -5690,15 +5907,17 @@ public final class VoiceState {
         lastPasteTargetApp = app
         let path = operationID.flatMap { ownedPasteOperations[$0]?.path }
         let started = ProcessInfo.processInfo.systemUptime
-        listTypingHandler(deliveredText, app.processIdentifier) { [weak self] result in
+        listTypingHandler(deliveredText, app.processIdentifier, eligibility) { [weak self] result in
             guard let self else { return }
+            let returned = DispatchTime.now().uptimeNanoseconds
             self.logDiagnostic("list_aware=completion", details: ["waited_ms": String(Int((ProcessInfo.processInfo.systemUptime - started) * 1000))])
             switch result {
             case .declined: declined()
             case .posted:
-                self.finishPasteConfirmation(outcome: .typed, text: deliveredText, operationID: operationID, showsTerminalTranscript: TerminalPasteTargets.isTerminal(bundle))
+                self.finishPasteConfirmation(outcome: .typed, text: deliveredText, operationID: operationID, showsTerminalTranscript: TerminalPasteTargets.isTerminal(bundle), returned: returned)
             case .refused:
-                self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
+                self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
+                    refusalNote: Self.refusalNote(for: eligibility))
             case let .partial(delivered, remaining):
                 self.finishPasteConfirmation(outcome: .unverified, text: text, operationID: operationID)
                 if let path { self.noteOwnedDelivery(path: path, text: text,
@@ -5754,6 +5973,9 @@ public final class VoiceState {
         }
         let target = ReadyPasteTarget(app: app, insertion: captureDictationInsertionHandler(),
             matchesFocus: eligibility.matchesCurrentFocus, eligibility: eligibility)
+        if let operationID, let id = ownedPasteOperations[operationID]?.takeID {
+            dictationTiming.inserting(id, DispatchTime.now().uptimeNanoseconds)
+        }
         pasteTranscript(text, for: app, plan: .autoPaste, operationID: operationID, ownedTarget: target)
     }
 
@@ -5764,6 +5986,7 @@ public final class VoiceState {
         plan: VoicePastePlan,
         allowAXInsertion: Bool = false,
         requiresEditableTarget: Bool = false,
+        matchesShortcutTarget: (() -> Bool)? = nil,
         operationID: UUID? = nil,
         ownedTarget: ReadyPasteTarget? = nil
     ) {
@@ -5882,6 +6105,10 @@ public final class VoiceState {
                     guard !secureInputEnabledProvider() else {
                         finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
                             refusalNote: "Not pasted: secure input; kept in History")
+                        return
+                    }
+                    if matchesShortcutTarget?() == false {
+                        finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
                         return
                     }
                     if let ownedTarget, !ownedTargetIsCurrent(ownedTarget) {
@@ -6071,16 +6298,22 @@ public final class VoiceState {
                     ])
                     let deliverTyping = { [self] in
                     let typed: Bool
-                    if let ownedTarget, let ownedTextTypingHandler = self.ownedTextTypingHandler {
-                        let matches = { [weak self] in self?.ownedTargetIsCurrent(ownedTarget) == true }
+                    let matchesTarget: (() -> Bool)? = ownedTarget.map { target in
+                        { [weak self] in self?.ownedTargetIsCurrent(target) == true }
+                    } ?? matchesShortcutTarget
+                    if let matches = matchesTarget, let ownedTextTypingHandler = self.ownedTextTypingHandler {
                         switch ownedTextTypingHandler(deliveredText, pasteTarget.processIdentifier, matches) {
                         case .posted: typed = true
                         case .failed: typed = false
                         case .focusChanged:
                             self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID,
-                                refusalNote: Self.refusalNote(for: ownedTarget.eligibility)); return
+                                refusalNote: Self.refusalNote(for: ownedTarget?.eligibility)); return
                         }
-                    } else if (plan == .autoPaste || allowAXInsertion), let guardedTextTypingHandler = self.guardedTextTypingHandler {
+                    } else if matchesShortcutTarget?() == false {
+                        self.finishPasteConfirmation(outcome: .notInserted, text: text, operationID: operationID)
+                        return
+                    } else if (plan == .autoPaste || allowAXInsertion || matchesShortcutTarget != nil),
+                              let guardedTextTypingHandler = self.guardedTextTypingHandler {
                         switch guardedTextTypingHandler(deliveredText, pasteTarget.processIdentifier) {
                         case .posted: typed = true
                         case .failed: typed = false
@@ -6091,6 +6324,7 @@ public final class VoiceState {
                     } else {
                         typed = self.textTypingHandler(deliveredText)
                     }
+                    let returned = DispatchTime.now().uptimeNanoseconds
                     self.logDiagnostic("paste_typing_result", details: [
                         "plan": String(describing: plan),
                         "targetApp": pasteTargetBundleID,
@@ -6104,10 +6338,11 @@ public final class VoiceState {
                         ),
                         text: deliveredText,
                         operationID: operationID,
-                        showsTerminalTranscript: isTerminalTarget
+                        showsTerminalTranscript: isTerminalTarget, returned: returned
                     )
                     }
-                    if !self.beginListDelivery(text, app: pasteTarget, operationID: operationID, declined: { [self] in
+                    if !self.beginListDelivery(text, app: pasteTarget, operationID: operationID,
+                                               eligibility: typingEligibility, declined: { [self] in
                         let current = self.focusedTargetEligibilityProvider()
                         guard !self.secureInputEnabledProvider(), self.frontmostAppProvider()?.processIdentifier == pasteTarget.processIdentifier,
                               current?.isSecure != true, current?.secureStateUnknown() != true,
@@ -6190,7 +6425,7 @@ public final class VoiceState {
         var didFinish = false
         var reportedOwnedTimeout = false
 
-        let finish = { [weak self] (result: DictationInsertionResult) in
+        let finish = { [weak self] (result: DictationInsertionResult, returned: UInt64) in
             guard let self, !didFinish else { return }
             didFinish = true
             axInsertionWatchdog?.cancel()
@@ -6210,16 +6445,17 @@ public final class VoiceState {
             case .appliedUnverified: .unverified
             case .partiallyApplied: .partial
             }
-            finishPasteConfirmation(outcome: outcome, text: text, operationID: operationID)
+            finishPasteConfirmation(outcome: outcome, text: text, operationID: operationID, returned: returned)
         }
 
         let started = handler(text) { result in
             if handlerReturned {
-                finish(result)
+                finish(result, DispatchTime.now().uptimeNanoseconds)
             } else {
                 completionResult = completionResult ?? result
             }
         }
+        let handlerReturnTime = DispatchTime.now().uptimeNanoseconds
         handlerReturned = true
 
         // A completion carries possible application even if a faulty adapter returns
@@ -6236,7 +6472,7 @@ public final class VoiceState {
             "source": source,
         ])
         if let completionResult {
-            finish(completionResult)
+            finish(completionResult, handlerReturnTime)
         } else {
             let watchdog = DispatchWorkItem { [weak self] in
                 guard let self, !didFinish, isAXInsertionInFlight else { return }
@@ -6317,10 +6553,30 @@ public final class VoiceState {
         text: String,
         operationID: UUID? = nil,
         showsTerminalTranscript: Bool = false,
-        refusalNote: String = PasteRecoveryFeedback.notInserted
+        refusalNote: String = PasteRecoveryFeedback.notInserted,
+        returned: UInt64 = DispatchTime.now().uptimeNanoseconds
     ) {
         if let operationID, let delivery = ownedPasteOperations.removeValue(forKey: operationID) {
-            completedDictationDeliveries.insert(delivery.deliveryID)
+            if let sample = dictationTiming.finish(delivery.takeID, returned), !text.isEmpty {
+                let method: DictationTiming.Method? = switch outcome {
+                case .insertedAtCursor: .cursor
+                case .pasted: .pasted
+                case .typed: .typed
+                default: nil
+                }
+                if let method {
+                    DispatchQueue.global(qos: .utility).async {
+                        NSLog("[VoiceBar] %@", sample.line(method, characters: text.count))
+                    }
+                }
+            }
+            // Cache before callbacks can replay a final whose first acknowledgement was lost.
+            let receipt: DeliveryReceipt = switch outcome {
+            case .insertedAtCursor, .pasted, .typed: .delivered
+            case .notInserted, .failed: .notInserted
+            case .unverified, .partial: .unverified
+            }
+            completedDictationDeliveries[delivery.deliveryID] = receipt
             locallyStartedDictationTakes.remove(delivery.takeID)
             if operationID == latestDictationOperationID {
                 latestDictationInsertionStatus = switch outcome {
@@ -6334,11 +6590,11 @@ public final class VoiceState {
             }
             if outcome == .notInserted { noteOwnedDelivery(path: delivery.path, text: delivery.text, note: refusalNote) }
             if outcome == .unverified { noteOwnedDelivery(path: delivery.path, text: delivery.text, note: PasteRecoveryFeedback.unverified) }
-            var receipt: [String: Any] = ["cmd": "dictation_delivered", "take_id": delivery.takeID, "delivery_id": delivery.deliveryID]
-            if outcome == .notInserted { receipt["outcome"] = "not_inserted" }
-            if outcome == .unverified { receipt["outcome"] = "unverified" }
-            sendCommand?(receipt)
+            sendCommand?(receipt.command(takeID: delivery.takeID, deliveryID: delivery.deliveryID))
             if microphoneTakeID == nil {
+                if showMicDisconnectNotice(for: delivery.takeID, outcome: outcome, operationID: operationID) {
+                    return
+                }
                 let message: String = switch outcome {
                 case .insertedAtCursor, .pasted: text
                 case .typed: showsTerminalTranscript ? text : PasteDeliveryFeedback.typed
@@ -6392,19 +6648,11 @@ public final class VoiceState {
         }
 
         // A failed or recovery outcome keeps its own message; it already points at History, which has the note.
-        if let notice = pendingMicDisconnectNotice, let operationID, operationID == latestDictationOperationID {
-            pendingMicDisconnectNotice = nil
-            switch outcome {
-            case .insertedAtCursor, .pasted, .unverified, .typed:
-                showConfirmation(notice, duration: Self.micDisconnectNoticeSeconds)
-            case .notInserted, .partial, .failed:
-                break
-            }
-        }
+        _ = showMicDisconnectNotice(for: nil, outcome: outcome, operationID: operationID)
 
         if pendingIdleAfterAutoPasteCompletion {
             pendingIdleAfterAutoPasteCompletion = false
-            pendingRecoveredTranscriptionPaste = false
+            pendingLatestRetryID = nil
             historyRetranscriptionRequest.clear(removeSuppression: false)
             enterIdleState(clearQueue: false)
         }
@@ -6412,7 +6660,22 @@ public final class VoiceState {
 
     static let micDisconnectNoticeSeconds: TimeInterval = 6.0
     /// MICDROP2 notice waiting for the current dictation's paste confirmation; cleared by the next recording.
-    var pendingMicDisconnectNotice: String?
+    var pendingMicDisconnectNotice: (takeID: String?, text: String)?
+
+    private func showMicDisconnectNotice(for takeID: String?, outcome: VoicePasteOutcome, operationID: UUID?) -> Bool {
+        guard let notice = pendingMicDisconnectNotice, notice.takeID == takeID,
+              let operationID, operationID == latestDictationOperationID else { return false }
+        pendingMicDisconnectNotice = nil
+        switch outcome {
+        case .insertedAtCursor, .pasted, .unverified, .typed:
+            if confirmationText != notice.text {
+                showConfirmation(notice.text, duration: Self.micDisconnectNoticeSeconds)
+            }
+            return true
+        case .notInserted, .partial, .failed:
+            return false
+        }
+    }
 
     private func showConfirmation(_ message: String, duration: TimeInterval = 1.5) {
         confirmationText = message
@@ -6443,6 +6706,7 @@ public final class VoiceState {
         let id = UUID().uuidString
         var payloadWithID = payload
         payloadWithID["id"] = id
+        if command == .retranscribeLast { pendingLatestRetryID = id }
         if trackPending {
             // An early PTT release must not mask a failed record start.
             if command == .stop, pendingIntent?.command == .record {
@@ -6518,6 +6782,11 @@ public final class VoiceState {
                 return
             }
 
+            // Expire the UI wait, but keep the key's release address until the daemon answers.
+            let unanswered = pendingIntent
+            if heldSoundTakeID == nil, let takeID = unanswered?.takeID {
+                loseSight(of: takeID)
+            }
             handleEvent([
                 "type": "ack",
                 "command": IntentCommand.record.rawValue,
@@ -6525,6 +6794,9 @@ public final class VoiceState {
                 "id": id,
                 "reason": "VoiceLayer is starting",
             ])
+            if let takeID = unanswered?.takeID, unseenTakeIDs.contains(takeID) || owedStops[takeID] != nil {
+                timedOutStart = unanswered
+            }
         }
     }
 
@@ -6753,6 +7025,16 @@ public final class VoiceState {
             return
         }
 
+        if ack.command == .record, timedOutStart?.id == ack.id, ack.outcome == .reject,
+           let takeID = timedOutStart?.takeID {
+            timedOutStart = nil
+            forgetSentTake(takeID)
+            if mode == .error, errorMessage == "VoiceLayer is starting", canRecoverLateRecordStart {
+                clearRecordStartLateRecovery(clearPasteTarget: true)
+                showRecordingNotice(Self.keptNotice(hasSound: false).message)
+            }
+            return
+        }
         guard pendingIntent?.id == ack.id,
               pendingIntent?.command == ack.command
         else {
@@ -6780,13 +7062,18 @@ public final class VoiceState {
             }
         }
 
+        if ack.command == .toggle, ack.outcome == .reject {
+            showConfirmation(ack.reason ?? "Couldn't update voice settings")
+            return
+        }
+
         if ack.command == .retranscribeLast {
             if ack.outcome == .accept {
                 // The daemon rejects retranscription while any capture is active, so acceptance is
                 // authoritative that an older remote ownership latch or shadow is now stale.
                 releaseRemoteCaptureOwnership(preservingPossibleTranscript: false)
             } else {
-                pendingRecoveredTranscriptionPaste = false
+                pendingLatestRetryID = nil
                 showConfirmation(ack.reason ?? "Nothing to transcribe")
             }
             return
@@ -6818,45 +7105,6 @@ public final class VoiceState {
         errorMessage = ack.reason ?? "Unable to start recording"
         onModeChange?(.error)
         expandFromCollapse()
-    }
-
-    private func handleCommandModeEvent(_ event: [String: Any]) {
-        guard let phaseString = event["phase"] as? String,
-              let phase = CommandModePhase(rawValue: phaseString),
-              let operation = event["operation"] as? String else {
-            return
-        }
-
-        commandModeState = CommandModeState(
-            phase: phase,
-            operation: operation,
-            prompt: event["prompt"] as? String
-        )
-        expandFromCollapse()
-
-        guard phase == .applying, let replacementText = event["replacement_text"] as? String else {
-            return
-        }
-
-        guard let commandModeApplyHandler else { return }
-        let result = commandModeApplyHandler(replacementText)
-
-        switch result {
-        case let .axVerified(message):
-            commandModeState = CommandModeState(phase: .done, operation: operation, prompt: event["prompt"] as? String)
-            showConfirmation(message)
-        case let .clipboardFallback(message):
-            commandModeState = CommandModeState(
-                phase: .fallback,
-                operation: operation,
-                prompt: event["prompt"] as? String
-            )
-            showConfirmation(message)
-        case let .failed(message):
-            commandModeState = CommandModeState(phase: .error, operation: operation, prompt: event["prompt"] as? String)
-            mode = .error
-            errorMessage = message
-        }
     }
 
     private static func capturePasteboardSnapshot(pasteboard: NSPasteboard) -> PasteboardSnapshot? {

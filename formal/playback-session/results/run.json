@@ -32,14 +32,14 @@
     "src/playback/session.ts": "7cdd7497525f5b9371d39617ca9e0f0714d4e40c481db9f9a7a57212f1f7b449",
     "src/playback/ledger.ts": "1882ab3872f3bb2a1c076a4cd1446112f128d63f06b2dc5bfa16d38f57aad165",
     "src/__tests__/playback-session.test.ts": "17b75406021a2e56ccc54496432f13166e005a6315c4d2b968023aa573d5193c",
-    "src/tts.ts": "af78770e2e4c4d19ff3a96245d49545305eef76f662101526b2bb195fc4f9f15",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
+    "src/tts.ts": "b444e8f134b6f9cf69d404fef2de08fe7f47959112362877f8673c71d2d84c76",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
     "src/ask-prompt-interruption.ts": "ae5fe55a32db24b0264a95b8ce8649350736de102d89e529e9cb191b64c3c6cc",
-    "src/handlers.ts": "fb0066481d14a924c66d76f0c0ab9836d2d803727140aefc32bb123efd250fef",
+    "src/handlers.ts": "de1e2a78ac97d2526f3d20f351d395723bc75e99f6976133d18fb5c4b4dda339",
     "src/f5-capture.ts": "3f445b9fd24ea92d9eb176c39f06f3bfd9a37eeca9ab537326aaa5540ded8740",
-    "src/socket-handlers.ts": "73ae9dd1e20470410e0fb26a17e72f65ad0c62d556357531cecf25e2fa644595",
+    "src/socket-handlers.ts": "465a6b364bfb3c24a0adb2c47ab6a91aae9e3bf3439d6e95ec4c7de30183ccd9",
     "src/__tests__/pause-ask.test.ts": "0731518dfe4014c1e22bcd98231172b62d1f767e4f462acc646ad9653066c119",
-    "flow-bar/Tests/VoiceBarUITests/VoiceStateRecoveryTests.swift": "799f66b92a08d5c9e318169720f640171c590406599c17786b8e8cd52465801e",
+    "flow-bar/Tests/VoiceBarUITests/VoiceStateRecoveryTests.swift": "2da60da4ce6087774b2c85f5a833165bbb78d807c9887b3990ca1d5a411d2cfa",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -216,8 +216,8 @@
       "kind": "temporal",
       "target": "ParkedEventuallyReleased",
       "status": "EXPECTED_FAIL",
-      "generated": 187893,
-      "distinct": 60174
+      "generated": 143638,
+      "distinct": 46805
     },
     "AskCancelsReadMutant": {
       "role": "mutant",

@@ -1,3 +1,4 @@
+import { useFixtureEdgePython } from "./setup/edge-python";
 import { afterEach, describe, expect, it, spyOn } from "bun:test";
 import { mkdtempSync, rmSync } from "fs";
 import { join } from "path";
@@ -8,6 +9,8 @@ import * as qwen from "../tts/qwen3";
 import * as binaries from "../resolve-binary";
 import { decodeAudioToPCM, PROSODY_SAMPLE_RATE } from "../tts/prosody-read";
 import { disposeSeekSlice, prepareSeekSlice } from "../tts/seek-audio";
+
+useFixtureEdgePython();
 
 // Real subprocesses: standalone p95 <= 147 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
@@ -139,6 +142,7 @@ describe("adapters after the abort reason is lost", () => {
       })) as any); spies.push(spawn);
       const pending = adapter === "conversion" ? runAudioCommand(["fixture-converter"], controller.signal)
         : synthesizeWithRetry("hello", "fixture", "+0%", join(TEST_TMP, "lost-running.mp3"), "fixture.py", 1, controller.signal);
+      if (adapter === "edge") await Promise.resolve(); // Allow asynchronous Python selection to finish.
       controller.abort();
       await expect(pending).rejects.toHaveProperty("name", "AbortError");
       expect(kill).toHaveBeenCalledWith("SIGTERM");
@@ -178,6 +182,7 @@ describe("long-read synthesis adapters", () => {
       return { pid: 91234, exited: new Promise<number>((r) => { exit = r; }), kill: () => { killed = true; exit(143); } };
     }) as any;
     const pending = synthesizeWithRetry("hello", "fixture", "+0%", join(TEST_TMP, "edge-abort.mp3"), "fixture.py", 1, controller.signal);
+    await Promise.resolve(); // Allow asynchronous Python selection to finish.
     controller.abort();
     await expect(pending).rejects.toHaveProperty("name", "AbortError");
     expect(killed).toBe(true); expect(count).toBe(1);

@@ -2,10 +2,12 @@ import AppKit
 import ApplicationServices
 import VoiceBarUI
 
-/// All AX operations, including target capture and comparison, stay on this serial queue.
+/// Read values and check password attributes on the worker. Main compares focus at the actual post.
 final class ListDeliveryAXWorker {
     private static let queue = DispatchQueue(label: "com.voicelayer.list-delivery.ax", qos: .userInitiated)
     private let pid: pid_t
+    private let eligibility: DictationFocusedTargetEligibility?
+    private var checkedSegment = false // Main only. A queued plain batch skips the worker.
     private var target: AXUIElement?
     private var enabledManualAccessibility = false
     private let focusReader: (() -> AXUIElement?)?
@@ -15,14 +17,22 @@ final class ListDeliveryAXWorker {
     private let valueReader: ((AXUIElement) -> String?)?
     private let enableManualAccessibility: (() -> Void)?
     private let chromium: () -> Bool
-    init(pid: pid_t, focusReader: (() -> AXUIElement?)? = nil,
+    init(pid: pid_t, eligibility: DictationFocusedTargetEligibility? = nil,
+         focusReader: (() -> AXUIElement?)? = nil,
          subroleReader: ((AXUIElement) -> String?)? = nil, valueReader: ((AXUIElement) -> String?)? = nil,
          chromium: (() -> Bool)? = nil, enableManualAccessibility: (() -> Void)? = nil,
          roleReader: ((AXUIElement) -> String?)? = nil, protectedReader: ((AXUIElement) -> Bool)? = nil) {
+        self.eligibility = eligibility
         self.pid = pid; self.focusReader = focusReader; self.subroleReader = subroleReader
         self.roleReader = roleReader; self.protectedReader = protectedReader
         self.valueReader = valueReader; self.enableManualAccessibility = enableManualAccessibility
         self.chromium = chromium ?? { ChromiumFamilyApps.contains(bundleURL: NSRunningApplication(processIdentifier: pid)?.bundleURL) }
+    }
+
+    /// Invoked on main after the event batch has been built, including queued single batches.
+    func matchesForPost() -> Bool {
+        if checkedSegment, let pin = eligibility?.listTarget { return pin.isFocused() }
+        return eligibility?.matchesCurrentFocus() ?? true
     }
 
     private func focused() -> AXUIElement? {
@@ -78,18 +88,24 @@ final class ListDeliveryAXWorker {
             var value: String?
             switch request.kind {
             case .capture:
-                if let element = focused(), let text = read(element) {
+                if let element = focused(), eligibility?.listTarget?.accepts(element) != false,
+                   let text = read(element) {
                     target = element; same = true; value = text
                 }
             case .read:
                 // Read the captured element, never the newly focused element.
                 if let target { value = read(target); same = value != nil }
             case .check:
-                if let target, let current = focused() { same = CFEqual(target, current) }
+                if let target, eligibility?.listTarget != nil {
+                    same = !isSecure(target)
+                } else if let target, let current = focused() { same = CFEqual(target, current) }
             }
             let reply = ListDeliveryMachine.Reply(request: request, same: same, value: value,
                                                    completed: ProcessInfo.processInfo.systemUptime)
-            DispatchQueue.main.async { completion(reply) }
+            DispatchQueue.main.async { [self] in
+                if request.kind == .check { checkedSegment = reply.same }
+                completion(reply)
+            }
         }
     }
 }

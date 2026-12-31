@@ -267,6 +267,37 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         VLOrderTestWindow(window)
                         host.layoutSubtreeIfNeeded()
                         RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+                        // Selectable SwiftUI Text uses a native interaction view on macOS 27;
+                        // older renderers use NSTextView or NSTextField. Match the complete string.
+                        func feedbackText(_ view: NSView) -> NSView? {
+                            if let text = view as? NSTextView, text.string == message { return text }
+                            if let text = view as? NSTextField, text.stringValue == message { return text }
+                            if view.accessibilityValue() as? String == message { return view }
+                            return view.subviews.compactMap { feedbackText($0) }.first
+                        }
+                        // Wait for layout, never for passing pixels. Score exactly one bitmap.
+                        let expected: VoiceBarNotchAppearance = light ? .light : .dark
+                        var previous: [CGRect]?
+                        var settled = false
+                        let deadline = Date().addingTimeInterval(1)
+                        repeat {
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+                            host.layoutSubtreeIfNeeded()
+                            host.displayIfNeeded()
+                            var frames = [host.bounds]
+                            if presentation.feedback != nil {
+                                guard let text = feedbackText(host), !text.bounds.isEmpty,
+                                      VoiceBarNotchAppearance(effectiveAppearance: text.effectiveAppearance) == expected
+                                else { previous = nil; continue }
+                                frames.append(text.convert(text.bounds, to: host))
+                            }
+                            guard !host.bounds.isEmpty,
+                                  VoiceBarNotchAppearance(effectiveAppearance: host.effectiveAppearance) == expected
+                            else { previous = nil; continue }
+                            if previous == frames { settled = true; break }
+                            previous = frames
+                        } while Date() < deadline
+                        XCTAssertTrue(settled, "Unsettled feedback screen=\(screenWidth) message=\(index) queue=\(queueDepth) light=\(light)")
                         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
                         host.cacheDisplay(in: host.bounds, to: bitmap)
                         let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -281,15 +312,6 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         let textSize: CGSize
                         let textRect: CGRect
                         if let feedback = presentation.feedback {
-                            // Selectable SwiftUI Text uses a native interaction view on macOS 27;
-                            // older renderers use NSTextView or NSTextField. Match the complete
-                            // mounted string and measure that node, never a trailing-wing proxy.
-                            func feedbackText(_ view: NSView) -> NSView? {
-                                if let text = view as? NSTextView, text.string == message { return text }
-                                if let text = view as? NSTextField, text.stringValue == message { return text }
-                                if view.accessibilityValue() as? String == message { return view }
-                                return view.subviews.compactMap { feedbackText($0) }.first
-                            }
                             let text = try XCTUnwrap(feedbackText(host), "Full feedback text must be mounted")
                             textRect = text.convert(text.bounds, to: host)
                             textSize = textRect.size

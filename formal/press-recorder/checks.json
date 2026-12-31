@@ -3,6 +3,7 @@
   "sourceBaseline": "d9b8ff88705c55aa7d752da299e0de6e6b419f78",
   "sources": [
     "flow-bar/Sources/VoiceBar/PressRecorder.swift",
+    "flow-bar/Sources/VoiceBar/ReleaseTail.swift",
     "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift",
     "flow-bar/Sources/VoiceBar/PressCapture.swift",
     "flow-bar/Sources/VoiceBar/KeptTakes.swift",
@@ -229,6 +230,31 @@
       "role": "mutant",
       "target": "TheDrainEnds",
       "kind": "temporal"
+    },
+    "OpensForNothingMutant": {
+      "role": "mutant",
+      "target": "NeverOpensForNothing",
+      "kind": "invariant"
+    },
+    "EndToldTwiceMutant": {
+      "role": "mutant",
+      "target": "EndIsToldOnce",
+      "kind": "invariant"
+    },
+    "UnsaidRefusalMutant": {
+      "role": "mutant",
+      "target": "TheSlotIsFreed",
+      "kind": "temporal"
+    },
+    "NoSignalMutant": {
+      "role": "mutant",
+      "target": "ReaderIsAnswered",
+      "kind": "temporal"
+    },
+    "UntoldRefusalMutant": {
+      "role": "mutant",
+      "target": "EndIsToldOnce",
+      "kind": "invariant"
     }
   },
   "acceptance": [
@@ -255,7 +281,10 @@
     "ExpiredIsTold",
     "TheSlotIsFreed",
     "HisTakeIsShown",
-    "TheDrainEnds"
+    "TheDrainEnds",
+    "NeverOpensForNothing",
+    "EndIsToldOnce",
+    "ReaderIsAnswered"
   ],
   "unusedConfigs": [
     "by-hand/ProgressWhole.cfg"

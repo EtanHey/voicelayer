@@ -45,6 +45,40 @@ function gate(raw: unknown, facts: BuildCommitFacts | null = descendant, package
   return () => checkReleaseRecord(raw, { tag: "v2.4.0", tagCommit: TAG_COMMIT, packageVersion, buildCommit: () => facts });
 }
 
+test("publishing runs every test file once, and files that replace the environment on their own", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/publish.yml"), "utf8");
+  const list = workflow.match(/- name: List the test files that replace the environment\n {8}id: list\n {8}run: \|\n((?: {10}.+\n)+)/)?.[1];
+  expect(list).toBeDefined();
+  // GitHub fills in a step's outputs itself, so nothing can change or cut the list between the steps.
+  expect(workflow).toMatch(/- name: Run tests\n(?: {8}env:\n(?: {10}.+\n)+) {8}run: bun test \$\{\{ steps\.list\.outputs\.ignore \}\}\n/);
+  expect(workflow).toMatch(/\n {8}if: steps\.list\.outputs\.alone != ''\n {8}run: bun test \$\{\{ steps\.list\.outputs\.alone \}\}\n/);
+
+  const root = join(dir, "source"), output = join(dir, "output");
+  mkdirSync(join(root, "src"), { recursive: true });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir, GITHUB_OUTPUT: output };
+  // GitHub runs a step as `bash -e`: a pipe that breaks in the middle passes unless the step says otherwise.
+  const sh = (script: string) => Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env }).exitCode;
+  const listed = () => {
+    writeFileSync(output, "");
+    return sh(list!) === 0 ? readFileSync(output, "utf8") : "stopped";
+  };
+  const replacing = ["process.env", "= {};"].join(" ");
+  writeFileSync(join(root, "src/plain.test.ts"), "process.env.ONE = '1';");
+  expect(sh("git init -q && git add .")).toBe(0);
+  expect(listed()).toBe("ignore=\nalone=\n");
+  for (const name of ["one.test.ts", "two.spec.tsx", "helper.ts"]) writeFileSync(join(root, "src", name), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("ignore= --path-ignore-patterns=src/one.test.ts --path-ignore-patterns=src/two.spec.tsx\nalone= ./src/one.test.ts ./src/two.spec.tsx\n");
+  // A name the shell would split; then: git breaks halfway, finds nothing, names a file that cannot be read.
+  writeFileSync(join(root, "src/a b.test.ts"), replacing);
+  expect(sh("git add .")).toBe(0);
+  expect(listed()).toBe("stopped");
+  for (const git of ["echo src/plain.test.ts; exit 1", "exit 0", "echo src/gone.test.ts"]) {
+    writeFileSync(join(dir, "git"), `#!/bin/sh\n${git}\n`, { mode: 0o755 });
+    expect(listed()).toBe("stopped");
+  }
+});
+
 describe("release gate rule (checkReleaseRecord)", () => {
   test("a valid record on a tag that adds only release-proofs/ passes", () => {
     expect(gate(recordFor())().gitCommit).toBe(BUILD);
@@ -308,14 +342,76 @@ describe("record writes the committed proof from the proven app", () => {
 
 describe("publish.yml wiring", () => {
   const yml = readFileSync(join(repoRoot, ".github", "workflows", "publish.yml"), "utf8");
+  type Step = { uses?: string; run?: string; id?: string; with?: Record<string, string> };
+  const { permissions, jobs } = Bun.YAML.parse(yml) as {
+    permissions: Record<string, string>;
+    jobs: Record<string, { permissions?: Record<string, string>; steps: Step[]; outputs?: Record<string, string> }>;
+  };
+
+  test("the publish job only downloads, checks and publishes the prepared archive", () => {
+    expect(jobs.publish).toEqual({
+      needs: "build",
+      "runs-on": "ubuntu-24.04",
+      permissions: { "id-token": "write" },
+      steps: [
+        {
+          uses: "actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131",
+          with: { "artifact-ids": "${{ needs.build.outputs.artifact_id }}", path: "package" },
+        },
+        {
+          name: "Verify package checksum",
+          env: { EXPECTED_SHA256: "${{ needs.build.outputs.sha256 }}" },
+          run: 'test "$(shasum -a 256 package/package.tgz)" = "$EXPECTED_SHA256  package/package.tgz"',
+        },
+        {
+          name: "Publish (OIDC trusted publishing)",
+          env: { NPM_CONFIG_LOGLEVEL: "verbose" },
+          run: [
+            'node_bin=("$RUNNER_TOOL_CACHE"/node/24.*/x64/bin)',
+            'test -x "${node_bin[0]}/npm"',
+            'export PATH="${node_bin[0]}:$PATH"',
+            'npm publish ./package/package.tgz --ignore-scripts --provenance --access public',
+          ].join("\n"),
+        },
+      ],
+    });
+  });
+
+  test("the build has read access and hands off one archive and its checksum", () => {
+    expect(permissions).toEqual({ contents: "read" });
+    expect(Object.keys(jobs).sort()).toEqual(["build", "publish"]);
+    expect(jobs.build.permissions).toBeUndefined();
+    expect(jobs.build.outputs).toEqual({
+      artifact_id: "${{ steps.upload.outputs.artifact-id }}",
+      sha256: "${{ steps.pack.outputs.sha256 }}",
+    });
+    const upload = jobs.build.steps.at(-1)!;
+    expect(upload.id).toBe("upload");
+    expect(upload.uses).toStartWith("actions/upload-artifact@");
+    expect(upload.with?.path).toBe("${{ runner.temp }}/package.tgz");
+    expect(upload.with?.["if-no-files-found"]).toBe("error");
+    expect(jobs.build.steps.at(-2)?.id).toBe("pack");
+  });
+
+  test("each action names a commit and records its version", () => {
+    const actions = Object.values(jobs).flatMap(job => job.steps).filter(step => step.uses);
+    const pins = [...yml.matchAll(/^\s*- uses: (\S+@[a-f0-9]{40}) +# v\d+\.\d+\.\d+$/gm)];
+    expect(pins.map(match => match[1])).toEqual(actions.map(step => step.uses!));
+  });
 
   test("the gate is the first run step, after the checkouts and Bun, before any build or publish", () => {
     const steps = yml.split(/\n      - /).slice(1);
     const firstRun = steps.findIndex((s) => /\n\s+run: /.test(`\n${s}`));
     expect(steps[firstRun]).toContain("release-gate --tag \"$RELEASE_TAG\"");
     expect(steps[firstRun]).toContain("../workflow-tools/scripts/t3-optf5-proof.ts");
-    expect(steps.slice(0, firstRun).map((s) => s.split("\n")[0])).toEqual([
-      "uses: actions/checkout@v4", "uses: actions/checkout@v4", "uses: oven-sh/setup-bun@v2",
+    expect(jobs.build.steps.findIndex(step => step.run !== undefined)).toBe(firstRun);
+    expect(jobs.build.steps[firstRun]).toEqual({
+      name: "Release gate (installed-candidate proof)",
+      env: { RELEASE_TAG: "${{ inputs.ref || github.ref_name }}" },
+      run: 'bun ../workflow-tools/scripts/t3-optf5-proof.ts release-gate --tag "$RELEASE_TAG"',
+    });
+    expect(steps.slice(0, firstRun).map((s) => s.split("@")[0])).toEqual([
+      "uses: actions/checkout", "uses: actions/checkout", "uses: oven-sh/setup-bun",
     ]);
     expect(yml).toContain("fetch-depth: 0");
   });

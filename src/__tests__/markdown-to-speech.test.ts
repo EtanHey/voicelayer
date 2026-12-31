@@ -3,6 +3,11 @@ import { markdownToSpeech } from "../tts/markdown-to-speech";
 
 describe("markdownToSpeech", () => {
   for (const [input, output] of [
+    ["- [X][target]", "X."],
+    ["- [X](https://example.org)", "X."],
+    ["1. [x][]", "1. x."],
+    ["- [X] Gather pears", "Gather pears, done."],
+    ["- [ ] Gather pears", "Gather pears."],
     ["# Heading\n\n**Bold** and _italic_ with `code`.", "Heading Bold and italic with code."],
     ["[VoiceLayer](https://example.com) and https://example.org/path", "VoiceLayer and link"],
     ["Before\n```ts\nconst secret = 42;\n```\nAfter", "Before code block After"],

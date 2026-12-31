@@ -161,17 +161,12 @@ function acquire(retryContention = false): Admission {
     const state = initializeUnderLock(path);
     if (state.kind === "UNKNOWN") return unregistered();
     if (state.kind !== "OPEN" && state.kind !== "DRAINING") return null;
+    flushFinished(path);
     const token = randomUUID(), file = join(path + ".admissions", token);
     const owner = { token, pid: process.pid, incarnation, generation: state.kind === "OPEN" ? state.generation : state.lease.generation, ...(ownerStartTime ? { startTime: ownerStartTime } : {}) };
     persistVisible(path, file, owner);
-    return { refs: 0, release: () => releaseWhenUnlocked(() => withUpdateGateLock(() => {
-      // An anomalous owner is a recoverable registration, never an orphaned host lock.
-      try {
-        const stat = lstatSync(file);
-        if (!stat.isFile() || stat.isSymbolicLink() || readFileSync(file, "utf8") !== JSON.stringify(owner) + "\n") return false;
-        unlinkSync(file); return true;
-      } catch { diagnose(path); return false; }
-    }, env)) };
+    const record = JSON.stringify(owner) + "\n";
+    return { refs: 0, release: () => releaseWhenUnlocked(path, file, record, env) };
   };
   const deadline = performance.now() + 2;
   let result: Admission | null;
@@ -186,13 +181,47 @@ function acquire(retryContention = false): Admission {
   if (!result) throw new UpdateBusyError();
   return result;
 }
-function releaseWhenUnlocked(work: () => boolean, delay = 10): void {
-  try { if (!work()) console.error("[update-gate] registration ownership UNKNOWN; retained for recovery"); } catch (error) {
-    if (error instanceof Error && error.message === "UPDATE_GATE_LOCKED") {
-      setTimeout(() => releaseWhenUnlocked(work, Math.min(delay * 2, 1000)), delay); return;
-    }
-    console.error("[update-gate] registration retained; release requires recovery");
+// Only the last reference can enqueue a registration. Never infer completion
+// from age or PID: another capture in this process can still be recording.
+const finished = new Map<string, Map<string, string>>();
+// Allow prolonged transient contention, then leave cleanup to the next operation.
+const MAX_RELEASE_RETRIES = 150;
+function flushFinished(path: string): void {
+  const entries = finished.get(path);
+  if (!entries) return;
+  const ledger = lstatSync(path + ".admissions");
+  if (!ledger.isDirectory() || ledger.isSymbolicLink()) throw Error("UPDATE_GATE_UNSAFE_LEDGER");
+  for (const [file, record] of entries) {
+    try {
+      const stat = lstatSync(file);
+      if (stat.isFile() && readFileSync(file, "utf8") === record) unlinkSync(file);
+      else console.error("[update-gate] registration ownership UNKNOWN; retained for recovery");
+    } catch { diagnose(path); }
+    entries.delete(file);
   }
+  finished.delete(path);
+}
+
+function releaseWhenUnlocked(path: string, file: string, record: string, env: NodeJS.ProcessEnv): void {
+  const entries = finished.get(path) ?? new Map<string, string>();
+  finished.set(path, entries);
+  entries.set(file, record);
+  function attempt(retries: number): void {
+    if (!entries.has(file)) return; // Another admission or release already drained it.
+    try {
+      withUpdateGateLock(current => {
+        if (current !== path) return;
+        try { flushFinished(path); } catch { diagnose(path); }
+      }, env);
+    } catch (error) {
+      if (error instanceof Error && error.message === "UPDATE_GATE_LOCKED" && retries < MAX_RELEASE_RETRIES) {
+        setTimeout(() => attempt(retries + 1), Math.min(10 * 2 ** retries, 1000));
+        return;
+      }
+      console.error("[update-gate] Voice work finished but its registration was retained. Cleanup will retry on the next voice operation.");
+    }
+  }
+  attempt(0);
 }
 function retain(admission: Admission): () => void {
   admission.refs++;
@@ -215,17 +244,20 @@ export function withVoiceAdmission<T>(work: () => T): T {
   return runAdmitted(inherited && inherited.refs > 0 ? inherited : acquire(), work);
 }
 /** `scoped`: a capture start whose client named the take (VoiceBar). Only its own take id may stop it. */
-export type VoiceAdmissionOptions = { maxWaitMs?: number; kind?: "capture" | "speech"; scoped?: boolean };
-type PendingAdmission = { cancelled: boolean; kind: "capture" | "speech"; scoped: boolean };
+export type VoiceAdmissionOptions = { maxWaitMs?: number; kind?: "capture" | "speech"; scoped?: boolean; takeID?: string };
+type PendingAdmission = { cancelled: boolean; kind: "capture" | "speech"; scoped: boolean; takeID?: string };
 const pendingAdmissions = new Set<PendingAdmission>();
 export class VoiceAdmissionCancelledError extends Error {
-  constructor() { super("Voice admission cancelled before start"); }
+  static readonly reason = "Voice admission cancelled before start";
+  constructor() { super(VoiceAdmissionCancelledError.reason); }
 }
 /** Controls invalidate only their own kind of work before its media body starts.
  *  BARE-STOP: an id-less stop passes `spareScoped`, leaving client-named capture starts alone. */
-export function cancelPendingVoiceAdmissions(kind: "capture" | "speech", options: { spareScoped?: boolean } = {}): boolean {
+export function cancelPendingVoiceAdmissions(kind: "capture" | "speech", options: { spareScoped?: boolean; takeID?: string } = {}): boolean {
   let cancelled = false;
-  for (const pending of pendingAdmissions) if (pending.kind === kind && !pending.cancelled && !(options.spareScoped && pending.scoped)) {
+  for (const pending of pendingAdmissions) {
+    if (pending.kind !== kind || pending.cancelled || (options.spareScoped && pending.scoped)) continue;
+    if (options.takeID !== undefined && pending.takeID !== options.takeID) continue;
     pending.cancelled = true; cancelled = true;
   }
   return cancelled;
@@ -255,7 +287,12 @@ export function withDeferredVoiceAdmission<T>(work: () => T, options: VoiceAdmis
   try { admission = inherited && inherited.refs > 0 ? inherited : acquire(true); }
   catch (error) {
     if (!(error instanceof Error) || error.message !== "UPDATE_GATE_LOCKED") throw error;
-    const pending: PendingAdmission = { cancelled: false, kind: options.kind ?? "speech", scoped: options.scoped === true }; pendingAdmissions.add(pending);
+    // Only the record command carries takeID. After acceptance, opening controls own the mic admission.
+    const pending: PendingAdmission = {
+      cancelled: false, kind: options.kind ?? "speech", takeID: options.takeID,
+      scoped: options.takeID !== undefined || options.scoped === true,
+    };
+    pendingAdmissions.add(pending);
     return retryGate(() => acquire(true), () => acquire(), options.maxWaitMs ?? 1500, pending).then(value => {
       pendingAdmissions.delete(pending);
       if (pending.cancelled) { value.release(); throw new VoiceAdmissionCancelledError(); }

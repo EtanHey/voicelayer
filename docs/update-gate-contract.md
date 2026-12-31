@@ -9,8 +9,10 @@ their inferred types, `readUpdateGate` and `transitionUpdateGate`.
 Wire keys and enum values are case-sensitive. Extra fields and incompatible versions
 are rejected. Missing, malformed or unreadable state must be passed as unknown input;
 it yields `UNKNOWN`, which refuses all transitions. There is no idle fallback or
-automatic initialization. A future verified bootstrap supplies the initial OPEN
-record with generation 0 and released null.
+automatic initialization in the transition function. At the adapter boundary,
+daemon startup or supervised setup can initialize a missing gate under lock
+as OPEN with generation 0 and released null. Unreadable or malformed evidence
+cannot be treated as a missing gate.
 
 Every lease binds a positive safe-integer generation, UUID operation ID, UUID owner
 incarnation and lowercase full target merge SHA. The owner ID is retained across a

@@ -21,6 +21,7 @@ import * as sessionBooking from "../session-booking";
 import * as daemonHealth from "../daemon-health";
 import * as input from "../input";
 import * as modelStatus from "../model-status";
+import { parseCommand } from "../socket-protocol";
 import { handleSocketCommand } from "../socket-handlers";
 
 describe("socket stop/cancel → stopPlayback()", () => {
@@ -179,7 +180,7 @@ describe("socket health command", () => {
   });
 });
 
-describe("socket command-mode and clip handlers", () => {
+describe("socket request handling", () => {
   let broadcastSpy: ReturnType<typeof spyOn>;
   let broadcasts: any[];
 
@@ -196,22 +197,14 @@ describe("socket command-mode and clip handlers", () => {
     broadcastSpy.mockRestore();
   });
 
-  it("broadcasts a command-mode apply event for selection transforms", () => {
-    handleSocketCommand({
-      // @ts-expect-error Phase 8 command
-      cmd: "command",
-      operation: "replace_selection",
-      text: "const value = selectedText.trim();",
-      prompt: "Replace selection",
-    });
+  it("treats the retired command request as unknown without broadcasting", () => {
+    const request = { operation: "replace_selection", text: "sample" };
+    const parsed = parseCommand(JSON.stringify({ cmd: "command", ...request }));
+    if (parsed) handleSocketCommand(parsed);
 
-    expect(broadcasts).toContainEqual({
-      type: "command_mode",
-      phase: "applying",
-      operation: "replace_selection",
-      replacement_text: "const value = selectedText.trim();",
-      prompt: "Replace selection",
-    });
+    expect(broadcasts).toEqual([]);
+    expect(parsed).toBeNull();
+    expect(parsed).toEqual(parseCommand(JSON.stringify({ cmd: "unknown", ...request })));
   });
 
   it("broadcasts clip marker events for downstream consumers", () => {

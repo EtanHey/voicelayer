@@ -1,5 +1,106 @@
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { evaluateRange, parseDecodeCache } from "../../scripts/dictation-loss-eval";
 import { alignLoss, lossWords, stageEdges, referenceComparisons, referenceSkipReason, eligibleReplayEdges, summarizePolishReplays } from "../dictation-loss-eval";
+
+describe("synthetic evaluator range", () => {
+  const whisper = "blue lantern", parakeet = "green compass";
+  const audio = new Uint8Array(32000);
+  const cache = {
+    decodeIdentity: "fixture", hash: createHash("sha256").update(audio).digest("hex"),
+    native: { text: parakeet, last_token_end_s: 1, input_frames: 16000, covered_frames: 16000, complete: true },
+    nativeError: null, reference: whisper, gated: whisper, outro: whisper, segments: [],
+  };
+
+  async function evaluate(backends: (string | null)[], overrides: Partial<ReturnType<typeof parseDecodeCache>> = {},
+    originals: Parameters<typeof evaluateRange>[1] = []) {
+    const takes = backends.map((backend, i) => {
+      const dir = mkdtempSync(join(process.env.VOICELAYER_TEST_RUN_ROOT!, "eval-"));
+      writeFileSync(join(dir, "metadata.json"), JSON.stringify({
+        backend, transcription_status: backend === null ? "captured" : "transcribed",
+      }));
+      writeFileSync(join(dir, "audio.wav"), audio);
+      if (backend !== null) writeFileSync(join(dir, "voicelayer-transcript.txt"), backend === "whisper.cpp" ? whisper : parakeet);
+      return { id: String(i), dir };
+    });
+    const dictionaryInputs: string[] = [], decodedIds: string[] = [];
+    const results = await evaluateRange(takes, originals, async (take, _audio, hash) => {
+      decodedIds.push(take.id);
+      return { decoded: parseDecodeCache({ ...cache, ...overrides }, { decodeIdentity: cache.decodeIdentity, hash }),
+        archiveDurationMs: 1000, tailEnergy: null };
+    }, text => { dictionaryInputs.push(text); return text; }, text => text);
+    return { results, dictionaryInputs, decodedIds };
+  }
+
+  test("Parakeet control keeps its own decode", async () => {
+    const { results, dictionaryInputs } = await evaluate(["parakeet-resident"]);
+    expect(results[0]).toMatchObject({ rawKind: expect.stringContaining("same-backend") });
+    expect(dictionaryInputs).toEqual([parakeet]);
+  });
+
+  test("Whisper take excludes the distinct Parakeet decode from same-backend replay", async () => {
+    const { results: [take], dictionaryInputs } = await evaluate(["whisper.cpp"]);
+    if (!("inputText" in take)) throw new Error("Missing Whisper replay");
+    expect(take.native?.text).toBe(parakeet);
+    expect(take).toHaveProperty("alternateParakeetTiming.tailStartS", 1);
+    expect(take).not.toHaveProperty("tailStartS");
+    expect(take.rawVsFinal).toEqual([]);
+    expect(take.backendSelectionEdge.from).toBe("reference-raw");
+    expect(take.reference).toBe(whisper);
+    expect({ rawKind: take.rawKind, input: take.inputText, dictionaryInputs }).toEqual({
+      rawKind: expect.stringMatching(/different|cross|counterfactual|other|alternate/i),
+      input: whisper,
+      dictionaryInputs: [whisper],
+    });
+  });
+
+  test("gated Whisper variants replay post-gate text and retain ungated raw", async () => {
+    const { results, dictionaryInputs } = await evaluate(["whisper.cpp+outro+caption",
+      "whisper-server+fallback-timeout->whisper.cpp",
+      "whisper-server+fallback-whisper-startup-failed->whisper.cpp"], { gated: "blue" });
+    expect(dictionaryInputs).toEqual(["blue", "blue", "blue"]);
+    for (const take of results) expect(take).toMatchObject({ raw: whisper, inputText: "blue" });
+  });
+
+  test("unknown engines and failed native decodes never replay stand-ins", async () => {
+    const { results, dictionaryInputs } = await evaluate(["unknown", "unknown+fallback-error->whisper.cpp",
+      "whisper-server", "parakeet-resident+unknown", "whisper.cpp"]);
+    expect(dictionaryInputs).toEqual([whisper]);
+    for (const take of results.slice(0, 4)) {
+      expect(take).toHaveProperty("skipped");
+      expect(take).not.toHaveProperty("inputText");
+    }
+    expect((await evaluate(["parakeet-resident"], { native: null })).dictionaryInputs).toEqual([]);
+    expect((await evaluate(["parakeet-resident"], { nativeError: "failed attempt" })).dictionaryInputs).toEqual([]);
+  });
+
+  test("fallback respects both retained audio identity and terminal engine", async () => {
+    const backend = "parakeet-resident+fallback-provider-error->whisper.cpp+qualified-fallback";
+    const retained = (inputSha256: string, engine: string, text: string, errorType: string | null = null) => ({
+      path: "fixture", value: { inputSha256, stage: "fallback-terminal", errorType, whisper: { backend: engine, text } },
+    });
+    const { dictionaryInputs } = await evaluate([backend], {}, [
+      retained("different", "whisper.cpp", "wrong audio"), retained(cache.hash, "whisper-server", "wrong engine"),
+      retained(cache.hash, "whisper.cpp", "failed", "QualificationError"), retained(cache.hash, "whisper.cpp", "original"),
+    ]);
+    expect(dictionaryInputs).toEqual(["original"]);
+    expect((await evaluate([backend])).dictionaryInputs).toEqual([whisper]);
+    const server = backend.replace("whisper.cpp", "whisper-server");
+    expect((await evaluate([server])).dictionaryInputs).toEqual([]);
+    expect((await evaluate([server], {}, [retained(cache.hash, "whisper-server", "server")])).dictionaryInputs).toEqual(["server"]);
+  });
+
+  test("captured Ask with null backend skips and the next dictation still runs", async () => {
+    const { results, dictionaryInputs, decodedIds } = await evaluate([null, "parakeet-resident"]);
+    expect(decodedIds).toEqual(["1"]);
+    expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({ id: "0", skipped: "captured" });
+    expect(results[1]).toMatchObject({ id: "1", inputText: parakeet });
+    expect(dictionaryInputs).toEqual([parakeet]);
+  });
+});
 
 describe("offline loss alignment (synthetic public text)", () => {
   test("retains currency, percentages and compact numbers", () => {

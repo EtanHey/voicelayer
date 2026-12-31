@@ -2,7 +2,7 @@ import Foundation
 
 /// The private socket the daemon fetches a take from: this user only, one connection per take.
 /// VoiceBar sends one JSON header line, then frames: a type byte, a little-endian length, the payload.
-/// The daemon sends JSON lines: `{"token": …}` first, then `{"cmd": "stop"}` or `{"cmd": "close"}`.
+/// The daemon sends JSON lines: `{"token": …, "reads_tail": true}` first, then `{"cmd": "stop"}` or `{"cmd": "close"}`.
 final class PressRecorderServer {
     private let path: String
     private let onConnection: (PressRecorderConnection) -> Void

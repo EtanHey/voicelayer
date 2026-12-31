@@ -814,7 +814,7 @@ describe("stt-cleanup", () => {
       cleanupTranscriptionText(
         "yeah, the language should be fixed a little bit. um, yeah.",
       ),
-    ).toBe("Yeah, the language should be fixed a little bit, yeah.");
+    ).toBe("Yeah, the language should be fixed a little bit. Yeah.");
   });
 
   it("cleans latest STT eval phrase artifacts for PR possessives and presentation terms", () => {

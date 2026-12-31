@@ -23,7 +23,15 @@
 import { join } from "path";
 import { getStateDir } from "./paths";
 
+export interface PolishPressureGuard {
+  /** Only the final spawn check may claim a take that joined before a warning. */
+  allowed(waitingTake?: boolean): boolean;
+  recoveryMs?: number;
+}
+
 export interface PresenceDeps {
+  /** Kernel pressure level at a due background start. 1 = normal, null = unavailable. */
+  readPressure?(): Promise<number | null>;
   /** Seconds since the last keyboard or mouse event; null when unreadable (then nothing unloads). */
   hidIdleSeconds(): number | null;
   awaySeconds(): number;
@@ -39,11 +47,11 @@ export interface PresenceDeps {
   park(): Promise<boolean>;
   /** Background warm-up of recognizer and clone. False when a step was refused or could not reach its
    * owner (a reply was speaking, VoiceBar not connected yet): the warm-up stays owed and is retried.
-   * `retry` reruns only the steps still owed; a return (no `retry`) warms every step again. */
-  warm(retry?: boolean): Promise<boolean>;
-  /** Independent of recognizer admission. False for a refusal (retried on the next tick);
-   * "owner-unready" when 8080 has an owner that does not answer health (retried with backoff). */
-  warmPolish?(retry?: boolean): Promise<boolean | "owner-unready">;
+   * `retry` reruns only the steps still owed; a return (no `retry`) warms every step again.
+   * Consult pressure only when a clone load could overlap the recognizer. */
+  warm(retry?: boolean, underPressure?: () => Promise<boolean>): Promise<boolean>;
+  /** Independent of recognizer admission. Retry a refusal on the next tick. */
+  warmPolish?(pressure?: PolishPressureGuard): Promise<boolean>;
   /** A live clone engine of ours could not report its activity on the last read: a client may be
    * synthesizing on 8880 right now, so the park waits for a fresh sample. */
   cloneActivityUnknown?(): boolean;
@@ -54,10 +62,8 @@ export type PresenceTick = "unknown" | "present" | "voice-active" | "busy" | "pa
 
 /** After an incomplete park (a guard refused), wait this long before trying again. */
 export const PARK_RETRY_MS = 60_000;
-/** An unready owner on 8080 is rechecked after 3, 6, 12, 24, 48 and 60 s (about 2.5 min),
- * then left to the manager's own owner watch until the next return. */
-export const POLISH_OWNER_RETRIES = 6;
-const POLISH_OWNER_RETRY_MAX_MS = 60_000;
+// Clear the entire five-minute persistence window, including its boundary.
+const PRESSURE_QUIET_MS = 6 * 60_000;
 
 export class PresenceResidency {
   private parked = false;
@@ -66,14 +72,37 @@ export class PresenceResidency {
   private warmOwed = false;
   private polishOwed = false;
   private polishWork: Promise<void> | null = null;
-  /** Unready-owner answers since the last fresh polish start, and when the next recheck is due. */
-  private polishOwnerChecks = 0;
-  private polishRetryAt = -Infinity;
+  private pressureRetryAt = -Infinity;
+  private pressureAt = -Infinity;
+  private pressureGeneration = 0;
+  private criticalGeneration = 0;
+  private parkGeneration = 0;
+  private recovering = false;
   /** When the current park finished; voice use after it is a return even with no keyboard. */
   private parkedAt = -Infinity;
   /** A park is being held back for unknown clone activity (logged once per streak). */
   private parkDeferred = false;
 
+  /** Only a confirmed warning release creates work. Repeated warnings postpone
+   * it even when the server is already gone. Critical cancels late releases too. */
+  notePressure(level: "warning" | "critical"): (() => void) | undefined {
+    this.pressureAt = this.deps.now();
+    this.pressureGeneration++;
+    if (level === "critical") {
+      this.criticalGeneration++;
+      this.polishOwed = this.recovering = false;
+      return;
+    }
+    const critical = this.criticalGeneration;
+    return () => {
+      if (critical !== this.criticalGeneration) return;
+      this.polishOwed = this.recovering = true;
+    };
+  }
+
+  polishAllowed(): boolean {
+    return this.deps.now() >= Math.max(this.pressureRetryAt, this.pressureAt + PRESSURE_QUIET_MS);
+  }
   constructor(private readonly deps: PresenceDeps) {}
 
   /** True while models are parked for absence and a return warm-up is owed. */
@@ -110,14 +139,14 @@ export class PresenceResidency {
       // and recent voice still proves it for a warm-up that a busy reply refused.
       if (this.voiceReturned()) return this.voiceReturn(null);
       if (this.parked || !this.retryDue() || voiceIdle >= threshold || this.deps.busy()) return "unknown";
-      this.deps.log("presence_warm_retry", { hid_idle_s: null, by: "voice" });
+      if (!this.recovering || this.warmOwed) this.deps.log("presence_warm_retry", { hid_idle_s: null, by: "voice" });
       return this.warm(true);
     }
 
     if (hid < threshold) {
       if (!this.parked) {
         if (!this.retryDue() || this.deps.busy()) return "present";
-        this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
+        if (!this.recovering || this.warmOwed) this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid) });
         return this.warm(true);
       }
       // The first keyboard/mouse input after parking: warm before he reaches for it.
@@ -131,10 +160,12 @@ export class PresenceResidency {
       // Present by voice alone (an Ask, a read-aloud on 8880), the keyboard still idle: a warm-up a busy
       // reply refused is retried here too once the busy guard clears, not only after keyboard input.
       if (this.parked || !this.retryDue() || this.deps.busy()) return "voice-active";
-      this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
+      if (!this.recovering || this.warmOwed) this.deps.log("presence_warm_retry", { hid_idle_s: Math.round(hid), by: "voice" });
       return this.warm(true);
     }
     if (this.deps.busy()) return "busy";
+    // A pressure read may still be in flight before the manager owns a launch.
+    if (!this.parked) this.parkGeneration++;
     if (!this.deps.anyResident()) {
       if (!this.parked) { this.deps.log("presence_away", { hid_idle_s: Math.round(hid), resident: false }); this.parkedAt = now; }
       this.parked = true;
@@ -172,38 +203,71 @@ export class PresenceResidency {
     return this.warm();
   }
 
+  private async underPressure(): Promise<boolean> {
+    if (!this.polishAllowed()) return true;
+    const level = await this.deps.readPressure?.().catch(() => null);
+    // A warning or critical event during the read supersedes a normal sample.
+    return !this.polishAllowed() || (level != null && level !== 1);
+  }
+
   // A slow launch must not hold up other steps or a park. The manager cancels
   // it on park. A late settlement cannot change what a later return owes.
-  private startPolish(retry = false): void {
+  private startPolish(underPressure = () => this.underPressure()): void {
     if (!this.deps.warmPolish) return;
-    this.polishOwed = false;
-    if (!retry) this.polishOwnerChecks = 0;
-    const work = this.deps.warmPolish(retry).then(done => {
-      if (this.polishWork !== work) return;
-      this.polishRetryAt = -Infinity;
-      if (done !== "owner-unready") { this.polishOwed = !done; return; }
-      // Someone else's server on 8080 that never answers: back off, then stop asking.
-      this.polishOwnerChecks++;
-      this.polishOwed = this.polishOwnerChecks <= POLISH_OWNER_RETRIES;
-      if (this.polishOwed) {
-        this.polishRetryAt = this.deps.now() + Math.min(POLISH_OWNER_RETRY_MAX_MS, 3_000 * 2 ** (this.polishOwnerChecks - 1));
-      } else this.deps.log("presence_polish_owner_unready", { checks: this.polishOwnerChecks, retrying: false });
+    if (!this.polishAllowed()) {
+      this.polishOwed = true;
+      return;
+    }
+    const generation = this.pressureGeneration;
+    const critical = this.criticalGeneration;
+    const park = this.parkGeneration;
+    const pressure = {
+      // A warning closes background admission. Parking and critical pressure
+      // invalidate even a launch that is now serving a take.
+      allowed: (waitingTake = false) => {
+        if (park !== this.parkGeneration || critical !== this.criticalGeneration) return false;
+        if (generation !== this.pressureGeneration) return waitingTake;
+        return this.polishAllowed();
+      },
+      recoveryMs: this.recovering ? this.deps.now() - this.pressureAt : undefined,
+    };
+    // Keep the debt until the read completes. A warning during this await
+    // invalidates the sample even if there is no child to release yet.
+    this.polishOwed = true;
+    const warmPolish = this.deps.warmPolish;
+    const start = async () => {
+      const pressured = await underPressure();
+      if (!pressure.allowed() || this.polishWork !== work) return true;
+      if (pressured) {
+        this.pressureRetryAt = this.deps.now() + 60_000;
+        return false;
+      }
+      this.polishOwed = false;
+      return warmPolish(pressure);
+    };
+    const work: Promise<void> = start().then(done => {
+      if (this.polishWork !== work || !pressure.allowed()) return;
+      if (done === true) this.recovering = false;
+      this.polishOwed = !done;
     }, () => this.deps.log("presence_polish_failed")).finally(() => {
       if (this.polishWork === work) this.polishWork = null;
     });
     this.polishWork = work;
   }
 
-  /** A refused step, or a polish recheck whose backoff has run out, is due on this tick. */
+  /** A refused step, or a deferred pressure check, is due on this tick. */
   private retryDue(): boolean { return this.warmOwed || this.polishDue(); }
-  private polishDue(): boolean { return this.polishOwed && this.deps.now() >= this.polishRetryAt; }
+  private polishDue(): boolean { return !this.polishWork && this.polishOwed && this.polishAllowed(); }
 
   /** A warm-up whose refused step (a reply speaking, VoiceBar not connected) stays owed until it completes. */
   private warm(retry = false): Promise<"warming"> {
-    if (!retry || this.polishDue()) this.startPolish(retry);
+    // Share one bounded sample, never the polish launch or its completion.
+    let sample: Promise<boolean> | undefined;
+    const underPressure = () => sample ??= this.underPressure();
+    if (!retry || this.polishDue()) this.startPolish(underPressure);
     if (retry && !this.warmOwed) return Promise.resolve("warming");
     this.warmOwed = true;
-    return this.run(this.deps.warm(retry).then(done => { this.warmOwed = !done; }, error => {
+    return this.run(this.deps.warm(retry, underPressure).then(done => { this.warmOwed = !done; }, error => {
       this.warmOwed = false; // a failing load is not retried in a loop; the next request loads on demand
       this.deps.log("presence_warm_failed", { reason: error instanceof Error ? error.message : "unknown" });
     }), "warming");
@@ -218,7 +282,8 @@ export class PresenceResidency {
   /** Poll cadence: fast while parked (catch the return edge), otherwise just before the threshold. */
   nextDelayMs(): number {
     if (this.parked || this.warmOwed || this.polishWork) return 3_000;
-    const polishWait = this.polishOwed ? Math.max(3_000, this.polishRetryAt - this.deps.now()) : Infinity;
+    const due = Math.max(this.pressureRetryAt, this.pressureAt + PRESSURE_QUIET_MS);
+    const polishWait = this.polishOwed ? Math.max(3_000, due - this.deps.now()) : Infinity;
     const hid = this.deps.hidIdleSeconds();
     if (hid === null) return Math.min(60_000, polishWait);
     const voiceIdle = (this.deps.now() - this.deps.lastVoiceActivityMs()) / 1000;

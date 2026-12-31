@@ -52,7 +52,7 @@ import Foundation
     private var before = ""
     private var typed = ""
     private var drop = false
-    private var fallback = false
+    private var batchStart: Int?
     private var closed = false
     private var draining = false
     private var stableValue: String?
@@ -75,12 +75,14 @@ import Foundation
     }
     private func start(_ next: Job) {
         next.env.started()
-        job = next; stableValue = nil; step = 0; drop = false; fallback = false; before = ""; typed = ""
+        job = next; stableValue = nil; step = 0; drop = false; batchStart = nil; before = ""; typed = ""
         guard let plan = ListContinuationTyping.segments(for: next.text) else {
             segments = [ListContinuationSegment(text: next.text, leadingMarker: nil)]
             post(batch: true); return
         }
         segments = plan
+        // The suffix still consumes a fresh target check before its single post.
+        batchStart = ListContinuationTyping.singleBatchStart(in: plan)
         let budget = min(0.25 + 0.15 * Double(plan.count - 1), 2.0)
         deadline = now() + budget; phase = .capture
         let id = next.id
@@ -127,8 +129,15 @@ import Foundation
                 return
             }
             drop = reading == .editorInsertedMarker
-            fallback = reading != .editorInsertedMarker
-            if fallback { job.env.diagnostic("list_aware=fallback reason=plain_break") }
+            // A break after a lead-in says nothing about how the editor handles a list
+            // item. Probe the first item before batching the rest in a plain editor.
+            let previousLine = segments[step - 1].text.dropLast()
+                .split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).last
+            let wasListItem = previousLine.flatMap { ListContinuationTyping.marker(atStartOf: $0) } != nil
+            if reading == .plainBreak && wasListItem {
+                batchStart = step
+                job.env.diagnostic("list_aware=fallback reason=plain_break")
+            }
             if let value = reply.value, reply.same { before = value }
             issue(.check)
         case .check:
@@ -146,7 +155,7 @@ import Foundation
     private func post(batch: Bool) {
         guard let job else { return }
         let timestamp = now()
-        let end = batch || fallback || timestamp >= deadline ? segments.count : step + 1
+        let end = batch || batchStart == step || timestamp >= deadline ? segments.count : step + 1
         var text = segments[step..<end].map(\.text).joined()
         if !batch, drop, timestamp < deadline, let marker = segments[step].leadingMarker {
             text.removeFirst(marker.count)

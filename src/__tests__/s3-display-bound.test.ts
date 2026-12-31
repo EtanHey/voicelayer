@@ -47,7 +47,7 @@ describe("S3.1 structured display bounds", () => {
   });
 
   it("drops legacy oversized decorations on load and replay while retaining text and timings", () => {
-    const entry: TTSHistoryEntry = { id: 0, file: `${TEST_TMP}/legacy.mp3`, text: display.text,
+    const entry: TTSHistoryEntry = { id: 0, file: ttsHistoryFilePath(0), text: display.text,
       voice: "fixture", timestamp: 0, display: oversizedDisplay,
       wordBoundaries: [{ text: display.text, offset_ms: 0, duration_ms: 100 }] };
     writeFileSync(TTS_HISTORY_FILE, JSON.stringify([entry]));

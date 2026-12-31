@@ -3,23 +3,25 @@
 
 Called by .githooks/pre-push after the release-only check, with the same stdin and arguments.
 Exit 0 = nothing in the push can reach the Swift build or a Swift test, so run_tests.sh is started
-with --without-swift. Exit 1 = run everything. Bun always runs. GitHub's required
+with --without-swift. Exit 1 = run Swift. Bun scope is decided separately. GitHub's required
 `Swift (VoiceBar)` job still runs the Swift suite on every PR before it can merge.
 
 The question is asked about the whole branch, never about the last push: the diff goes from the
-merge base with the destination's CURRENT main to the pushed commit. A branch that touched Swift
-once therefore runs Swift on every push, and a force-update cannot hide anything.
+merge base with the destination's CURRENT main to the pushed commit. Only the net diff counts. Swift changes
+that have been fully reverted or are already on main need not trigger Swift again.
 
 Swift is skipped only if every changed path is an added or modified regular file in an area listed
 below AND is not one of the files the Swift tests read. Everything else runs everything: a tag, a
 deleted ref, a deleted, renamed or retyped file, a changed file mode, an area nobody listed, an
-empty diff, a main that is not in this checkout, a dirty tree, a commit that is not HEAD.
+empty diff, a main that is not in this checkout, tracked edits, untracked Swift inputs,
+a commit that is not HEAD.
 
 src/__tests__/pre-push-swift-scope.test.ts reads the Swift tests and the hook again on every Bun
 run and fails if one of them names a file that REACHES_SWIFT misses.
 """
 from __future__ import annotations
 
+import subprocess
 import sys
 from pathlib import Path
 
@@ -45,8 +47,10 @@ REACHES_SWIFT = frozenset({
     "scripts/verify-notch-teleprompter-dismissal.sh",
     "tests/fixtures/e2e-2.4/",
     # Run by the clone engine fixture (Fixtures/clone-engine-fake.py).
+    "src/mlx_start.py",
     "src/tts_clone_runtime.py",
     "src/tts_daemon.py",
+    "src/tts_stream.py",
     # Run through `bun -e` by a Swift test, with everything these files import.
     "src/abort.ts",
     "src/bun-test-process.ts",
@@ -76,11 +80,17 @@ REACHES_SWIFT = frozenset({
     # The hook and the runner.
     "scripts/guard-no-docslocal.sh",
     "scripts/guard-no-personal-device-names.sh",
+    "scripts/pre_push_prerequisites.py",
     "scripts/pre_push_release_only.py",
+    "scripts/pre_push_bun.py",
+    "scripts/pre_push_parts.py",
+    "scripts/bun-seconds.json",
+    "scripts/push-imports.ts",
     "scripts/pre_push_swift_scope.py",
     "scripts/queue-heavy-suite.py",
     "scripts/release_only_diff.py",
     "scripts/run_tests.sh",
+    "scripts/swift_groups.py",
     "scripts/supervise-test-daemon.py",
     "scripts/t3-optf5-proof.ts",
 })
@@ -91,12 +101,19 @@ def covers(names, path: str) -> bool:
     return any(path.startswith(name) if name.endswith("/") else path == name for name in names)
 
 
-def why_swift(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
-    """Why this diff entry needs the Swift suite, or None if it cannot reach it."""
+def uncertain_entry(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
     if status not in ALLOWED_STATUSES:
         return f"{path} is {status!r} (only added or modified files can skip Swift)"
     if new_mode not in REGULAR_MODES or (status == "M" and old_mode != new_mode):
         return f"{path} changed git mode {old_mode} -> {new_mode}"
+    return None
+
+
+def why_swift(status: str, path: str, old_mode: str, new_mode: str) -> str | None:
+    """Why this diff entry needs the Swift suite, or None if it cannot reach it."""
+    reason = uncertain_entry(status, path, old_mode, new_mode)
+    if reason:
+        return reason
     if covers(REACHES_SWIFT, path):
         return f"{path} is read by the Swift tests or runs them"
     if not covers(OTHER_AREAS, path):
@@ -138,12 +155,17 @@ def main(argv: list[str]) -> int:
             raise Refuse("cannot read HEAD")
         if git("status", "--porcelain", "--untracked-files=no") != "":
             raise Refuse("tracked files are modified (or git status failed)")
+        if git("ls-files", "--others", "--exclude-standard", "--", "flow-bar/", *REACHES_SWIFT) != "":
+            raise Refuse("untracked Swift inputs (or git ls-files failed)")
         reasons = [check_ref(destination, *fields[:3], head) for fields in lines]
+    except subprocess.TimeoutExpired:
+        print("[pre-push] Swift suite RUNS: git ls-remote timed out", file=sys.stderr)
+        return 1
     except (Refuse, OSError, RuntimeError, ValueError) as why:
         print(f"[pre-push] Swift suite RUNS: {why}", file=sys.stderr)
         return 1
     print(
-        "[pre-push] SWIFT SUITE SKIPPED by rule, not by --no-verify; Bun runs in full, and GitHub runs Swift before the merge. "
+        "[pre-push] SWIFT SUITE SKIPPED by rule, not by --no-verify; Bun runs, and GitHub runs Swift before the merge. "
         + "; ".join(reasons),
         file=sys.stderr,
     )

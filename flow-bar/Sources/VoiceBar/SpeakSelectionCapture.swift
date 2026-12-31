@@ -9,6 +9,10 @@ struct SelectionFocusAX {
         case focusAbsent = "focus_absent", focusWrongType = "focus_wrong_type"
         case roleQueryFailed = "role_query_failed", roleAbsent = "role_absent", roleWrongType = "role_wrong_type"
     }
+    struct Field: Equatable {
+        let element: AXUIElement
+        static func == (lhs: Self, rhs: Self) -> Bool { CFEqual(lhs.element, rhs.element) }
+    }
     struct Focus: Equatable {
         var role: String?; var subrole: String?
         var failure: Failure? = nil
@@ -20,6 +24,7 @@ struct SelectionFocusAX {
         var secureReadError: AXError? = nil
         /// The process that owns the focused element; -1 if macOS did not say. Nil only in a fake that has none.
         var ownerPID: pid_t? = nil
+        var field: Field? = nil
         // Malformed successful focus responses still return .failure to preserve capture policy.
         var queryStatus: AXError? = nil
     }
@@ -172,7 +177,7 @@ struct SelectionFocusAX {
                                 failure: failure, roleStatus: status, subroleStatus: subroleStatus,
                                 subroleValueIsValid: subroleValue == nil || subroleValue is String,
                                 protectedContent: secure.protectedContent, secureReadError: secure.unresolvedError,
-                                ownerPID: ownerPID(of: value as! AXUIElement)))
+                                ownerPID: ownerPID(of: value as! AXUIElement), field: Field(element: value as! AXUIElement)))
     }
 }
 
@@ -190,6 +195,7 @@ struct SelectionFocusPreflight {
     /// The app that was in front when the shortcut was handled. The read and the Copy go only to this process:
     /// any query can take long enough to switch apps in. Nil when no other app was in front to name.
     var pinnedApp: SelectionFocusAX.AppIdentity?
+    var field: SelectionFocusAX.Field?
 }
 
 /// One read of the selected text.
@@ -208,7 +214,7 @@ final class SpeakSelectionCapture {
     private let bundleIdentifier: ((SelectionFocusAX.AppIdentity) -> String?)?
     private let snapshotReader: () -> Snapshot?
     private let writeRestoredItems: ([NSPasteboardItem]) -> Bool
-    private let readSelection: (_ pinnedApp: SelectionFocusAX.AppIdentity?) -> SelectionRead
+    private let readSelection: (SelectionFocusAX.AppIdentity?, SelectionFocusAX.Field?) -> SelectionRead
     private let pasteboard: NSPasteboard
     private let postCopy: () -> Bool
     private let readCopiedString: () -> String?
@@ -222,8 +228,8 @@ final class SpeakSelectionCapture {
          snapshotReader: (() -> Snapshot?)? = nil,
          writeRestoredItems: (([NSPasteboardItem]) -> Bool)? = nil,
          readAXSelection: (() -> String?)? = nil,
-         readSelection: @escaping (SelectionFocusAX.AppIdentity?) -> SelectionRead = {
-             SpeakSelectionCapture.readFocusedSelectedText(pinnedApp: $0)
+         readSelection: @escaping (SelectionFocusAX.AppIdentity?, SelectionFocusAX.Field?) -> SelectionRead = {
+             SpeakSelectionCapture.readFocusedSelectedText(pinnedApp: $0, field: $1)
          },
          pasteboard: NSPasteboard = .general,
          postCopy: @escaping () -> Bool = SpeakSelectionCapture.postCopyShortcut,
@@ -240,7 +246,7 @@ final class SpeakSelectionCapture {
         let pasteboardName = pasteboard.name.rawValue
         self.snapshotReader = snapshotReader ?? { SelectionPasteboardSnapshot.readInHelper(name: pasteboardName) }
         self.writeRestoredItems = writeRestoredItems ?? { pasteboard.writeObjects($0) }
-        self.readSelection = readAXSelection.map { read in { _ in .text(read()) } } ?? readSelection
+        self.readSelection = readAXSelection.map { read in { _, _ in .text(read()) } } ?? readSelection
         self.pasteboard = pasteboard
         self.postCopy = postCopy
         self.readCopiedString = readCopiedString ?? { pasteboard.string(forType: .string) }
@@ -304,7 +310,7 @@ final class SpeakSelectionCapture {
             if !preflight.unreadableFocusAllowsCopy {
                 // The read asks for whatever is focused now. Its element must belong to the pinned pid, and the
                 // same process must still be in front afterwards: a pid alone can be reused.
-                guard case let .text(text) = self.readSelection(preflight.pinnedApp),
+                guard case let .text(text) = self.readSelection(preflight.pinnedApp, preflight.field),
                       preflight.pinnedApp.map({ self.frontmostApp() == $0 }) != false else {
                     refuseSwitch(at: "selection")
                     return
@@ -330,7 +336,7 @@ final class SpeakSelectionCapture {
                 // Keep AppKit pasteboard/item access serialized with the app's other clipboard users.
                 Self.onMain {
                     self.captureUsingPasteboard(copyExemptApp: preflight.copyExemptApp,
-                                                pinnedApp: preflight.pinnedApp,
+                                                pinnedApp: preflight.pinnedApp, field: preflight.field,
                                                 intendedCopyApp: prefersCopy || comparesWordBoundaries || repairsStructure
                                                     ? sourceApp : nil,
                                                 axSelection: selectedText) { result in
@@ -566,7 +572,7 @@ final class SpeakSelectionCapture {
     }
 
     private func captureUsingPasteboard(copyExemptApp: SelectionFocusAX.AppIdentity?,
-                                        pinnedApp: SelectionFocusAX.AppIdentity?,
+                                        pinnedApp: SelectionFocusAX.AppIdentity?, field: SelectionFocusAX.Field?,
                                         intendedCopyApp: SelectionFocusAX.AppIdentity?,
                                         axSelection: String?,
                                         completion: @escaping (SelectionCaptureResult) -> Void) {
@@ -590,6 +596,7 @@ final class SpeakSelectionCapture {
                     return
                 }
                 if let blockReason = recheck.blockReason { complete(blockReason); return }
+                if let field, recheck.field != field { complete(.captureFailed); return }
                 if let intendedCopyApp, self.frontmostApp() != intendedCopyApp {
                     complete(.captureFailed)
                     return
@@ -600,6 +607,7 @@ final class SpeakSelectionCapture {
                     return
                 }
                 self.copyAndPoll(snapshot: snapshot, changeCount: changeCount, copyExemptApp: copyExemptApp,
+                                 pinnedApp: pinnedApp ?? recheck.pinnedApp,
                                  intendedCopyApp: intendedCopyApp, axSelection: axSelection,
                                  completion: complete)
             }
@@ -607,6 +615,7 @@ final class SpeakSelectionCapture {
     }
 
     private func copyAndPoll(snapshot: Snapshot, changeCount: Int, copyExemptApp: SelectionFocusAX.AppIdentity?,
+                             pinnedApp: SelectionFocusAX.AppIdentity?,
                              intendedCopyApp: SelectionFocusAX.AppIdentity?, axSelection: String?,
                              completion: @escaping (SelectionCaptureResult) -> Void) {
         let deadline = now() + 0.4
@@ -653,6 +662,9 @@ final class SpeakSelectionCapture {
             finish(.captureFailed, expectedChangeCount: changeCount)
             return
         }
+        // A single change can be another app's Copy if our target ignored Cmd+C.
+        // The ordinary focus pin does not grant permission to accept bursts.
+        let singleCopyApp = burstApp ?? pinnedApp ?? frontmostApp()
         copyAttempted = true
         let copyPosted = postCopy()
         clipboardDetails["clipboard_after_copy_count"] = String(pasteboard.changeCount)
@@ -708,6 +720,10 @@ final class SpeakSelectionCapture {
                         refuseClipboardChange(at: "poll_delta")
                         return
                     }
+                    if !isBurst, frontmostApp() != singleCopyApp {
+                        refuseClipboardChange(at: "copy_focus_changed")
+                        return
+                    }
                     clipboardDetails["clipboard_read_count"] = String(observedChangeCount)
                     let text = readCopiedString()
                     let copiedChangeCount = pasteboard.changeCount
@@ -731,6 +747,9 @@ final class SpeakSelectionCapture {
                             return
                         }
                         clipboardDetails["owner_evidence"] = evidence
+                    } else if frontmostApp() != singleCopyApp {
+                        refuseClipboardChange(at: "copy_focus_changed")
+                        return
                     }
                     finish(text?.isEmpty == false ? .completed(text) : .copyEmpty, expectedChangeCount: copiedChangeCount)
                 } else if now() >= deadline {
@@ -807,7 +826,13 @@ final class SpeakSelectionCapture {
         if ax.secureInputEnabled() { result.blockReason = .secureField; return done("secure_input") }
         guard ax.trusted() else { result.blockReason = .captureFailed; return done("ax_untrusted") }
         // Named before the first query: a query that times out leaves time to switch apps.
-        if recover { result.pinnedApp = ax.frontmostApp() }
+        if recover {
+            guard let app = ax.frontmostApp() else {
+                result.blockReason = .captureFailed
+                return done("app_unavailable")
+            }
+            result.pinnedApp = app
+        }
         var (status, focus) = ax.queryFocus()
         fields["ax_status"] = String((focus?.queryStatus ?? status).rawValue)
         fields["final_ax_status"] = fields["ax_status"]
@@ -854,6 +879,7 @@ final class SpeakSelectionCapture {
             result.blockReason = .captureFailed
             return done(focus?.failure?.rawValue ?? (status == .success ? "focus_absent" : "focus_query_failed"))
         }
+        result.field = focus.field
         if focus.secureReadError != nil {
             // The field did not say whether it holds a password. Ask again, in the same app;
             // with no app to hold on to, waiting is not safe and the refusal stands.
@@ -865,7 +891,13 @@ final class SpeakSelectionCapture {
                 ax.sleep(SecureFieldEvidence.retryStep)
                 let isLast = statuses.count == SecureFieldEvidence.retryLimit
                 let (status, next) = (isLast ? ax.queryFocusPatiently : nil)?() ?? ax.queryFocus()
-                if status == .success, let next { focus = next }
+                if status == .success, let next {
+                    if let field = result.field, next.field != field {
+                        result.blockReason = .captureFailed
+                        return done(next.ownerPID == focus.ownerPID ? "field_changed" : "app_changed")
+                    }
+                    focus = next
+                }
             }
             fields["secure_read_retry_statuses"] = statuses.joined(separator: ",")
         }
@@ -899,7 +931,7 @@ final class SpeakSelectionCapture {
     /// The owner is checked on that very element before anything is asked of it: the frontmost app before and
     /// after the read can be the same while another app's field was focused in between.
     static func readFocusedSelectedText(
-        pinnedApp: SelectionFocusAX.AppIdentity?,
+        pinnedApp: SelectionFocusAX.AppIdentity?, field: SelectionFocusAX.Field? = nil,
         trusted: () -> Bool = { AXIsProcessTrusted() },
         secureInputEnabled: () -> Bool = { IsSecureEventInputEnabled() },
         focusedElement: () -> AXUIElement? = SpeakSelectionCapture.systemFocusedElement,
@@ -911,6 +943,7 @@ final class SpeakSelectionCapture {
     ) -> SelectionRead {
         guard trusted(), let element = focusedElement() else { return .text(nil) }
         if let pinnedApp, SelectionFocusAX.ownerPID(of: element) != pinnedApp.pid { return .otherApp }
+        if let field, !CFEqual(field.element, element) { return .otherApp }
         // The focus may have moved since the preflight, so this element is checked by the same rules.
         guard let focus = SelectionFocusAX.decodeFocus(element, attribute: { attribute(element, $0) }).1,
               focus.roleStatus == .success, focus.secureReadError == nil, !focus.protectedContent,

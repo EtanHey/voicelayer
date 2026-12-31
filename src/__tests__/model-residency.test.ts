@@ -1,6 +1,7 @@
 import { useFakePolishProbe } from "./setup/fake-polish-probe";
 import { sttTestPaths } from "./setup/stt-env";
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, jest, spyOn, test } from "bun:test";
+import { fixtureCheckpoint } from "./long-read-fixture-barriers";
 import { rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { cloneKeepWarm, modelIdlePolicy, setModelUnloadWhenIdle, ModelResidency, modelIdleSeconds, setModelIdleSeconds } from "../model-residency";
@@ -47,9 +48,9 @@ test("first concurrent polish requests share a load; idle stop waits for child e
   const spawned = Promise.withResolvers<void>(), loaded = Promise.withResolvers<void>();
   const options = {
     env: { ...process.env, QA_VOICE_STT_POLISH: "on", QA_VOICE_STT_POLISH_ENDPOINT: "http://127.0.0.1:8080/v1/chat/completions", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.01" },
-    findBinary: () => "/fixture/mlx_lm.server", findPortOwnerPids: () => alive ? [456] : [],
+    findBinary: () => "/fixture/mlx_lm.server",
     isProcessAlive: () => alive, isEndpointReady: async () => { probes++; if (alive) await loaded.promise; return ready; },
-    spawn: () => { spawns++; alive = ready = true; spawned.resolve(); return { pid: 456, exited: new Promise<number>(r => { exit = r; }), kill: () => { stopped(); } }; },
+    spawn: () => { spawns++; alive = ready = true; spawned.resolve(); return { stdout: new Response("54321\n").body, pid: 456, exited: new Promise<number>(r => { exit = r; }), kill: () => { stopped(); } }; },
     appendEvent: () => {}, log: () => {}, sleep: async () => {},
   };
   expect(spawns).toBe(0);
@@ -128,6 +129,13 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
     const tts = await import("../tts");
     const operations = await import("../voice-operation-reservation");
     const booking = await import("../session-booking");
+    const reserve = booking.reserveVoiceMaintenance;
+    const reservations: boolean[] = [];
+    const maintenance = spyOn(booking, "reserveVoiceMaintenance").mockImplementation(busy => {
+      const release = reserve(busy);
+      reservations.push(release !== null);
+      return release;
+    });
     const previous = process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS;
     process.env.VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS = "0.04";
     const recording = spyOn(input, "getRecordingState").mockReturnValue(state === "voice_ask" ? "idle" : state);
@@ -146,24 +154,43 @@ for (const state of ["recording", "transcribing", "voice_ask"] as const) {
     try {
       expect(booking.bookVoiceSession().success).toBe(true);
       expect(booking.isVoiceBooked().ownedByUs).toBe(true);
+      jest.useFakeTimers();
       await ensureServer(18890);
       await withSTTPolishServer(async () => {}, {
         env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on", VOICELAYER_MODEL_IDLE_UNLOAD_SECONDS: "0.04" },
         findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => polishAlive,
         isProcessAlive: () => polishAlive,
-        spawn: () => { polishAlive = true; return { pid: 456, exited: polishExit.promise,
+        spawn: () => { polishAlive = true; return { stdout: new Response("54321\n").body, pid: 456, exited: polishExit.promise,
           kill: () => { polishStops++; polishAlive = false; polishExit.resolve(0); } }; },
         appendEvent: () => {}, log: () => {}, sleep: async () => {},
       });
-      await Bun.sleep(110);
+      jest.advanceTimersByTime(80); // expiry and first busy poll
+      await fixtureCheckpoint();
       expect([whisperStops, polishStops]).toEqual([0, 0]);
       recording.mockReturnValue("idle"); operation.mockReturnValue(false);
-      await Bun.sleep(25);
+      // The next poll observes idle and arms a fresh 40 ms window.
+      jest.advanceTimersByTime(40 + 39);
+      await fixtureCheckpoint();
       expect([whisperStops, polishStops]).toEqual([0, 0]);
-      const deadline = Date.now() + 2000;
-      while ((!whisperStops || !polishStops) && Date.now() < deadline) await Bun.sleep(10);
+      jest.advanceTimersByTime(1);
+      await fixtureCheckpoint();
+      // Both must try at expiry. If their teardown overlaps, the shared
+      // maintenance reservation makes the loser retry one idle window later.
+      expect(reservations).toHaveLength(2);
+      if (reservations.includes(false)) {
+        expect(reservations).toEqual([true, false]);
+        expect(whisperStops + polishStops).toBe(1);
+        jest.advanceTimersByTime(39);
+        await fixtureCheckpoint();
+        expect(reservations).toHaveLength(2);
+        jest.advanceTimersByTime(1);
+        await fixtureCheckpoint();
+        expect(reservations).toEqual([true, false, true]);
+      }
       expect([whisperStops, polishStops]).toEqual([1, 1]);
     } finally {
+      jest.useRealTimers();
+      maintenance.mockRestore();
       recording.mockRestore(); playback.mockRestore(); operation.mockRestore();
       booking.releaseVoiceSession();
       __resetWhisperServerStateForTests(null); __setWhisperServerTestHooksForTests({});
@@ -181,9 +208,9 @@ test("cold polish never-ready startup returns unpolished within the transcript b
   let spawns = 0;
   const exit = Promise.withResolvers<number>();
   const launcher = spyOn(manager, "withSTTPolishServer").mockImplementation((work, options) => original(work, {
-    ...options, findBinary: () => "/fixture/mlx_lm.server", findPortOwnerPids: () => [],
+    ...options, findBinary: () => "/fixture/mlx_lm.server",
     isEndpointReady: async () => false, isProcessAlive: () => true,
-    spawn: () => { spawns++; return { pid: 457, exited: exit.promise, kill: () => exit.resolve(1) }; },
+    spawn: () => { spawns++; return { stdout: new Response("54321\n").body, pid: 457, exited: exit.promise, kill: () => exit.resolve(1) }; },
     startupTimeoutMs: 350, sleep: () => Bun.sleep(20), appendEvent: () => {}, log: () => {},
   }));
   const network = spyOn(globalThis, "fetch").mockResolvedValue(Response.json({}, { status: 503 }));
@@ -209,7 +236,7 @@ test("recording-start polish warmup launches a cold server", async () => {
   let spawns = 0;
   const launcher = spyOn(manager, "withSTTPolishServer").mockImplementation((work, options) => original(work, {
     ...options, findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => spawns > 0,
-    spawn: () => { spawns++; return { pid: 458 }; }, appendEvent: () => {}, log: () => {},
+    spawn: () => { spawns++; return { stdout: new Response("54321\n").body, pid: 458 }; }, appendEvent: () => {}, log: () => {},
   }));
   const network = spyOn(globalThis, "fetch").mockImplementation(Object.assign(
     async () => Response.json({ choices: [{ message: { content: "Ready." } }] }),
@@ -234,7 +261,7 @@ test("daemon polish startup subscribes without launching; first use launches onc
     await withSTTPolishServer(async () => {}, {
       env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" }, findBinary: () => "/fixture/mlx_lm.server",
       isEndpointReady: async () => launches > 0,
-      spawn: () => { launches++; return { pid: 459 }; }, appendEvent: () => {}, log: () => {},
+      spawn: () => { launches++; return { stdout: new Response("54321\n").body, pid: 459 }; }, appendEvent: () => {}, log: () => {},
     });
     expect(launches).toBe(1);
     expect(events).toEqual([{ type: "polish_ready" }]);
@@ -250,7 +277,7 @@ test("polish child startup failure is reported immediately after exit", async ()
   const start = performance.now();
   const result = await ensureSTTPolishServer({ env: { ...sttTestPaths(), QA_VOICE_STT_POLISH: "on" },
     findBinary: () => "/fixture/mlx_lm.server", isEndpointReady: async () => false,
-    spawn: () => ({ pid: 460, exited: Promise.resolve(1) }),
+    spawn: () => ({ stdout: new Response("54321\n").body, pid: 460, exited: Promise.resolve(1) }),
     startupTimeoutMs: 400, appendEvent: () => {}, log: () => {},
   });
   expect(result.status).toBe("launch-failed");

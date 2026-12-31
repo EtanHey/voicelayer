@@ -32,6 +32,10 @@ for await (const line of rl) {
   if(p==='partial-timeout'){process.stdout.write('{"text":');continue;}
   if(p==='timeout')continue;
   if(p==='idle-exit')setTimeout(()=>process.exit(7),30);
+  if(p==='late-file'){
+   while(!(await Bun.file(process.argv[2]).exists()))await Bun.sleep(5);
+   await Bun.sleep(500);
+  }
   if(p==='delay')await new Promise(r=>setTimeout(r,80));
   out={...out,text:'A complete response.',complete:true,input_frames:16000,covered_frames:16000,sample_rate:16000,last_token_end_s:1,inference_s:0.01,language:null};
   if(p==='empty')out.text='';
@@ -51,6 +55,18 @@ for await (const line of rl) {
   afterEach(async () => { for (const server of servers.splice(0)) await server.shutdown(); });
   function make(options: Partial<ConstructorParameters<typeof ParakeetServer>[0]> = {}) {
     const server = new ParakeetServer({ command: [process.execPath, fixture], startupMs: 3000, requestMs: 500, stopMs: 1000, idleSeconds: () => 600, unloadWhenIdle: () => true, isBusy: () => false, ...options }); servers.push(server); return server;
+  }
+  async function finishStopping(server: ParakeetServer) {
+    // The stop deadline belongs to the assertion. A fixture grandchild may
+    // still hold the pipes open after the worker itself has exited.
+    const child = (server as unknown as { child: {
+      proc: Bun.Subprocess; stdout: Promise<void>; stderr: Promise<void>;
+    } | null }).child;
+    if (child) {
+      if (child.proc.exitCode === null) child.proc.kill("SIGKILL");
+      await Promise.all([child.proc.exited, child.stdout, child.stderr]);
+    }
+    await server.shutdown();
   }
   test("not configured never downloads or pretends available", () => { expect(parakeetCommand({})).toBeNull(); });
   test("health alone does not launch/load a model", async () => { expect(await make().health()).toBe(false); });
@@ -78,6 +94,22 @@ for await (const line of rl) {
   test("persistent child serves empty then success without restarting serve", async () => {
     const s = make(); await s.start(); expect(await s.health()).toBe(true);
     expect((await s.transcribe("empty")).text).toBe(""); expect((await s.transcribe("normal")).text).toBe("A complete response."); expect(await s.health()).toBe(true);
+  });
+  test("foreground wait includes the late file reply after timeout", async () => {
+    const gate = testTmp("parakeet-pipes", "file-expired");
+    const timings: { waited_ms: number; inference_ms: number }[] = [];
+    const s = make({ command: [process.execPath, fixture, gate], requestMs: 2000,
+      onDecode: timing => timings.push(timing) });
+    await s.start();
+    const pid = s.pid;
+    await expect(s.transcribe("late-file", { deadline: performance.now() + 100 })).rejects.toThrow("timeout");
+    const live = s.transcribe("normal");
+    writeFileSync(gate, "go");
+    expect((await live).text).toBe("A complete response.");
+    expect(s.pid).toBe(pid);
+    expect(timings).toHaveLength(1);
+    expect(timings[0]!.inference_ms).toBe(10);
+    expect(timings[0]!.waited_ms).toBeGreaterThanOrEqual(500);
   });
   test("a file provider error keeps the warm child for the queued dictation", async () => {
     const s = make();
@@ -148,7 +180,7 @@ for await (const line of rl) {
       expect((caught as ParakeetServiceError & { cleanupFailure?: unknown }).cleanupFailure).toBeDefined();
       expect((s as unknown as { child: unknown }).child).not.toBeNull();
       await expect(s.unload()).rejects.toThrow("streams did not close");
-    } finally { await Bun.sleep(450); await s.shutdown(); }
+    } finally { await finishStopping(s); }
   });
   test("worker partial envelopes retain returned words without qualifying native success", async () => {
     const s = make(); let caught: unknown;
@@ -165,7 +197,7 @@ for await (const line of rl) {
       expect(caught).toBeInstanceOf(ParakeetServiceError);
       expect((caught as ParakeetServiceError).attempt).toMatchObject({ ready: false, protocol: 1 });
       expect((caught as ParakeetServiceError).cleanupFailure).toBeDefined();
-    } finally { await Bun.sleep(450); await s.shutdown(); }
+    } finally { await finishStopping(s); }
   });
   test.each(["start", "transcribe", "health"] as const)("%s refuses a child whose stop was not confirmed", async operation => {
     const s = make({ stopMs: 5 }); await s.start();
@@ -179,7 +211,7 @@ for await (const line of rl) {
       if (operation === "health") expect(await s.health()).toBe(false);
       else await expect(operation === "start" ? s.start() : s.transcribe("normal")).rejects.toThrow("did not stop");
       expect(s.pid).toBe(child.proc.pid); // custody remains until exit is confirmed
-    } finally { kill.mockRestore(); await s.shutdown(); }
+    } finally { kill.mockRestore(); await finishStopping(s); }
   });
   test("owned restart and unload are usable without permanent shutdown", async () => {
     const s = make(); await s.start(); await s.restart(); expect(await s.health()).toBe(true); await s.unload(); expect(await s.health()).toBe(false); await s.start();

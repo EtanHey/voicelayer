@@ -26,8 +26,8 @@ public protocol PressRecording: AnyObject {
     /// Returns whether it had any sound, or nil when there was nothing here to keep.
     @discardableResult
     func keep(takeID: String, cancelled: Bool) -> Bool?
-    /// The daemon is gone: every dictation it had not fetched ends here and is kept.
-    func keepUnfetched()
+    /// The daemon is gone: every dictation it had not fetched ends here and is kept. Returns what became of each.
+    func keepUnfetched() -> [String: PressRecordingEnd]
     /// The same for every dictation still going on but these. Returns the kept ones, and whether each had any sound.
     func keepUnfetched(except awaited: Set<String>) -> [String: Bool]
     /// The recorder still has this take, so it will say what becomes of it or the daemon reads it.

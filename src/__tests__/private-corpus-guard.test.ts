@@ -59,6 +59,11 @@ const ALLOWED: Record<string, Array<[string, number]>> = {
     ["process.env.HOME = caseDir;", 1],
     ["process.env.HOME = originalHome;", 1],
   ],
+  // Saves, redirects and restores HOME for a temporary fixture; the probes see only stand-in Pythons.
+  "src/__tests__/edge-python.test.ts": [
+    ["const env = { HOME: process.env.HOME, PATH: process.env.PATH };", 1],
+    ["process.env.HOME = process.env.PATH = home;", 1],
+  ],
   // Synthetic profile text, expanded under a temporary HOME.
   "src/__tests__/qwen3-profile-catalog.test.ts": [
     ["const profile = (clip = \"~/.voicelayer/voices/ben-c1/ref.wav\", text = \"Synthetic reference transcript.\") =>", 1],

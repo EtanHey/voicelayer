@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import * as cloneClient from "../clone-engine-client";
+import { beginModelUse } from "../model-residency";
 import { presenceDeps, startPresenceResidency, stopPresenceResidency } from "../presence-daemon";
 import * as residency from "../presence-residency";
 import { PresenceResidency } from "../presence-residency";
@@ -43,7 +44,9 @@ function stubbedLoop() {
   const sync = spyOn(residency, "readHidIdleSeconds").mockImplementation(() => 7_200);
   const read = spyOn(residency, "readHidIdleSecondsAsync").mockImplementation(() => new Promise(resolve => asyncReads.push(resolve)));
   const ticks = spyOn(PresenceResidency.prototype, "tick");
-  spies.push(sync, read, ticks);
+  // A model use still ending from an earlier test file would read as voice after the park.
+  const voice = spyOn(presenceDeps, "lastVoiceActivityMs").mockImplementation(() => 0);
+  spies.push(sync, read, ticks, voice);
   const reads = async (count: number) => {
     const deadline = Date.now() + 5_000;
     while (asyncReads.length < count) {
@@ -60,6 +63,7 @@ test("after boot a failed async HID read is unreadable until the next refresh, n
   expect(startPresenceResidency(null).warmAtBoot).toBe(false);
   expect(sync).toHaveBeenCalledTimes(1); // the one boot read
   await reads(1);
+  beginModelUse()(); // what an earlier test file can still do on a slow Mac
   asyncReads[0](null); // ioreg timed out or failed
   await drain();
   expect(ticks).toHaveBeenCalledTimes(1);
@@ -69,6 +73,15 @@ test("after boot a failed async HID read is unreadable until the next refresh, n
 });
 
 test("the boot HID read is bounded", () => {
+  const spawn = spyOn(Bun, "spawnSync").mockImplementation(() => {
+    throw new Error("intercepted boot probe");
+  });
+  spies.push(spawn);
+  expect(residency.readHidIdleSeconds()).toBeNull();
+  expect(spawn).toHaveBeenCalledTimes(1);
+  const [command, options] = spawn.mock.calls[0] as unknown as [string[], { timeout?: number }];
+  expect(command[0]).toBe("/usr/sbin/ioreg");
+  expect(options.timeout).toBe(residency.HID_SYNC_READ_TIMEOUT_MS);
   expect(residency.HID_SYNC_READ_TIMEOUT_MS).toBeGreaterThan(0);
   expect(residency.HID_SYNC_READ_TIMEOUT_MS).toBeLessThanOrEqual(5_000);
 });

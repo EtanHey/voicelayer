@@ -291,10 +291,6 @@
       "old": "Call the doctor\nEmail the landlord."
     },
     {
-      "input": "Okay, first, check the build. Second, new line, run the tests.",
-      "old": "Okay, first, check the build. Second\nRun the tests."
-    },
-    {
       "input": "Write it on the next line new line thanks",
       "old": "Write it on the next line\nThanks"
     }

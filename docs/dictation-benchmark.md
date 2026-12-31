@@ -54,3 +54,42 @@ Product polish p90 was 11,039 ms (94% of total p90). Decode p90 was 694 / 719 / 
 The 12 GB watchdog stopped each measured pass once, after 27 and 88 observations. Each resumed once from its checkpoint with a fresh excluded primer. System-wide free memory readings before and after the warm-up, pass 1, its resume, pass 2 and its resume were 71→55%, 67→31%, 66→65%, 68→37% and 69→64%. The health check returned 401 at all ten boundaries. These are isolated replay results. The effect on live dictation remains unmeasured.
 
 Each condition had 4,438 reference and output words. All three had “two” → “2” 16 times and four other substitutions twice each (build → bill, before → for, strength → strengths, with → which). With polish off, the raw recognizer's “the next one went through” became “the next 1 went through” on all 14 occurrences. Both polish-on outputs preserved the pronoun. Including notation changes, that gives 24 added and 24 missing words in each polish-on condition (WER 0.54%) and 38 each with polish off (WER 0.86%).
+
+## Release to text, calm and busy, on either Mac
+
+`scripts/bench-release-to-text.ts` compares two arms, today's code and today's code plus a setting, clip by clip in one run. It answers "is this faster for him", also while other work keeps the Mac busy.
+
+```sh
+export VOICELAYER_BENCH_CORPUS_DIR=/path/to/the/40/clips   # only if they are not in the usual place
+B="scripts/bench-release-to-text.ts"
+bun --no-env-file $B check --dry --passes 1                 # stand-ins, about half a minute, no model
+heavy-run --limit-gb 12 --timeout-seconds 1500 -- bun --no-env-file $B my-run --level calm --new recognizer:NAME=value
+heavy-run --limit-gb 12 --timeout-seconds 1500 -- bun --no-env-file $B my-run --level loaded --new recognizer:NAME=value
+bun --no-env-file $B my-run --report
+```
+
+- **An arm is settings, not code.** `recognizer:NAME=value` reaches the Parakeet worker, `polish:NAME=value` the polish server, and `client:NAME=value` the daemon side of a take. Arms that agree on a process share it. `--today` changes the first arm too. With no setting, both arms are the same and the difference is the bench's own noise. A `VOICELAYER_` or `QA_VOICE_` name that nothing in that arm's `src/` reads is refused. Each saved pair names the Python, worker and model its recognizers were started from and the versions of its polish servers. The report repeats them, and a continued run that would start something else is refused.
+- **The polish server is the one this checkout would launch.** The bench asks the daemon's own launch code for the command and only changes the port, so a setting that picks another server is measured too.
+- **Levels.** `calm` waits up to three minutes for 55% idle and refuses the pass below it (exit 75). `loaded` starts six busy workers, for at most ten minutes per run name over all its starts (then exit 77). They end with the bench, however it ends. A dictation stops either level (exit 76): the bench looks before anything loads and then twice a second, also during warm-ups, waits and takes. The pair it fell into is not saved. A recording shorter than half a second can be missed.
+- **Same words again continue the run.** Only complete passes enter the tables. The saved pairs belong to the code of both checkouts, uncommitted edits included, the arms and the clips. If any of them changed, the bench refuses and needs a new name. The arms' values are written to `config.json` and the report, so never give it a private one.
+- **The table.** Medians per arm, the median of the differences clip by clip with its lowest and highest pass, where the slowest tenth starts (nearest-rank 90th percentile), and the clips whose text differs. Idle and load stand beside every pass.
+- `--beside` also times one polish while the recognizer works without a break, on clips up to 20 s.
+
+It does not run the capture loop. The wait after release is a sleep of the product's drain plus half a poll, so a change to the stop itself does not show here; `bench-dictation-m1.ts <name> realtime` runs that loop. Results stay in `docs.local/release-to-text/<name>/`: numbers, public clip ids and text hashes.
+
+To compare two versions of the code instead of a setting, give the new arm another checkout with `--new-code ../other-checkout`. Each arm then runs the recognizer, rules and polish server of its own `src/`. The bench, the clips and the imitated wait after release stay the same for both. The report counts clips whose delivered words changed, apart from commas and capitals, and keeps both texts of those public clips in `changed-words.jsonl`.
+
+Both arms start the first `mlx_lm.server` the app would find. The bench gives its worker an empty home folder, so Python packages in your own `~/Library/Python` are not seen there, and the server can load an older MLX than the app does. The report names the versions each server started with. If copy-ahead does not install, the bench stops instead of comparing two equal arms. `--polish-server FILE` gives both arms another server.
+
+## Slow recognitions on purpose
+
+`scripts/slow-map.ts` makes a slow state happen and times recognitions in it, with this checkout's code and with another checkout that has the fixes:
+
+```bash
+bun scripts/slow-map.ts --fixes ../checkout-with-fixes --corpus FOLDER_OF_PREPARED_CLIPS [--name NAME] [--until 2026-12-26T06:30] [--between SCRIPT] [--dry]
+```
+
+- **lock**: the private daemon PID file disappears. The owner can recreate a missing file while it still holds the lock, so Whisper fallback is not guaranteed. 5 tries per side, two dictations each.
+- **graphics**: a second process runs the polish model on invented text without a break. 10 tries per side.
+
+Each side runs in its own process with a private state folder, sockets, lock file and polish port. It never uses ports 8080 or 8880, and it looks for a dictation in the same way: before anything loads, then twice a second. The try under way is thrown away. A stopped measured run continues from its saved rows, `docs.local/slow-map/<name>.jsonl` (`rows` without `--name`). `<name>.run.json` beside them says what they belong to: the code of both checkouts, uncommitted edits included, the clips, and one hash over the `VOICELAYER_` and `QA_VOICE_` settings. Anything else is refused and needs another `--name`, and an edit during the run stops it. No try starts after `--until`, or after 21 minutes. A `--between` script runs before every try and gets the time that is left. It is stopped then, and also when the run ends early. Whatever it started ends with it, also when it returns by itself. `--dry` starts afresh over its own dry rows, uses stand-ins and loads no model; its rows are in `docs.local/slow-map/dry/`, apart from measured ones.

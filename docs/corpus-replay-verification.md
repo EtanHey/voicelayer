@@ -9,8 +9,9 @@ change the selected corpus.
 The manifest was frozen on 2026-07-13 from the ten newest usable recordings for
 PR #339. Its fourth entry intentionally produces a protected-token rejection,
 which proves that a safety guard can preserve the fallback without aborting the
-runtime certification. `applied`, `rejected`, `shadowed`, and `skipped` are valid
-handled polish outcomes. Empty output, degenerate output such as `1.`, missing or
+runtime certification. `applied`, `partial`, `rejected`, `shadowed` and `skipped` are valid
+handled polish outcomes. Both `applied` and `partial` require `polished=true`.
+Empty output, degenerate output such as `1.`, missing or
 unusable pinned specimens, process errors, and unsupported polish statuses still
 fail the gate.
 

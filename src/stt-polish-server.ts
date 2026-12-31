@@ -1,22 +1,30 @@
 import { dlopen, ptr } from "bun:ffi";
+import { randomBytes } from "node:crypto";
 import { residencyBusy } from "./model-residency-busy";
 import { reserveVoiceMaintenance } from "./session-booking";
 import { withFreshAsyncVoiceAdmission, UpdateBusyError, VoiceAdmissionCancelledError } from "./update-gate-admission";
 import { readInstallerGateState } from "./update-gate-storage";
 import { asPresenceMaintenance, ModelResidency, modelIdlePolicy, modelIdleSeconds } from "./model-residency";
-import { accessSync, constants } from "fs";
-import { POLISH_OWNER_RETRIES } from "./presence-residency";
+import { accessSync, closeSync, constants, existsSync, openSync, readSync, statSync } from "fs";
+import { join } from "node:path";
+import { isDefaultMcpSocketPath, isDefaultVoiceBarSocketPath } from "./paths";
+import type { PolishPressureGuard } from "./presence-residency";
 
 import { processingEnv } from "./processing-settings";
 import { resolveBinary } from "./resolve-binary";
 import { appendControlLayerEvent } from "./control-layer-journal";
 import {
   DEFAULT_POLISH_ENDPOINT,
+  bindPolishLaunch,
+  polishDestination,
+  polishHttpOptions,
   DEFAULT_POLISH_MODEL,
   getSTTPolishEndpoint,
+  getSTTPolishModel,
   getSTTPolishMode,
   isSTTPolishWarmupEnabled,
   polishFailureKind,
+  polishWarmupMessages,
   requestPolishWarmupOverHttp,
   type STTPolishEnv,
   type STTPolishFailureKind,
@@ -26,6 +34,7 @@ type ManagedPolishProcess = {
   pid: number;
   kill?: (signal?: NodeJS.Signals) => void;
   exited?: Promise<number>;
+  stdout?: ReadableStream<Uint8Array> | null;
   stderr?: ReadableStream<Uint8Array> | null;
 };
 
@@ -36,6 +45,7 @@ type StderrTail = {
 type SpawnPolishProcess = (
   args: string[],
   options: {
+    stdin: "pipe";
     stdout: "pipe";
     stderr: "pipe";
     env: Record<string, string>;
@@ -48,20 +58,12 @@ export type STTPolishServerStatus =
   | { status: "already-ready" | "ready" | "starting"; pid?: number };
 
 export interface EnsureSTTPolishServerOptions {
-  /**
-   * Is this process the machine's resident stack? An isolated harness must never
-   * reap the live polish server (see the note on the reaper). Defaults to the
-   * socket-override check; tests inject it so they are not at the mercy of the
-   * preload's own isolation.
-   */
   isResidentStack?: () => boolean;
   env?: STTPolishEnv;
   forceRestart?: boolean;
   isProcessAlive?: (pid: number) => boolean;
   stopExitTimeoutMs?: number;
-  ownerWatchIntervalMs?: number;
   findBinary?: () => string | null;
-  findPortOwnerPids?: () => number[];
   findStalePortOwnerPids?: () => number[];
   killProcess?: (pid: number, signal?: NodeJS.Signals) => void;
   isEndpointReady?: (endpoint: string) => Promise<boolean>;
@@ -74,19 +76,55 @@ export interface EnsureSTTPolishServerOptions {
   sleep?: (ms: number) => Promise<void>;
   startupTimeoutMs?: number;
   log?: (message: string) => void;
-  /** Presence only: false on a fresh return, which may watch an owner it already gave up on. */
-  presenceRetry?: boolean;
-  /** Presence only: an owner watch it starts ends after this many checks. A take or Settings lifts the limit. */
-  ownerWatchChecks?: number;
-  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help` once per binary. */
+  pressure?: PolishPressureGuard;
+  /** Does this mlx_lm.server accept the prompt-cache caps? Tests inject it; default reads `--help`, for a stock launch only. */
   probeCacheCaps?: (binary: string) => Promise<boolean | { size: boolean; bytes: boolean }>;
 }
 
 const DEFAULT_POLISH_HOST = "127.0.0.1";
-import { isDefaultVoiceBarSocketPath } from "./paths";
 
-const DEFAULT_POLISH_PORT = 8080;
+const LEGACY_POLISH_PORT = 8080;
 const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
+
+// A copy-ahead server exited without being asked to, or two starts in a row passed the limit:
+// stock launches only, until this daemon restarts.
+let copyAheadCrashed = false;
+let copyAheadSlowStarts = 0;
+// Children this daemon signalled: a stop, a start past its limit, a forced restart. Their exit is no crash.
+const signalledPolishProcesses = new WeakSet<ManagedPolishProcess>();
+
+function polishInterpreter(header: string): string | undefined {
+  const direct = /^#!(\/[^\s]*\/python[\d.]*)\r?\n/.exec(header);
+  if (direct) return direct[1];
+
+  // pip's distlib quotes paths with spaces and leaves long single words unquoted.
+  const wrapper = /^#!\/bin\/sh\n'''exec' (.+) "\$0" "\$@"\n' '''\n/u.exec(header);
+  if (!wrapper) return;
+  const word = wrapper[1];
+  const quoted = /^"([^"\\$`]+)"$/u.exec(word);
+  if (!quoted && /[\s"'\\$`;&|<>()*?\[\]]/u.test(word)) return;
+  const path = quoted?.[1] ?? word;
+  return /^\/.*\/python(?:\d+(?:\.\d+)*)?$/u.test(path) ? path : undefined;
+}
+
+// Use the console script's own interpreter. A different python on PATH may
+// have a completely different MLX installation. Keep the script in argv for ps.
+function polishCommand(binary: string): string[] | null {
+  try {
+    const launcher = join(import.meta.dir, "polish_copy_ahead.py");
+    accessSync(launcher, constants.R_OK);
+    const fd = openSync(binary, "r");
+    try {
+      const header = Buffer.alloc(4096);
+      const size = readSync(fd, header);
+      const python = polishInterpreter(header.toString("utf8", 0, size));
+      if (python && isExecutableFile(python)) return [python, "-B", launcher, binary];
+    } finally {
+      closeSync(fd);
+    }
+  } catch { /* Unavailable launcher or interpreter. */ }
+  return null;
+}
 
 /**
  * c8-M2 (round 2): what actually bounds the polish server's memory.
@@ -98,7 +136,7 @@ const DEFAULT_STARTUP_TIMEOUT_MS = 120_000;
  *
  * We therefore (1) keep ONE cached sequence: the next request still reuses the shared system-prompt
  * prefix (fetch_nearest_cache trims the longer cached sequence), and (2) enforce the byte budget
- * ourselves: after each polish the managed server's physical footprint is measured, and once it has grown
+ * ourselves: shortly after each polish the managed server's physical footprint is measured, and once it has grown
  * more than POLISH_CACHE_GROWTH_BUDGET_BYTES past its first post-launch sample, or the server's own logged
  * cache size exceeds the budget, the server is restarted when idle.
  * One entry can still be large (a long take's prompt plus output), which is what (2) bounds.
@@ -107,18 +145,28 @@ export const POLISH_PROMPT_CACHE_ENTRIES = 1;
 export const POLISH_PROMPT_CACHE_BYTES = 768 * 1024 * 1024; // passed for batched use; inert on our path
 export const POLISH_CACHE_GROWTH_BUDGET_BYTES = 768 * 1024 * 1024;
 type CacheCapSupport = { size: boolean; bytes: boolean };
-const cacheCapSupport = new Map<string, Promise<CacheCapSupport>>();
 
-/** Older mlx_lm builds reject unknown flags and would never start, so ask the binary first. */
-async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport> {
+// Older mlx_lm builds reject unknown flags. Copy-ahead checks its own installed package.
+async function binarySupportsCacheCaps(binary: string): Promise<CacheCapSupport | null> {
   try {
     const proc = Bun.spawn([binary, "--help"], { stdout: "pipe", stderr: "pipe", env: process.env });
-    const timer = setTimeout(() => { try { proc.kill("SIGKILL"); } catch {} }, 15_000);
-    const [out] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
-    clearTimeout(timer);
-    return { size: out.includes("--prompt-cache-size"), bytes: out.includes("--prompt-cache-bytes") };
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      try { proc.kill("SIGKILL"); } catch {}
+    }, 15_000);
+    try {
+      const [out, err, code] = await Promise.all([
+        new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited,
+      ]);
+      const help = out + "\n" + err;
+      if (timedOut || code !== 0 || !/^\s*usage:/im.test(help)) return null;
+      return { size: help.includes("--prompt-cache-size"), bytes: help.includes("--prompt-cache-bytes") };
+    } finally {
+      clearTimeout(timer);
+    }
   } catch {
-    return { size: false, bytes: false };
+    return null;
   }
 }
 
@@ -131,14 +179,13 @@ export function polishCacheArgs(support: CacheCapSupport): string[] {
 }
 
 async function polishCacheCapArgs(binary: string, options: EnsureSTTPolishServerOptions): Promise<string[]> {
-  let support: Promise<CacheCapSupport>;
-  if (options.probeCacheCaps) {
-    support = options.probeCacheCaps(binary).then(value => typeof value === "boolean" ? { size: value, bytes: value } : value);
-  } else {
-    support = cacheCapSupport.get(binary) ?? binarySupportsCacheCaps(binary);
-    cacheCapSupport.set(binary, support);
+  // A package can change without its console script changing.
+  const support = await (options.probeCacheCaps ?? binarySupportsCacheCaps)(binary);
+  if (support === null) {
+    (options.log ?? console.error)("[voicelayer] Polish cache flags unknown, retrying on the next stock launch");
+    return [];
   }
-  return polishCacheArgs(await support);
+  return polishCacheArgs(typeof support === "boolean" ? { size: support, bytes: support } : support);
 }
 
 /** Byte budget decision, shared by the daemon and the real-server test. */
@@ -186,7 +233,26 @@ let lastEnsureOptions: EnsureSTTPolishServerOptions = {};
 export function setPolishBudgetPollMsForTests(ms: number | null): void { budgetPollMs = ms ?? 1_000; }
 export function polishBudgetState(): BudgetState["state"] { return budget.state; }
 
-/** After a polish use: measure; over budget makes a restart owed (it runs at idle, see above). */
+/**
+ * The server hands its spare memory back before it replies, but macOS counts those pages for about 20 ms
+ * more. A look right after the reply therefore reads memory that is already free. Wait well past that.
+ */
+export const POLISH_MEMORY_SETTLE_MS = 250;
+let settleMs = POLISH_MEMORY_SETTLE_MS;
+let settleTimer: ReturnType<typeof setTimeout> | undefined;
+/** Tests only. */
+export function setPolishMemorySettleMsForTests(ms: number | null): void { settleMs = ms ?? POLISH_MEMORY_SETTLE_MS; }
+
+/** One look after the last request. Working memory of a running one is not growth; its own end looks again. */
+function checkPolishMemoryOnceSettled(): void {
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => {
+    if (!polishResidency.inUse) void checkPolishMemoryAfterRequest().catch(() => {});
+  }, settleMs);
+  settleTimer.unref?.();
+}
+
+/** Measure now; over budget makes a restart owed (it runs at idle, see above). */
 export async function checkPolishMemoryAfterRequest(): Promise<PolishMemoryCheck> {
   const proc = polishProcess;
   if (!proc) return { action: "none", reason: "not-running" };
@@ -276,7 +342,7 @@ export function setPolishEnabledProbeForTests(probe: (() => boolean) | null): vo
 async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureSTTPolishServerOptions, env: STTPolishEnv): Promise<AbortController | undefined> {
   if (awaitingModelLoad) {
     // A waiting take can fill the cache and confirm load itself.
-    if (queuedPolishDeadline > performance.now()) return;
+    if (takeWaitingForPolishLaunch("probe")) return;
     // /v1/models lists downloads while MLX loads weights on another thread. Even two
     // identical samples can precede loading. Require one synthetic token from this
     // child first, without re-entering the manager or sending any dictation.
@@ -316,13 +382,25 @@ async function settlePolishBaseline(proc: ManagedPolishProcess, options: EnsureS
 
 /** Last `Prompt Cache: N sequences, X GB` line the server logged; sizes only, never prompt text. */
 let lastPolishCache: { sequences: number; gb: number } | null = null;
+let pauseCapable: ManagedPolishProcess | null = null;
+export function pauseServerIdentity(): object | null {
+  return polishProcess && pauseCapable === polishProcess && !awaitingModelLoad &&
+    !polishLaunch && !stoppingPolishProcess && !shuttingDown && budget.state === "ok"
+    ? polishProcess : null;
+}
 let polishCacheLinePending = "";
+// The launcher says so, only with a checked version pair.
+let polishCopyAheadInstalled = false;
 export function lastPolishPromptCache(): { sequences: number; gb: number } | null { return lastPolishCache; }
 /** Complete lines only: a `Prompt Cache` line split across two pipe reads is read whole. */
 function notePolishCacheLine(text: string): void {
   const lines = (polishCacheLinePending + text).split(/\r?\n/u);
   polishCacheLinePending = (lines.pop() ?? "").slice(-512);
   for (const line of lines) {
+    if (line === "copy-ahead installed") {
+      polishCopyAheadInstalled = true;
+      pauseCapable = polishProcess;
+    }
     const match = /Prompt Cache: (\d+) sequences, ([\d.]+) GB/u.exec(line);
     if (match) lastPolishCache = { sequences: Number(match[1]), gb: Number(match[2]) };
   }
@@ -364,7 +442,7 @@ export type PolishPressureRelease =
 
 /**
  * c8-M2: memory pressure releases the polish server (its prompt cache and model) first. It is
- * relaunched on the next polish (withSTTPolishServer loads on demand). Never while a voice
+ * relaunched by presence after recovery or on demand. Never while a voice
  * operation runs: a pressure event is dropped then, not deferred into a dictation.
  */
 export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishPressureRelease> {
@@ -384,9 +462,33 @@ export async function releaseSTTPolishServerForMemoryPressure(): Promise<PolishP
 }
 
 let polishProcess: ManagedPolishProcess | null = null;
+let releasePolishLaunch: (() => void) | undefined;
+
+function unbindPolishLaunch() {
+  releasePolishLaunch?.();
+  releasePolishLaunch = undefined;
+}
+
+function clearPolishProcess() {
+  unbindPolishLaunch();
+  polishProcess = null;
+}
+
 let stoppingPolishProcess: ManagedPolishProcess | null = null;
-let polishLaunch: Promise<STTPolishServerStatus> | null = null;
-let queuedPolishDeadline = 0;
+type PolishWaiter = { deadline: number; signal?: AbortSignal };
+let polishLaunch: {
+  result: Promise<STTPolishServerStatus>;
+  pressure?: PolishPressureGuard;
+  waiters: PolishWaiter[];
+} | null = null;
+
+function takeWaitingForPolishLaunch(stage: "spawn" | "probe"): boolean {
+  // A bare deadline can defer the baseline probe, but cannot override a warning.
+  const now = performance.now();
+  return polishLaunch?.waiters.some(({ deadline, signal }) =>
+    deadline > now && (signal ? !signal.aborted : stage === "probe")) ?? false;
+}
+
 let idleEnv: STTPolishEnv | undefined;
 const polishResidency = new ModelResidency(async () => {
   if (!polishProcess) return;
@@ -399,21 +501,27 @@ const polishResidency = new ModelResidency(async () => {
   } finally { release(); }
 }, () => modelIdleSeconds(idleEnv), residencyBusy, () => modelIdlePolicy(idleEnv).unload_when_idle);
 
-export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joinedProbe?: AbortSignal) => Promise<T>, options: EnsureSTTPolishServerOptions & {
+export function withSTTPolishServer<T>(work: (
+  confirmGeneration: () => void, joinedProbe?: AbortSignal, launchCancelled?: boolean,
+) => Promise<T>, options: EnsureSTTPolishServerOptions & {
   loadOnDemand?: boolean;
   /** Monotonic deadline for a take, absent for warm-up and maintenance. */
   polishDeadline?: number;
+  polishSignal?: AbortSignal;
 } = {}): Promise<T> {
   idleEnv = options.env;
-  lastEnsureOptions = options;
+  const { polishSignal, polishDeadline, ...ensureOptions } = options;
+  lastEnsureOptions = ensureOptions;
   return (async () => {
     // A budget restart in progress: wait for the fresh server rather than the dying one. The caller's polish
     // deadline bounds this wait (the take is then delivered unpolished, never lost).
     if (budget.state === "restarting") await budget.done.catch(() => {});
   })().then(() => polishResidency.use(async () => {
+    const generation = polishGeneration;
     let joined: STTPolishServerStatus | undefined;
-    if (options.loadOnDemand !== false && (!polishProcess || polishLaunch || stoppingPolishProcess)) {
-      try { joined = await ensureSTTPolishServerReserved(options, options.polishDeadline); }
+    if (!polishSignal?.aborted && options.loadOnDemand !== false && (!polishProcess || polishLaunch || stoppingPolishProcess)) {
+      const waiter = polishDeadline === undefined ? undefined : { deadline: polishDeadline, signal: polishSignal };
+      try { joined = await ensureSTTPolishServerReserved(ensureOptions, waiter); }
       catch (error: unknown) { console.error("[voicelayer] Lazy polish launch failed:", error); }
     }
     // Only a validated generation from the child serving this use proves load.
@@ -425,18 +533,17 @@ export function withSTTPolishServer<T>(work: (confirmGeneration: () => void, joi
         awaitingModelLoad = false;
       }
     }, primed && primed.ready === joined && primed.proc === proc && stoppingPolishProcess !== proc
-      ? primed.probe.signal : undefined);
+      ? primed.probe.signal : undefined, joined?.status === "disabled" || generation !== polishGeneration);
   })).finally(() => {
     // c8-M2: the byte budget the server itself does not enforce on our path (owed until idle, see above).
-    void checkPolishMemoryAfterRequest().catch(() => {});
+    checkPolishMemoryOnceSettled();
   });
 }
 
-const reapedOwnerPids = new Set<number>();
-type OwnerWatch = { pid: number; timer?: ReturnType<typeof setTimeout>; checksLeft?: number };
-let ownerWatch: OwnerWatch | null = null;
-/** The owner whose presence-limited watch ran out during this return; a fresh return clears it. */
-let presenceWatchSpent: number | null = null;
+// A legacy launcher can close its listener before releasing the model. Keep
+// its PID and the original grace deadline across stops and launch retries.
+type LegacyPolishStop = { pending: Set<number>; deadline: number };
+let legacyPolishStop: LegacyPolishStop | undefined;
 /** Set when the daemon begins to quit; no path spawns a polish child after that. */
 let shuttingDown = false;
 /**
@@ -464,25 +571,24 @@ function publishSTTPolishServerStatus(
 
 function cancelSTTPolishLaunch(): void {
   polishGeneration++;
+  unbindPolishLaunch();
   presenceStart = null;
   primed?.probe.abort();
   primed = null;
   launchProbe?.abort();
   launchProbe = null;
-  if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
-  ownerWatch = null;
   polishLaunch = null;
 }
 
-function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
+function resetSTTPolishServerManager(retainChild: boolean): void {
   cancelSTTPolishLaunch();
   if (polishProcess) {
     stoppingPolishProcess = polishProcess;
     terminatePolishProcess(polishProcess);
   }
-  if (!retainReapedOwners) {
-    reapedOwnerPids.clear();
-    polishProcess = null;
+  if (!retainChild) {
+    legacyPolishStop = undefined;
+    clearPolishProcess();
     stoppingPolishProcess = null;
   }
 }
@@ -490,16 +596,18 @@ function resetSTTPolishServerManager(retainReapedOwners: boolean): void {
 export function resetSTTPolishServerManagerForTests(): void {
   polishResidency.reset();
   shuttingDown = false;
-  presenceWatchSpent = null;
-  cacheCapSupport.clear();
+  copyAheadCrashed = false;
+  copyAheadSlowStarts = 0;
   polishBaseline = null;
   awaitingModelLoad = false;
   budget = { state: "ok" };
   if (budgetTimer) clearTimeout(budgetTimer);
   budgetTimer = undefined;
+  clearTimeout(settleTimer);
   lastEnsureOptions = {};
   lastPolishCache = null;
   polishCacheLinePending = "";
+  polishCopyAheadInstalled = false;
   resetSTTPolishServerManager(false);
 }
 
@@ -507,20 +615,15 @@ export function resetSTTPolishServerManagerForTests(): void {
 let presenceStart: object | null = null;
 export function sttPolishServerResident(): boolean { return polishProcess !== null || presenceStart !== null; }
 
-/** Done, owed after a refusal (retried soon), or owed because 8080 has an
- * owner that does not answer health yet (retried with backoff). */
-export type PresencePolishWarm = boolean | "owner-unready";
-
 /** Background only. Do not book voice or hold a model-use guard: F5 can join
  * the launch and park must be able to cancel it, even before a child exists.
  * The update gate is checked under a brief admission that ends before the
  * launch: a drain must not wait up to the 120 s startup timeout for a load
  * that holds no take. An update's quit stops the server with the daemon. */
-export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<PresencePolishWarm> {
+export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
   return asPresenceMaintenance(async () => {
     const start = {};
     presenceStart = start;
-    if (!options.presenceRetry) presenceWatchSpent = null;
     // Let the caller start recognizer admission first, even on a cold boot.
     await Promise.resolve();
     if (presenceStart !== start) return true;
@@ -528,17 +631,24 @@ export function warmSTTPolishForPresence(options: EnsureSTTPolishServerOptions =
       const env = options.env ?? processingEnv();
       if (getSTTPolishMode(env) === "off" || !isSTTPolishWarmupEnabled(env) ||
           getSTTPolishEndpoint(env) !== DEFAULT_POLISH_ENDPOINT || modelIdlePolicy(env).unload_when_idle) return true;
-      const admitted = await withFreshAsyncVoiceAdmission(() => {
-        if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
+      const gateOpen = () => {
         try { return readInstallerGateState().kind === "OPEN"; }
         catch { return false; }
+      };
+      // After an update the installer opens the gate once it has checked this daemon. Look every 100 ms, as the
+      // recognizer does, instead of on the next 3 s tick. A park or a stop ends the wait.
+      for (let i = 0; i < 1_200 && !gateOpen() && presenceStart === start; i++) await (options.sleep ?? Bun.sleep)(100);
+      const admitted = await withFreshAsyncVoiceAdmission(() => {
+        if (residencyBusy() || stoppingPolishProcess || budget.state === "restarting") return false;
+        return gateOpen();
       }, { maxWaitMs: 0 });
       // A contended gate lock runs the check on a later turn. A park in between
       // bumped the generation, and this start must not capture the new one.
       if (presenceStart !== start) return true;
       if (!admitted) return false;
-      const status = await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false, ownerWatchChecks: POLISH_OWNER_RETRIES });
-      return status.status === "starting" ? "owner-unready" : true;
+      if (options.pressure && !options.pressure.allowed()) return true;
+      await ensureSTTPolishServerReserved({ ...options, env, forceRestart: false });
+      return true;
     } catch (error) {
       if (error instanceof UpdateBusyError || error instanceof VoiceAdmissionCancelledError) return false;
       (options.log ?? console.error)('[voicelayer] {"event":"presence_polish_failed"}');
@@ -559,7 +669,7 @@ export const POLISH_SHUTDOWN_STEP_MS = 300;
 
 /**
  * Stop the child this daemon spawned and wait for its exit, even mid-launch.
- * Never touches an adopted or foreign owner, and nothing starts a child after
+ * Never touches any other process, and nothing starts a child after
  * this. False when the exit could not be confirmed (logged only).
  */
 export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
@@ -575,7 +685,7 @@ export async function stopSTTPolishServerForShutdown(options: EnsureSTTPolishSer
       exited = await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_SHUTDOWN_STEP_MS, options);
     } catch { exited = false; }
     if (!exited) { confirmed = false; continue; }
-    if (polishProcess === proc) polishProcess = null;
+    if (polishProcess === proc) clearPolishProcess();
     if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
   }
   if (!confirmed) (options.log ?? console.error)('[voicelayer] {"event":"polish_shutdown_unconfirmed"}');
@@ -596,7 +706,7 @@ export async function stopSTTPolishServerAndWait(): Promise<void> {
   if (!(await escalatePolishProcessExit(proc, POLISH_STOP_EXIT_TIMEOUT_MS))) {
     throw new Error(`Polish server unload unconfirmed (PID ${proc.pid})`);
   }
-  if (polishProcess === proc) polishProcess = null;
+  if (polishProcess === proc) clearPolishProcess();
   if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
 }
 
@@ -605,17 +715,13 @@ export function ensureSTTPolishServer(options: EnsureSTTPolishServerOptions = {}
   return polishResidency.use(() => ensureSTTPolishServerReserved(options));
 }
 
-async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptions, takeDeadline = 0): Promise<STTPolishServerStatus> {
+async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptions, waiter?: PolishWaiter): Promise<STTPolishServerStatus> {
   const env = options.env ?? processingEnv();
   const endpoint = getSTTPolishEndpoint(env);
   if (getSTTPolishMode(env) === "off") {
-    if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
-    ownerWatch = null;
     return publishSTTPolishServerStatus({ status: "disabled" });
   }
   if (endpoint !== DEFAULT_POLISH_ENDPOINT) {
-    if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
-    ownerWatch = null;
     return publishSTTPolishServerStatus({ status: "external" });
   }
   if (stoppingPolishProcess) {
@@ -627,36 +733,39 @@ async function ensureSTTPolishServerReserved(options: EnsureSTTPolishServerOptio
   if (shuttingDown) return { status: "disabled" };
   const generation = polishGeneration;
   if (polishLaunch) {
-    queuedPolishDeadline = Math.max(queuedPolishDeadline, takeDeadline);
-    return polishLaunch;
+    // Once a warning has closed discovery, a later caller cannot revive it.
+    // After spawn the deadline still tells the baseline probe to yield.
+    if (waiter && (polishProcess || !polishLaunch.pressure || polishLaunch.pressure.allowed())) {
+      polishLaunch.waiters.push(waiter);
+    }
+    return polishLaunch.result;
   }
-  // Share the initial health check too: two independent checks can finish
-  // on opposite sides of a launch, or even outlive a failed launch.
-  queuedPolishDeadline = takeDeadline;
+  // A concurrent take joins the same launch, including preparation and the port report.
   const tracked = findOrStartPolishServer(endpoint, options, generation, env).finally(() => {
-    if (polishLaunch === tracked) polishLaunch = null;
+    if (polishLaunch?.result === tracked) polishLaunch = null;
   });
-  polishLaunch = tracked;
+  polishLaunch = { result: tracked, pressure: options.pressure, waiters: waiter ? [waiter] : [] };
   return tracked.then(status => generation === polishGeneration ? publishSTTPolishServerStatus(status) : status);
 }
 
 async function findOrStartPolishServer(
   endpoint: string, options: EnsureSTTPolishServerOptions, generation: number, env: STTPolishEnv,
 ): Promise<STTPolishServerStatus> {
-  const ready = await isReady(endpoint, options);
-  if (generation !== polishGeneration) return { status: "disabled" };
-  // Explicit user recovery reaps only an unready filtered MLX owner.
-  if (ready) {
-    if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
-    ownerWatch = null;
-    return { status: "already-ready", pid: polishProcess?.pid };
-  }
-
-  // A slow health probe is not proof of death. Preserve an existing owner,
-  // including a managed child still loading before it binds the port.
-  if (!options.forceRestart) {
-    const pid = existingPolishOwner(options);
-    if (pid) return watchPolishOwner(endpoint, pid, options, generation);
+  const proc = polishProcess;
+  if (proc) {
+    const ready = releasePolishLaunch && await isReady(polishDestination(endpoint), options);
+    if (generation !== polishGeneration) return { status: "disabled" };
+    if (polishProcess === proc) {
+      if (ready) return { status: "already-ready", pid: proc.pid };
+      if (options.forceRestart) {
+        unbindPolishLaunch();
+        terminatePolishProcess(proc);
+        if (!await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_STOP_EXIT_TIMEOUT_MS, options))
+          return { status: "starting", pid: proc.pid };
+      } else if (proc.exited || isPolishProcessAlive(proc.pid, options)) return { status: "starting", pid: proc.pid };
+      if (generation !== polishGeneration) return { status: "disabled" };
+      if (polishProcess === proc) clearPolishProcess();
+    }
   }
   return startAndWaitForPolishServer(endpoint, options, generation, env);
 }
@@ -701,59 +810,71 @@ async function startAndWaitForPolishServer(
     return { status: "missing-binary" };
   }
 
-  if (options.forceRestart) await reapStaleDefaultPolishPortOwners(options, appendEvent);
+  const legacy = legacyPolishStop ??= {
+    pending: requestLegacyPolishStop(options),
+    deadline: Date.now() + (options.stopExitTimeoutMs ?? POLISH_STOP_EXIT_TIMEOUT_MS),
+  };
+  if (legacy.pending.size) {
+    await waitForLegacyPolishExit(legacy, options, appendEvent, cancelled);
+    if (cancelled()) return { status: "disabled" };
+    if (legacy.pending.size) {
+      const pids = [...legacy.pending];
+      appendEvent("transcription.polish_server_stale_owner_unconfirmed", { port: LEGACY_POLISH_PORT, pids },
+        { topic: "voice.transcription" });
+      return { status: "launch-failed", error: `Legacy polish server exit unconfirmed (PID ${pids.join(", ")})` };
+    }
+  }
+  const spec = await polishLaunchSpec(binary, 0, env, options);
+  if (!spec) return { status: "launch-failed", error: "Polish Python launcher unavailable" };
+  const { args, childEnv, copyAhead, model } = spec;
   if (cancelled()) return { status: "disabled" };
-
-  // Even an explicit restart must wait for the previous owner to exit.
-  const existingPid = existingPolishOwner(options);
-  if (existingPid) return watchPolishOwner(endpoint, existingPid, options, generation);
-
-  const args = [
-    binary,
-    "--model",
-    DEFAULT_POLISH_MODEL,
-    "--host",
-    DEFAULT_POLISH_HOST,
-    "--port",
-    String(DEFAULT_POLISH_PORT),
-    ...(await polishCacheCapArgs(binary, options)),
-  ];
-  if (cancelled()) return { status: "disabled" };
+  if (options.pressure) {
+    if (!options.pressure.allowed(takeWaitingForPolishLaunch("spawn"))) return { status: "disabled" };
+    if (options.pressure.recoveryMs !== undefined && readInstallerGateState().kind !== "OPEN") return { status: "disabled" };
+  }
+  let port = 0;
+  endpoint = `http://${DEFAULT_POLISH_HOST}:0/v1/chat/completions`;
   appendEvent(
     "transcription.polish_server_starting",
     {
       endpoint,
-      model: DEFAULT_POLISH_MODEL,
+      model,
       host: DEFAULT_POLISH_HOST,
-      port: DEFAULT_POLISH_PORT,
+      port,
       binary,
       timeout_ms: options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS,
     },
     { topic: "voice.transcription" },
   );
   log(
-    `[voicelayer] Starting STT polish server on ${DEFAULT_POLISH_HOST}:${DEFAULT_POLISH_PORT} with model ${DEFAULT_POLISH_MODEL}`,
+    `[voicelayer] Starting STT polish server on ${DEFAULT_POLISH_HOST}:0 with model ${model}`,
   );
 
-  if (ownerWatch?.timer) clearTimeout(ownerWatch.timer);
-  ownerWatch = null;
   if (shuttingDown) return { status: "disabled" };
-  const proc = spawnPolishServer(args, options);
+  const proc = spawnPolishServer(args, options, childEnv);
+  if (options.pressure?.recoveryMs !== undefined) {
+    log(JSON.stringify({ polish_pressure_recovery_ms: options.pressure.recoveryMs }));
+  }
   polishProcess = proc;
   awaitingModelLoad = !/^(0|false|no|off)$/i.test(env.VOICELAYER_STT_POLISH_LOADED_BASELINE?.trim() ?? "");
   polishBaseline = null;
   lastPolishCache = null;
   polishCacheLinePending = "";
+  polishCopyAheadInstalled = false;
   // Retain custody until exit is observed, including after a startup timeout.
   let exited = false;
   void proc.exited?.then(
     () => {
       exited = true;
+      if (copyAhead && polishProcess === proc && !signalledPolishProcesses.has(proc) && !shuttingDown) {
+        copyAheadCrashed = true;
+        log("[voicelayer-polish] copy-ahead server exited on its own, using stock launcher until VoiceLayer restarts");
+      }
       if (primed?.proc === proc) { primed.probe.abort(); primed = null; }
       // A normal or unexpected exit is just as final as an explicit stop.
       // A late callback from a superseded child must not mark its successor stopped.
       if (polishProcess !== proc && stoppingPolishProcess !== proc) return;
-      if (polishProcess === proc) polishProcess = null;
+      if (polishProcess === proc) clearPolishProcess();
       if (stoppingPolishProcess === proc) stoppingPolishProcess = null;
       publishSTTPolishServerStatus({ status: "stopped" });
     },
@@ -771,14 +892,33 @@ async function startAndWaitForPolishServer(
   const timeoutMs = options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS;
   const deadline = Date.now() + timeoutMs;
   let readinessChecks = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const report = await Promise.race([
+    // EOF can precede the exit callback. Let that callback choose stock recovery on a failed import.
+    new Response(proc.stdout).text().then(line => line || proc.exited?.then(() => "") || "").catch(() => ""),
+    proc.exited?.then(() => "") ?? new Promise<never>(() => {}),
+    new Promise<string>(resolve => { timer = setTimeout(() => resolve(""), timeoutMs); }),
+  ]).finally(() => clearTimeout(timer));
+  if (cancelled()) return abandon();
+  const assigned = Number(report);
+  if (!exited && polishProcess === proc && report === `${assigned}\n` && Number.isInteger(assigned) &&
+      assigned >= 1024 && assigned <= 65535 && ![LEGACY_POLISH_PORT, 8880].includes(assigned)) {
+    port = assigned;
+    endpoint = `http://${DEFAULT_POLISH_HOST}:${port}/v1/chat/completions`;
+    releasePolishLaunch = bindPolishLaunch(endpoint, childEnv.VOICELAYER_POLISH_CREDENTIAL, proc.exited, true);
+  }
   while (Date.now() < deadline) {
     if (cancelled()) return abandon();
-    if (exited) return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    if (exited) {
+      // Pressure recovery gets a single spawn. Leave stock fallback to the next take.
+      if (copyAhead && copyAheadCrashed && options.pressure?.recoveryMs === undefined) {
+        return startAndWaitForPolishServer(DEFAULT_POLISH_ENDPOINT, { ...options, forceRestart: false }, generation, env);
+      }
+      return { status: "launch-failed", error: stderrTail.text || "Polish server exited during startup" };
+    }
+    if (!port) break;
     readinessChecks++;
-    if (
-      (await isReady(endpoint, options)) &&
-      isSpawnedPolishProcessServingPort(proc, options)
-    ) {
+    if (await isReady(endpoint, options)) {
       if (cancelled() || polishProcess !== proc || getSTTPolishMode(env) === "off") return abandon();
       const probe = await settlePolishBaseline(proc, options, env);
       if (cancelled() || polishProcess !== proc || getSTTPolishMode(env) === "off") return abandon();
@@ -786,16 +926,18 @@ async function startAndWaitForPolishServer(
         "transcription.polish_server_ready",
         {
           endpoint,
-          model: DEFAULT_POLISH_MODEL,
+          model,
           host: DEFAULT_POLISH_HOST,
-          port: DEFAULT_POLISH_PORT,
+          port,
           binary,
           pid: proc.pid,
           readiness_checks: readinessChecks,
+          copy_ahead: polishCopyAheadInstalled,
           stderr_tail: stderrTail.text || null,
         },
         { topic: "voice.transcription" },
       );
+      if (copyAhead) copyAheadSlowStarts = 0;
       const ready = { status: "ready", pid: proc.pid } as const;
       if (probe) primed = { proc, probe, ready };
       return ready;
@@ -803,14 +945,19 @@ async function startAndWaitForPolishServer(
     await Promise.race([(options.sleep ?? Bun.sleep)(500), proc.exited ?? new Promise<never>(() => {})]);
   }
   if (cancelled()) return abandon();
+  // Once can be a busy Mac. A server that never gets ready must not keep polish away for good.
+  if (copyAhead && !copyAheadCrashed && ++copyAheadSlowStarts >= 2) {
+    copyAheadCrashed = true;
+    log("[voicelayer-polish] copy-ahead server not ready in time twice in a row, using stock launcher until VoiceLayer restarts");
+  }
 
   appendEvent(
     "transcription.polish_server_timeout",
     {
       endpoint,
-      model: DEFAULT_POLISH_MODEL,
+      model,
       host: DEFAULT_POLISH_HOST,
-      port: DEFAULT_POLISH_PORT,
+      port,
       binary,
       pid: proc.pid,
       readiness_checks: readinessChecks,
@@ -819,147 +966,77 @@ async function startAndWaitForPolishServer(
     },
     { topic: "voice.transcription" },
   );
+  unbindPolishLaunch();
+  if (exited && copyAhead && copyAheadCrashed && !cancelled() && !shuttingDown) {
+    if (options.pressure?.recoveryMs !== undefined) return { status: "timeout" };
+    // Hand the shared launch slot to stock. The old promise's identity check
+    // keeps it from clearing the retry, and its callers still get timeout now.
+    polishLaunch = null;
+    void ensureSTTPolishServerReserved({ ...options, env, forceRestart: false }).catch(error => {
+      if (!cancelled()) publishSTTPolishServerStatus({ status: "launch-failed", error: String(error) });
+    });
+    return { status: "timeout" };
+  }
   terminatePolishProcess(proc);
   await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_STOP_EXIT_TIMEOUT_MS, options);
   return { status: "timeout" };
 }
 
-async function reapStaleDefaultPolishPortOwners(
+// Only the resident stack checks once for orphans from an earlier installation.
+// These aren't our children. Revalidate before TERM and never escalate or signal again.
+function requestLegacyPolishStop(options: EnsureSTTPolishServerOptions): Set<number> {
+  const pending = new Set<number>();
+  if (!(options.isResidentStack?.() ?? (isDefaultVoiceBarSocketPath() && isDefaultMcpSocketPath()))) return pending;
+  try {
+    const pids = options.findStalePortOwnerPids?.() ?? legacyListeners();
+    for (const pid of new Set(pids)) {
+      if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) continue;
+      if (!options.killProcess && !legacyListeners().includes(pid)) continue;
+      pending.add(pid);
+      try { (options.killProcess ?? process.kill)(pid, "SIGTERM"); }
+      catch { /* A failed request still needs an exit check. */ }
+    }
+  } catch { /* Discovery failure gives us no authority over other processes. */ }
+  return pending;
+}
+
+async function waitForLegacyPolishExit(
+  legacy: LegacyPolishStop,
   options: EnsureSTTPolishServerOptions,
   appendEvent: NonNullable<EnsureSTTPolishServerOptions["appendEvent"]>,
+  cancelled: () => boolean,
 ): Promise<void> {
-  // AIDEV-NOTE: An isolated harness must never reap the machine's live polish server.
-  //
-  // `corpus-replay-verify.ts` isolates sockets, roots and the whisper port, but the
-  // polish port is shared. So a harness daemon ran this reaper against the LIVE 8080
-  // and SIGTERMed the resident polish server. On 2026-09-08 two of my own release-gate
-  // runs killed Etan's polish mid-session that way, and because the daemon only ensures
-  // polish at startup (`mcp-server-daemon.ts:215`) it stayed dead until the child was
-  // restarted — every dictation in between shipped unpolished.
-  //
-  // The discriminator is the one a harness cannot fake and cannot forget: it always
-  // overrides the socket path, and `corpus-replay-verify.ts:79-82` refuses the live
-  // sockets outright. CI has no override, so CI still reaps normally.
-  if (!(options.isResidentStack ?? isDefaultVoiceBarSocketPath)()) return;
-
-  const pids = getStaleDefaultPolishPortOwnerPids(options);
-  const reapablePids = [...new Set(pids)].filter(
-    (pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid,
-  );
-  if (reapablePids.length === 0) return;
-
-  const killProcess = options.killProcess ?? process.kill;
-  const killed: number[] = [];
-  for (const pid of reapablePids) {
-    reapedOwnerPids.add(pid);
-    try {
-      killProcess(pid, "SIGTERM");
-      killed.push(pid);
-      // Reaping is an explicit user action. Wait for the exact owner to exit
-      // before the duplicate-owner guard decides whether a replacement is safe.
-      const proc = polishProcess?.pid === pid ? polishProcess : {
-        pid,
-        kill: (signal: NodeJS.Signals = "SIGTERM") => {
-          // A reused PID must not turn escalation into an unrelated-process kill.
-          if (signal === "SIGKILL" && !options.killProcess && !isPolishServerPid(pid)) return;
-          killProcess(pid, signal);
-        },
-      };
-      await escalatePolishProcessExit(proc, options.stopExitTimeoutMs ?? POLISH_STOP_EXIT_TIMEOUT_MS, options);
-    } catch {}
-    if (!isPolishProcessAlive(pid, options)) reapedOwnerPids.delete(pid);
+  while (!cancelled()) {
+    for (const pid of legacy.pending) {
+      if (isPolishProcessAlive(pid, options)) continue;
+      legacy.pending.delete(pid);
+      appendEvent("transcription.polish_server_stale_owner_reaped", { port: LEGACY_POLISH_PORT, pids: [pid] },
+        { topic: "voice.transcription" });
+    }
+    const remaining = legacy.deadline - Date.now();
+    if (!legacy.pending.size || remaining <= 0) return;
+    await (options.sleep ?? Bun.sleep)(Math.min(50, remaining));
   }
-  if (killed.length === 0) return;
-
-  appendEvent(
-    "transcription.polish_server_stale_owner_reaped",
-    { port: DEFAULT_POLISH_PORT, pids: killed },
-    { topic: "voice.transcription" },
-  );
 }
 
-function getStaleDefaultPolishPortOwnerPids(
-  options: EnsureSTTPolishServerOptions,
-): number[] {
-  if (options.findStalePortOwnerPids) return options.findStalePortOwnerPids();
-
-  const hasTestHooks =
-    options.findBinary !== undefined ||
-    options.isEndpointReady !== undefined ||
-    options.spawn !== undefined ||
-    options.killProcess !== undefined;
-  if (hasTestHooks) return [];
-
-  return findDefaultPolishPortOwnerPids();
-}
-
-function findDefaultPolishPortOwnerPids(): number[] {
-  return findDefaultPolishPortOwnerPidsUnfiltered().filter((pid) =>
-    isPolishServerPid(pid),
-  );
-}
-
-function findDefaultPolishPortOwnerPidsUnfiltered(): number[] {
-  const result = Bun.spawnSync(
-    ["lsof", "-nP", `-iTCP:${DEFAULT_POLISH_PORT}`, "-sTCP:LISTEN", "-t"],
-    { stdout: "pipe", stderr: "pipe" },
-  );
+function legacyListeners(): number[] {
+  const result = Bun.spawnSync(["lsof", "-nP", `-iTCP:${LEGACY_POLISH_PORT}`, "-sTCP:LISTEN", "-t"]);
   if (result.exitCode !== 0) return [];
-  return new TextDecoder()
-    .decode(result.stdout)
-    .split(/\s+/u)
-    .map((value) => Number(value))
-    .filter((pid) => Number.isInteger(pid) && pid > 0);
-}
-
-function isPolishServerPid(pid: number): boolean {
-  const result = Bun.spawnSync(["ps", "-p", String(pid), "-o", "command="], {
-    stdout: "pipe",
-    stderr: "pipe",
+  return result.stdout.toString().trim().split(/\s+/u).map(Number).filter(pid => {
+    if (!Number.isSafeInteger(pid) || pid <= 1) return false;
+    const ps = Bun.spawnSync(["ps", "-ww", "-p", String(pid), "-o", "uid=,ppid=,command="]);
+    if (ps.exitCode !== 0) return false;
+    return isLegacyPolishOrphan(ps.stdout.toString());
   });
-  if (result.exitCode !== 0) return false;
-  const command = new TextDecoder().decode(result.stdout);
-  return (
-    command.includes("mlx_lm.server") &&
-    new RegExp(`--port(?:=|\\s+)${DEFAULT_POLISH_PORT}(?:\\s|$)`, "u").test(command)
-  );
 }
 
-function isSpawnedPolishProcessServingPort(
-  proc: ManagedPolishProcess,
-  options: EnsureSTTPolishServerOptions,
-): boolean {
-  const owners = getDefaultPolishPortOwnerPids(options);
-  return owners.includes(proc.pid);
-}
-
-function getDefaultPolishPortOwnerPids(
-  options: EnsureSTTPolishServerOptions,
-): number[] {
-  if (options.findPortOwnerPids) return options.findPortOwnerPids();
-
-  const hasTestHooks =
-    options.findBinary !== undefined ||
-    options.isEndpointReady !== undefined ||
-    options.spawn !== undefined ||
-    options.killProcess !== undefined ||
-    options.findStalePortOwnerPids !== undefined;
-  if (hasTestHooks) return polishProcess?.pid ? [polishProcess.pid] : [];
-
-  return findDefaultPolishPortOwnerPidsUnfiltered();
-}
-
-function existingPolishOwner(options: EnsureSTTPolishServerOptions): number | undefined {
-  if (polishProcess) {
-    if (isPolishProcessAlive(polishProcess.pid, options)) return polishProcess.pid;
-    polishProcess = null;
-  }
-  // A terminating orphan can release its port before releasing its model.
-  for (const pid of reapedOwnerPids) {
-    if (isPolishProcessAlive(pid, options)) return pid;
-    reapedOwnerPids.delete(pid);
-  }
-  return getDefaultPolishPortOwnerPids(options)[0];
+export function isLegacyPolishOrphan(row: string): boolean {
+  const [uid, parent, python, flag, launcher, binary, ...args] = row.trim().split(/\s+/u);
+  return Number(uid) === process.getuid?.() && parent === "1" && /\/python[\d.]*$/iu.test(python) && flag === "-B" &&
+    /^\/(?:opt\/homebrew|usr\/local)\/Cellar\/voicelayer\/[^/]+\/libexec\/lib\/node_modules\/voicelayer-mcp\/src\/polish_copy_ahead\.py$/u.test(launcher) &&
+    binary?.endsWith("/mlx_lm.server") &&
+    args.slice(0, 6).join(" ") === `--model ${DEFAULT_POLISH_MODEL} --host 127.0.0.1 --port ${LEGACY_POLISH_PORT}` &&
+    /^(?:--prompt-cache-size 1 ?)?(?:--prompt-cache-bytes 805306368)?$/u.test(args.slice(6).join(" "));
 }
 
 function isPolishProcessAlive(pid: number, options: EnsureSTTPolishServerOptions = {}): boolean {
@@ -969,42 +1046,9 @@ function isPolishProcessAlive(pid: number, options: EnsureSTTPolishServerOptions
   }
 }
 
-function watchPolishOwner(endpoint: string, pid: number, options: EnsureSTTPolishServerOptions, generation: number): STTPolishServerStatus {
-  if (ownerWatch && ownerWatch.pid !== pid) { clearTimeout(ownerWatch.timer); ownerWatch = null; }
-  // A take or Settings reaching the same owner keeps watching it: lift a presence limit.
-  if (ownerWatch && options.ownerWatchChecks === undefined) ownerWatch.checksLeft = undefined;
-  // Presence already used up its watch on this owner during this return: do not start another.
-  if (!ownerWatch && options.ownerWatchChecks !== undefined && presenceWatchSpent === pid) return { status: "starting", pid };
-  if (!ownerWatch) {
-    const watch: OwnerWatch = { pid, checksLeft: options.ownerWatchChecks };
-    let degraded = false;
-    const arm = (ms: number) => {
-      watch.timer = setTimeout(check, ms);
-      watch.timer.unref?.();
-    };
-    const check = async () => {
-      if (generation !== polishGeneration || ownerWatch !== watch) return;
-      const alive = isPolishProcessAlive(pid, options);
-      const ready = alive && await isReady(endpoint, options).catch(() => false);
-      if (generation !== polishGeneration || ownerWatch !== watch) return;
-      if (ready) {
-        ownerWatch = null;
-        publishSTTPolishServerStatus({ status: "already-ready", pid });
-        return;
-      }
-      if (!degraded) { degraded = true; publishSTTPolishServerStatus({ status: "timeout" }); }
-      if (!alive) { ownerWatch = null; return; }
-      // Presence's watch ends with the same bound as its retries; the next return starts again.
-      if (watch.checksLeft !== undefined && --watch.checksLeft <= 0) { ownerWatch = null; presenceWatchSpent = pid; return; }
-      arm(options.ownerWatchIntervalMs ?? 5_000);
-    };
-    ownerWatch = watch;
-    arm(options.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS);
-  }
-  return { status: "starting", pid };
-}
-
+// Call it right after SIGTERM, before anything is awaited.
 async function escalatePolishProcessExit(proc: ManagedPolishProcess, timeoutMs: number, options: EnsureSTTPolishServerOptions = {}): Promise<boolean> {
+  signalledPolishProcesses.add(proc);
   const wait = async (): Promise<boolean> => {
     if (!proc.exited) {
       const deadline = Date.now() + timeoutMs;
@@ -1026,7 +1070,7 @@ async function escalatePolishProcessExit(proc: ManagedPolishProcess, timeoutMs: 
   return wait();
 }
 
-function findPolishServerBinary(): string | null {
+export function findPolishServerBinary(): string | null {
   const knownCandidates = [
     "/Library/Frameworks/Python.framework/Versions/3.13/bin/mlx_lm.server",
     "/opt/homebrew/bin/mlx_lm.server",
@@ -1041,24 +1085,43 @@ function findPolishServerBinary(): string | null {
 function isExecutableFile(path: string): boolean {
   try {
     accessSync(path, constants.X_OK);
-    return true;
+    return statSync(path).isFile();
   } catch {
     return false;
   }
 }
 
+export async function polishLaunchSpec(binary: string, port: number, env: STTPolishEnv,
+  options: EnsureSTTPolishServerOptions) {
+  const command = polishCommand(binary) ?? (options.spawn && !existsSync(binary)
+    ? ["python3", "-B", join(import.meta.dir, "polish_copy_ahead.py"), binary] : null);
+  if (!command) return null;
+  // An unset or blank switch keeps copy-ahead on. The launcher checks version support separately.
+  const copyAhead = !copyAheadCrashed && /^(|1|true|yes|on)$/i.test(env.VOICELAYER_STT_POLISH_COPY_AHEAD?.trim() ?? "");
+  const model = getSTTPolishModel(env);
+  const args = [
+    ...command, "--model", model, "--host", DEFAULT_POLISH_HOST, "--port", String(port),
+    ...(copyAhead && !options.probeCacheCaps ? polishCacheArgs({ size: true, bytes: true }) : await polishCacheCapArgs(binary, options)),
+  ];
+  const childEnv: Record<string, string> = {};
+  for (const [key, value] of Object.entries(options.env ?? process.env)) {
+    if (typeof value === "string") childEnv[key] = value;
+  }
+  childEnv.VOICELAYER_POLISH_CREDENTIAL = randomBytes(32).toString("hex");
+  childEnv.VOICELAYER_POLISH_GENERATION = copyAhead ? "copy" : "stock";
+  childEnv.VOICELAYER_POLISH_PRESSURE_RECOVERY = options.pressure?.recoveryMs === undefined ? "0" : "1";
+  if (copyAhead) childEnv.VOICELAYER_STT_POLISH_WARMUP_MESSAGES = JSON.stringify(polishWarmupMessages(env));
+  return { args, copyAhead, childEnv, model };
+}
+
 function spawnPolishServer(
   args: string[],
   options: EnsureSTTPolishServerOptions,
+  env: Record<string, string>,
 ): ManagedPolishProcess {
-  const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(options.env ?? process.env)) {
-    if (typeof value === "string") env[key] = value;
-  }
-  return (
-    options.spawn?.(args, { stdout: "pipe", stderr: "pipe", env }) ??
-    Bun.spawn(args, { stdout: "pipe", stderr: "pipe", env })
-  );
+  // Keep the stdin writer open for this child's lifetime. It carries no data.
+  const pipes = { stdin: "pipe", stdout: "pipe", stderr: "pipe", env } as const;
+  return options.spawn?.(args, pipes) ?? Bun.spawn(args, pipes);
 }
 
 function drainPolishServerLogs(
@@ -1087,6 +1150,7 @@ function drainPolishServerLogs(
 }
 
 function terminatePolishProcess(proc: ManagedPolishProcess): void {
+  signalledPolishProcesses.add(proc);
   try {
     proc.kill?.("SIGTERM");
   } catch {}
@@ -1097,11 +1161,12 @@ async function isReady(
   options: EnsureSTTPolishServerOptions,
 ): Promise<boolean> {
   if (options.isEndpointReady) return options.isEndpointReady(endpoint);
-  const url = endpoint.replace(/\/v1\/chat\/completions\/?$/u, "/v1/models");
+  // Both stock and copy-ahead children serve this authenticated route.
+  const url = new URL("/health", endpoint).href;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 1_500);
   try {
-    const response = await fetch(url, { signal: controller.signal });
+    const response = await fetch(url, { ...polishHttpOptions(endpoint), signal: controller.signal });
     return response.ok;
   } catch {
     return false;

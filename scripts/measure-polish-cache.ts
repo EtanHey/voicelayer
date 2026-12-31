@@ -94,8 +94,13 @@ function lastCacheGb(log: string[]): number | null {
   const match = /Prompt Cache: (\d+) sequences, ([\d.]+) GB/.exec(log.at(-1) ?? "");
   return match ? Number(match[2]) : null;
 }
-function maxSequences(log: string[]): number {
-  return Math.max(0, ...log.map(line => Number(/Prompt Cache: (\d+) sequences/.exec(line)?.[1] ?? 0)));
+function maxSequences(log: string[], peak: number | null = null): number | null {
+  // No observation is different from an observed empty cache.
+  for (const line of log) {
+    const match = /Prompt Cache: (\d+) sequences\b/.exec(line);
+    if (match) peak = Math.max(peak ?? 0, Number(match[1]));
+  }
+  return peak;
 }
 const fp = (pid: number) => processFootprintMb(pid) ?? NaN;
 
@@ -115,7 +120,8 @@ async function main(): Promise<number> {
 
   // Ours: one entry + the daemon's rule; when the detector fires, perform the reset it owes.
   ({ proc, log } = await startServer(polishCacheArgs({ size: true, bytes: true })));
-  let maxSeq = 0; let resets = 0; let detectorFires = 0; let worstRetainedMb = 0; let overWithoutDetector = 0;
+  let maxSeq: number | null = null;
+  let resets = 0; let detectorFires = 0; let worstRetainedMb = 0; let overWithoutDetector = 0;
   const rows = [];
   try {
     await seeded(100, 50);
@@ -129,7 +135,7 @@ async function main(): Promise<number> {
       const over = (f - base) * MiB > POLISH_CACHE_GROWTH_BUDGET_BYTES;
       if (over && !fires) overWithoutDetector++;
       rows.push({ footprint_mb: f, growth_mb: f - base, logged_cache_gb: loggedGb, detector_fired: fires });
-      maxSeq = Math.max(maxSeq, maxSequences(log));
+      maxSeq = maxSequences(log, maxSeq);
       if (fires) {
         detectorFires++; resets++;
         await stopServer(proc);
@@ -140,7 +146,7 @@ async function main(): Promise<number> {
       } else worstRetainedMb = Math.max(worstRetainedMb, f - base);
     }
     await seeded(999, 5);
-    maxSeq = Math.max(maxSeq, maxSequences(log));
+    maxSeq = maxSequences(log, maxSeq);
     report.ours = { rows, resets, detector_fires: detectorFires, worst_retained_growth_mb: worstRetainedMb, max_sequences: maxSeq };
   } finally { await stopServer(proc); }
 
@@ -148,7 +154,7 @@ async function main(): Promise<number> {
   const previous = report.previous as { rows: { growth_mb: number }[] };
   const checks = {
     previous_retains_over_budget: Math.max(...previous.rows.map(r => r.growth_mb)) > BUDGET_MB,
-    ours_one_sequence: maxSeq <= 1,
+    ours_one_sequence: maxSeq !== null && maxSeq <= 1,
     ours_detector_fired_whenever_over_budget: overWithoutDetector === 0,
     ours_reset_when_detector_fired: resets === detectorFires,
     ours_retained_growth_within_budget: worstRetainedMb <= BUDGET_MB,

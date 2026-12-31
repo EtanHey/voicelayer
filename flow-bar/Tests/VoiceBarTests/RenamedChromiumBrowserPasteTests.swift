@@ -95,6 +95,73 @@ final class RenamedChromiumBrowserPasteTests: XCTestCase {
 
     // MARK: dictation
 
+    func testReadyTimeRecoveryMatrix() throws {
+        enum Route: CaseIterable { case terminal, manual, role, unreadable }
+        let renamed = try renamedBrowser()
+        let electron = try bundle(framework: "Electron Framework", files: [])
+        for route in Route.allCases {
+            for switched in [false, true] {
+                for secure in [false, true] {
+                    let label = "\(route) switched=\(switched) secure=\(secure)"
+                    let host = route == .manual ? electron : renamed
+                    let browser = route == .terminal ? nil : Browser(bundle: host, acceptsManualAX: route == .manual)
+                    let kit = browser?.kit ?? Kit()
+                    let world = kit.world
+                    if route == .terminal { world.launch("com.apple.Terminal", chromium: false, axOn: true) }
+                    world.front?.axOn = true
+                    let id = try kit.start()
+                    world.relaunch() // Only ready-time recovery can expose the new process's field.
+                    world.front?.axOn = false
+                    world.front?.secure = secure
+                    let target = try XCTUnwrap(world.front)
+                    var ax = browser?.ax(bundle: host) ?? world.ax
+                    if route == .unreadable { browser?.readableAfter = nil }
+                    if route == .terminal {
+                        // A native terminal can expose its group on the second read without a Chromium request.
+                        ax.queryFocus = {
+                            world.front?.axOn = true
+                            return (.success, .init(role: "AXGroup", subrole: nil))
+                        }
+                        let original = kit.state.focusedTargetEligibilityProvider
+                        kit.state.focusedTargetEligibilityProvider = {
+                            guard world.focusReadable, world.front?.identity == target.identity else { return original() }
+                            return DictationFocusedTargetEligibility(processIdentifier: target.identity.pid,
+                                role: "AXGroup", isEditable: false, isSecure: target.secure,
+                                matchesCurrentFocus: { world.front?.identity == target.identity })
+                        }
+                    }
+                    var callbacks: [() -> Void] = []
+                    DictationFocusRecovery(ax: ax, run: { $0() }, deliver: { callbacks.append($0) },
+                                           log: { _, _ in }).install(on: kit.state)
+                    kit.final(id); kit.final(id)
+                    XCTAssertEqual(callbacks.count, 1, label)
+                    XCTAssertEqual(kit.typed, [], label)
+                    XCTAssertEqual(kit.writes, [], label)
+                    XCTAssertEqual(world.sets, route == .terminal ? [] : [target.identity], label)
+                    let needsRole = route == .role || route == .unreadable
+                    XCTAssertEqual(browser?.roleReads ?? [], needsRole ? [target.identity] : [], label)
+                    XCTAssertEqual(world.focusReadable, route != .unreadable, label)
+                    if switched { world.launch("com.example.editor", chromium: false, axOn: true) }
+                    for resume in callbacks { resume() }
+
+                    XCTAssertEqual(kit.state.latestReusableTranscript, Self.text, label)
+                    XCTAssertEqual(kit.writes, [], label)
+                    if switched || route == .unreadable || secure {
+                        let note = switched ? "Not pasted: target app changed; kept in History"
+                            : route == .unreadable ? Self.nothing : "Not pasted: secure input; kept in History"
+                        XCTAssertEqual(kit.typed, [], label)
+                        XCTAssertEqual(kit.state.latestDictationInsertionStatus, .notInserted, label)
+                        XCTAssertEqual(kit.state.confirmationText, note, label)
+                    } else {
+                        let bundleID = try XCTUnwrap(target.app.bundleIdentifier)
+                        XCTAssertEqual(kit.typed, ["\(bundleID)#\(target.identity.pid):" + Self.text], label)
+                        XCTAssertEqual(kit.state.latestDictationInsertionStatus, .typed, label)
+                    }
+                }
+            }
+        }
+    }
+
     func testBrowserThatNeedsTheRoleReadGetsTheDictationTypedOnceAndTheLogSaysWhy() throws {
         let browser = Browser(bundle: try renamedBrowser())
         try browser.dictate()

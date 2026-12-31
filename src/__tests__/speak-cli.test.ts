@@ -1,4 +1,4 @@
-import { withChildFixtureEnv } from "./setup/child-env";
+import { restoreEnv, withChildFixtureEnv } from "./setup/child-env";
 import { describe, test, expect } from "bun:test";
 import { parseSpeakArgs, runSpeakCli, requestSpeech } from "../cli/speak";
 import { createMcpDaemon } from "../mcp-daemon";
@@ -72,7 +72,7 @@ describe("speak CLI", () => {
     }) });
     const file = join(STATE_DIR, "read.md"); writeFileSync(file, "# File read");
     const run = async (args: string[], stdin = "") => {
-      const child = withChildFixtureEnv({ VOICELAYER_MCP_SOCKET_PATH: socketPath }, () => Bun.spawn(["bash", "src/cli/voicelayer.sh", "speak", ...args], { env: { ...process.env, VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath }, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" }));
+      const child = withChildFixtureEnv({ VOICELAYER_MCP_SOCKET_PATH: socketPath, VOICELAYER_DAEMON_SECRET_PATH: secretPath }, () => Bun.spawn(["bash", "src/cli/voicelayer.sh", "speak", ...args], { env: process.env, stdin: new Blob([stdin]), stdout: "pipe", stderr: "pipe" }));
       const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       return { code, stderr };
     };
@@ -87,7 +87,7 @@ describe("speak CLI", () => {
   test("local fallback runs in the foreground until completion", async () => {
     const dir = join(STATE_DIR, "fallback"); mkdirSync(dir, { recursive: true });
     const scripts: Record<string, string> = {
-      python3: "#!/bin/bash\nfor arg in \"$@\"; do case \"$arg\" in --write-media=*) printf audio > \"${arg#*=}\" ;; --write-metadata=*) printf '{ \"text\": \"hello\", \"offset\": 0, \"duration\": 5000000 }' > \"${arg#*=}\" ;; esac; done\n",
+      python3: "#!/bin/bash\nif [[ $1 == -c ]]; then echo 7.3.1; exit 0; fi\nfor arg in \"$@\"; do case \"$arg\" in --write-media=*) printf audio > \"${arg#*=}\" ;; --write-metadata=*) printf '{ \"text\": \"hello\", \"offset\": 0, \"duration\": 5000000 }' > \"${arg#*=}\" ;; esac; done\n",
       ffprobe: '#!/bin/bash\nprintf "1\\n"\n',
       ffmpeg: '#!/bin/bash\nif [[ "${1:-}" == "-version" ]]; then exit 0; fi\nlast="${@: -1}"\nif [[ "$last" == "pipe:1" ]]; then printf "00000000"; else printf audio > "$last"; fi\n',
       afplay: '#!/bin/bash\nsleep 0.1\n',
@@ -118,7 +118,7 @@ describe("speak CLI", () => {
       expect(loadSpeechSecret()).toBe(token);
       expect(statSync(speechSecretPath()).mode & 0o777).toBe(0o600);
       unlinkSync(speechSecretPath());
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("default awaits start, wait awaits completion; failed start propagates", async () => {
     let finish!: (value: {}) => void;
@@ -171,7 +171,7 @@ describe("speak CLI review regressions", () => {
       if (kind === "symlink") symlinkSync(file, link);
       process.env.VOICELAYER_DAEMON_SECRET_PATH = kind === "symlink" ? link : file;
       expect(() => loadSpeechSecret()).toThrow(kind === "world-readable" ? "0600" : kind === "symlink" ? "symlink" : "Empty");
-    } finally { process.env = old; for (const path of [link, file]) try { unlinkSync(path); } catch {} }
+    } finally { restoreEnv(old); for (const path of [link, file]) try { unlinkSync(path); } catch {} }
   });
   test("isolated state and socket secret paths outrank TTS aliases", () => {
     const old = { ...process.env };
@@ -191,7 +191,7 @@ describe("speak CLI review regressions", () => {
         "/isolated/state/daemon.secret", "/isolated/mcp.sock.secret",
         "/isolated/legacy.sock.secret", "/explicit/speech.secret",
       ]);
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("secret recognizes the existing TTS path aliases", () => {
     const old = { ...process.env };
@@ -203,7 +203,7 @@ describe("speak CLI review regressions", () => {
       expect(speechSecretPath()).toBe("/isolated/tts.secret");
       delete process.env.VOICELAYER_TTS_DAEMON_SECRET_FILE;
       expect(speechSecretPath()).toBe("/isolated/alias.secret");
-    } finally { process.env = old; }
+    } finally { restoreEnv(old); }
   });
   test("wait unblocks after a concurrent stop; tools remain the canonical two", async () => {
     const socketPath = testSocket("sr.sock");
@@ -227,6 +227,7 @@ describe("speak CLI review regressions", () => {
     const dir = join(STATE_DIR, `r1-${phase}`); mkdirSync(dir, { recursive: true });
     const fixture = `#!${process.execPath}
 import { writeFileSync } from "node:fs";
+if (process.argv[2] === "-c") { console.log("7.3.1"); process.exit(0); }
 const dir = process.env.R1_DIR;
 const kind = process.argv[1].endsWith("python3") ? "synth" : "player";
 writeFileSync(dir + "/" + kind + ".pid", String(process.pid));

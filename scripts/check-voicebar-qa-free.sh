@@ -30,6 +30,9 @@ found=()
 for marker in "${markers[@]}"; do
   if LC_ALL=C grep -aqF "$marker" "$binary"; then
     found+=("$marker")
+  elif [[ $? -ne 1 ]]; then
+    printf 'error: could not scan %s for %s\n' "$binary" "$marker" >&2
+    exit 2
   fi
 done
 

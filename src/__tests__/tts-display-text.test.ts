@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it, mock, spyOn } from "bun:test";
+import { useFixtureEdgePython } from "./setup/edge-python";
+import { afterEach, beforeEach, expect, it, spyOn } from "bun:test";
 import { TEST_TMP } from "./setup/test-tmp";
 // AIDEV-NOTE: R-014 — this file can reach the microphone, the recorder
 // device probe, or files the resident VoiceBar reads. `describe` is the
@@ -10,7 +11,8 @@ import * as socketClient from "../socket-client";
 import * as qwen3 from "../tts/qwen3";
 import { projectSpeakableText } from "../speakable-text";
 
-const TEST_DISABLED_FILE = `${TEST_TMP}/voicelayer-display-text-${process.pid}-disabled`;
+useFixtureEdgePython();
+
 const TEST_RECORDING_STATE_FILE = `${TEST_TMP}/voicelayer-display-text-${process.pid}-recording.json`;
 const TEST_PRONUNCIATION_FILE = `${TEST_TMP}/voicelayer-display-text-${process.pid}-pronunciation.yaml`;
 
@@ -20,11 +22,6 @@ const pronunciations: Record<string, string> = {
   golems: "Go lems",
   BrainLayer: "Brain Layer",
 };
-
-mock.module("../paths", () => ({
-  ...actualPaths,
-  TTS_DISABLED_FILE: TEST_DISABLED_FILE,
-}));
 
 interface SpawnCall {
   cmd: string[];
@@ -152,7 +149,7 @@ describe("TTS display text stays separate from pronunciation text", () => {
     Bun.spawn = originalSpawn;
     Bun.spawnSync = originalSpawnSync;
     for (const path of [
-      TEST_DISABLED_FILE,
+      actualPaths.TTS_DISABLED_FILE,
       TEST_RECORDING_STATE_FILE,
       TEST_PRONUNCIATION_FILE,
       actualPaths.TTS_HISTORY_FILE,

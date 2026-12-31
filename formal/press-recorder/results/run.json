@@ -2,22 +2,24 @@
   "complete": true,
   "tlcJarSHA256": "011267fca25d0752cf18894dd585cd28b96960c112ea8a20b823ea770e7e10cd",
   "hashes": {
-    "formal/press-recorder/PressRecorder.tla": "c9c9b81be9b75f79e9a65e04cbebe180f26a478e6b6a4baf3a1bb3f168949ae5",
-    "formal/press-recorder/checks.json": "e326e94e466406b7ddb84293201f52fbfc52bb897eb4a5e5543feb3d05495279",
+    "formal/press-recorder/PressRecorder.tla": "3b2825e2271db1657436434abe451254f3b94c9e1dfb75eb29f19da5b4c066d5",
+    "formal/press-recorder/checks.json": "ade6aa14627762fbf1985ae390f1d0eaeecd2f46bbef37517fa34976f7a6b907",
     "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
-    "formal/press-recorder/Overlap.cfg": "d6f7f0ca16a04450246add6f658465d1f7a8cd5c1e3371ab561888b6a63ab291",
+    "formal/press-recorder/Overlap.cfg": "243ff229e31dbac92d0e54bd2bc76680d69d5dc199a56d792b2dc075ab35f8e0",
     "formal/press-recorder/EraseUnfetchedMutant.cfg": "dfefbaf2895e74fb179e2cb5157ddba28aea67dc6cbf777477140bbaca23629f",
     "formal/press-recorder/BesideSoxMutant.cfg": "9aaf1f29d53a9c840dee4c9440d48d01395072075b221f9986b3323647e0547f",
-    "formal/press-recorder/LeftAlone.cfg": "af02ed55f46d24d2cba06c7a26dd35ddfb656fc12c3e4e2ce45b8ba012137c0b",
+    "formal/press-recorder/OpensForNothingMutant.cfg": "5303beb61ffbcdd738cc116f36e0a164347d05237e870298698ccc67c1d546fd",
+    "formal/press-recorder/LeftAlone.cfg": "089535798a6920ba7ea2d71cc40c94b13bce3e39e1592d0da5866b8abbe26e4d",
     "formal/press-recorder/NeverCloseMutant.cfg": "1d01a7f0935d2e027bf56f530df97f823dc7ebaac48d76c63087d5ccda0d2676",
     "formal/press-recorder/ThirdRecordsMutant.cfg": "ee3603ecf03e4e64ecd8f2e1729e50de420b41c298ac935e85760048c045bab3",
     "formal/press-recorder/SilentEndMutant.cfg": "5f8c53e6cbebe965a0d2cfff0a288b4eac27afd39dc96f3dd4a2aebdbfe0eef9",
-    "formal/press-recorder/ProgressRestartFullRefuse.cfg": "30ef74ecbfcece26c42a0812ec611174ab3bff670c6d6b63771e5a4c9eb9ac33",
-    "formal/press-recorder/Complete.cfg": "fe78be5ba6c4736b84edf7e2d207d4aa2f6d4adfc7acfc7fc02feeede3954057",
+    "formal/press-recorder/ProgressRestartFullRefuse.cfg": "0984574b2d162214b0568c12675935380b55035e748b2428136985d522793a63",
+    "formal/press-recorder/Complete.cfg": "fe836c921a8749a51089dd47d6bbd4d1582f41381bfaa483e5fef67b14c9628b",
     "formal/press-recorder/NeverImportedMutant.cfg": "a911bf17fda7758622ed362fe70965f2a0551efcb7a61bf5d2374e2e39d2b1fb",
     "formal/press-recorder/CloseAlwaysMutant.cfg": "591742daead79b04659906d7801b15510d5705e2b2c4dab5c6e73e7874395094",
     "formal/press-recorder/AnyRecoveryMutant.cfg": "8a4b8267eb0f191c69a9d27da4612e72d6f4d34548fda6b5940e122a70526d00",
+    "formal/press-recorder/EndToldTwiceMutant.cfg": "70b9e6470fbf003d0ac7284fa54340648170412c9ffcbbfa7557dd0ecf8100d3",
     "formal/press-recorder/AskRaceMutant.cfg": "bcaa2c476d62ee5d698f5639715280c69579d050d324dbb0ca51bbdecf4d04ae",
     "formal/press-recorder/UntoldExpiryMutant.cfg": "3315db68a5800f5cb58337132652449f429db08378463312b96a09df38a4438d",
     "formal/press-recorder/DropOnFailureMutant.cfg": "518f92ef53c9964f7d2e8fa01d87adf9b311dc73756a6e6d9c89717b95dc39c8",
@@ -28,38 +30,42 @@
     "formal/press-recorder/PausedInFileMutant.cfg": "fda102d88c6fb47525ef5031ec780eede51d4d50fbf6c9916d5b16d1ef9fc016",
     "formal/press-recorder/SilentThirdMutant.cfg": "8a4ed2a0387618f063ff93ae433071b54b68cd2a2549755664415f8075001938",
     "formal/press-recorder/SplitExpiryMutant.cfg": "15af5e961281c4196de64462a9705f8b01cd7c243ef7c20e41bd33553fa17770",
-    "formal/press-recorder/ProgressQuitFullPause.cfg": "38d8423d5635a4d2ed28a73e7b90c5035c10ed6f089876f4f6f742832eb86c01",
+    "formal/press-recorder/ProgressQuitFullPause.cfg": "ac56a868bc93d9a841d891733de340920b9e48e64a1de1a1df2270f62c250f7e",
     "formal/press-recorder/SilentFailureMutant.cfg": "d7fd244ca601eb1c8da87eca99a2c21509b85715cc4768fa56eef4bfb3293a9a",
-    "formal/press-recorder/ProgressQuitLoseRefuse.cfg": "a5b9bac2786426f67f3e2a8158dc67a669739979723ca52ef647b97a680d4234",
+    "formal/press-recorder/UnsaidRefusalMutant.cfg": "16fd4600db94056519744c18341b80b2e0fe5e156ec34eca51305c5d04b560e3",
+    "formal/press-recorder/ProgressQuitLoseRefuse.cfg": "073090a3f95ec9bfe58e45a38180c4ddabba1a690d5a90b6f4b94b8708f8f1ed",
+    "formal/press-recorder/UntoldRefusalMutant.cfg": "f4ff0291a301e482d23931fda939c6ae3b8afbb6be68319abfeba9ee6e9e5dc4",
     "formal/press-recorder/LateWithoutFileMutant.cfg": "00854a14565e769bb40f7c0b5a467b5c8cd58efca9c461452ef201492fb3aa27",
     "formal/press-recorder/SilentExpiryMutant.cfg": "06e1622fed243dc9d600265ca2da8478bbea015baf0fbd1d4dde4887e08df329",
     "formal/press-recorder/CutWaitingMutant.cfg": "52a6fff910623896fd2cad62db6b03f8a313c396a603477bcaa38fdac1b4043d",
     "formal/press-recorder/CutAfterStopMutant.cfg": "ab7e8059253ee6fef7bdea1100c32748ebecfe2795e8ace11271d067cc56e158",
     "formal/press-recorder/ShareTailMutant.cfg": "15ffa82d8675f54c5196304f64511f0be16e0f3ab068cb5ee1060dc85e8cf26b",
     "formal/press-recorder/SoxFallbackMutant.cfg": "37d945b3136f72cec9b8a948340bd0433c9f6942ea9a4983981a8cc2ecd9639e",
-    "formal/press-recorder/ProgressRestartLosePause.cfg": "df442c7e1a82c88951eca30b3a6be82117073f37e2de99723a6b292a477cdad0",
-    "formal/press-recorder/ProgressCrashQuitRestart.cfg": "11d19c80a25dce2a6b812a7aa7d5d94e9978731493c850c36f7b9ab626b9cf2a",
+    "formal/press-recorder/ProgressRestartLosePause.cfg": "dec87c79908329c8e77b672a992e396aae3771743f75949dd309d4bfd8859766",
+    "formal/press-recorder/ProgressCrashQuitRestart.cfg": "d1f8b5ba41973267781ea8de69cf3dc1cda4753722521ca9ea9b001190ddcc97",
     "formal/press-recorder/StuckSlotMutant.cfg": "e3b41c1e21f7908e18c17895908b8c670117fb2a2da514be5013ebb40b14a623",
     "formal/press-recorder/ServeUnclaimedMutant.cfg": "b14f4949ed23d9a563327c45ecfb6fa335921e2c4a4f935451bc2f9d0d38a3dc",
-    "formal/press-recorder/ProgressCrashLoseFull.cfg": "f908d471eefb96ad0729cee652d4f0bdd69f349d6cc2cb32f4a463fd3f52bce1",
+    "formal/press-recorder/ProgressCrashLoseFull.cfg": "286e2e37196707df841ed4027f426907606a26a815667e2fa221ae4a45b82b34",
     "formal/press-recorder/ComeBackMutant.cfg": "21b1ef237567dd3c412102874476e1f313f97767fb124ec5478277a6eed56fda",
-    "formal/press-recorder/ThirdPress.cfg": "46568ba74bb0f6da411ff865859af87133fe34f1647722a489d6ca5dc5568ccc",
+    "formal/press-recorder/ThirdPress.cfg": "37c09c1a61b2f16558ed72bbec5b48fa9ed67be1f0bb3d1da80cbc1fd55330b3",
     "formal/press-recorder/NeverWrittenMutant.cfg": "53fb7a70af2ebe0f2f3865c2103a95abd520e59778b87f7a4edc5974668fac14",
+    "formal/press-recorder/NoSignalMutant.cfg": "a2f9a2b8adaa6c7bedddfa3cead7bed0c113bf0d5ceb9583af86a3af0d328040",
     "formal/press-recorder/NoLimitMutant.cfg": "7ce844d7bf307906c70e1750539416d855b3637074366ac4dfb052e585640f5f",
-    "formal/press-recorder/ProgressCrashRefusePause.cfg": "3a708128236afdf3f84b34e4ffdefa9f4810b1b312b7108c11e23dff752f9e44",
+    "formal/press-recorder/ProgressCrashRefusePause.cfg": "f486b89cae025e9354650279b4ac63f2b19f849568698b67c9a07b1168855608",
     "formal/press-recorder/LateDiscardMutant.cfg": "292464aaa91cbb1ef956cc7219d79a70b288a4e8a816a1846d641f6e30e0c663",
     "formal/press-recorder/EndFirstMutant.cfg": "e83969e9778ac8790a123ee765e6558d21d183d655e3e5f0bcf2e1086d8229c6",
-    "flow-bar/Sources/VoiceBar/PressRecorder.swift": "225b9f1759ec8979a492fbe300d97ea6fafd92b46c3d74bcb3bb99d83b962356",
-    "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift": "02115fce160454750ac58b0fcc736a63aee3aa6366866a71928ec3d476ace21d",
-    "flow-bar/Sources/VoiceBar/PressCapture.swift": "f898e8feec41a48250d9d4b875af58f415f9aa0a2060d02e07bf2310864639d6",
+    "flow-bar/Sources/VoiceBar/PressRecorder.swift": "1af8874914aa631abd3b09a0902b7b65cce4945fd56a28b2c41a45505a5266fd",
+    "flow-bar/Sources/VoiceBar/ReleaseTail.swift": "fc473206dab00cfa04dc55affb22d34d1c76f82bd941a4e9b2f05668eb1132a6",
+    "flow-bar/Sources/VoiceBar/PressRecorderSocket.swift": "8949a1d4a4d4e9ebbfb39c73b36a59e357bfb379abd7aa500bf48435a36c33f5",
+    "flow-bar/Sources/VoiceBar/PressCapture.swift": "fd0db752bcf56cbc3a1a40881099853a88899a2b2b37d7197666d0cfeb15b550",
     "flow-bar/Sources/VoiceBar/KeptTakes.swift": "e29c632f57b49f6e51eac745b3ed86e2d0ce897956a3422b674bd127529269cf",
-    "src/voicebar-recorder.ts": "a86234b6f7835a7b1c72b527d681fa299373a7a34fe06112b9164c2c0585e0d2",
+    "src/voicebar-recorder.ts": "1fd6f3284008a808d06e26fef4bbad3fcbb7ef527e3a1bda7656c230a74d6bae",
     "src/kept-takes.ts": "600332761d40b1d0c224ec88b4e1ad271a68f9b3d6bcbecc122e21660be275da",
-    "src/input.ts": "5416b44dd24c8f1298b058f02b8c85fec1778cb6190eea32d69de6db2265f596",
-    "src/recording-jobs.ts": "61a418c983c2b243416d9dc53d54a00765b126991f024aa11434e3b0cb5be334",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
-    "src/recording-pause.ts": "61962d35010dffc5cf19914aede1df671e2d1d1868e7845bad26bbde3e301380",
-    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "711364b0e0c534b4f2e7dc6ff3cae9b711532586ac9c60477f6c9b9e411a5929",
+    "src/input.ts": "098baac6a5b8f3c91632f3d8f63de5b01027adeedc40613adc69afde8e17406e",
+    "src/recording-jobs.ts": "9638f0970024165f9f7f436c62bbdf01ab0fe7cfba9e118b86734dc5bfdba887",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
+    "src/recording-pause.ts": "7c7762a75167a7cebce0f58f39ad0350542a93389f66b3de477530cee63fc494",
+    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "b8a06e307227ee115beaa6046b4d6866b03772f6f5c7f075859d78b76738e087",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -135,13 +141,24 @@
       "UntoldExpiryMutant"
     ],
     "TheSlotIsFreed": [
-      "StuckSlotMutant"
+      "StuckSlotMutant",
+      "UnsaidRefusalMutant"
     ],
     "HisTakeIsShown": [
       "RefusalTakesTheBarMutant"
     ],
     "TheDrainEnds": [
       "StuckDrainMutant"
+    ],
+    "NeverOpensForNothing": [
+      "OpensForNothingMutant"
+    ],
+    "EndIsToldOnce": [
+      "EndToldTwiceMutant",
+      "UntoldRefusalMutant"
+    ],
+    "ReaderIsAnswered": [
+      "NoSignalMutant"
     ]
   },
   "graphHashes": {},
@@ -151,176 +168,176 @@
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 11153034,
-      "distinct": 2250455
+      "generated": 12140475,
+      "distinct": 2373539
     },
     "Overlap": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 524807,
-      "distinct": 151599
+      "generated": 521575,
+      "distinct": 154222
     },
     "ThirdPress": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 3731921,
-      "distinct": 905135
+      "generated": 3967786,
+      "distinct": 1005302
     },
     "ProgressCrashQuitRestart": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 305193,
-      "distinct": 80528
+      "generated": 366543,
+      "distinct": 91812
     },
     "ProgressQuitFullPause": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 294109,
-      "distinct": 81523
+      "generated": 357017,
+      "distinct": 87987
     },
     "ProgressRestartLosePause": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 351180,
-      "distinct": 83528
+      "generated": 371074,
+      "distinct": 89742
     },
     "ProgressQuitLoseRefuse": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 291112,
-      "distinct": 71173
+      "generated": 354425,
+      "distinct": 79279
     },
     "ProgressCrashRefusePause": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 190765,
-      "distinct": 64317
+      "generated": 200943,
+      "distinct": 70522
     },
     "ProgressCrashLoseFull": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 202293,
-      "distinct": 52066
+      "generated": 214514,
+      "distinct": 56046
     },
     "ProgressRestartFullRefuse": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 182391,
-      "distinct": 47588
+      "generated": 194655,
+      "distinct": 52454
     },
     "LeftAlone": {
       "role": "positive",
       "kind": "pass",
       "target": null,
       "status": "PASS",
-      "generated": 339230,
-      "distinct": 96048
+      "generated": 352266,
+      "distinct": 105114
     },
     "EraseUnfetchedMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "EveryWordKept",
       "status": "EXPECTED_FAIL",
-      "generated": 184,
-      "distinct": 109
+      "generated": 204,
+      "distinct": 125
     },
     "SplitExpiryMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "EveryWordKept",
       "status": "EXPECTED_FAIL",
-      "generated": 1961,
-      "distinct": 745
+      "generated": 2128,
+      "distinct": 805
     },
     "CutAfterStopMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "EveryWordKept",
       "status": "EXPECTED_FAIL",
-      "generated": 1063,
-      "distinct": 416
+      "generated": 1170,
+      "distinct": 456
     },
     "LateWithoutFileMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "EveryWordKept",
       "status": "EXPECTED_FAIL",
-      "generated": 2827,
-      "distinct": 990
+      "generated": 3149,
+      "distinct": 1031
     },
     "DropOnFailureMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "EveryWordKept",
       "status": "EXPECTED_FAIL",
-      "generated": 2184,
-      "distinct": 781
+      "generated": 2417,
+      "distinct": 822
     },
     "ShareTailMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "TwoTakesShareNothing",
       "status": "EXPECTED_FAIL",
-      "generated": 2731,
-      "distinct": 1184
+      "generated": 3032,
+      "distinct": 1341
     },
     "ComeBackMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NoHole",
       "status": "EXPECTED_FAIL",
-      "generated": 23258,
-      "distinct": 8832
+      "generated": 25784,
+      "distinct": 9960
     },
     "PausedInFileMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "PausedNeverReachesTheDisk",
       "status": "EXPECTED_FAIL",
-      "generated": 3460,
-      "distinct": 1175
+      "generated": 3862,
+      "distinct": 1216
     },
     "SoxFallbackMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "OneMicrophone",
       "status": "EXPECTED_FAIL",
-      "generated": 149,
-      "distinct": 89
+      "generated": 157,
+      "distinct": 99
     },
     "BesideSoxMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "OneMicrophone",
       "status": "EXPECTED_FAIL",
-      "generated": 3860,
-      "distinct": 1551
+      "generated": 4372,
+      "distinct": 1821
     },
     "LimitFromStartMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "HeldIsNeverCut",
       "status": "EXPECTED_FAIL",
-      "generated": 61,
-      "distinct": 38
+      "generated": 64,
+      "distinct": 40
     },
     "NoLimitMutant": {
       "role": "mutant",
@@ -335,23 +352,23 @@
       "kind": "invariant",
       "target": "NothingFailsSilently",
       "status": "EXPECTED_FAIL",
-      "generated": 143,
-      "distinct": 80
+      "generated": 148,
+      "distinct": 82
     },
     "ThirdRecordsMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NothingFailsSilently",
       "status": "EXPECTED_FAIL",
-      "generated": 143,
-      "distinct": 80
+      "generated": 148,
+      "distinct": 82
     },
     "SilentFailureMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NothingFailsSilently",
       "status": "EXPECTED_FAIL",
-      "generated": 55,
+      "generated": 56,
       "distinct": 32
     },
     "AnyRecoveryMutant": {
@@ -359,7 +376,7 @@
       "kind": "invariant",
       "target": "RecoveryIsItsOwn",
       "status": "EXPECTED_FAIL",
-      "generated": 55,
+      "generated": 56,
       "distinct": 32
     },
     "EndFirstMutant": {
@@ -367,16 +384,16 @@
       "kind": "invariant",
       "target": "EndMeansClosed",
       "status": "EXPECTED_FAIL",
-      "generated": 187,
-      "distinct": 103
+      "generated": 205,
+      "distinct": 117
     },
     "CloseAlwaysMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "NeverCutByAnother",
       "status": "EXPECTED_FAIL",
-      "generated": 257,
-      "distinct": 129
+      "generated": 265,
+      "distinct": 139
     },
     "LateDiscardMutant": {
       "role": "mutant",
@@ -399,63 +416,63 @@
       "kind": "temporal",
       "target": "OwnerlessEnds",
       "status": "EXPECTED_FAIL",
-      "generated": 1828,
-      "distinct": 668
+      "generated": 2081,
+      "distinct": 689
     },
     "NeverCloseMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "ClosesUnused",
       "status": "EXPECTED_FAIL",
-      "generated": 830,
-      "distinct": 339
+      "generated": 964,
+      "distinct": 355
     },
     "NeverWrittenMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "KeptIsWritten",
       "status": "EXPECTED_FAIL",
-      "generated": 1576,
-      "distinct": 554
+      "generated": 1619,
+      "distinct": 561
     },
     "SilentEndMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "TheBarStopsToo",
       "status": "EXPECTED_FAIL",
-      "generated": 1294,
-      "distinct": 527
+      "generated": 1302,
+      "distinct": 543
     },
     "NeverImportedMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "FilesReachTheArchive",
       "status": "EXPECTED_FAIL",
-      "generated": 1225,
-      "distinct": 628
+      "generated": 1223,
+      "distinct": 641
     },
     "CutWaitingMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "WaitingIsNeverCut",
       "status": "EXPECTED_FAIL",
-      "generated": 481,
-      "distinct": 227
+      "generated": 510,
+      "distinct": 242
     },
     "RefusalTakesTheBarMutant": {
       "role": "mutant",
       "kind": "invariant",
       "target": "HisTakeIsShown",
       "status": "EXPECTED_FAIL",
-      "generated": 86,
-      "distinct": 47
+      "generated": 89,
+      "distinct": 49
     },
     "AskRaceMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "NobodyElseEnds",
       "status": "EXPECTED_FAIL",
-      "generated": 906,
+      "generated": 876,
       "distinct": 428
     },
     "SilentExpiryMutant": {
@@ -463,32 +480,72 @@
       "kind": "invariant",
       "target": "NothingFailsSilently",
       "status": "EXPECTED_FAIL",
-      "generated": 1286,
-      "distinct": 560
+      "generated": 1438,
+      "distinct": 641
     },
     "UntoldExpiryMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "ExpiredIsTold",
       "status": "EXPECTED_FAIL",
-      "generated": 451,
-      "distinct": 187
+      "generated": 453,
+      "distinct": 192
     },
     "StuckSlotMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "TheSlotIsFreed",
       "status": "EXPECTED_FAIL",
-      "generated": 38181,
-      "distinct": 11172
+      "generated": 41972,
+      "distinct": 13613
     },
     "StuckDrainMutant": {
       "role": "mutant",
       "kind": "temporal",
       "target": "TheDrainEnds",
       "status": "EXPECTED_FAIL",
-      "generated": 40516,
-      "distinct": 11599
+      "generated": 41177,
+      "distinct": 13297
+    },
+    "OpensForNothingMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "NeverOpensForNothing",
+      "status": "EXPECTED_FAIL",
+      "generated": 85,
+      "distinct": 54
+    },
+    "EndToldTwiceMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "EndIsToldOnce",
+      "status": "EXPECTED_FAIL",
+      "generated": 50,
+      "distinct": 32
+    },
+    "UnsaidRefusalMutant": {
+      "role": "mutant",
+      "kind": "temporal",
+      "target": "TheSlotIsFreed",
+      "status": "EXPECTED_FAIL",
+      "generated": 39390,
+      "distinct": 13539
+    },
+    "NoSignalMutant": {
+      "role": "mutant",
+      "kind": "temporal",
+      "target": "ReaderIsAnswered",
+      "status": "EXPECTED_FAIL",
+      "generated": 2097,
+      "distinct": 661
+    },
+    "UntoldRefusalMutant": {
+      "role": "mutant",
+      "kind": "invariant",
+      "target": "EndIsToldOnce",
+      "status": "EXPECTED_FAIL",
+      "generated": 17,
+      "distinct": 13
     }
   }
 }

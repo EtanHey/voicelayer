@@ -339,7 +339,7 @@ final class NotchStatusFeedbackTests: XCTestCase {
             let text = VoiceBarPresentation.liveStatusText(mode: state.mode, transcript: "",
                 confirmationText: state.confirmationText, hotkeyPhase: state.hotkeyPhase, hotkeyEnabled: true,
                 errorMessage: state.errorMessage, transcribingStatusText: state.transcribingStatusText,
-                commandModeState: nil, activeClipMarker: nil)
+                activeClipMarker: nil)
             let p = resolve(.init(mode: state.mode, statusText: text))
             model.updateOperationalEnvelope(hasTeleprompter: false, isRecording: false,
                 hasCompactStatus: p.visualState == .compactStatus,

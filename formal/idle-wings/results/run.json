@@ -9,9 +9,9 @@
     "formal/idle-wings/Old.cfg": "8a29643e67030a73aa7c571a78561b6223a7ab48c926f6fa9a57aeb547a86fae",
     "formal/idle-wings/MutantNoResume.cfg": "b16f546b1729de2adea5b5fbdaa60eb44ae298a6a94e60a85bc5325668b26ddf",
     "formal/idle-wings/Fixed.cfg": "3b502f7dd707b735a8838b2e942ecb303227c20edbf12c11063070aeae375996",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
     "flow-bar/Sources/VoiceBarUI/FloatingPanel.swift": "1a41217c2c04c83b9ea0f46c47c96f551b080016892d79f217e4322c67da0898",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "aafa619483ca60923eecdebfbad944f18cf3550acf393ca2ec3c89dcc3b32660",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "a5943c153337d244bbabb8fd8852900cf1dbd0130cfafe70b9f95afa625b608b",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

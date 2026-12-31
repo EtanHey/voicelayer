@@ -40,123 +40,101 @@ function fixture() {
   return { gate, lease, s, deps, participant, commit };
 }
 
-// The holder releases on its own process clock, even while this process is
-// blocked in a sample or retry. The installer never removes its lock.
-async function shortHolder(gate: string) {
-  const ready = gate + ".holder-ready", trigger = gate + ".holder-trigger", held = gate + ".holder-held";
-  const child = Bun.spawn([process.execPath, "-e", `
-    const fs = require("node:fs");
-    const [lock, ready, trigger, held] = ${JSON.stringify([gate + ".lock", ready, trigger, held])};
-    fs.writeFileSync(ready, "ready");
-    const deadline = performance.now() + 2000;
-    while (!fs.existsSync(trigger) && performance.now() < deadline) Bun.sleepSync(0.1);
-    if (!fs.existsSync(trigger)) process.exit(2);
-    fs.mkdirSync(lock); fs.writeFileSync(held, "held");
-    Bun.sleepSync(1.5); fs.rmdirSync(lock);
-  `], { env: process.env, stdout: "ignore", stderr: "pipe" });
-  const deadline = performance.now() + 2000;
-  while (!existsSync(ready) && performance.now() < deadline) await Bun.sleep(1);
-  expect(existsSync(ready)).toBe(true);
-  return {
-    hold() {
-      writeFileSync(trigger, "hold");
-      const deadline = performance.now() + 2000;
-      while (!existsSync(held) && performance.now() < deadline) Bun.sleepSync(0.1);
-      expect(existsSync(held)).toBe(true);
-      expect(existsSync(gate + ".lock")).toBe(true);
-    },
-    async exited() { expect(await child.exited).toBe(0); },
-  };
+// A real second process owns the lock until the installer's first failed
+// acquisition reaches its retry sleep. EOF also frees the holder on failure.
+for (let attempt = 1; attempt <= 20; attempt++) {
+  test(`A: short holder at quit authorization, attempt ${attempt}`, async () => {
+    const f = fixture();
+    f.deps.now = () => 0; // Process scheduling must not age the receipt.
+    await f.commit();
+    const lock = f.gate + ".lock";
+    const child = Bun.spawn([process.execPath, "-e", `
+      const fs = require("node:fs"), lock = ${JSON.stringify(lock)};
+      fs.mkdirSync(lock);
+      try {
+        fs.writeSync(1, "held");
+        fs.readSync(0, Buffer.alloc(1), 0, 1, null);
+      } finally { fs.rmdirSync(lock); }
+    `], { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "inherit" });
+    let retries = 0;
+    try {
+      const ready = await child.stdout.getReader().read();
+      expect(new TextDecoder().decode(ready.value)).toBe("held");
+      f.deps.sleep = async ms => {
+        expect(ms).toBe(2);
+        expect(f.s.calls).not.toContain("quit");
+        expect(existsSync(lock)).toBe(true);
+        retries++;
+        child.stdin.end();
+        expect(await child.exited).toBe(0);
+      };
+      f.s.hooks.onQuit = () => { f.deps.participantsExited = () => true; };
+      await f.participant.quit(f.lease);
+      expect(retries).toBe(1);
+      expect(f.s.calls.filter(c => c === "quit")).toHaveLength(1);
+      expect(existsSync(lock)).toBe(false);
+    } finally {
+      child.stdin.end();
+      await child.exited;
+    }
+  });
 }
 
-// Scenario A: a voice_speak acquire() holds G1 for ~1 ms exactly when the quit authorization's
-// acknowledgeVoiceDrain runs, and releases it long before the ~10 ms after-sample finishes.
-test("A: short holder at quit authorization", async () => {
-  const f = fixture(); await f.commit();
-  const holder = await shortHolder(f.gate);
-  f.s.hooks.onQuit = () => { f.deps.participantsExited = () => true; };
-  let held = false;
-  f.s.hooks.onParent = () => { if (!held && f.s.calls.filter(c => c === "drain").length === 3 && !f.s.calls.includes("quit")) { holder.hold(); held = true; } };
-  let error: unknown;
-  try { await f.participant.quit(f.lease); } catch (e) { error = e; }
-  console.log("A result:", error ? String(error) : "quit authorized", "| quit RPCs:", f.s.calls.filter(c => c === "quit").length,
-    "| gate:", JSON.parse(readFileSync(f.gate, "utf8")).kind);
-  await holder.exited();
-  expect(error).toBeUndefined();
-});
-
-// Scenario B: VoiceBar's permitsTermination takes G1 (<=2 ms) during the first exit verification.
 test("B: short holder during first exit verification", async () => {
-  const f = fixture(); await f.commit();
-  const holder = await shortHolder(f.gate);
-  let poll = 0;
+  const f = fixture();
+  f.deps.now = () => 0;
+  await f.commit();
+  const lock = f.gate + ".lock";
+  let poll = 0, retries = 0;
   f.s.hooks.onQuit = () => {
     f.deps.participantsExited = () => {
-      poll++;
-      Bun.sleepSync(PS_MS * 2);
-      if (poll === 1) { holder.hold(); return false; } // `before` sample ends as Swift takes the lock
-      return poll >= 4; // VoiceBar then exits normally
+      if (++poll === 1) mkdirSync(lock);
+      return poll >= 3;
     };
   };
-  let error: unknown;
-  try { await f.participant.quit(f.lease); } catch (e) { error = e; }
-  console.log("B result:", error ? String(error) : "exit verified", "| polls:", poll, "| quit RPCs:", f.s.calls.filter(c => c === "quit").length);
-  await holder.exited();
-  expect(error).toBeUndefined();
+  f.deps.sleep = async ms => {
+    if (ms === undefined) return; // ordinary exit poll
+    expect(ms).toBe(2);
+    expect(poll).toBe(1);
+    retries++;
+    rmdirSync(lock);
+  };
+  await f.participant.quit(f.lease);
+  expect(retries).toBe(1);
+  expect(poll).toBe(4);
+  expect(f.s.calls.filter(c => c === "quit")).toHaveLength(1);
 });
 
 // Control: the fix-round's own model (holder persists until the installer's next sleep) passes.
 test("control: persistent holder at quit authorization", async () => {
   const f = fixture(); await f.commit();
-  f.s.hooks.onQuit = () => { f.deps.participantsExited = () => true; };
   mkdirSync(f.gate + ".lock");
-  const sleep = f.deps.sleep;
-  f.deps.sleep = async (ms?: number) => { if (existsSync(f.gate + ".lock")) rmdirSync(f.gate + ".lock"); return sleep(ms); };
+  const events: string[] = [];
+  f.deps.sleep = async ms => {
+    events.push("retry " + ms);
+    rmdirSync(f.gate + ".lock");
+  };
+  f.s.hooks.onQuit = () => {
+    events.push("quit");
+    f.deps.participantsExited = () => { events.push("exit"); return true; };
+  };
   await f.participant.quit(f.lease);
+  expect(events).toEqual(["retry 2", "quit", "exit", "exit"]);
 }, 20000);
 
-// Statistical: a separate process takes G1 for 1.5 ms every ~4 ms (a busy voice_speak/F5 stream).
-test("statistical: real concurrent short holder at quit authorization", async () => {
-  let failures = 0, ok = 0; const reasons: Record<string, number> = {};
-  for (let i = 0; i < 20; i++) {
-    const f = fixture(); await f.commit();
-    f.s.hooks.onQuit = () => { f.deps.participantsExited = () => true; };
-    const contender = Bun.spawn([process.execPath, "-e", `
-      const fs=require("node:fs"); const l=${JSON.stringify(f.gate + ".lock")}; const end=performance.now()+400;
-      while(performance.now()<end){ try{ fs.mkdirSync(l); Bun.sleepSync(1.5); fs.rmdirSync(l);}catch{} Bun.sleepSync(2.5); }`],
-      { env: process.env, stdout: "ignore", stderr: "ignore" });
-    await Bun.sleep(30);
-    try { await f.participant.quit(f.lease); ok++; } catch (e) { failures++; const k = String(e) + " quitRPCs=" + f.s.calls.filter(c => c === "quit").length; reasons[k] = (reasons[k] ?? 0) + 1; }
-    expect(await contender.exited).toBe(0);
-    expect(existsSync(f.gate + ".lock")).toBe(false);
-  }
-  console.log(`statistical: ${ok} succeeded, ${failures} refused`, JSON.stringify(reasons));
-  expect(failures).toBe(0);
-}, 60000);
 
-// Lock-hold measurement with slow readers (SHOULD-FIX 1).
-test("lock hold time with 15 ms process readers", async () => {
+// Check the critical section directly, including the first COMMITTED verification.
+test("lock hold time excludes process identity reads", async () => {
   const f = fixture(); await f.commit();
-  f.deps.processIdentity = (pid: number) => { Bun.sleepSync(15); return pid === 101 ? NATIVE : DAEMON; };
-  const times: number[] = [], base: number[] = [];
-  for (let i = 0; i < 50; i++) {
-    f.participant.withProcessProof!(() => {
-      const t = performance.now();
-      const r = acknowledgeVoiceDrain(f.lease, f.participant.verify);
-      times.push(performance.now() - t);
-      expect(r).not.toBeNull();
-    });
-    { const t = performance.now(); acknowledgeVoiceDrain(f.lease, () => true); base.push(performance.now() - t); }
-    await f.participant.refresh(f.lease);
-  }
-  times.sort((a, b) => a - b); base.sort((a, b) => a - b);
-  console.log(`baseline (trivial verifier) ms: median ${base[25].toFixed(3)} p95 ${base[47].toFixed(3)} max ${base[49].toFixed(3)}`);
-  console.log(`ack window ms: median ${times[25].toFixed(3)} p95 ${times[47].toFixed(3)} max ${times[49].toFixed(3)}`);
-  // The property: no 15 ms process read runs inside the acknowledgement window.
-  // Half of one read still catches a single read moving inside; a tight 2 ms
-  // wall-clock bound failed on a loaded dev Mac (2.6 ms, #673).
-  expect(times[25]).toBeLessThan(15 / 2);
-}, 60000);
+  let reads = 0;
+  f.s.hooks.onIdentity = () => { reads++; };
+  f.participant.withProcessProof!(() => {
+    expect(reads).toBe(2);
+    expect(acknowledgeVoiceDrain(f.lease, f.participant.verify)).not.toBeNull();
+    expect(reads).toBe(2);
+  });
+  expect(reads).toBe(4);
+});
 
 // A held acquisition may consume only a small part of the original one-second
 // receipt lifetime. Exhaustion refuses without issuing quit or refreshing trust.

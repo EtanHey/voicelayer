@@ -33,11 +33,11 @@
     "formal/notch-presentation/OldQuitCause.cfg": "6c6fc8f33a06e3fd7babba4d98b5e7cb980fd966daf42659204397f0424a80b6",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchPresentationModel.swift": "8d509942d7e93f1fb14ba197ee765b706d31d35ad48d1e1ab5fb38b218d96d15",
     "flow-bar/Sources/VoiceBarUI/VoiceBarNotchContract.swift": "a1e4c99625f3bc76ae96b53207381542f4f60e5f36ec4ea74e61c355e06f3a77",
-    "flow-bar/Sources/VoiceBarUI/VoiceBarNotchFeedback.swift": "8e428b5146453dc84889641dfa0870b18f89a6f4698de0ef2135120be7dcfed5",
-    "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "12521f3a096a3eb9fc9948603263abefff1aa5fead86c60a6e51d45c5cec3d06",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "6f269a32f38f4587add17cfa72e2912d61493bff728fbe75cc23ce83d2a56685",
-    "flow-bar/Sources/VoiceBarUI/BarView.swift": "dd2095e9573469bcab749e73e85ce715c614327262980e217ce759d7b6658eb8",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "aafa619483ca60923eecdebfbad944f18cf3550acf393ca2ec3c89dcc3b32660",
+    "flow-bar/Sources/VoiceBarUI/VoiceBarNotchFeedback.swift": "c76a7e86782b023ec84f336aa376d51358bb3fe142463cd22e32d45ff2e76ea5",
+    "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "824458461ae5d1bb6d86748425673e91a68bb37bcf8177ab433710413e17e40a",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
+    "flow-bar/Sources/VoiceBarUI/BarView.swift": "828305a51dc9d8d58d1f09cfc2ec2d4d933700b964d27bcacd6c18c9ebb451f5",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "a5943c153337d244bbabb8fd8852900cf1dbd0130cfafe70b9f95afa625b608b",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 221320,
-      "distinct": 33283
+      "generated": 153242,
+      "distinct": 27526
     },
     "MutTypedTab": {
       "role": "mutant",

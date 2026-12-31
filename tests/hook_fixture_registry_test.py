@@ -1,10 +1,12 @@
 """Abort real escape fixtures; teardown authority never includes an unrelated sentinel."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 root = Path(sys.argv[1])
@@ -28,16 +30,16 @@ def wait(predicate, seconds=8):
     return False
 
 
-def launch(args=None):
+def launch(args=None, *, env=None):
     child = subprocess.Popen(['bash', str(root / 'tests/test_hook_orphan_daemon.sh'), *(args or ['--abort-fixture-check'])],
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                             start_new_session=True)
+                             start_new_session=True, env=env)
     base = None
     for line in child.stdout:
         if line.startswith('HOOK evidence: '):
             base = Path(line.strip().split(': ', 1)[1])
         if line.startswith('ABORT READY'):
-            return child, base
+            return child, base, line.strip()
     raise AssertionError(f'fixture failed to start: {child.wait()}')
 
 
@@ -46,7 +48,7 @@ def launch(args=None):
 sentinel = subprocess.Popen([sys.executable, '-c', 'import sys; sys.stdin.buffer.read()'], stdin=subprocess.PIPE)
 try:
     for mode in ('INT', 'TERM', 'KILL', 'timeout', 'assertion', 'stale'):
-        child, base = launch()
+        child, base, _ = launch()
         fixture_pid = int((base / 'symlink-escape.pid').read_text())
         fixture_row = json.loads((base / f'fixture-{fixture_pid}.json').read_text())
         state = json.loads((base / 'fixture-registry.json').read_text())
@@ -120,7 +122,7 @@ def survivors(base):
 
 # The actual pre-exec launcher is paused before registration. The owner AND
 # guardian die; stale cleanup closes registration, then the launcher resumes.
-child, base = launch()
+child, base, _ = launch()
 state = json.loads((base / 'fixture-registry.json').read_text())
 env = dict(os.environ, HOOK_FIXTURE_RUN=str(base), HOOK_FIXTURE_TOKEN=state['token'],
            HOOK_FIXTURE_REGISTRATION_GATE='1')
@@ -150,9 +152,9 @@ finally:
         child.wait(timeout=5)
 
 
-for point in ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-swift-build',
-              'KILL-swift-test', 'KILL', 'KILL-late'):
-    child, base = launch(['--abort-lifecycle-check', point])
+def abort_lifecycle(point, index):
+    child, base, ready = launch(['--abort-lifecycle-check', point],
+                                env=dict(os.environ, HOOK_FIXTURE_INDEX=str(index)))
     try:
         # Readiness is emitted by the FULL harness after reaching the actual
         # lifecycle point, with its negatives, runner and real supervisor active.
@@ -160,14 +162,44 @@ for point in ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-s
         child.wait(timeout=5)
         assert wait(lambda: not survivors(base), 15), f'{point}: survivors {survivors(base)}'
         assert (base / 'fixture-registration.closed').exists()
+        assert Path(json.loads((base / 'fixture-registry.json').read_text())['index']).parent == index
         # The guardian may retain an unreadable/re-exec identity that exits later.
         # Recover this run after death is proven instead of assuming one pass settles it.
         def settled():
-            registry.sweep_index(Path(json.loads((base / 'fixture-registry.json').read_text())['index']).parent, root)
+            registry.sweep_index(index, root)
             return (base / 'fixture-cleanup.done').exists()
         assert wait(settled), 'cleanup did not settle'
+        assert ready == f'ABORT READY {point}', f'wrong kill point: {ready}'
         print(f'PASS full-harness abort {point}: zero run-tagged survivors', flush=True)
     finally:
         if child.poll() is None:
             child.kill()
             child.wait(timeout=5)
+
+
+# Once an owner dies, a peer sweep could hide a broken guardian. Give each
+# point a private index outside the automatic */hook-fixtures search.
+points = ('KILL-supervisor', 'KILL-group', 'KILL-swift-build', 'KILL-group-swift-build',
+          'KILL-swift-test', 'KILL', 'KILL-late')
+failures = []
+run_root = registry.run_root(root)
+indexes = {point: Path(tempfile.mkdtemp(prefix=f'abort-{point}-', dir=run_root)) for point in points}
+try:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = {point: pool.submit(abort_lifecycle, point, index) for point, index in indexes.items()}
+        for point, job in jobs.items():
+            try:
+                job.result()
+            except Exception as error:
+                failures.append(f'{point}: {error!r}')
+finally:
+    # All survivor checks have finished. Recover even the failed cases now.
+    for point, index in indexes.items():
+        try:
+            registry.sweep_index(index, root)
+            if any(index.glob('*.json')):
+                failures.append(f'{point}: unresolved cleanup in {index}')
+        except Exception as error:
+            failures.append(f'{point}: cleanup failed: {error!r}')
+if failures:
+    raise AssertionError('full-harness abort failures: ' + '; '.join(failures))

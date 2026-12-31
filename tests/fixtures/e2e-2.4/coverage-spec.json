@@ -97,6 +97,10 @@
   },
   {
     "flow": "Dictionary add edit delete",
+    "source": "flow-bar/Tests/VoiceBarUITests/DictionaryRenameAcceptanceTests.swift"
+  },
+  {
+    "flow": "Dictionary add edit delete",
     "source": "flow-bar/Tests/VoiceBarUITests/DictionaryDeletionTests.swift"
   },
   {

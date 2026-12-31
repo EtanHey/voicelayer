@@ -1,4 +1,6 @@
-import { replayRecordingJobs } from "./recording-jobs";
+import { recordingJobsSnapshot, replayRecordingJobs } from "./recording-jobs";
+import { getEffectiveRecordingState } from "./recording-state";
+import { VoiceAdmissionCancelledError } from "./update-gate-admission";
 /**
  * Unix domain socket client for VoiceLayer → VoiceBar communication.
  *
@@ -21,6 +23,7 @@ import {
 import { existsSync } from "fs";
 import { SOCKET_PATH, getMcpSocketOverridePath } from "./paths";
 import { NDJSONByteFramer } from "./ndjson-byte-framer";
+import { sameUserSocket } from "./socket-peer";
 import { SocketOutboundQueue } from "./socket-outbound-queue";
 import { VOICEBAR_RECORDER_VERSION } from "./voicebar-recorder";
 
@@ -55,6 +58,10 @@ let lastCloneEngineSnapshot: Record<string, unknown> | null = null;
 export function onCloneEngineMessage(listener: ((message: Record<string, unknown>) => void) | null): void {
   cloneEngineListener = listener;
   if (listener && lastCloneEngineSnapshot) listener(lastCloneEngineSnapshot);
+}
+/** Forget a fixture's snapshot, or the next suite's presence controller believes an engine is running. */
+export function resetCloneEngineSnapshotForTests(): void {
+  if (process.env.VOICELAYER_TEST_ISOLATED === "1") { cloneEngineListener = null; lastCloneEngineSnapshot = null; }
 }
 
 // A History AVAudioPlayer lives in VoiceBar, outside the daemon queue. Ask must
@@ -246,6 +253,11 @@ function startConnection(): void {
     unix: targetPath,
     socket: {
       open(socket) {
+        if (!sameUserSocket(socket)) {
+          socket.terminate();
+          scheduleReconnect(true);
+          return;
+        }
         socket.data = {
           framer: new NDJSONByteFramer(), pendingResponses: new Set(), overflowed: false,
           writer: new SocketOutboundQueue(socket, "socket-client", undefined, () => {
@@ -275,7 +287,7 @@ function startConnection(): void {
       },
 
       data(socket, raw) {
-        if (socket.data.overflowed) return;
+        if (!socket.data || socket.data.overflowed) return;
         const { lines, overflow } = socket.data.framer.append(raw);
 
         for (const line of lines) {
@@ -332,6 +344,15 @@ function startConnection(): void {
                   }
                   try {
                     socket.data.writer.enqueue(JSON.stringify(response) + "\n");
+                    // VoiceBar ignores idle while the record intent is pending. No job will publish its end.
+                    if (connectionOptions.acceptsCommands && command.cmd === "record" && command.take_id && response.type === "ack" &&
+                        response.outcome === "noop" && response.reason === VoiceAdmissionCancelledError.reason) {
+                      const jobs = recordingJobsSnapshot();
+                      const state = getEffectiveRecordingState();
+                      if (jobs.recording_jobs.length || state === "idle") {
+                        socket.data.writer.enqueue(serializeEvent({ type: "state", state, source: "recording", ...jobs }));
+                      }
+                    }
                     if (command.cmd === "set_whisper_residency" && response.type === "ack") {
                       console.error(
                         `[socket-client] Residency response ${command.id} written outcome=${response.outcome}`,
@@ -373,6 +394,7 @@ function startConnection(): void {
       },
 
       close(socket) {
+        if (!socket.data) return;
         socket.data.writer.close();
         if (outbound === socket.data.writer) {
           outbound = null;
@@ -398,7 +420,7 @@ function startConnection(): void {
         console.error(`[socket-client] Error: ${error.message}`);
       },
 
-      drain(socket) { socket.data.writer.drain(); },
+      drain(socket) { socket.data?.writer.drain(); },
 
       connectError(_socket, error) {
         console.error(`[socket-client] Connect failed: ${error.message}`);
@@ -431,14 +453,14 @@ function writeClientHello(target: SocketOutboundQueue): void {
 
 // --- Internal: reconnection with backoff ---
 
-function scheduleReconnect(): void {
+function scheduleReconnect(quiet = false): void {
   if (intentionallyClosed) return;
   if (reconnectTimer) return; // Already scheduled
 
   const delay = reconnectDelay;
   reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY);
 
-  console.error(
+  if (!quiet) console.error(
     `[socket-client] Reconnecting in ${delay}ms (next: ${reconnectDelay}ms)`,
   );
 

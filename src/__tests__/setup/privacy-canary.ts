@@ -133,6 +133,8 @@ export function diagnosticLeaks(root: string, tokens: string[], privateRoot = jo
     if (entry.isDirectory()) leaks.push(...diagnosticLeaks(path, tokens, privateRoot, recordingsRoot));
     else if (entry.isFile()) {
       if (path.startsWith(privateRoot + "/") && privateArtifacts.has(entry.name)) continue;
+      // Replay text lives in the private media folder, readable by its owner only.
+      if (path === join(dirname(privateRoot), "state", "media", "voicelayer-history.json") && readPrivateFile(path)) continue;
       if (entry.name === "input.txt" && intentionalSpeakInput(path, privateRoot, recordingsRoot)) continue;
       if (entry.name.startsWith("stt-stages-") && intentionalStageReceipt(path, privateRoot, recordingsRoot)) continue;
       const data = readFileSync(path); // Includes SQLite/WAL bytes; never follow symlinks.

@@ -4,15 +4,17 @@ import {
   constants,
   existsSync,
   fsyncSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
   renameSync,
-  statSync,
   unlinkSync,
   writeFileSync,
 } from "fs";
-import { homedir } from "os";
+import { homedir, uptime } from "os";
 import { basename, dirname, join } from "path";
 
 const VOCABULARY_PATH_ENV = "QA_VOICE_STT_VOCABULARY_PATH";
@@ -95,7 +97,8 @@ export interface STTVocabularySnapshot {
 }
 
 export interface STTVocabularyWarning {
-  code: "near_duplicate_canonical" | "dictionary_alias_collision" | "dictionary_variant_collision" | "same_as_canonical" | "duplicate_variant";
+  code: "near_duplicate_canonical" | "dictionary_alias_collision" | "dictionary_variant_collision"
+    | "dictionary_target_variant_collision" | "same_as_canonical" | "duplicate_variant";
   canonical: string;
   existing: string;
 }
@@ -165,7 +168,7 @@ export function migrateVocabularySeed(options: STTVocabularyStoreOptions = {}): 
   }
   // Already-applied reads must not create and fsync a lock on the STT hot path.
   if (readSnapshot(path).applied_migrations?.includes(seed.id)) return;
-  withVocabularyLock(path, options, () => {
+  withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     if (snapshot.applied_migrations?.includes(seed.id)) return;
     const incoming = normalizeEntries(seed.entries);
@@ -195,7 +198,7 @@ export function migrateVocabularySeed(options: STTVocabularyStoreOptions = {}): 
     snapshot.applied_migrations = [...(snapshot.applied_migrations ?? []), seed.id];
     // The entries and receipt commit together. A crash cannot mark a partial
     // import complete, and later CLI edits retain the receipt after deletion.
-    writeSnapshot(path, stampSnapshot(snapshot, options), true);
+    writeSnapshot(path, stampSnapshot(snapshot, options), lock);
   });
 }
 
@@ -236,7 +239,7 @@ export function addAlias(
   const normalized = validateAlias(alias);
   const path = getSTTVocabularyPath(options);
   tryMigrateVocabularySeed(options);
-  return withVocabularyLock(path, options, () => {
+  return withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     const collision = canonicalAliasCollisionWarning(
       snapshot.entries,
@@ -267,13 +270,64 @@ export function addAlias(
         code: "dictionary_variant_collision", canonical: normalized.to, existing: otherOwner.canonical,
       }]);
     }
+    // A new canonical shadows another entry's variant during runtime lookup.
+    const targetOwner = variantAliasCollisionWarning(snapshot.entries, normalized.to);
+    if (targetOwner) {
+      return withWarnings({ ...snapshot, changed: false }, [{
+        ...targetOwner, code: "dictionary_target_variant_collision",
+      }]);
+    }
     const warnings = nearDuplicateWarnings(snapshot.entries, normalized.to);
     upsertEntryVariant(snapshot.entries, ownEntry?.canonical ?? normalized.to, normalized.from);
     if (options.promptPolicy) applyPromptPolicy(snapshot.entries.find((entry) => sameSurface(entry.canonical, normalized.to))!, options.promptPolicy);
     return withWarnings(
-      writeSnapshot(path, stampSnapshot(snapshot, options), true),
+      writeSnapshot(path, stampSnapshot(snapshot, options), lock),
       warnings,
     );
+  });
+}
+
+/** Resolve ownership against one locked snapshot. No intermediate deletion is published. */
+export function renamePromptTerm(
+  edit: { from: string; to: string; remove: string[]; add: string },
+  options: STTVocabularyStoreOptions = {},
+): STTVocabularyMutationResult {
+  const from = validateText(edit.from, "from");
+  const to = validateText(edit.to, "to");
+  const add = edit.add ? validateAliasSource(edit.add) : undefined;
+  const path = getSTTVocabularyPath(options);
+  tryMigrateVocabularySeed(options);
+  return withVocabularyLock(path, options, lock => {
+    const snapshot = readSnapshot(path);
+    const { entries } = snapshot;
+    const source = entries.find((entry) => entry.canonical === from);
+    if (!source || sameSurface(from, to)) throw new Error("invalid rename source");
+    const target = entries.find((entry) => sameSurface(entry.canonical, to));
+    const canonical = target?.canonical ?? to;
+    const kept = source.variants.filter((variant) => !edit.remove.includes(variant));
+    const others = entries.filter((entry) => entry !== source && entry !== target);
+    // A spelling like "voice layer" can still rewrite to "VoiceLayer" under its new owner.
+    if (variantAliasCollisionWarning(others, canonical)) {
+      throw new Error("term is already a variant");
+    }
+    const variants = [...(target?.variants ?? [])];
+    for (const variant of add ? [...kept, add] : kept) {
+      if (sameSurface(variant, canonical) ||
+          canonicalAliasCollisionWarning(others, variant, canonical) ||
+          variantAliasCollisionWarning(others, variant)) {
+        throw new Error("variant already in use");
+      }
+      if (!variants.some((existing) => sameSurface(existing, variant))) variants.push(variant);
+    }
+    if (target) {
+      target.variants = variants;
+      snapshot.entries = entries.filter((entry) => entry !== source);
+    } else {
+      source.canonical = canonical;
+      source.variants = variants;
+      delete source.cleanup_spelling;
+    }
+    return writeSnapshot(path, stampSnapshot(snapshot, options), lock);
   });
 }
 
@@ -284,7 +338,7 @@ export function addPromptTerm(
   const normalized = validateText(term, "term");
   const path = getSTTVocabularyPath(options);
   tryMigrateVocabularySeed(options);
-  return withVocabularyLock(path, options, () => {
+  return withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     const collision = variantAliasCollisionWarning(
       snapshot.entries,
@@ -298,7 +352,7 @@ export function addPromptTerm(
     upsertEntry(snapshot.entries, storedCanonical ?? normalized);
     if (options.promptPolicy) applyPromptPolicy(snapshot.entries.find((entry) => sameSurface(entry.canonical, normalized))!, options.promptPolicy);
     return withWarnings(
-      writeSnapshot(path, stampSnapshot(snapshot, options), true),
+      writeSnapshot(path, stampSnapshot(snapshot, options), lock),
       warnings,
     );
   });
@@ -323,13 +377,13 @@ export function setPromptPolicy(
   const fields = promptPolicyFields(policy);
   const path = getSTTVocabularyPath(options);
   tryMigrateVocabularySeed(options);
-  return withVocabularyLock(path, options, () => {
+  return withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     const entry = snapshot.entries.find((entry) => sameSurface(entry.canonical, canonical));
     if (!entry) throw new Error("prompt policy term not found");
     if (JSON.stringify(promptPolicyFields(entry)) === JSON.stringify(fields)) return { ...snapshot, changed: false };
     applyPromptPolicy(entry, fields);
-    return writeSnapshot(path, stampSnapshot(snapshot, options), true);
+    return writeSnapshot(path, stampSnapshot(snapshot, options), lock);
   });
 }
 
@@ -340,7 +394,7 @@ export function removePromptTerm(
   const normalized = validateText(term, "term");
   const path = getSTTVocabularyPath(options);
   tryMigrateVocabularySeed(options);
-  return withVocabularyLock(path, options, () => {
+  return withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     const entries = snapshot.entries.filter(
       (entry) => entry.canonical.toLowerCase() !== normalized.toLowerCase(),
@@ -351,7 +405,7 @@ export function removePromptTerm(
     }
     snapshot.entries = entries;
     return {
-      ...writeSnapshot(path, stampSnapshot(snapshot, options), true),
+      ...writeSnapshot(path, stampSnapshot(snapshot, options), lock),
       removed,
     };
   });
@@ -364,7 +418,7 @@ export function removeAlias(
   const normalizedFrom = validateAliasSource(from);
   const path = getSTTVocabularyPath(options);
   tryMigrateVocabularySeed(options);
-  return withVocabularyLock(path, options, () => {
+  return withVocabularyLock(path, options, lock => {
     const snapshot = readSnapshot(path);
     let removed = false;
     for (const entry of snapshot.entries) {
@@ -380,7 +434,7 @@ export function removeAlias(
       return { ...snapshot, changed: false, removed: false };
     }
     return {
-      ...writeSnapshot(path, stampSnapshot(snapshot, options), true),
+      ...writeSnapshot(path, stampSnapshot(snapshot, options), lock),
       removed,
     };
   });
@@ -670,7 +724,7 @@ function stampSnapshot(
 function writeSnapshot(
   path: string,
   snapshot: STTVocabularySnapshot,
-  changed: boolean,
+  lock: VocabularyLock,
 ): STTVocabularyMutationResult {
   const dir = dirname(path);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -691,9 +745,10 @@ function writeSnapshot(
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
+    if (!ownsLock(lock)) throw new LostVocabularyLock();
     renameSync(tmpPath, path);
     fsyncDirectory(dir);
-    return { ...snapshot, changed };
+    return { ...snapshot, changed: true };
   } catch (error) {
     if (fd !== null) {
       try {
@@ -707,74 +762,107 @@ function writeSnapshot(
   }
 }
 
+type VocabularyLock = { path: string; fd: number; record: string };
+class LostVocabularyLock extends Error {}
+
+function sameFile(fd: number, path: string): boolean {
+  const held = fstatSync(fd, { bigint: true });
+  const current = lstatSync(path, { bigint: true });
+  return held.dev === current.dev && held.ino === current.ino;
+}
+
+function ownsLock(lock: VocabularyLock): boolean {
+  try {
+    return sameFile(lock.fd, lock.path) && readFileSync(lock.path, "utf8") === lock.record;
+  } catch { return false; }
+}
+
 function withVocabularyLock<T>(
   path: string,
   options: STTVocabularyStoreOptions,
-  fn: () => T,
+  fn: (lock: VocabularyLock) => T,
 ): T {
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lockPath = `${path}.lock`;
-  const lockFd = acquireLock(lockPath, options);
-  try {
-    return fn();
-  } finally {
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const deadline = performance.now() + (options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS);
+  for (;;) {
+    const lock = acquireLock(path + ".lock", options, deadline);
     try {
-      closeSync(lockFd);
-    } catch {}
-    try {
-      unlinkSync(lockPath);
-    } catch {}
-  }
-}
-
-function acquireLock(
-  lockPath: string,
-  options: STTVocabularyStoreOptions,
-): number {
-  const timeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
-  const staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
-  const deadline = Date.now() + timeoutMs;
-
-  while (true) {
-    try {
-      const fd = openSync(
-        lockPath,
-        constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY,
-        0o600,
-      );
-      writeFileSync(
-        fd,
-        JSON.stringify({
-          pid: process.pid,
-          created_at: new Date().toISOString(),
-        }),
-        "utf8",
-      );
-      fsyncSync(fd);
-      return fd;
+      return fn(lock);
     } catch (error) {
-      if (!isErrno(error, "EEXIST")) throw error;
-      if (isStaleLock(lockPath, staleLockMs)) {
-        try {
-          unlinkSync(lockPath);
-        } catch {}
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        throw new Error("timed out waiting for vocabulary lock");
-      }
-      sleepSync(25);
+      // Re-enter the whole mutation, including its read and collision checks.
+      if (!(error instanceof LostVocabularyLock)) throw error;
+      if (performance.now() >= deadline) throw Error("timed out waiting for vocabulary lock");
+    } finally {
+      try { if (ownsLock(lock)) unlinkSync(lock.path); }
+      finally { closeSync(lock.fd); }
     }
   }
 }
 
-function isStaleLock(lockPath: string, staleLockMs: number): boolean {
+function acquireLock(path: string, options: STTVocabularyStoreOptions, deadline: number): VocabularyLock {
+  const token = crypto.randomUUID();
+  const record = JSON.stringify({ pid: process.pid, token, created_at: new Date().toISOString() });
+  // Publish a complete owner atomically, so a crash cannot leave an empty lock.
+  const staged = path + "." + token;
+  const fd = openSync(staged, "wx", 0o600);
   try {
-    return Date.now() - statSync(lockPath).mtimeMs > staleLockMs;
-  } catch {
-    return false;
+    writeFileSync(fd, record);
+    fsyncSync(fd);
+    for (;;) {
+      try {
+        linkSync(staged, path);
+        return { path, fd, record };
+      } catch (error) {
+        if (!isErrno(error, "EEXIST")) throw error;
+      }
+      if (reapAbandonedLock(path, options.staleLockMs ?? DEFAULT_STALE_LOCK_MS)) continue;
+      if (performance.now() >= deadline) throw Error("timed out waiting for vocabulary lock");
+      sleepSync(25);
+    }
+  } catch (error) {
+    closeSync(fd);
+    throw error;
+  } finally {
+    try { unlinkSync(staged); } catch { /* private staging name only */ }
   }
+}
+
+function abandonedOwner(fd: number, mtimeMs: number): boolean {
+  // A PID from an earlier boot can identify an unrelated live process today.
+  if (mtimeMs < Date.now() - uptime() * 1000) return true;
+  let pid: number;
+  try {
+    pid = JSON.parse(readFileSync(fd, "utf8"))?.pid;
+  } catch {
+    // Legacy writers could die between exclusive creation and writing the PID.
+    return true;
+  }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 2147483647) return true;
+  try { process.kill(pid, 0); return false; }
+  catch (error) { return isErrno(error, "ESRCH"); }
+}
+
+// Serialize competing reapers on the old inode. A delayed reaper must never
+// unlink a new owner that acquired the pathname after the first reaper.
+let flock: ((fd: number, flags: number) => number) | undefined;
+function reapAbandonedLock(path: string, staleMs: number): boolean {
+  let fd: number | undefined;
+  try {
+    fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || Date.now() - stat.mtimeMs <= staleMs) return false;
+    const { dlopen } = require("bun:ffi") as typeof import("bun:ffi");
+    flock ??= dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+      flock: { args: ["i32", "i32"], returns: "i32" },
+    }).symbols.flock;
+    if (flock(fd, 2 | 4 /* LOCK_EX | LOCK_NB */) !== 0) return false;
+    const { mtimeMs } = fstatSync(fd);
+    if (Date.now() - mtimeMs <= staleMs || !abandonedOwner(fd, mtimeMs)) return false;
+    if (fstatSync(fd).mtimeMs !== mtimeMs || !sameFile(fd, path)) return false;
+    unlinkSync(path);
+    return true;
+  } catch { return false; }
+  finally { if (fd !== undefined) closeSync(fd); }
 }
 
 function fsyncDirectory(dir: string): void {

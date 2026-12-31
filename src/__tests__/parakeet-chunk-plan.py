@@ -228,6 +228,9 @@ fakes = {name: types.ModuleType(name) for name in
 fakes["mlx"].core = fakes["mlx.core"]
 fakes["mlx.core"].set_cache_limit = lambda limit: events.append(("cache limit", limit))
 fakes["mlx.core"].synchronize = lambda: None
+fakes["mlx.core"].device_info = lambda: {"max_recommended_working_set_size": 8 << 30}
+fakes["mlx.core"].get_active_memory = lambda: 128 << 20
+fakes["mlx.core"].set_wired_limit = lambda limit: events.append(("wired", limit)) or 0
 fakes["parakeet_merge_bridge"].apply_parakeet_bridge = lambda: None
 fakes["mlx_audio.stt.utils"].load_model = lambda path: events.append("load") or types.SimpleNamespace(
     preprocessor_config=types.SimpleNamespace(sample_rate=SR))
@@ -235,6 +238,10 @@ sys.modules.update(fakes)
 for name in ("config.json", "model.safetensors", "tokenizer.model"):
     (work / name).touch()
 sys.argv = ["worker", "--model", str(work), "--parent-pid", str(worker.os.getppid())]
-sys.stdin = io.StringIO("")
-assert worker.main() == 0
-assert events == [("cache limit", 0), "load"], events
+worker.platform.mac_ver = lambda: ("15.0", "", "")
+worker.os.environ["VOICELAYER_STT_HOLD_MEMORY"] = "1"
+read, write = worker.os.pipe()
+worker.os.close(write)
+with worker.os.fdopen(read) as sys.stdin:
+    assert worker.main() == 0
+assert events == [("cache limit", 0), "load", ("wired", 192 << 20), ("wired", 0)], events

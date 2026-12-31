@@ -153,7 +153,8 @@ function uncoveredInternalSpeech(gaps: SpeechGap[], probabilities: number[], inf
 
 export interface ParakeetBackendDeps {
   fallbackBackend: STTBackend;
-  transcribe?: (path: string) => Promise<ParakeetResponse>;
+  /** requestedAt: when the take was asked for (performance.now()). A repair pass has none; it starts its own clock. */
+  transcribe?: (path: string, requestedAt?: number) => Promise<ParakeetResponse>;
   isAvailable?: () => boolean;
   unload?: () => Promise<void>;
   env?: () => NodeJS.ProcessEnv;
@@ -176,10 +177,12 @@ export class ParakeetBackend implements STTBackend {
   }
 
   async transcribe(audioPath: string, options?: STTTranscribeOptions): Promise<STTResult> {
-    const result = this.queue.then(() => {
-      if (options?.backgroundFile) options.signal?.throwIfAborted();
-      return this.transcribeReserved(audioPath, options);
-    });
+    const requestedAt = options?.requestedAt ?? performance.now(); // Before the queue: waiting in it counts.
+    // Hold from admission until completion or cancellation, including time in both queues.
+    const result = parakeetServer.foreground(() => this.queue.then(() => {
+      options?.signal?.throwIfAborted();
+      return this.transcribeReserved(audioPath, { ...options, requestedAt });
+    }), options?.signal, options?.windows);
     this.queue = result.catch(() => {});
     return result;
   }
@@ -234,8 +237,11 @@ export class ParakeetBackend implements STTBackend {
     const env = this.deps.env?.() ?? process.env;
     const backgroundFile = options?.backgroundFile === true;
     let background: { deadline: number; signal: AbortSignal } | undefined;
-    const decode = this.deps.transcribe ?? ((path: string) => parakeetServer.transcribe(path, background));
-    const probe = (path: string) => this.deps.speechProbe?.(path) ?? probeParakeetSpeech(path, background?.signal);
+    options?.signal?.throwIfAborted();
+    const decode = this.deps.transcribe ?? ((path: string, requestedAt?: number) =>
+      parakeetServer.transcribe(path, background, requestedAt, backgroundFile ? undefined : options?.signal,
+        requestedAt === undefined ? undefined : options?.windows));
+    const probe = (path: string) => this.deps.speechProbe?.(path) ?? probeParakeetSpeech(path, background?.signal ?? options?.signal);
     const language = parakeetLanguage(options, env);
     let languageWarning: STTResult["languageWarning"] = language === "auto" ? "auto-language-unverified" :
       !PARAKEET_LANGUAGES.has(language) ? "unsupported-language-advisory" : undefined;
@@ -259,11 +265,13 @@ export class ParakeetBackend implements STTBackend {
         outcome: "VERIFIED_ZERO_PCM", fallbackEvidencePath, languageWarning, languageEvidence };
     };
     const fallback = async (reason: string, parakeet: unknown = null, parakeetErrorStatus?: string, parakeetCleanupFailure?: { name: string; message: string }): Promise<STTResult> => {
+      options?.signal?.throwIfAborted();
       if (info?.allZero) return zeroPCM(parakeet);
       if (backgroundFile) throw new FileTranscriptionError("parakeet-failed");
       if (!WHISPER_FAILURE_REASONS.has(reason) && !reason.startsWith("provider-")) throw new Error("Whisper requires a Parakeet failure");
       console.error(`[voicelayer] ${JSON.stringify({ event: "parakeet_fallback", reason, uncovered_spans_s: uncoveredSpans })}`);
       await finishLanguage(); // No fallback model while a language child is still owned.
+      options?.signal?.throwIfAborted();
       // Commit the first raw boundary BEFORE starting W, so interruption during
       // fallback cannot erase the original empty/error/partial P observation.
       const previousAttemptPath = nativeBoundaryPath ?? retain({ audioPath, submittedPath: inputPath, inputSha256, reason, parakeet, parakeetErrorStatus, parakeetCleanupFailure, speechEvidence,
@@ -271,6 +279,7 @@ export class ParakeetBackend implements STTBackend {
       try {
         // Never allocate Whisper while cleanup of our P model is unconfirmed.
         await (this.deps.unload ?? (() => parakeetServer.unload()))();
+        options?.signal?.throwIfAborted();
         noteRecognizerEngine("whisper", { phase: "loading", error: null }); noteRecognizerEffective("whisper", reason);
         const result = await this.deps.fallbackBackend.transcribe(inputPath, options);
         noteRecognizerEngine("whisper", { phase: result.backend.startsWith("whisper-server") ? "ready" : "sleeping", available: true, error: null });
@@ -328,7 +337,8 @@ export class ParakeetBackend implements STTBackend {
           signal: AbortSignal.any([AbortSignal.timeout(fileBudgetMs), ...(options.signal ? [options.signal] : [])]),
         };
       }
-      const result = returned = await decode(inputPath);
+      const result = returned = await decode(inputPath, options?.requestedAt);
+      options?.signal?.throwIfAborted();
       background?.signal.throwIfAborted();
       await finishLanguage();
       if (info.allZero) return zeroPCM(result);
@@ -471,8 +481,8 @@ export class ParakeetBackend implements STTBackend {
       if (reason) return fallback(reason, result);
       return { text: result.text, backend: this.name, durationMs: Date.now() - started, outcome: "NATIVE_NONEMPTY_COMPLETENESS_UNKNOWN", languageWarning, languageEvidence, attemptEvidence: result.attemptEvidence };
     } catch (error) {
+      options?.signal?.throwIfAborted();
       if (backgroundFile) {
-        options?.signal?.throwIfAborted();
         if (info.allZero) return zeroPCM(returned);
         throw new FileTranscriptionError("parakeet-failed");
       }

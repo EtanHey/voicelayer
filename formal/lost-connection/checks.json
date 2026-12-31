@@ -1,0 +1,48 @@
+{
+  "module": "LostConnection",
+  "sourceBaseline": "b41ef191bd095bd76f49535eb9b0eefe09ab88c6",
+  "sources": [
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift",
+    "flow-bar/Sources/VoiceBar/SocketServer.swift",
+    "flow-bar/Sources/VoiceBar/VoiceBarCommandRouter.swift"
+  ],
+  "checks": {
+    "Complete": {
+      "role": "positive",
+      "target": null,
+      "kind": "pass"
+    },
+    "ForgetReleaseMutant": {
+      "role": "mutant",
+      "target": "ReleaseCloses",
+      "kind": "invariant"
+    },
+    "ForgetReachMutant": {
+      "role": "mutant",
+      "target": "HeldIsReachable",
+      "kind": "invariant"
+    },
+    "ForgetOwedMutant": {
+      "role": "mutant",
+      "target": "EndedIsOwed",
+      "kind": "invariant"
+    },
+    "ForgetOwnerMutant": {
+      "role": "mutant",
+      "target": "OwnerHears",
+      "kind": "temporal"
+    },
+    "AnyoneDecidesMutant": {
+      "role": "mutant",
+      "target": "OnlyTheOwnerDecides",
+      "kind": "invariant"
+    }
+  },
+  "acceptance": [
+    "ReleaseCloses",
+    "HeldIsReachable",
+    "EndedIsOwed",
+    "OwnerHears",
+    "OnlyTheOwnerDecides"
+  ]
+}

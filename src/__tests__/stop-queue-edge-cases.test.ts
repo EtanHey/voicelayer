@@ -11,6 +11,7 @@ import { it, expect, beforeEach, afterEach, spyOn } from "bun:test";
 // live-host guard, so the suite skips loudly rather than racing the live app.
 import { describeMicTouching as describe } from "./setup/live-host-guard";
 import * as socketClient from "../socket-client";
+import * as admission from "../update-gate-admission";
 
 // Real subprocesses: standalone p95 <= 360 ms; 4x rounded up, with a 5 s scheduling floor.
 const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
@@ -18,6 +19,7 @@ const SUBPROCESS_TEST_TIMEOUT_MS = 5_000;
 interface MockPlayer {
   cmd: string[];
   resolveExit: () => void;
+  rejectExit: (error: Error) => void;
 }
 
 describe("stopPlayback queue clearing", () => {
@@ -65,10 +67,12 @@ describe("stopPlayback queue clearing", () => {
         };
       }
       let resolveExit!: () => void;
-      const exited = new Promise<number>((r) => {
+      let rejectExit!: (error: Error) => void;
+      const exited = new Promise<number>((r, reject) => {
         resolveExit = () => r(0);
+        rejectExit = reject;
       });
-      playerMocks.push({ cmd: cmdArray, resolveExit });
+      playerMocks.push({ cmd: cmdArray, resolveExit, rejectExit });
       return { exited, pid: 99000 + playerMocks.length, kill: () => {} };
     };
   });
@@ -91,11 +95,11 @@ describe("stopPlayback queue clearing", () => {
     const { playAudioNonBlocking, stopPlayback } = await import("../tts");
 
     // Queue two items
-    playAudioNonBlocking("/tmp/stop-test1.mp3", {
+    const first = playAudioNonBlocking("/tmp/stop-test1.mp3", {
       text: "First",
       voice: "TestVoice",
     });
-    playAudioNonBlocking("/tmp/stop-test2.mp3", {
+    const second = playAudioNonBlocking("/tmp/stop-test2.mp3", {
       text: "Second",
       voice: "TestVoice",
     });
@@ -120,8 +124,12 @@ describe("stopPlayback queue clearing", () => {
     );
     expect(idlesAfterStop.length).toBe(1);
 
-    // Wait for queue to settle
-    await Bun.sleep(200);
+    // Pending jobs can only be promoted after the terminating player exits.
+    playerMocks[0].resolveExit();
+    await first.playerExited;
+    // Stop settles queued jobs synchronously. Never wait for a surviving player.
+    const outcome = await Promise.race([second.exited, { status: "still pending" }]);
+    expect(outcome).toMatchObject({ status: "skipped", reason: "stopped" });
 
     // Second item should NOT have played (queue was cleared)
     const allSpeaking = broadcasts.filter(
@@ -155,21 +163,32 @@ describe("stopPlayback queue clearing", () => {
   }, SUBPROCESS_TEST_TIMEOUT_MS);
 
   it("queueSize does not go negative after stop + error", async () => {
-    const { playAudioNonBlocking, stopPlayback } = await import("../tts");
+    const { getPlaybackQueueDepth, playAudioNonBlocking, stopPlayback } = await import("../tts");
 
     // Queue one item
-    playAudioNonBlocking("/tmp/stop-negative.mp3");
+    // A rejected exit normally retains update admission for recovery. The mock
+    // has no child to recover, so release its admission once the exit settles.
+    const hold = admission.holdVoiceAdmission;
+    const observer = spyOn(admission, "holdVoiceAdmission")
+      .mockImplementation(work => hold(work.catch(() => {})));
+    let player: ReturnType<typeof playAudioNonBlocking>;
+    try {
+      player = playAudioNonBlocking("/tmp/stop-negative.mp3");
+    } finally {
+      observer.mockRestore();
+    }
 
     await Bun.sleep(50);
 
-    // Stop it
-    stopPlayback();
-
-    // Manually trigger the error path (simulating spawn failure)
-    // The catch block should use Math.max(0, queueSize - 1)
-    // This is tested indirectly — if queueSize went negative, idle wouldn't broadcast
-
-    await Bun.sleep(100);
+    expect(playerMocks).toHaveLength(1);
+    expect(getPlaybackQueueDepth()).toBe(1);
+    expect(stopPlayback()).toBe(true);
+    const terminatingDepth = getPlaybackQueueDepth();
+    const failure = new Error("player failed during termination");
+    playerMocks[0].rejectExit(failure);
+    await expect(player.playerExited).rejects.toBe(failure);
+    expect(terminatingDepth).toBe(1);
+    expect(getPlaybackQueueDepth()).toBe(0);
 
     // Idle should be broadcast (queueSize should be 0, not negative)
     const idles = broadcasts.filter(

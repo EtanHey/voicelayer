@@ -1,7 +1,7 @@
-import { afterEach, expect, test, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readdirSync } from "fs";
+import { afterEach, expect, jest, test, spyOn } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync, existsSync, readdirSync, rmdirSync } from "fs";
 import { join } from "path";
-import { withVoiceAdmission, holdVoiceAdmission, updateVoiceGate, acknowledgeVoiceDrain, captureVoiceAdmission } from "../update-gate-admission";
+import { withCaptureVoiceAdmission, withVoiceAdmission, holdVoiceAdmission, updateVoiceGate, acknowledgeVoiceDrain, captureVoiceAdmission } from "../update-gate-admission";
 import { withUpdateGateLock } from "../update-gate-storage";
 import { updateGateFilePath, STOP_FILE, CANCEL_FILE } from "../paths";
 const original = process.env.VOICELAYER_UPDATE_GATE_PATH;
@@ -142,6 +142,87 @@ test("unconfirmed physical completion never acknowledges idle", async () => {
     updateVoiceGate({ kind: "REQUEST", lease });
     expect(prepare().kind).toBe("REFUSED");
   } finally { log.mockRestore(); }
+});
+test("completed capture stops retrying and reports retained admission after gate owner interruption", async () => {
+  fixture();
+  const gate = updateGateFilePath();
+  const ledger = gate + ".admissions";
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  jest.useFakeTimers();
+  try {
+    const registration = await withCaptureVoiceAdmission(() => {
+      const entries = readdirSync(ledger);
+      expect(entries).toHaveLength(1);
+      // An interrupted owner leaves the actual mkdir lock in place.
+      expect(() => withUpdateGateLock(() => { throw Error("interrupted"); })).toThrow("interrupted");
+      return entries;
+    });
+    jest.advanceTimersByTime(300_000);
+    expect(existsSync(gate + ".lock")).toBe(true);
+    expect(readdirSync(ledger)).toEqual(registration);
+    expect({
+      pending: jest.getTimerCount(),
+      reported: log.mock.calls.some(args => /retained|recovery/i.test(args.join(" "))),
+    }).toEqual({ pending: 0, reported: true });
+    expect(log).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    log.mockRestore();
+  }
+});
+test("deferred release clears only finished captures and blocks preparation during the next capture", async () => {
+  fixture();
+  const gate = updateGateFilePath();
+  const ledger = gate + ".admissions";
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  jest.useFakeTimers();
+  try {
+    const [finished] = await withCaptureVoiceAdmission(() => {
+      mkdirSync(gate + ".lock");
+      return readdirSync(ledger);
+    });
+    jest.advanceTimersByTime(300_000);
+    expect(readdirSync(ledger)).toEqual([finished]);
+    rmdirSync(gate + ".lock");
+    await withCaptureVoiceAdmission(async () => {
+      expect(updateVoiceGate({ kind: "REQUEST", lease }).kind).toBe("APPLIED");
+      expect(prepare().kind).toBe("REFUSED");
+      expect(readdirSync(ledger)).not.toContain(finished);
+      expect(readdirSync(ledger)).toHaveLength(1);
+    });
+    expect(readdirSync(ledger)).toEqual([]);
+    expect(prepare().kind).toBe("APPLIED");
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    log.mockRestore();
+  }
+});
+test("deferred release also drains on another capture ending without a new start", () => {
+  fixture();
+  const gate = updateGateFilePath();
+  const ledger = gate + ".admissions";
+  const first = withVoiceAdmission(() => captureVoiceAdmission());
+  const second = withVoiceAdmission(() => captureVoiceAdmission());
+  const log = spyOn(console, "error").mockImplementation(() => {});
+  jest.useFakeTimers();
+  try {
+    mkdirSync(gate + ".lock");
+    first.release();
+    jest.advanceTimersByTime(300_000);
+    rmdirSync(gate + ".lock");
+    expect(readdirSync(ledger)).toHaveLength(2);
+    expect(updateVoiceGate({ kind: "REQUEST", lease }).kind).toBe("APPLIED");
+    expect(prepare().kind).toBe("REFUSED");
+    second.release();
+    expect(readdirSync(ledger)).toEqual([]);
+    expect(prepare().kind).toBe("APPLIED");
+  } finally {
+    jest.clearAllTimers();
+    jest.useRealTimers();
+    log.mockRestore();
+  }
 });
 test("operation release racing a drain lock retries only its own registration", async () => {
   fixture();

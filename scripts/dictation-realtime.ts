@@ -352,8 +352,7 @@ export async function realtimeArm() {
   process.env.QA_VOICE_STT_POLISH = "on";
   const { startPrivateMLX } = await import("./dictation-arm");
   const { DEFAULT_POLISH_MODEL } = await import("../src/stt-polish");
-  const { polishCacheArgs } = await import("../src/stt-polish-server");
-  const mlx = await startPrivateMLX(home, DEFAULT_POLISH_MODEL, polishCacheArgs({ size: true, bytes: true }), { log: false });
+  const mlx = await startPrivateMLX(home, { log: false });
   const server = mlx.server;
   process.env.QA_VOICE_STT_POLISH_ENDPOINT = mlx.endpoint;
   // The app starts its managed polish server at launch and primes it before any take with one synthetic
@@ -550,8 +549,15 @@ export function buildReceipt(input: {
   clips: Clip[]; selected: Clip[]; passes: { load1_before: number; load1_after: number; takes: RealtimeTake[] }[];
   provenance: Record<string, unknown>; settings: RealtimeSettings;
   memory: { free_percent_before: number | null; free_percent_after: number | null };
+  previous?: { measured_at: unknown; passes: unknown; memory: { free_percent_before: number | null; free_percent_after: number | null } };
 }) {
-  const { clips, selected, passes } = input;
+  const { clips, selected, passes, previous } = input;
+  const observations = passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(receiptTake) }));
+  if (previous !== undefined && (typeof previous?.measured_at !== "string" ||
+      JSON.stringify(previous.passes) !== JSON.stringify(observations))) {
+    throw new Error("Original receipt does not match saved observations. Use a fresh run name.");
+  }
+  const memory = previous ? previous.memory : input.memory;
   const summary = summarize(clips, passes);
   const all = selected.length === clips.length && selected.every((clip, i) => clip.id === clips[i].id);
   const loaded = passesNeeded(passLoads(passes)) === LOADED_PASSES;
@@ -560,8 +566,10 @@ export function buildReceipt(input: {
   const rss = passes.flatMap(p => p.takes.map(t => t.tree_footprint_mb)).filter((v): v is number => v !== null);
   return {
     row: ROW, schema: SCHEMA, ...input.provenance, settings: input.settings, polish: "on", complete: all && full, loaded,
-    passes: passes.map(p => ({ load1_before: p.load1_before, load1_after: p.load1_after, takes: p.takes.map(receiptTake) })),
+    measured_at: previous ? previous.measured_at : input.provenance.measured_at,
+    passes: observations,
     ...summary,
-    memory: { ...input.memory, max_tree_footprint_mb: rss.length ? Math.max(...rss) : null },
+    memory: { free_percent_before: memory.free_percent_before, free_percent_after: memory.free_percent_after,
+      max_tree_footprint_mb: rss.length ? Math.max(...rss) : null },
   };
 }

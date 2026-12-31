@@ -2,10 +2,8 @@ import { assertTestIsolation, requireIsolatedOverride } from "./test-isolation";
 /**
  * Centralized path constants for VoiceLayer temp files.
  *
- * Uses /tmp for ephemeral runtime files (audio, sockets, history).
- * Uses ~/.local/state/voicelayer/ for security-sensitive files (stop/cancel
- * signals, session locks) — /tmp is world-writable and vulnerable to symlink
- * attacks even with safeWriteFileSync guards.
+ * The state directory holds private media and stop/cancel signals.
+ * Sockets and the session lock use the ephemeral root.
  *
  * AIDEV-NOTE: Architecture inversion (Phase 0): SOCKET_PATH is now a fixed
  * well-known path. VoiceBar listens on it as a persistent server. MCP servers
@@ -17,10 +15,11 @@ import { assertTestIsolation, requireIsolatedOverride } from "./test-isolation";
  * All modules import paths from here to prevent drift.
  */
 
-import { writeFileSync, existsSync, lstatSync, mkdirSync } from "fs";
+import { closeSync, constants, existsSync, fchmodSync, fstatSync, ftruncateSync,
+  lstatSync, mkdirSync, openSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "fs";
 import { randomBytes } from "crypto";
 import { homedir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 
 const VOICE_DISABLED_OVERRIDE_ENV = "QA_VOICE_DISABLE_FLAG_PATH";
 // AIDEV-NOTE: R-014 (test isolation on a live host). `bun test` used to write
@@ -105,7 +104,7 @@ export function isDefaultStateDir(
   return !env[STATE_DIR_OVERRIDE_ENV]?.trim();
 }
 
-/** Ephemeral root for sockets, TTS audio, ring buffer and flag files. */
+/** Ephemeral root for sockets, TTS generation and flag files. */
 export const TMP_ROOT: string = getTmpRoot();
 
 /**
@@ -121,6 +120,82 @@ if (!isDefaultTmpRoot()) {
   mkdirSync(TMP_ROOT, { recursive: true, mode: 0o700 });
 }
 mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
+
+const MEDIA_DIR = join(STATE_DIR, "media");
+
+function ensureOwnedDirectory(path: string, forbidden: number): void {
+  let info = lstatSync(path, { throwIfNoEntry: false });
+  if (!info) {
+    try { mkdirSync(path, { mode: 0o700 }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+    info = lstatSync(path);
+  }
+  if (!info.isDirectory() || info.uid !== process.getuid?.()) throw new Error("Private media directory unavailable");
+  if ((info.mode & forbidden) || (info.mode & 0o700) !== 0o700) {
+    const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+    try {
+      if (fstatSync(fd).uid !== process.getuid?.()) throw new Error("Expected an owner-managed folder");
+      fchmodSync(fd, 0o700);
+    } finally { closeSync(fd); }
+  }
+}
+
+// Capture and recovery can run even when the decoder workspace is unavailable.
+try { requireMediaDirectory(); }
+catch { console.error("[voicelayer] Could not prepare private media directory"); }
+
+export function requireMediaDirectory(): void {
+  assertTestIsolation();
+  ensureOwnedDirectory(STATE_DIR, 0o022);
+  ensureOwnedDirectory(MEDIA_DIR, 0o077);
+}
+
+export function sweepDecoderCopies(): void {
+  const cutoff = Date.now() - 3 * 86_400_000;
+  let failed = false;
+  try {
+    requireMediaDirectory();
+    const reserved = [retainedRecordingFilePath(), thinkingFilePath()].map(file => resolve(file).toLowerCase());
+    for (const name of readdirSync(MEDIA_DIR)) {
+      if (!name.startsWith("voicelayer-recording-") || !name.endsWith(".wav")) continue;
+      try {
+        const path = join(MEDIA_DIR, name);
+        if (reserved.includes(resolve(path).toLowerCase())) continue;
+        const info = lstatSync(path);
+        if (info.isFile() && info.uid === process.getuid?.() && info.mtimeMs < cutoff) unlinkSync(path);
+      } catch { failed = true; }
+    }
+  } catch { failed = true; }
+  if (failed) console.error("[voicelayer] Cleanup of old decoder copies was incomplete");
+}
+
+export function writeOwnerFile(path: string, data: string | Uint8Array, appendHeader?: string): void {
+  assertTestIsolation();
+  const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+  const fd = openSync(path, flags | (appendHeader ? constants.O_APPEND : 0), 0o600);
+  try {
+    const info = fstatSync(fd);
+    if (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1) {
+      throw new Error("Expected an owner-managed regular file");
+    }
+    if ((info.mode & 0o777) !== 0o600) fchmodSync(fd, 0o600);
+    if (!appendHeader) ftruncateSync(fd);
+    else if (!info.size) writeFileSync(fd, appendHeader);
+    writeFileSync(fd, data);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function readHistoryText(path: string): string {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error("Expected a regular history file");
+    return readFileSync(fd, "utf8");
+  } finally {
+    closeSync(fd);
+  }
+}
 
 // Simple path join — avoids importing node:path just for concatenation
 function tmpPath(name: string): string {
@@ -233,7 +308,8 @@ export function ttsFilePath(pid: number, counter: number): string {
 
 /** Recording audio file — temporary WAV for STT transcription. */
 export function recordingFilePath(pid: number, timestamp: number): string {
-  return tmpPath(`voicelayer-recording-${pid}-${timestamp}.wav`);
+  assertTestIsolation();
+  return join(MEDIA_DIR, `voicelayer-recording-${pid}-${timestamp}.wav`);
 }
 
 /** Retained WAV for "retranscribe last capture". */
@@ -260,11 +336,17 @@ export function retainedRecordingMetadataFilePath(
 }
 
 /** Ring buffer history file — JSON array of last 20 TTS entries. */
-export const TTS_HISTORY_FILE = tmpPath("voicelayer-history.json");
+export const TTS_HISTORY_FILE = join(MEDIA_DIR, "voicelayer-history.json");
+
+export function thinkingFilePath(): string {
+  requireIsolatedOverride(process.env, "QA_VOICE_THINK_FILE");
+  return process.env.QA_VOICE_THINK_FILE || join(MEDIA_DIR, "voicelayer-thinking.md");
+}
 
 /** Ring buffer audio file — persistent MP3 for replay. */
 export function ttsHistoryFilePath(index: number): string {
-  return tmpPath(`voicelayer-history-${index}.mp3`);
+  assertTestIsolation();
+  return join(MEDIA_DIR, `voicelayer-history-${index}.mp3`);
 }
 
 /** TTS disabled flag file — when present, TTS output is suppressed. */

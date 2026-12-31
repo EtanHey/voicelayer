@@ -3,6 +3,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 if os.environ.get('RATCHET_BASE_HARNESS'):
@@ -35,8 +36,20 @@ def load(path):
 
 
 def baseline(base, cached, output, execute=None):
-    output.mkdir(parents=True, exist_ok=True)
     execute = execute or subprocess.run
+    # BASE runs its own commit's harness, which may be older than the shared plain app.
+    # The folder is new for this call and holds only what that harness builds from BASE.
+    if not hasattr(harness, 'PlainApp'):
+        return measure(base, cached, output, execute, [])
+    folder = harness.scratch_root('pdv-app-')
+    try:
+        return measure(base, cached, output, execute, ['--plain-app', str(folder)])
+    finally:
+        shutil.rmtree(folder)
+
+
+def measure(base, cached, output, execute, shared):
+    output.mkdir(parents=True, exist_ok=True)
     candidates = load(cached / 'result.json')
     results, failed = [], False
     for row in ROWS:
@@ -51,7 +64,7 @@ def baseline(base, cached, output, execute=None):
                 raise RuntimeError('Refusing stale BASE output directory: ' + str(destination))
             destination.mkdir()
             completed = execute([sys.executable, str(Path(harness.__file__).resolve()),
-                                 '--ref', base, '--row', row, '--output', str(destination)])
+                                 '--ref', base, '--row', row, *shared, '--output', str(destination)])
             fresh = load(destination / 'result.json')
             if len(fresh) != 1 or not isinstance(fresh[0], dict) or fresh[0].get('row') != row:
                 fresh = [dict(row=row, measured_sha=base, bug_sha=sha(ROWS[row][0]),

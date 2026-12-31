@@ -56,7 +56,7 @@ Use **think** for background note-taking with no audio:
 > Red flag: No error handling in the payment flow
 > Question: Should we support Safari < 16?
 
-Think mode writes timestamped entries to `/tmp/voicelayer-thinking.md`. Useful for review sessions where Claude captures observations without interrupting the flow.
+Think mode appends timestamped entries to `~/.local/state/voicelayer/media/voicelayer-thinking.md` so you can review observations without interrupting the conversation.
 
 ## Speech Rates
 

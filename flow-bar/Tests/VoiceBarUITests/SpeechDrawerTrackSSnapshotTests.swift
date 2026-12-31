@@ -96,8 +96,7 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         window.contentView = host
         defer { window.contentView = nil; window.close() }
         VLOrderTestWindow(window)
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        try waitForSpeechLayout(host, name: name)
         let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
         if let dir = ProcessInfo.processInfo.environment["VOICEBAR_TRACK_S_PNG_DIR"], !dir.isEmpty {
             try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
@@ -105,6 +104,37 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
         }
         return bitmap
+    }
+
+    /// The grouped Form mounts its native threshold field after the host has its final size.
+    /// Require the same visible field frame on consecutive layout passes across a run-loop turn.
+    private static func waitForSpeechLayout(_ host: NSView, name: String) throws {
+        func thresholdFrame(in view: NSView) -> NSRect? {
+            if let field = view as? NSTextField, field.stringValue == "400",
+               !field.isHiddenOrHasHiddenAncestor, !field.visibleRect.isEmpty {
+                let frame = field.convert(field.bounds, to: host)
+                if frame.intersects(host.bounds) { return frame }
+            }
+            for child in view.subviews {
+                if let frame = thresholdFrame(in: child) { return frame }
+            }
+            return nil
+        }
+
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(3))
+        var previous: NSRect?
+        repeat {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            let frame = thresholdFrame(in: host)
+            if let frame, frame == previous { return }
+            previous = frame
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        } while clock.now < deadline
+        throw NSError(domain: "SpeechDrawerTrackSSnapshotTests", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "\(name): threshold field did not settle in the drawer within 3 seconds"
+        ])
     }
 
     /// The drawer at its default height (what Etan sees when he opens the tab) and a tall render of the whole pane.
@@ -179,20 +209,15 @@ final class SpeechDrawerTrackSSnapshotTests: XCTestCase {
         for scenario in Scenario.allCases {
             for appearance in [VoiceBarNotchAppearance.dark, .light] {
                 let id = "\(scenario.rawValue)-\(appearance == .dark ? "dark" : "light")"
-                let actual = try Self.render(Self.drawer(scenario, appearance: appearance), appearance: appearance,
-                                             height: 760, name: "golden-\(id)")
-                let png = try XCTUnwrap(actual.representation(using: .png, properties: [:]))
+                let render = { try Self.render(Self.drawer(scenario, appearance: appearance), appearance: appearance,
+                                               height: 760, name: "golden-\(id)") }
                 let reference = references.appendingPathComponent("\(id).png")
-                if record { try png.write(to: reference) }
-                let expected = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)")
-                let a = try Self.rgba(actual), e = try Self.rgba(expected)
-                var changed = Int.max
-                if a.count == e.count {
-                    changed = stride(from: 0, to: a.count, by: 4).filter { offset in
-                        (0 ..< 4).contains { abs(Int(a[offset + $0]) - Int(e[offset + $0])) > 16 }
-                    }.count
-                }
-                XCTAssertLessThanOrEqual(changed, 25, "\(id): \(changed) pixels changed")
+                if record { try XCTUnwrap(render().representation(using: .png, properties: [:])).write(to: reference) }
+                let expected = try Self.rgba(XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: reference)), "missing \(id)"))
+                // A render is sometimes laid out wrong under load; see the track D goldens (w12).
+                let counts = try DictionaryNotchTrackDShotsTests.goldenRenders(id: id, expected: expected, render: render)
+                XCTAssertLessThanOrEqual(counts.last!, DictionaryNotchTrackDShotsTests.goldenPixelBudget,
+                                         "\(id): pixels changed in each of \(counts.count) fresh renders: \(counts)")
             }
         }
     }

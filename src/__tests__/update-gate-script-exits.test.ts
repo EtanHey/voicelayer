@@ -43,7 +43,15 @@ function fixture(script: string, fault = "", managed = true, qa = false) {
     echo "gate-child $$" >> "$TEST_ROOT/calls"; shift; exec "$@"
   fi
   echo "bun $*" >> "$TEST_ROOT/calls"`);
-  stub("git", 'case "$*" in *rev-parse*--git-common-dir*) echo "$TEST_ROOT/.git";; *rev-parse*--show-toplevel*) echo "$TEST_ROOT";; *rev-parse*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;; *branch*) echo fixture;; esac');
+  stub("git", `case "$*" in
+    *rev-parse*--git-common-dir*|*rev-parse*--absolute-git-dir*) echo "$TEST_ROOT/.git";;
+    *rev-parse*--show-toplevel*) echo "$TEST_ROOT";;
+    *rev-parse*) echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;;
+    *symbolic-ref*) echo fixture;;
+    *branch.fixture.remote) echo origin;;
+    *branch.fixture.merge) echo refs/heads/fixture;;
+    *branch*) echo fixture;;
+  esac`);
   stub("swift", 'echo compiler >> "$TEST_ROOT/calls"; exit 42');
   stub("sleep", ':');
   for (const tool of ["pkill", "brew", "osascript", "lsof", "xattr", "mdfind", "find", "plutil", "defaults", "codesign", "python3"]) stub(tool, `echo "${tool} $*" >> "$TEST_ROOT/calls"
@@ -73,12 +81,18 @@ function fixture(script: string, fault = "", managed = true, qa = false) {
       [[ "$*" != *--show-bin-path* ]] || echo "$TEST_ROOT/built"`);
     stub("bun", readFileSync(join(bin, "bun"), "utf8") + `
       if [[ "$1" == install ]]; then
-        mkdir -p "$TEST_APP/Contents/Resources/node_modules/zod" "$TEST_APP/Contents/Resources/node_modules/@modelcontextprotocol/sdk"
-        echo fixture > "$TEST_APP/Contents/Resources/node_modules/fixture.dylib"
+        [[ "$4" == --cwd && "$5" == "$TEST_ROOT"/Applications/.voicebar-build.*/VoiceBar.app/Contents/Resources ]] || exit 91
+        mkdir -p "$5/node_modules/zod" "$5/node_modules/@modelcontextprotocol/sdk"
+        echo fixture > "$5/node_modules/fixture.dylib"
+        echo "$5" > "$TEST_ROOT/install-root"
       elif [[ "$1" == -e ]]; then echo 1.0.0; fi`);
+    // Exercise the real directory swap only for the isolated resident fixture.
+    stub("python3", `if [[ "$1" == - && "$2" == "$TEST_ROOT"/Applications/.voicebar-build.*/VoiceBar.app/Contents && "$3" == "$TEST_APP/Contents" ]]; then
+      exec /usr/bin/python3 "$@"
+    fi`);
     stub("find", `if [[ "$TEST_FAULT" == actool-failure && "$1" == "$TEST_APP" && "$2" == -mindepth ]]; then
       /bin/rm -rf "$TEST_APP/Contents"
-    elif [[ "$*" == *-print0* ]]; then printf "%s\\0" "$TEST_APP/Contents/Resources/node_modules/fixture.dylib"; fi`);
+    elif [[ "$*" == *-print0* ]]; then printf "%s\\0" "$1/fixture.dylib"; fi`);
     stub("file", "echo Mach-O");
     // build-app.sh compiles flow-bar/Symbols with actool; the fixture's actool writes the catalog it would.
     stub("xcrun", `echo "xcrun $*" >> "$TEST_ROOT/calls"
@@ -104,10 +118,10 @@ function fixture(script: string, fault = "", managed = true, qa = false) {
     PLIST_BUDDY: join(bin, "PlistBuddy"), VOICEBAR_PLIST_BUDDY: join(bin, "PlistBuddy"), VOICELAYER_VERIFY_SKIP_BUILD: fault === "skip-build" ? "1" : "0", VOICELAYER_VERIFY_REPO_ROOT: "", VOICEBAR_TEST_BREW_CASK_REGISTERED: "0" };
   writeFileSync(join(root, "changed"), "flow-bar/example.swift\n");
   if (script === "scripts/voicelayer-update.sh") {
+    mkdirSync(join(root, ".git"));
     for (const helper of ["install-voicebar-f5-hidutil.sh", "verify-voicebar-hotkey-health.sh"])
       writeFileSync(join(root, "scripts", helper), '#!/bin/bash\necho postflight >> "$TEST_ROOT/calls"\n[[ ! -s "$TEST_ROOT/running" ]]\n', { mode: 0o755 });
-    // A checkout build refuses before the gate unless the commit it will build is named.
-    Object.assign(env, { TEST_UPDATE: "1", VOICELAYER_UPDATE_TARGET_SHA: "a".repeat(40), BREW_CASK_SYNC_BREW_BIN: join(bin, "brew"),
+    Object.assign(env, { TEST_UPDATE: "1", VOICELAYER_UPDATE_TARGET_SHA: "", BREW_CASK_SYNC_BREW_BIN: join(bin, "brew"),
       BREW_CASK_SYNC_TEST_APP_VERSION: "1.0.0", BREW_CASK_SYNC_TEST_CASK_VERSION: "1.0.0",
       BREW_CASK_SYNC_TEST_OFFERED_VERSION: "1.0.0", BREW_CASK_SYNC_TEST_FORMULA_VERSION: "",
       VOICELAYER_UPDATE_TEST_INSTALL_TYPE: "git-checkout", VOICELAYER_UPDATE_TEST_BREW_CASK_INSTALLED: "0" });
@@ -254,7 +268,9 @@ scriptTest("real resident-target build success restores the original QA bundle a
   expect(readFileSync(join(f.app, "Contents/Resources/Assets.car"), "utf8")).toBe("fixture\n");
   const player = join(f.app, "Contents/MacOS/VoiceLayerReadPlayer");
   expect(readFileSync(player, "utf8")).toBe("player-fixture\n");
-  expect(result.calls).toContain(`codesign --force --options runtime --timestamp --sign Developer ID Application: Fixture (PPN23G925Y) ${player}`);
+  const resources = readFileSync(join(f.root, "install-root"), "utf8").trim();
+  const stagedPlayer = join(resources, "../MacOS/VoiceLayerReadPlayer");
+  expect(result.calls).toContain(`codesign --force --options runtime --timestamp --sign Developer ID Application: Fixture (PPN23G925Y) ${stagedPlayer}`);
   expect(readdirSync(join(f.root, ".build.noindex"))).toEqual([]);
   expect(result.out).toContain("the original bundle is restored on exit if the gate quit it");
   expect(result.running).toBe("202");
@@ -272,6 +288,10 @@ for (const args of [["--help"], ["--unknown"], ["--reload", "--no-start"], []])
 scriptTest("R1 validated bootstrap enables VoiceBar only after validation", () => {
   const result = fixture("scripts/install-voicebar-autostart.sh").run([], false, '{"source":"supervised-bootstrap"}');
   expect(result.exit).toBe(0);
-  expect(result.calls.indexOf("validate")).toBeLessThan(result.calls.indexOf("launchctl enable"));
+  const calls = result.calls.split("\n");
+  const validate = calls.indexOf("validate");
+  expect(validate).toBeGreaterThanOrEqual(0);
+  expect(calls.findIndex(line => line.startsWith("launchctl enable "))).toBeGreaterThan(validate);
+  expect(calls.findIndex(line => /^launchctl enable .*\/com\.voicelayer\.voicebar$/.test(line))).toBeGreaterThan(validate);
   expect(result.calls).not.toMatch(/launchctl enable .*mcp-daemon/);
 });

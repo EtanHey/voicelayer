@@ -36,8 +36,6 @@ final class PressRecorder: @unchecked Sendable {
         /// A press nobody claimed is wiped after this. A dictation no daemon fetched is kept as a file this long after
         /// its end, never while he still speaks. 10 s matches the waiting press (w44).
         var ownerless: TimeInterval = 10
-        /// Sound kept after Stop, so the end of the last word is not clipped.
-        var stopTail: TimeInterval = 0.25
         /// Sound kept after a Pause click: the daemon's `RECORDING_PAUSE_TAIL_MS`.
         var pauseTail: TimeInterval = 0.2
         /// A daemon that stopped reading for this many bytes is gone; the take ends as a lost recorder.
@@ -47,7 +45,7 @@ final class PressRecorder: @unchecked Sendable {
     }
 
     /// Sound of an older take that belongs to a newer press if that one becomes a dictation.
-    private struct Undecided { var samples: [Int16]; var presses: Set<PressID> }
+    private struct Undecided { var samples: [Int16]; var until: UInt64; var presses: Set<PressID> }
 
     /// Paused speech, counted in the take's own samples. It exists in memory only, never in a file.
     private struct Pause { var from: Int; var to: Int }
@@ -86,6 +84,12 @@ final class PressRecorder: @unchecked Sendable {
         var fromKey: Bool
         var openCalled: UInt64?, opened: UInt64?, firstSample: UInt64?, firstDelivered: UInt64?
         var claimed: UInt64?, fetched: UInt64?
+        /// When he ended it, and the end of its last sound.
+        var releasedAt: UInt64?, heardUntil: UInt64 = 0
+        /// The sound at the release was his voice, so nothing of it may be taken for the key's click. Nil: not known.
+        var spokeOn: Bool?
+        /// The daemon that reads this take knows how to treat a wait that is not 250 ms (`reads_tail`).
+        var readsTail = false
         let changed = DispatchSemaphore(value: 0)
         let formatReady = DispatchSemaphore(value: 0)
 
@@ -96,9 +100,9 @@ final class PressRecorder: @unchecked Sendable {
         }
 
         /// Every sample, in order. What a newer undecided press may still get waits.
-        func add(_ samples: [Int16], newer presses: Set<PressID>) {
+        func add(_ samples: [Int16], until: UInt64, newer presses: Set<PressID>) {
             heldBytes += samples.count * 2
-            undecided.append(Undecided(samples: samples, presses: presses))
+            undecided.append(Undecided(samples: samples, until: until, presses: presses))
             flush()
         }
 
@@ -110,7 +114,7 @@ final class PressRecorder: @unchecked Sendable {
         func flush() {
             let decided = undecided.prefix { $0.presses.isEmpty }
             guard !decided.isEmpty else { return }
-            for part in decided { chunks.append(part.samples); capturedSamples += part.samples.count }
+            for part in decided { chunks.append(part.samples); capturedSamples += part.samples.count; heardUntil = part.until }
             undecided.removeFirst(decided.count)
         }
 
@@ -149,6 +153,8 @@ final class PressRecorder: @unchecked Sendable {
     private var shutDown = false
     /// Set while the microphone is open. Cleared before it closes, so a press never joins one that is closing.
     private var deviceFormat: PressRecorderFormat?
+    /// How loud it has been since the microphone opened.
+    private var releaseTail = ReleaseTail()
     // Touched only on `queue`.
     private var opening = 0
     private var server: PressRecorderServer?
@@ -252,24 +258,49 @@ final class PressRecorder: @unchecked Sendable {
         queue.async {
             self.settle()
             // The microphone was lost before the press was decided.
-            if let reason = self.lock.withLockUnchecked({ take.ending }) { self.end(take, reason: reason) }
+            // An opening failure already removed the take and reported its outcome.
+            if let reason = self.lock.withLockUnchecked({ self.takes.contains { $0 === take } ? take.ending : nil }) {
+                self.end(take, reason: reason)
+            }
         }
         return ["path": socketPath, "token": take.token]
     }
 
-    /// Keeps the tail, then closes; without a tail he has cancelled it. The sound stays for the daemon, however late it is.
+    /// Closes once his last word is over (`ReleaseTail`), or at once without a tail: then he has cancelled it. The sound
+    /// stays for the daemon, however late it is. A daemon that has not come yet, or does not know `ReleaseTail`, gets the
+    /// fixed 250 ms.
     func stop(takeID: String, keepTail: Bool = true) {
         guard let take = find({ $0.takeID == takeID }) else { return }
-        // A take the daemon has yet to open has no sound of its own to end; the daemon's stop reaches it here later.
+        // If opening is still queued, a late fetch gets an empty answer even if it has already connected.
         let first = lock.withLockUnchecked { () -> Bool in
             take.isOver = true
             if !keepTail { take.isCancelled = true }
+            if !take.started && take.openCalled == nil {
+                take.wantsSound = false
+                take.formatReady.signal()
+                return false
+            }
             guard take.wantsSound, !take.stopRequested else { return false }
             take.stopRequested = true
+            take.releasedAt = Self.now()
             return true
         }
         guard first else { return expire(take, after: limits.ownerless) { !$0.connected } }
-        queue.asyncAfter(deadline: .now() + (keepTail ? limits.stopTail : 0)) { self.end(take, reason: "stopped") }
+        queue.async { keepTail ? self.endAfterLastWord(take) : self.end(take, reason: "stopped") }
+    }
+
+    /// On `queue`. Looks every 10 ms: about as often as there is new sound.
+    private func endAfterLastWord(_ take: Take) {
+        let isOver = lock.withLockUnchecked { () -> Bool in
+            guard take.ending == nil, let release = take.releasedAt else { return true } // A newer take, or no microphone.
+            let now = Self.now()
+            let isOver = take.readsTail ? releaseTail.isOver(releasedAt: release, now: now)
+                : now >= release + UInt64(ReleaseTail.normal * 1e9)
+            guard take.isCancelled || isOver else { return false }
+            take.spokeOn = releaseTail.spokeOn(releasedAt: release, now: now)
+            return true
+        }
+        if isOver { end(take, reason: "stopped") } else { queue.asyncAfter(deadline: .now() + 0.01) { self.endAfterLastWord(take) } }
     }
 
     /// The daemon refused the take, or it was never sent: the microphone closes and what was said becomes a file.
@@ -285,14 +316,19 @@ final class PressRecorder: @unchecked Sendable {
         return hadSound
     }
 
-    /// The daemon is gone. Nobody will fetch what it had not fetched yet.
-    func keepUnfetched() {
-        let found = lock.withLockUnchecked { () -> Bool in
-            let unfetched = takes.filter { $0.takeID != nil && !$0.connected && $0.keptAs == nil }
-            unfetched.forEach { leave($0, as: .captured) }
-            return !unfetched.isEmpty
+    /// The daemon is gone. Nobody will fetch what it had not fetched yet. Returns what became of each.
+    func keepUnfetched() -> [String: PressRecordingEnd] {
+        let kept = lock.withLockUnchecked { () -> [String: PressRecordingEnd] in
+            var kept: [String: PressRecordingEnd] = [:]
+            for take in takes where !take.connected && take.keptAs == nil {
+                guard let takeID = take.takeID else { continue }
+                kept[takeID] = take.isCancelled ? .cancelled : take.heldBytes > 0 ? .kept : .silent
+                leave(take, as: take.isCancelled ? .cancelled : .captured)
+            }
+            return kept
         }
-        if found { queue.async { self.closeIfUnused(); self.settle() } }
+        if !kept.isEmpty { queue.async { self.closeIfUnused(); self.settle() } }
+        return kept
     }
 
     /// Every dictation still going on that no daemon has fetched, but these, closes its microphone and is kept. One he
@@ -401,7 +437,15 @@ final class PressRecorder: @unchecked Sendable {
             return true
         }
         guard wanted else { return }
-        guard mayOpen() else { return remove(take) }
+        guard mayOpen() else {
+            let takeID = lock.withLockUnchecked { () -> String? in
+                forget(take) // A concurrent claim must either precede removal or find no press.
+                return take.takeID
+            }
+            finishForgotten([take])
+            if let takeID { onEnded(takeID, .nothing) }
+            return
+        }
         var format = lock.withLockUnchecked { () -> PressRecorderFormat? in
             take.started = true
             if take.takeID != nil { takeOver(take) }
@@ -427,7 +471,10 @@ final class PressRecorder: @unchecked Sendable {
                 return
             }
         }
-        lock.withLockUnchecked { deviceFormat = format; take.format = format; take.opened = Self.now() }
+        lock.withLockUnchecked {
+            if deviceFormat == nil { releaseTail = ReleaseTail() }
+            deviceFormat = format; take.format = format; take.opened = Self.now()
+        }
         take.formatReady.signal()
         take.changed.signal()
         closeIfUnused() // A press thrown away while the microphone was opening.
@@ -439,11 +486,16 @@ final class PressRecorder: @unchecked Sendable {
         guard !samples.isEmpty else { return }
         let delivered = Self.now()
         lock.withLockUnchecked {
+            var until = hostNanos
+            if let format = deviceFormat {
+                releaseTail.hear(samples, at: hostNanos, rate: format.sampleRate, channels: format.channels)
+                until += UInt64(samples.count / format.channels) * 1_000_000_000 / UInt64(format.sampleRate)
+            }
             // One take gets it: the newest dictation. A press nobody has decided about yet gets it too, for now.
             var undecided: Set<PressID> = []
             for take in takes.reversed() where take.wantsSound && take.started {
                 if take.firstSample == nil { take.firstSample = hostNanos; take.firstDelivered = delivered }
-                take.add(samples, newer: undecided)
+                take.add(samples, until: until, newer: undecided)
                 if take.heldBytes > limits.heldBytes { take.wantsSound = false; queue.async { self.end(take, reason: "reader-stalled") } }
                 take.changed.signal()
                 if take.takeID != nil { break }
@@ -612,8 +664,9 @@ final class PressRecorder: @unchecked Sendable {
               let take = lock.withLockUnchecked({ () -> Take? in
                   guard let take = takes.first(where: { $0.token == token && $0.takeID != nil && !$0.connected && $0.keptAs == nil }) else { return nil }
                   take.connected = true
+                  take.readsTail = hello["reads_tail"] as? Bool == true
                   take.fetched = Self.now()
-                  take.wantsSound = take.wantsSound || (!take.started && take.ending == nil)
+                  if !take.started && !take.isOver && take.ending == nil { take.wantsSound = true }
                   return take
               }) else { return queue.sync { closeIfUnused() } }
         openSoon(take)
@@ -663,7 +716,7 @@ final class PressRecorder: @unchecked Sendable {
             }
             guard sent == chunks.count else { return abandon(take) }
             if let ended {
-                _ = connection.writeFrame(.end, ["reason": ended])
+                _ = connection.writeFrame(.end, lock.withLockUnchecked { Self.last(take, ended) })
                 return remove(take)
             }
         }
@@ -680,6 +733,13 @@ final class PressRecorder: @unchecked Sendable {
     }
 
     // MARK: Timing
+
+    /// Why the take ended, and how much of its sound is from after he let go.
+    private static func last(_ take: Take, _ reason: String) -> [String: Any] {
+        guard let released = take.releasedAt else { return ["reason": reason] }
+        let tail = take.heardUntil > released ? Int((take.heardUntil - released) / 1_000_000) : 0
+        return ["reason": reason, "tail_ms": tail, "spoke_on": take.spokeOn.map { $0 as Any } ?? NSNull()]
+    }
 
     /// Milliseconds since the key went down (or since the take was asked for, without a key).
     private static func stages(_ take: Take) -> [String: Any] {

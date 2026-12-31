@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Exercise the actual hook runner with cheap Swift/Bun-suite shims, no live audio.
 set -euo pipefail
+unset VOICELAYER_PUSH_RANGE
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PYTHONDONTWRITEBYTECODE=1
 exec python3 - "$ROOT" "$@" <<'PY'
@@ -99,7 +100,7 @@ if "--cross-run" in sys.argv[2:]:
             shutil.copy(root / "bunfig.toml", checkout)
             for name in ("hook-orphan-daemon.test.ts", "test_hook_orphan_daemon.sh", "check_hook_process_snapshot.py", "hook-term-sender.c", "hook_fixture_registry.py"):
                 shutil.copy(root / "tests" / name, checkout / "tests")
-            for name in ("supervise-test-daemon.py", "run_tests.sh", "apply-voicebar-f5-hidutil.sh"):
+            for name in ("supervise-test-daemon.py", "swift_groups.py", "run_tests.sh", "apply-voicebar-f5-hidutil.sh"):
                 shutil.copy(root / "scripts" / name, checkout / "scripts")
             env = dict(os.environ, HOOK_CROSS_RUN_CHILD="1", HOOK_CROSS_RUN_DIR=runs,
                        HOOK_CROSS_RUN_LANE=run)
@@ -257,6 +258,20 @@ if case in ("KILL-swift-build", "KILL-group-swift-build", "KILL-swift-test"):
     if sys.argv[1] == phase:
         registry.publish(pathlib.Path(os.environ["HOOK_RECORD"] + ".swift"), str(os.getpid()))
         time.sleep(60)
+if "--show-bin-path" in sys.argv:
+    folder = pathlib.Path(os.environ["HOOK_RECORD"]).parent
+    (folder / "VoiceBarPackageTests.xctest").mkdir(exist_ok=True)
+    print(folder)
+elif "list" in sys.argv:
+    print("VoiceBarUITests.NotchSurfaceHostedFlowTests/testA")
+    print("VoiceBarUITests.SettingsPolishS5Tests/testB")
+    print("VoiceBarTests.NewTests/testC")
+''')
+executable("xcrun", "#!" + sys.executable + "\n" + '''
+import os, sys
+assert sys.argv[1:3] == ["xctest", "-XCTest"]
+assert os.environ["VOICEBAR_SNAPSHOTS"] == "1" and os.environ["VOICEBAR_SNAPSHOTS_RECORD"] == "0"
+print("Test Case '-[" + sys.argv[3].replace("/", " ") + "]' passed (0.001 seconds)")
 ''')
 executable("plutil", "#!/bin/sh\nexit 0\n")
 executable("bun", "#!" + sys.executable + "\n" + '''
@@ -355,8 +370,12 @@ if len(sys.argv) > 2 and sys.argv[1].endswith("/scripts/supervise-test-daemon.py
     unreadable = int(os.environ["HOOK_UNREADABLE_PID"])
     observed = set()
     def fixture_identity(pid):
+        # The sweep only gets owned rows. Keep every PID in the raw snapshot
+        # for the group guard, but avoid decoding unrelated argv and envp.
+        if pid not in owned:
+            return None
         result = None if pid == unreadable else identity(pid)
-        if pid in owned and (pid, result is not None) not in observed:
+        if (pid, result is not None) not in observed:
             observed.add((pid, result is not None))
             module.audit("identity", "sweep fixture observation", target_pid=pid,
                          environment_readable=result is not None,
@@ -705,7 +724,8 @@ with path.open("w+") as lock:
         lane.mkdir()
         record = lane / "pids"
         env = dict(os.environ, PATH=str(bin_dir) + ":" + os.environ["PATH"], TMPDIR=str(lane) + "/",
-                   HOOK_CASE=case, HOOK_RECORD=str(record), HOOK_REAL_BUN=real_bun, HOOK_OWNED_PIDS=str(owned_pid_file))
+                   VOICELAYER_SWIFT_GROUPS="1", HOOK_CASE=case, HOOK_RECORD=str(record),
+                   HOOK_REAL_BUN=real_bun, HOOK_OWNED_PIDS=str(owned_pid_file))
         if case == "model-isolation":
             # These stand in for an installed host model/cache, outside RUN_DIR.
             for key in ("QA_VOICE_WHISPER_MODEL", "VOICELAYER_PARAKEET_MODEL", "XDG_CACHE_HOME"):
@@ -769,14 +789,15 @@ with path.open("w+") as lock:
                 if case == "KILL-late":
                     assert wait_until(lambda: Path(str(record) + ".suite").exists()), "suite never started"
                     os.kill(runner.pid, signal.SIGKILL)
-                status = runner.wait(timeout=22)
+                # The "timeout" case waits 15 s for a daemon by design; at load 28 it took 21 s.
+                status = runner.wait(timeout=60)
                 expected = {"failure": 1, "timeout": 1, "suite-failure": 1, "INT": 130, "TERM": 143,
                             "HUP": 129, "KILL": -9, "KILL-late": -9}.get(case, 0)
                 if case.startswith("KILL") and case != "KILL-supervisor":
                     expected = -9
                 if case == "KILL-supervisor":
                     expected = 1
-                daemon_pids = [] if "swift" in case else pids
+                daemon_pids = pids
                 assert wait_until(lambda: all(not alive(p) for p in daemon_pids)), f"surviving daemon/descendants: {daemon_pids}"
                 assert status == expected, f"exit {status}, expected {expected}"
                 if daemon_group is not None:

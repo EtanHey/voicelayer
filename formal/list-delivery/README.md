@@ -10,7 +10,8 @@ this model certifies. All example text is invented: `1. Alpha`, `2. Beta`.
    worker, which may answer after any delay or never. Main handles callbacks with
    a delivery id and segment step. Old ids and steps are discarded.
 2. A single deadline covers all AX work, including capture and checks. Unknown
-   readback retries before the deadline; a definite plain break selects the unmodified remainder. At expiry main posts that
+   readback retries before the deadline; a definite plain break after a list item selects the unmodified remainder. A plain break after
+   a lead-in line says nothing about list items, so the first item is still posted alone and read back. At expiry main posts that
    remainder only if its final guard can pass; otherwise it refuses/stops partial.
    It never starts another AX wait or drops another marker after expiry.
 3. Every post checks secure input and the captured frontmost PID in its own main
@@ -102,6 +103,7 @@ watchdog are parameters to validate natively, not values established by TLC.
 | `BoundedDelivery` | Every started id eventually enters closed under main/clock fairness alone, including silent-worker runs. |
 | `NoLostCharacter` | Reached prefix plus remaining equals original ordered tokens; omissions require definite landed-marker evidence. |
 | `SlowNeverLoses` | Conservation when Silent or at Deadline; refusal/partial remain possible. This is not comparison with an exact run. |
+| `NoBlindBatch` | Before expiry, several segments go out in one post only if the editor really made a plain break after a list item. |
 | `PlainTextUntouched` | Plain text makes zero AX calls and uses exactly one batch on successful completion. |
 | `ExactlyOneOutcome` | Closed ids have one outcome and one receipt; open ids have neither; partial never becomes posted. |
 | `RecordingNeverBlocked` | Starting recording remains enabled in every state. |
@@ -130,6 +132,7 @@ property. It does not assert that the mutation could break no other property.
 | DrainWorker | Drain retains active delivery while worker pending → DrainBounded. |
 | BlockRecording | Delivery disables recording → RecordingNeverBlocked. |
 | DropSlow | At expiry drop a marker instead of retaining it → SlowNeverLoses. |
+| LeadInFallback | Treat a plain break after the lead-in as proof for the whole list → NoBlindBatch. |
 
 ## Configs, evidence and limits
 
@@ -141,6 +144,7 @@ quit/drain with a queued delivery, and recording during either delivery.
 Async (two segments/two ticks) and ThreeSegments (three segments/one tick)
 retain readback, marker omission, partial-prefix and aged-recheck exploration;
 together these smaller configs separate serialization from within-text breaks.
+LeadIn repeats ThreeSegments with a first segment that is plain text before the list.
 Queued uses three deliveries and a silent worker so both FIFO slots can fill;
 it retains quit/drain receipts for multiple queued transcripts. FocusGeneration
 enables the main-local generation check. LegacyPartial repeats Async without
@@ -165,7 +169,9 @@ proved. `Watch` checks event availability, not a real two-second timer.
 Posted key delivery after a main check is an explicit residual race: the OS may
 route an event to a process that becomes frontmost before event arrival. Focus
 may also change between worker element-check completion and main posting, even
-within the same app. This design proves the stated fresh-check contract, **not**
+within the same app. Where the app pins the captured field, Swift now also compares
+focus on main at the post; the model keeps the weaker worker-only check and counts such a
+refusal under its failed posts. This design proves the stated fresh-check contract, **not**
 that no event ever reaches a changed element. Neither limitation is solved by
 hashes or an atomic model transition.
 
@@ -203,7 +209,7 @@ PR wording: **the same app, checked just before typing**. No same-field guarante
 Readback must read the captured element, or carry the identity of the element it
 read; a mismatch counts as unknown. A foreign-element worker can return any of
 inserted/plain/unknown but cannot certify a landed target marker. Main drops a
-marker only for inserted AND same. Unknown or foreign readback schedules another read before the deadline; definite plain readback selects fallback.
+marker only for inserted AND same. Unknown or foreign readback schedules another read before the deadline; definite plain readback after a list item selects fallback; after a lead-in it does not.
 
 | State/event | Guard and effect | Proposed Swift home |
 | --- | --- | --- |

@@ -2,7 +2,6 @@ import { appendControlLayerEvent } from "./control-layer-journal";
 import { edgeVoiceForText } from "./tts-language";
 import { VoiceAdmissionCancelledError, cancelPendingVoiceAdmissions, withAsyncVoiceAdmission, withVoiceAdmission, withFreshVoiceAdmission, holdVoiceAdmission, UpdateBusyError } from "./update-gate-admission";
 import { settleSpeechArchivesForUpdate, beginSpeechArchive, unlinkSpeechAudio, type LiveSpeechArchive, type SynthesisDiagnostics } from "./speech-archive-live";
-import { truncateAtWordBoundary } from "./tts/truncate";
 import { displayTokens } from "./tts/display-tokens";
 import { structuredReadDisplay, type StructuredChunkDisplay } from "./tts/structured-display";
 import type { StructuredSpeech } from "./tts/structured-speech";
@@ -32,6 +31,7 @@ import {
   readFileSync,
   writeFileSync,
   copyFileSync,
+  lstatSync,
   statSync,
   unlinkSync,
 } from "fs";
@@ -42,6 +42,9 @@ import {
   ttsFilePath,
   TTS_HISTORY_FILE,
   ttsHistoryFilePath,
+  requireMediaDirectory,
+  readHistoryText,
+  writeOwnerFile,
   TTS_DISABLED_FILE,
   isDefaultVoiceBarSocketPath,
 } from "./paths";
@@ -823,7 +826,7 @@ export function displayTokenBoundaries(displayText: string, wordBoundaries: Word
 
 export interface TTSHistoryEntry {
   id: number; // 0-19 circular
-  file: string; // /tmp/voicelayer-history-N.mp3
+  file: string;
   text: string; // original message
   display?: StructuredChunkDisplay;
   voice: string; // which voice was used
@@ -849,11 +852,14 @@ function boundedHistoryDisplay(text: string, display?: StructuredChunkDisplay): 
 
 /** Load ring buffer from disk. Returns empty array if file missing/corrupt. */
 export function loadHistory(): TTSHistoryEntry[] {
-  if (!existsSync(TTS_HISTORY_FILE)) return [];
   try {
-    const raw: unknown = JSON.parse(readFileSync(TTS_HISTORY_FILE, "utf-8"));
+    requireMediaDirectory();
+    const raw: unknown = JSON.parse(readHistoryText(TTS_HISTORY_FILE));
     if (!Array.isArray(raw)) return [];
-    return (raw as TTSHistoryEntry[]).map(entry => ({
+    return (raw as TTSHistoryEntry[]).filter(entry =>
+      entry.file === ttsHistoryFilePath(entry.id) &&
+      !lstatSync(entry.file, { throwIfNoEntry: false })?.isSymbolicLink()
+    ).map(entry => ({
       ...entry, display: boundedHistoryDisplay(entry.text, entry.display),
     }));
   } catch {
@@ -863,7 +869,8 @@ export function loadHistory(): TTSHistoryEntry[] {
 
 /** Save ring buffer to disk. */
 function saveHistory(entries: TTSHistoryEntry[]): void {
-  writeFileSync(TTS_HISTORY_FILE, JSON.stringify(entries));
+  requireMediaDirectory();
+  writeOwnerFile(TTS_HISTORY_FILE, JSON.stringify(entries));
 }
 
 /** Add an entry to the ring buffer. Overwrites oldest when full. */
@@ -875,7 +882,9 @@ export function addToHistory(text: string, audioFile: string, voice: string, aud
 
   // Copy audio file to persistent ring buffer slot
   try {
-    copyFileSync(audioFile, historyFile);
+    requireMediaDirectory();
+    if (lstatSync(TTS_HISTORY_FILE, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+    writeOwnerFile(historyFile, readFileSync(audioFile));
   } catch {
     return undefined; // If copy fails, skip history entry
   }
@@ -1027,7 +1036,7 @@ async function playClonedAudio(
       options?.captureAudioArtifact,
     );
     const durationMs = probeAudioDurationMs(ttsFile) ?? undefined;
-    options?.speechArchive?.generated(ttsFile, options?.generatedEngine === "xtts-v2" ? truncateAtWordBoundary(projection.speechText, 240) : options?.generatedEngine === "f5-tts-mlx" ? truncateAtWordBoundary(projection.speechText, 300) : projection.speechText, resolvedVoice, options?.profile ?? "short", options?.generatedEngine ?? "qwen3-tts", 0, durationMs ?? null);
+    options?.speechArchive?.generated(ttsFile, projection.speechText, resolvedVoice, options?.profile ?? "short", options?.generatedEngine ?? "qwen3-tts", 0, durationMs ?? null);
     const historyRef = addToHistory(text, ttsFile, voiceLabel);
     proc = playAudioNonBlocking(ttsFile, {
       speechArchive: options?.speechArchive,
@@ -3703,7 +3712,7 @@ export interface LongReadHandle {
   readonly generation: number;
   playerExited: Promise<void>;
   started: Promise<{ error?: string }>;
-  completion: Promise<{ error?: string }>;
+  completion: Promise<{ error?: string; stopped?: boolean }>;
 }
 type PendingReadChunk = {
   info: NonNullable<StateEvent["long_read"]>;
@@ -4309,8 +4318,10 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
     const owned = activeLongRead === handle;
     if (owned) activeLongRead = undefined;
     // QUEUE1: a natural end may start the next queued read before the idle edge, so the pill never blinks idle.
-    const outcome = signal.aborted ? "stopped" : failure || !playedToEnd ? "failed" : "completed";
-    try { archive.finish(failure ? "failed" : signal.aborted && !audioStarted ? "cancelled" : outcome, failure || !playedToEnd && !signal.aborted ? "SPEECH_FAILED" : signal.aborted ? "USER_STOP" : "PLAYBACK_COMPLETED"); }
+    // A player interruption can end the runner without aborting the read.
+    if (!signal.aborted && !playedToEnd) failure ??= "Speech playback incomplete";
+    const outcome = signal.aborted ? "stopped" : failure ? "failed" : "completed";
+    try { archive.finish(failure ? "failed" : signal.aborted && !audioStarted ? "cancelled" : outcome, failure ? "SPEECH_FAILED" : signal.aborted ? "USER_STOP" : "PLAYBACK_COMPLETED"); }
     catch { console.error("[speech] terminal archive write failed"); }
     finally {
       try { playbackQueueManager.settleRead(id, outcome === "completed", () => longReadSettledListener?.(speechIdentity.request_id, outcome)); } catch (error) {
@@ -4321,7 +4332,7 @@ function speakLongReadAdmitted(text: string, profile: LongReadProfile, receivedA
     }
   });
   handle.playerExited = handle.done.then(async () => { await Promise.all(playerExits); }); holdVoiceAdmission(handle.playerExited.finally(() => settleSpeechArchivesForUpdate(archive)));
-  handle.completion = handle.done.then(() => failure ? { error: failure } : {});
+  handle.completion = handle.done.then(() => failure ? { error: failure } : signal.aborted ? { stopped: true } : {});
   void handle.playerExited.catch(() => {});
   return { id, get generation() { return handle.generation; }, done: handle.done, playerExited: handle.playerExited, started, completion: handle.completion };
 }

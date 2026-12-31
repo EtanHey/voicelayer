@@ -15,6 +15,9 @@ DECODE_CHUNK_TOKENS = 300
 DECODE_CONTEXT_TOKENS = 25
 DECODE_BUCKET_TOKENS = (64, 128, 192, 256, 300, 325)
 REFERENCE_CACHE_SIZE = 3
+# Reference tokens the incremental decoder hears before the first new one, so that the opening
+# sounds like the whole decode's, which has the reference on its left.
+STREAM_CONTEXT_TOKENS = DECODE_CONTEXT_TOKENS
 
 
 def reference_identity(path, transcript):
@@ -57,6 +60,12 @@ class SynthesisStages:
     skipped_reference_tokens: int = 0
     fixed_decode_windows: int = 0
     detailed: bool = False
+    # Streams only, from the start of the first attempt: the delivered take's first decoded frame,
+    # its first frame sent, and its last token. released - first_frame is what holding a take costs.
+    attempts: int = 0
+    first_frame_ms: float | None = None
+    released_ms: float | None = None
+    generated_ms: float | None = None
 
     @contextmanager
     def measure(self, field):
@@ -82,11 +91,32 @@ class SynthesisStages:
                 segments.close()
         return run
 
-    def log(self, text):
-        token_ms = max(
+    @property
+    def token_ms(self):
+        return max(
             0, self.iteration_ms - self.conditioning_ms - self.prefill_ms
             - self.decode_ms - self.clear_cache_ms,
         )
+
+    def stream_figures(self):
+        """Numbers only: the contract's end.stages."""
+        figures = {
+            "queue_ms": self.queue_ms, "load_ms": self.load_ms,
+            "reference_ms": self.reference_ms + self.conditioning_ms, "prefill_ms": self.prefill_ms,
+            "token_ms": self.token_ms, "decode_ms": self.decode_ms, "attempts": self.attempts,
+            "first_frame_ms": self.first_frame_ms, "released_ms": self.released_ms,
+            "generated_ms": self.generated_ms,
+        }
+        return {name: round(value, 2) for name, value in figures.items() if value is not None}
+
+    def log_stream(self, text, status, reason):
+        logger.info(
+            "synthesis_stream hash=%s status=%s reason=%s %s",
+            hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12], status, reason,
+            " ".join(f"{name}={value}" for name, value in self.stream_figures().items()),
+        )
+
+    def log(self, text):
         logger.info(
             "synthesis_stages hash=%s len=%d queue_ms=%.2f load_ms=%.2f "
             "reference_ms=%.2f wav_ms=%.2f speaker_ms=%.2f reference_embed_ms=%.2f prefill_ms=%.2f "
@@ -94,7 +124,7 @@ class SynthesisStages:
             "detailed=%s prompt_cache_hit=%s skipped_reference_tokens=%d fixed_decode_windows=%d",
             hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:12], len(text),
             self.queue_ms, self.load_ms, self.reference_ms + self.conditioning_ms,
-            self.wav_ms, self.speaker_ms, self.reference_embed_ms, self.prefill_ms, token_ms,
+            self.wav_ms, self.speaker_ms, self.reference_embed_ms, self.prefill_ms, self.token_ms,
             self.decode_ms, self.clear_cache_ms, self.encode_ms, self.detailed,
             self.prompt_cache_hit, self.skipped_reference_tokens, self.fixed_decode_windows,
         )
@@ -155,6 +185,51 @@ def decode_without_discarded_reference(mx, tokenizer, codes, reference_tokens, o
         chunks.insert(0, mx.zeros((codes.shape[0], skip * hop), dtype=chunks[0].dtype))
     stages.skipped_reference_tokens += skip
     return mx.concatenate(chunks, axis=-1), lengths
+
+
+def add_bias_once(step):
+    """Fix DecoderBlockUpsample.step in mlx-audio 0.4.4, which clicks at every chunk join.
+
+    Its transposed convolution adds the bias to every output sample. The overlap it carries into
+    the next step already has the bias, and that step's own output adds it a second time.
+    """
+    @wraps(step)
+    def run(layer, x):
+        out = step(layer, x)
+        if layer._overflow is not None and "bias" in layer.conv:
+            layer._overflow = layer._overflow - layer.conv.bias
+        return out
+    return run
+
+
+def stateful_decoder(decoder):
+    """The decoder module itself, which holds the streaming state and can be wrapped.
+
+    mlx-audio replaces the decoder it loads with mx.compile(decoder). That function passes
+    attribute reads on to the module but refuses to have any set.
+    """
+    return decoder.reset_streaming_state.__self__
+
+
+def primed_streaming_step(mx, decoder, reference_codes, stages):
+    """Wrap decoder.streaming_step: the first call of a take also decodes the end of the reference
+    and drops that sound, so no frame contains reference audio."""
+    def wrap(step):
+        @wraps(step)
+        def run(codes):
+            with stages.measure("decode_ms"):
+                # reset_streaming_state() clears this cache at the start of every take.
+                reference = reference_codes() if decoder._transformer_cache is None else None
+                context = 0
+                if reference is not None and STREAM_CONTEXT_TOKENS:
+                    lead = reference[..., -STREAM_CONTEXT_TOKENS:]
+                    context = lead.shape[-1]
+                    codes = mx.concatenate([lead.astype(codes.dtype), codes], axis=-1)
+                audio = step(codes)[..., context * decoder.total_upsample:]
+                mx.eval(audio)
+                return audio
+        return run
+    return wrap
 
 
 class QwenCloneRuntime:
@@ -238,7 +313,7 @@ class QwenCloneRuntime:
                 mx.clear_cache()
 
     @contextmanager
-    def condition(self, path, transcript, stages):
+    def condition(self, path, transcript, stages, stream=False):
         import mlx.core as mx
         from mlx_audio.utils import load_audio
 
@@ -254,15 +329,17 @@ class QwenCloneRuntime:
             return run
 
         reference_tokens = 0
+        reference_codes = None
 
         def timed_icl_preparation(method):
             @wraps(method)
             def run(text, ref_audio, ref_text, language="auto"):
-                nonlocal reference_tokens
+                nonlocal reference_tokens, reference_codes
                 with stages.measure("conditioning_ms"):
                     result = self.prepare_icl(mx, entry, method, text, ref_audio, ref_text, language, stages)
                     mx.eval(*result)
-                    reference_tokens = result[3].shape[-1]
+                    reference_codes = result[3]
+                    reference_tokens = reference_codes.shape[-1]
                     return result
             return run
 
@@ -271,8 +348,9 @@ class QwenCloneRuntime:
             def run(*args, **kwargs):
                 # A speaker-embedding take carries no reference codes, so the decoder
                 # must not cut the length an earlier ICL take in this request left.
-                nonlocal reference_tokens
+                nonlocal reference_tokens, reference_codes
                 reference_tokens = 0
+                reference_codes = None
                 return method(*args, **kwargs)
             return run
 
@@ -333,4 +411,13 @@ class QwenCloneRuntime:
                 stack.enter_context(replace_method(tokenizer, "decode", timed_decode))
             stack.enter_context(replace_method(type(talker), "__call__", timed_prefill))
             stack.enter_context(replace_method(mx, "clear_cache", timed_clear_cache))
+            if stream:
+                from mlx_audio.tts.models.qwen3_tts.speech_tokenizer import DecoderBlockUpsample
+
+                decoder = stateful_decoder(tokenizer.decoder)
+                # A take that is cut or cancelled leaves its decoder state behind.
+                stack.callback(decoder.reset_streaming_state)
+                stack.enter_context(replace_method(DecoderBlockUpsample, "step", add_bias_once))
+                stack.enter_context(replace_method(decoder, "streaming_step", primed_streaming_step(
+                    mx, decoder, lambda: reference_codes, stages)))
             yield entry.audio

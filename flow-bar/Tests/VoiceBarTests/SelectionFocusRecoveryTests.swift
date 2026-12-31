@@ -56,6 +56,24 @@ final class SelectionFocusRecoveryTests: XCTestCase {
 
     // MARK: preflight
 
+    func testMissingInitialAppRefusesCaptureBeforeReadableFocus() {
+        let fake = FakeAX([.success])
+        fake.focus.ownerPID = FakeAX.appA.pid
+        // The first lookup fails. A later lookup would identify a different process.
+        fake.onFrontmostQuery = { [weak fake] query in
+            fake?.front = query == 1 ? nil : FakeAX.appB
+        }
+
+        let result = SpeakSelectionCapture.preflight(fake.ax, recover: true, copyExemptApp: nil)
+
+        XCTAssertEqual(result.blockReason?.outcome, .captureFailed)
+        XCTAssertNil(result.pinnedApp)
+        XCTAssertNil(result.copyExemptApp)
+        XCTAssertEqual(fake.frontQueries, 1)
+        XCTAssertEqual(fake.queries, 0)
+        XCTAssertTrue(fake.sets.isEmpty)
+    }
+
     func testReadableFocusNeverTouchesManualAccessibility() {
         let fake = FakeAX([.success])
         let result = SpeakSelectionCapture.preflight(fake.ax, recover: true, copyExemptApp: nil)
