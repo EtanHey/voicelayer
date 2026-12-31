@@ -2,6 +2,19 @@ import Darwin
 import Foundation
 @testable import VoiceBar
 
+/// A wait that ends on time. macOS lets an ordinary sleep end late, to wake up less often: up to 150 ms for a process it
+/// runs at low priority, as GitHub's Macs do with the tests. `taskpolicy -c utility` shows it on any Mac.
+func waitExactly(_ seconds: TimeInterval) {
+    guard seconds > 0 else { return }
+    let over = DispatchSemaphore(value: 0)
+    let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInteractive))
+    timer.setEventHandler { over.signal() }
+    timer.schedule(deadline: .now() + seconds, leeway: .nanoseconds(0))
+    timer.resume()
+    over.wait()
+    timer.cancel()
+}
+
 /// A microphone that takes its time to open and then delivers 10 ms buffers at the pace of the clock. Every sample
 /// carries its own number, so a lost, repeated or moved sample shows; `marker` is a sound at one moment in the room.
 final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
@@ -38,14 +51,14 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
         if refuses { throw CocoaError(.featureUnsupported) }
         let done = DispatchSemaphore(value: 0)
         lock.withLock { opened += 1; open = true; stopping = false; handedOut = 0; self.onLost = onLost; lossReports.append(onLost); running = done }
-        Thread.sleep(forTimeInterval: openDelay)
+        waitExactly(openDelay)
         let began = DispatchTime.now().uptimeNanoseconds, count = Self.rate / 100
         let thread = Thread { [self] in
             var buffer = 0
             while !lock.withLock({ stopping }) {
                 let start = began + UInt64(buffer) * 10_000_000, due = start + 10_000_000
                 let now = DispatchTime.now().uptimeNanoseconds
-                if due > now { Thread.sleep(forTimeInterval: Double(due - now) / 1e9) }
+                if due > now { waitExactly(Double(due - now) / 1e9) }
                 if lock.withLock({ stopping }) { break }
                 let sounding = marker.map { start <= $0 && $0 < due } ?? false
                 onAudio((0 ..< count).map {
@@ -65,7 +78,7 @@ final class PacedMicrophone: PressRecorderDevice, @unchecked Sendable {
     func stop() {
         let done = lock.withLock { () -> DispatchSemaphore? in stopping = true; defer { running = nil }; return running }
         _ = done?.wait(timeout: .now() + 2)
-        if done != nil { Thread.sleep(forTimeInterval: closeDelay) }
+        if done != nil { waitExactly(closeDelay) }
         lock.withLock { open = false; onLost = nil }
     }
 

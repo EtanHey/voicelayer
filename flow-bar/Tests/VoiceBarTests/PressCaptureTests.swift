@@ -42,7 +42,7 @@ import XCTest
         runner.perform {
             for (at, edge) in edges {
                 let wait = Double(at) / 1000 - Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
-                if wait > 0 { Thread.sleep(forTimeInterval: wait) }
+                waitExactly(wait)
                 let event: CGEvent, type: CGEventType
                 switch edge {
                 case .down, .up:
