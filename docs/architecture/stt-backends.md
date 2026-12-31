@@ -124,7 +124,8 @@ Or in your MCP config:
 ### Automatic (Default)
 
 ```bash
-# No config needed — whisper.cpp if available, else Wispr Flow
+# Auto uses whisper.cpp when available. The Wispr Flow fallback requires
+# QA_VOICE_WISPR_KEY and sends your audio to Wispr Flow for transcription.
 QA_VOICE_STT_BACKEND=auto  # this is the default
 ```
 
