@@ -39,8 +39,8 @@ RENDER = {
     "SettingsRS5BuildTests", "NotchRealGeometryTests", "VoiceBarSymbolTests",
 }
 # Paced microphone, private recorder socket and kept takes under a fresh directory.
-# PressCaptureTests stays in rest: its old daemon delivers text to standard defaults.
-RECORDER = {"PressRecorderTests"}
+# Press capture also uses fixture-local history, vocabulary, bindings and pasteboard.
+RECORDER = {"PressRecorderTests", "PressCaptureTests"}
 
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.

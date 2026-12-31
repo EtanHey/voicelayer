@@ -88,19 +88,22 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
     cases = hook_cases + ["VoiceBarTests.NewTests/testE"]
 
     def test_only_reviewed_classes_leave_rest(self):
-        self.assertEqual(runner.RECORDER, {"PressRecorderTests"})
+        self.assertEqual(runner.RECORDER, {"PressRecorderTests", "PressCaptureTests"})
         groups = [runner.NOTCH, runner.SETTINGS, runner.RENDER, runner.RECORDER]
         self.assertEqual(len(set.union(*groups)), sum(map(len, groups)))
         cases = ["VoiceBarTests.NotchHistoryCategoriesTests/testA", "VoiceBarUITests.NewTests/testB",
-                 "VoiceBarTests.PressCaptureTests/testC", "VoiceBarUITests.PressRecorderTests/testE"]
+                 "VoiceBarTests.AppDelegateHistoryTests/testC", "VoiceBarUITests.PressRecorderTests/testE",
+                 "VoiceBarUITests.PressCaptureTests/testF"]
         self.assertEqual(runner.partition(cases)["rest"], cases)
-        self.assertEqual(runner.partition(self.cases)["recorder"], [self.cases[3]])
+        capture = "VoiceBarTests.PressCaptureTests/testC"
+        self.assertEqual(runner.partition(self.cases + [capture])["recorder"], [self.cases[3], capture])
 
     def test_hook_keeps_four_processes_and_all_cases(self):
-        groups = runner.partition(self.cases, hook=True)
+        cases = self.cases + ["VoiceBarTests.PressCaptureTests/testC"]
+        groups = runner.partition(cases, hook=True)
         self.assertEqual(set(groups), {"notch", "settings", "render", "rest"})
-        self.assertEqual(groups["rest"], self.cases[3:])
-        self.assertCountEqual(sum(groups.values(), []), self.cases)
+        self.assertEqual(groups["rest"], cases[3:])
+        self.assertCountEqual(sum(groups.values(), []), cases)
 
     def run_groups(self, change="", cases=None):
         finished = []
