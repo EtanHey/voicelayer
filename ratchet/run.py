@@ -163,6 +163,15 @@ class DaemonLifetime:
         self.timer.join(1)
 
 
+def checkouts(*args):
+    """git worktree, one call at a time: Git reads every checkout's record and fails on a half-written one."""
+    env, git = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}, ["git", "-C", str(REPO)]
+    folder = command([*git, "rev-parse", "--path-format=absolute", "--git-common-dir"], env=env)
+    with open(Path(folder) / "ratchet-checkouts.lock", "w") as turn:
+        fcntl.flock(turn, fcntl.LOCK_EX)
+        return command([*git, "worktree", *args], env=env)
+
+
 def scratch_root(prefix="pdv-"):
     parent = Path.home() / ".vlv"
     parent.mkdir(mode=0o700, exist_ok=True)
@@ -344,9 +353,7 @@ class Run:
             raise
 
     def setup(self, output):
-        subprocess.run(["git", "-C", str(REPO), "worktree", "add", "--detach", "--quiet",
-                        str(self.source), self.ref], check=True,
-                       env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+        checkouts("add", "--detach", "--quiet", str(self.source), self.ref)
         # Dependencies belong to the target checkout, not an injected module mock.
         with output.open("a") as log:
             subprocess.run(["bun", "install", "--frozen-lockfile"], cwd=self.source, check=True,
@@ -558,12 +565,11 @@ class Run:
             self.output.with_suffix("." + name + ".log").write_text(self.transport_log(name))
         for log in self.files:
             log.close()
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
         try:
-            listing = command(["git", "-C", str(REPO), "worktree", "list", "--porcelain"], env=env)
+            listing = checkouts("list", "--porcelain")
             if any(Path(line[9:]).resolve() == self.source.resolve() for line in listing.splitlines()
                    if line.startswith("worktree ")):
-                subprocess.run(["git", "-C", str(REPO), "worktree", "remove", "--force", str(self.source)], check=True, env=env)
+                checkouts("remove", "--force", str(self.source))
         finally:
             shutil.rmtree(self.root)
 

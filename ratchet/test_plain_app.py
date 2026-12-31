@@ -1,6 +1,6 @@
 """One Ratchet call builds the plain app once. The compiler here is a stand-in, never a real row."""
 import base_cache
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError
 import contextlib
 import hashlib
 import io
@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -319,13 +320,47 @@ class PlainAppTests(unittest.TestCase):
                 self.assertEqual(len({rows[name]["app_binary_sha256"] for name in PLAIN}), 1)
 
     def test_two_calls_at_once_share_nothing(self):
+        # A slow git that notes when two of them change or read the checkouts together.
+        (self.tools / "git").write_text(f"""#!/bin/sh
+[ "$3" = worktree ] || exec {shutil.which("git")} "$@"
+mkdir "{self.tools}/busy" 2>/dev/null || echo "$4" >> "{self.tools}/together"
+{shutil.which("git")} "$@"; code=$?
+sleep 0.1; rmdir "{self.tools}/busy" 2>/dev/null; exit $code
+""")
+        (self.tools / "git").chmod(0o700)
         with contextlib.redirect_stdout(io.StringIO()), ThreadPoolExecutor(2) as pool:
             codes = list(pool.map(lambda name: harness.main(["--ref", self.commit, "--output", str(self.root / name)]),
                                   ("left", "right")))
         left, right = ({item["app_binary_sha256"] for item in json.loads((self.root / name / "result.json").read_text())}
                        for name in ("left", "right"))
+        self.assertFalse((self.tools / "together").exists(), "two git worktree calls ran together")
         self.assertEqual((codes, self.builds()), ([0, 0], 6))
         self.assertEqual((len(left), len(right), len(left & right)), (3, 3, 0))
+
+    def test_failed_or_killed_checkout_call_leaves_the_turn_free(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            harness.checkouts("add", "--detach", str(self.root / "missing"), "no-such-commit")
+        holder = ("import sys, time; sys.path.insert(0, sys.argv[1]); import run; from pathlib import Path\n"
+                  "run.REPO = Path(sys.argv[2])\n"
+                  "def held(args, **kwargs):\n"
+                  "    if 'worktree' not in args: return real(args, **kwargs)\n"
+                  "    print('held', flush=True); time.sleep(60)\n"
+                  "real, run.command = run.command, held\n"
+                  "run.checkouts('list')\n")
+        child = subprocess.Popen([sys.executable, "-B", "-c", holder, str(CHECKOUT / "ratchet"), str(self.repo)],
+                                 stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b"held\n")
+        with ThreadPoolExecutor(1) as pool:
+            waiting = pool.submit(harness.checkouts, "list", "--porcelain")
+            try:
+                with self.assertRaises(TimeoutError):
+                    waiting.result(.5)
+            finally:
+                child.kill()
+            self.assertIn(str(self.repo), waiting.result(20))
 
     def test_reader_never_takes_a_half_written_app(self):
         plain, identity = harness.PlainApp(self.shared()), dict(commit=self.commit)

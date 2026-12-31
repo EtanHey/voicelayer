@@ -58,15 +58,17 @@ with tempfile.TemporaryDirectory() as directory:
     output = run.root / 'setup.log'
     calls = []
     def setup_command(argv, **kwargs):
-        if argv == ['git', '-C', str(runner.REPO), 'worktree', 'add', '--detach', '--quiet',
-                    str(run.source), run.ref]:
-            run.source.mkdir()
-            calls.append('git')
-        elif argv == ['bun', 'install', '--frozen-lockfile'] and kwargs['cwd'] == run.source:
+        if argv == ['bun', 'install', '--frozen-lockfile'] and kwargs['cwd'] == run.source:
             calls.append('dependencies')
         else:
             raise AssertionError('unexpected setup command')
-    with patch.object(runner.subprocess, 'run', side_effect=setup_command):
+    def checkout(*args):
+        if args != ('add', '--detach', '--quiet', str(run.source), run.ref):
+            raise AssertionError('unexpected checkout command')
+        run.source.mkdir()
+        calls.append('git')
+    with patch.object(runner, 'checkouts', side_effect=checkout), \\
+            patch.object(runner.subprocess, 'run', side_effect=setup_command):
         run.setup(output)
     names = ('state', 'tmp', 'recordings', 'bin', 'home')
     print(json.dumps(dict(calls=calls,
