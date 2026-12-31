@@ -1,0 +1,25 @@
+{
+  "role": "mutant",
+  "kind": "temporal",
+  "target": "OwnerHears",
+  "status": "EXPECTED_FAIL",
+  "generated": 12169,
+  "distinct": 3463,
+  "trace": [
+    "/\\ pending = 0\n/\\ changes = 0\n/\\ ended = {}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 0",
+    "/\\ pending = 0\n/\\ changes = 1\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<0, -1>>\n/\\ local = 0",
+    "/\\ pending = 0\n/\\ changes = 1\n/\\ ended = {}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 0",
+    "/\\ pending = 0\n/\\ changes = 2\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<0, -1>>\n/\\ local = 0",
+    "/\\ pending = 1\n/\\ changes = 2\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 1\n/\\ key = 1\n/\\ rec = <<<<\"asked\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<0, -1>>\n/\\ local = 1",
+    "/\\ pending = 1\n/\\ changes = 2\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 1\n/\\ key = 1\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 2\n/\\ ended = {}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 1\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 3\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 1\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 3\n/\\ ended = {1}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 3\n/\\ ended = {1}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 4\n/\\ ended = {1}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"open\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 1",
+    "/\\ pending = 2\n/\\ changes = 4\n/\\ ended = {1}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 2\n/\\ key = 2\n/\\ rec = <<<<\"open\", \"asked\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 2",
+    "/\\ pending = 2\n/\\ changes = 4\n/\\ ended = {1, 2}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 2\n/\\ key = 0\n/\\ rec = <<<<\"open\", \"over\">>, <<\"no\", \"no\">>>>\n/\\ told = 2\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<1, -1>>\n/\\ local = 0",
+    "/\\ pending = 2\n/\\ changes = 4\n/\\ ended = {1, 2}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 1\n/\\ key = 0\n/\\ rec = <<<<\"open\", \"over\">>, <<\"no\", \"no\">>>>\n/\\ told = 2\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 0",
+    "Finished checking temporal properties in 00s at 2026-12-31 01:51:20"
+  ]
+}

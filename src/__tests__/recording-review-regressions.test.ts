@@ -58,7 +58,8 @@ test("F3 throw before capture handoff is terminal failed, never a phantom mic ow
   mocks.push(spyOn(socket, "broadcast").mockImplementation(e => { events.push(e); }));
   await expect(runBarCapture(randomUUID(), async () => { throw Error("archive/admission failed"); }))
     .rejects.toThrow("archive/admission failed");
-  expect(events).toContainEqual(expect.objectContaining({ type: "error", message: expect.stringContaining("Audio recovery:") }));
+  // This take wrote no recovery file, so none is offered.
+  expect(events).toContainEqual(expect.objectContaining({ type: "error", message: "Recording failed: archive/admission failed." }));
   expect(recordingJobsSnapshot().mic_take_id).toBeNull();
   await runBarCapture(randomUUID(), () => finishBarCapture(Promise.resolve(), "next.wav", async () => null));
 });

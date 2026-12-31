@@ -156,6 +156,10 @@ jobs:
         id: speech-queue
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'speech-queue') }}
         run: python3 -B scripts/formal_groups.py speech-queue
+      - name: Check press-recorder
+        id: press-recorder
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'press-recorder') }}
+        run: python3 -B scripts/formal_groups.py press-recorder
       - name: Check record-while-processing
         id: record-while-processing
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'record-while-processing') }}
@@ -216,6 +220,10 @@ jobs:
         id: idle-wings
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'idle-wings') }}
         run: python3 -B scripts/formal_groups.py idle-wings
+      - name: Check lost-connection
+        id: lost-connection
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'lost-connection') }}
+        run: python3 -B scripts/formal_groups.py lost-connection
       - name: Check native-autopaste
         id: native-autopaste
         if: ${{ !cancelled() && steps.setup.outcome == 'success' && contains(matrix.models, 'native-autopaste') }}

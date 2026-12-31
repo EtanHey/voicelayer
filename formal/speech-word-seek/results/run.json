@@ -4,7 +4,7 @@
   "hashes": {
     "formal/speech-word-seek/SpeechWordSeek.tla": "a499dc319d25f0a99303ab88e698f4d6cc2127b158de4d665b5cf40205878515",
     "formal/speech-word-seek/checks.json": "81c4d2a1c9d1c7cd51a99ec800fff7b1d3e1d03b3be0e91f35b78c0fcc406a0d",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/speech-word-seek/OldReplayIdentityMutant.cfg": "844edc74c02b5b6d6413eaeb8a136e67bb9c1525a43e6c14be8362e7c38c25eb",
     "formal/speech-word-seek/StopMutant.cfg": "5a98262445982be009de7a8186882ed3cc71f2860006abff3fe86c95bc5f8916",
@@ -15,10 +15,10 @@
     "src/tts.ts": "b444e8f134b6f9cf69d404fef2de08fe7f47959112362877f8673c71d2d84c76",
     "src/tts/speech-words.ts": "156ed44488d7859116e8f628bb73381ca9300db087cd7bb2d524a555f528d60b",
     "src/__tests__/speech-words.test.ts": "945a5407f50caa275ec04087cf0eead1364d7e2cf7f15a342ded075ff2e06430",
-    "src/socket-protocol.ts": "f524437d72776d20655377d5b2da0ae63fc5b402819d318570e44709dc5046cc",
-    "src/socket-handlers.ts": "a35a1facd5877841427e87e8f5415bff4aca7e17acc0e534bdd57e88b18a3178",
+    "src/socket-protocol.ts": "f4656dd85aac3e87df718646d2e97882be990ebef38675a1ffd3dac7a7b2fc2f",
+    "src/socket-handlers.ts": "465a6b364bfb3c24a0adb2c47ab6a91aae9e3bf3439d6e95ec4c7de30183ccd9",
     "src/__tests__/tts-long-read-runtime.test.ts": "6148b420318f5c77ac24db60388a9ebdd9fcc5ddee4fd94a75d4040ba9567e95",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "8a92c6b29a770a7c9407655187d381762592897964ad1df31be55ef078dfeaa9",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {

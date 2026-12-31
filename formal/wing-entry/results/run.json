@@ -4,7 +4,7 @@
   "hashes": {
     "formal/wing-entry/WingEntry.tla": "ecd7b05630d4a6d86c50fbb8cd4e5ea1ce39f6fbad5d07f74c4eacb6f11b360f",
     "formal/wing-entry/checks.json": "861b84b4fb508ef35d38d6535188624092dd1286e75361fc657ee518797ebc2f",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/wing-entry/Old.cfg": "c3b034f6d95bad2d1f8a81383683ca62e6a9639b51d46be67855801b961ca540",
     "formal/wing-entry/MutantNeverShown.cfg": "56b4efafae276e1e35853f246f6539a78eacdfcea57d106bb9603010c5b60d19",

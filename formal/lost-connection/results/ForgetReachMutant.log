@@ -1,0 +1,14 @@
+{
+  "role": "mutant",
+  "kind": "invariant",
+  "target": "HeldIsReachable",
+  "status": "EXPECTED_FAIL",
+  "generated": 22,
+  "distinct": 18,
+  "trace": [
+    "/\\ pending = 0\n/\\ changes = 0\n/\\ ended = {}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 0",
+    "/\\ pending = 0\n/\\ changes = 1\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 0\n/\\ key = 0\n/\\ rec = <<<<\"no\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<0, -1>>\n/\\ local = 0",
+    "/\\ pending = 1\n/\\ changes = 1\n/\\ ended = {}\n/\\ conn = <<\"owner\", \"none\">>\n/\\ shown = 1\n/\\ key = 1\n/\\ rec = <<<<\"asked\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<0, -1>>\n/\\ local = 1",
+    "/\\ pending = 0\n/\\ changes = 1\n/\\ ended = {}\n/\\ conn = <<\"none\", \"none\">>\n/\\ shown = 0\n/\\ key = 1\n/\\ rec = <<<<\"asked\", \"no\">>, <<\"no\", \"no\">>>>\n/\\ told = 0\n/\\ unseen = {}\n/\\ swayed = FALSE\n/\\ owed = {}\n/\\ snap = <<-1, -1>>\n/\\ local = 1"
+  ]
+}

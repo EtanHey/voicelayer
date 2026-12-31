@@ -4,7 +4,7 @@
   "hashes": {
     "formal/f5-gesture-preview/F5GesturePreview.tla": "0cb096b7364913ffb4cb0592006b5d1bd44bc80e588ea827081ca79664ec764f",
     "formal/f5-gesture-preview/checks.json": "6cc7fd15c7482628a7ec763c5f84a139edfbcf35d15dbe54b0d9631e250a4179",
-    "formal/check-model.py": "05d8bbf9a917403ba4a49f28a996f5cc1f4f03ded07672d8ccd66cf507e87ff0",
+    "formal/check-model.py": "86beab6573fcac5afc1ac532cfb68eb5a2f7bf9980f4d56b107ce31bd99fe1f6",
     "formal/graph_retention.py": "45fd91bdd66840d4212a4f21137e0a009318f3b26fbe37e70c00b57372aa6068",
     "formal/f5-gesture-preview/ImmediateAwaitMutant.cfg": "23b72adc737f0ff116ec3c0ceaceda303a3be2f4bd6fd516c13cf22aafe4d0b6",
     "formal/f5-gesture-preview/FutureHintWitness.cfg": "cc720d2e1643f82bc0a258fd05637287966de4017f6f9917e8dd5d96f80944fa",
@@ -13,9 +13,9 @@
     "formal/f5-gesture-preview/BriefHintMutant.cfg": "f7bb89b2f2c51a5b4affa775d6a5efb48c9be0d95ccd6082d5e068560da7b622",
     "formal/f5-gesture-preview/Fixed.cfg": "6c013dde2567e6138e2355049f1d98466bf47bfabfee6217cb129f39c2f2f74c",
     "formal/f5-gesture-preview/StaleShowMutant.cfg": "b87699b9abeb202829948576a8af5064b7e6917b871656638d458dba3b1c4e3e",
-    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "2dbc72be8a8cb6d3e4d84e556da81421b2b4ed4db35745e8a5c8d39294044c2c",
-    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "8a92c6b29a770a7c9407655187d381762592897964ad1df31be55ef078dfeaa9",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "4bf13f2b29f860ecf29428bbdf8bcec77672e0c79090f46ef20418cc3ef26cfe",
+    "flow-bar/Sources/VoiceBar/HotkeyManager.swift": "b8a06e307227ee115beaa6046b4d6866b03772f6f5c7f075859d78b76738e087",
+    "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "a5943c153337d244bbabb8fd8852900cf1dbd0130cfafe70b9f95afa625b608b",
     "flow-bar/Sources/VoiceBarUI/BarView.swift": "828305a51dc9d8d58d1f09cfc2ec2d4d933700b964d27bcacd6c18c9ebb451f5",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },

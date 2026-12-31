@@ -48,8 +48,8 @@ final class HotkeyTapThreadTests: XCTestCase {
             gesture: gesture, keycodes: HotkeyManager.defaultTargetKeycodes,
             mouseButtons: HotkeyManager.defaultTargetMouseButtons,
             enterMouseButtons: HotkeyManager.defaultEnterMouseButtons, modifierMode: false,
-            onKeyDown: gesture.handleKeyDown, onKeyUp: gesture.handleKeyUp,
-            onMouseDown: gesture.handleMouseButtonDown, onMouseUp: gesture.handleMouseButtonUp,
+            onKeyDown: gesture.handleKeyDown, onKeyUp: { gesture.handleKeyUp() },
+            onMouseDown: gesture.handleMouseButtonDown, onMouseUp: { gesture.handleMouseButtonUp() },
             onCancel: {}, onPasteLastTranscript: {}, shouldHandleEscape: { false },
             returnPoster: HotkeyReturnKeyPoster(post: { _ in })
         )

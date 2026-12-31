@@ -12,8 +12,8 @@ from tlc_support import tlc_jar
 from receipt_support import tracked_files
 
 # Fresh-HOME M4 maxima * hosted slowdown 3.6 * margin 1.5, rounded up.
-# RecordWhileProcessing: 43.645s -> 235.7s; RuntimeOwnership: 57.605s -> 311.1s.
-TLC_DIRECTORY_CASE_SECONDS = {"record-while-processing": 240, "record-while-processing-runtime": 330}
+# RecordWhileProcessing: 43.645s -> 235.7s; RuntimeOwnership: 57.605s -> 311.1s; press-recorder's LeftAlone: 104s -> 561.6s.
+TLC_DIRECTORY_CASE_SECONDS = {"record-while-processing": 240, "record-while-processing-runtime": 330, "press-recorder": 600}
 # Liveness explores 951,516 distinct states and can exceed 180 s on hosted macOS.
 TLC_CASE_SECONDS = {("playback-session", "Liveness"): 420}
 

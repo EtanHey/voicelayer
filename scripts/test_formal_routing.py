@@ -67,10 +67,14 @@ class Routing(unittest.TestCase):
         linux, mac = groups.split(plan)
         self.assertEqual(set(mac), MAC)
         self.assertEqual({row["group"] for row in linux["include"]}, {
-            "short", "ptt-silence-timeout", "list-delivery", "playback-session",
-            "record-while-processing-runtime", *PARTS,
+            "short", "medium", "list-delivery", "playback-session",
+            "press-recorder", *PARTS,
         })
         self.assertEqual(len(linux["include"]), 10)
+        by_group = {row["group"]: row["models"] for row in linux["include"]}
+        self.assertEqual(by_group["press-recorder"], ["press-recorder"])
+        self.assertIn("lost-connection", by_group["short"])
+        self.assertEqual(sorted(by_group["medium"]), ["ptt-silence-timeout", "record-while-processing-runtime"])
         self.assertTrue(all(not row["swift"] for row in linux["include"]))
         self.assertEqual(mac["speech-queue"]["include"][0]["group"], "speech-queue-replay")
         skipped, other = groups.split(plan, MAC - {"speech-queue"})

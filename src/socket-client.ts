@@ -25,6 +25,7 @@ import { SOCKET_PATH, getMcpSocketOverridePath } from "./paths";
 import { NDJSONByteFramer } from "./ndjson-byte-framer";
 import { sameUserSocket } from "./socket-peer";
 import { SocketOutboundQueue } from "./socket-outbound-queue";
+import { VOICEBAR_RECORDER_VERSION } from "./voicebar-recorder";
 
 // --- Connection state ---
 
@@ -440,6 +441,8 @@ function writeClientHello(target: SocketOutboundQueue): void {
     pid: process.pid,
     role: connectionOptions.role ?? "mcp-server",
     accepts_commands: connectionOptions.acceptsCommands === true,
+    // VoiceBar records from the key press only for a command owner that can read that sound.
+    ...(connectionOptions.acceptsCommands === true ? { press_recorder: VOICEBAR_RECORDER_VERSION } : {}),
     mcp_socket_path: getMcpSocketOverridePath(),
     voicebar_socket_path: targetPath,
   };
