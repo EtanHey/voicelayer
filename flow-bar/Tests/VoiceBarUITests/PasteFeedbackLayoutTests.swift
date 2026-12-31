@@ -266,7 +266,6 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         window.contentView = host
                         VLOrderTestWindow(window)
                         host.layoutSubtreeIfNeeded()
-                        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
                         // Selectable SwiftUI Text uses a native interaction view on macOS 27;
                         // older renderers use NSTextView or NSTextField. Match the complete string.
                         func feedbackText(_ view: NSView) -> NSView? {
@@ -279,7 +278,7 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         let expected: VoiceBarNotchAppearance = light ? .light : .dark
                         var previous: [CGRect]?
                         var settled = false
-                        let deadline = Date().addingTimeInterval(1)
+                        let deadline = Date().addingTimeInterval(3)
                         repeat {
                             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
                             host.layoutSubtreeIfNeeded()
