@@ -7,7 +7,7 @@ function trace(scheduled = 1025.3, audible = 1132.7, drain = 1172.2) {
     `audible 2 1700000000000 ${audible} 1000 -1 -1`, `drained 1 ${drain}`, frames];
 }
 
-test("only hosted runners accept the -39.5 ms callback reversal with adjacent frames", () => {
+test("by default only hosted runners accept the -39.5 ms callback reversal with adjacent frames", () => {
   expect(checkHandoff(trace(), true)).toContain("signals came out of order, frames were right");
   expect(() => checkHandoff(trace(), false)).toThrow("got -39.500 ms");
 });
@@ -41,4 +41,11 @@ test("the timing limits remain inclusive", () => {
     expect(() => checkHandoff(trace(scheduled, latest + 1, 1200), hosted)).toThrow("callback gap");
     expect(() => checkHandoff(trace(scheduled + 1, latest, 1200), hosted)).toThrow("submission budget");
   }
+});
+
+test("slow local runners allow reversed callbacks only with adjacent frames and normal local budgets", () => {
+  expect(checkHandoff(trace(), false, true)).toContain("signals came out of order");
+  expect(() => checkHandoff(trace(1051), false, true)).toThrow("50 ms submission budget");
+  expect(() => checkHandoff(trace(1025, 1251, 1200), false, true)).toThrow("callback gap");
+  expect(() => checkHandoff([...trace().slice(0, -1), "frames 42 44"], false, true)).toThrow("adjacent");
 });
