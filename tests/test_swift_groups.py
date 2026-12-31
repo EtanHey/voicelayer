@@ -76,25 +76,35 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=2)
-            for group, case in zip(("notch", "settings", "render", "rest"), self.cases):
+            for group, case in zip(("notch", "settings", "render", "recorder", "rest"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
             self.assertNotIn("passed (10 seconds)", log.getvalue())
 
-    cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
-             "VoiceBarUITests.SettingsPolishS5Tests/testB",
-             "VoiceBarUITests.NotchHistoryCategoriesTests/testD",
-             "VoiceBarTests.NewTests/testC"]
+    hook_cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
+                  "VoiceBarUITests.SettingsPolishS5Tests/testB",
+                  "VoiceBarUITests.NotchHistoryCategoriesTests/testD",
+                  "VoiceBarTests.PressRecorderTests/testC"]
+    cases = hook_cases + ["VoiceBarTests.NewTests/testE"]
 
-    def test_only_reviewed_ui_classes_leave_rest(self):
-        groups = [runner.NOTCH, runner.SETTINGS, runner.RENDER]
+    def test_only_reviewed_classes_leave_rest(self):
+        self.assertEqual(runner.RECORDER, {"PressRecorderTests"})
+        groups = [runner.NOTCH, runner.SETTINGS, runner.RENDER, runner.RECORDER]
         self.assertEqual(len(set.union(*groups)), sum(map(len, groups)))
-        cases = ["VoiceBarTests.NotchHistoryCategoriesTests/testA", "VoiceBarUITests.NewTests/testB"]
+        cases = ["VoiceBarTests.NotchHistoryCategoriesTests/testA", "VoiceBarUITests.NewTests/testB",
+                 "VoiceBarTests.PressCaptureTests/testC", "VoiceBarUITests.PressRecorderTests/testE"]
         self.assertEqual(runner.partition(cases)["rest"], cases)
+        self.assertEqual(runner.partition(self.cases)["recorder"], [self.cases[3]])
+
+    def test_hook_keeps_four_processes_and_all_cases(self):
+        groups = runner.partition(self.cases, hook=True)
+        self.assertEqual(set(groups), {"notch", "settings", "render", "rest"})
+        self.assertEqual(groups["rest"], self.cases[3:])
+        self.assertCountEqual(sum(groups.values(), []), self.cases)
 
     def run_groups(self, change="", cases=None):
         finished = []
-        barrier = threading.Barrier(4, timeout=5)
+        barrier = threading.Barrier(5, timeout=5)
 
         def execute(name, group):
             barrier.wait()
@@ -146,9 +156,12 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
         self.assertIn("extra " + self.cases[0], log)
 
     def test_empty_group(self):
-        code, log = self.run_groups(cases=self.cases[:2])
-        self.assertNotEqual(code, 0)
-        self.assertIn("empty", log)
+        for index, name in enumerate(("notch", "settings", "render", "recorder", "rest")):
+            with self.subTest(name=name):
+                cases = self.cases[:index] + self.cases[index + 1:]
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    self.assertNotEqual(runner.run(cases, lambda *_: self.fail("started XCTest")), 0)
+                self.assertIn(f"empty group: ['{name}']", log.getvalue())
 
     def test_failed_case_named_after_all_finish(self):
         code, log = self.run_groups("failure")
@@ -208,7 +221,7 @@ if Path(__file__).name == "swift":
     if "--show-bin-path" in args:
         print(root)
     elif "list" in args:
-        for case in """ + repr(SwiftGroups.cases) + """:
+        for case in """ + repr(SwiftGroups.hook_cases) + """:
             print(case)
     sys.exit(0)
 assert args[:2] == ["xctest", "-XCTest"]

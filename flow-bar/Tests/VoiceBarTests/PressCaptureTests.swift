@@ -721,7 +721,8 @@ import XCTest
                 let label = "\(way), \(opening ? "opening" : "accepted")"
                 sent = []
                 var limits = PressRecorder.Limits()
-                limits.ownerless = 1.5
+                // Allow the 200 ms overlap and the 400 ms F5 gesture before the unfetched take expires.
+                limits.ownerless = 1
                 let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
                 showJobs(app, "idle", microphone: nil)
                 if opening {

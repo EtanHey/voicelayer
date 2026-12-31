@@ -11,8 +11,8 @@ import sys
 import threading
 import time
 
-# Only move audited, offscreen UI fixtures out of the default process. Keep
-# socket/port, global defaults, general pasteboard and window ownership tests
+# Only move audited, offscreen fixtures out of the default process. Keep
+# shared socket/port, global defaults, general pasteboard and window ownership tests
 # together there. Snapshot recording is off in CI. New classes default to rest.
 NOTCH = {
     "NotchSurfaceHostedFlowTests",
@@ -38,13 +38,21 @@ RENDER = {
     "DictationShortcutAlignmentTests", "SettingsSidebarAccessibilityTests",
     "SettingsRS5BuildTests", "NotchRealGeometryTests", "VoiceBarSymbolTests",
 }
+# Paced microphone, private recorder socket and kept takes under a fresh directory.
+# PressCaptureTests stays in rest: its old daemon delivers text to standard defaults.
+RECORDER = {"PressRecorderTests"}
+
 # A test's own print() is buffered, so its flush can end mid-line right before XCTest's line.
 # Both patterns therefore match anywhere in a line.
 RESULT = re.compile(r"Test Case '-\[([\w.]+) (\w+)\]' (passed|skipped|failed) ")
 
 
-def partition(cases):
-    groups = {"notch": [], "settings": [], "render": [], "rest": []}
+def partition(cases, *, hook=False):
+    groups = {"notch": [], "settings": [], "render": []}
+    # Keep local pushes at four concurrent XCTest processes.
+    if not hook:
+        groups["recorder"] = []
+    groups["rest"] = []
     for case in cases:
         target, name = case.split("/")[0].split(".")
         group = "rest"
@@ -55,15 +63,17 @@ def partition(cases):
                 group = "settings"
             elif name in RENDER:
                 group = "render"
+        elif not hook and target == "VoiceBarTests" and name in RECORDER:
+            group = "recorder"
         groups[group].append(case)
     return groups
 
 
-def run(cases, execute):
+def run(cases, execute, *, hook=False):
     if len(set(cases)) != len(cases) or any(not re.fullmatch(r"\w+\.\w+/\w+", c) for c in cases):
         print("Duplicate or unsupported test in SwiftPM discovery")
         return 1
-    groups = partition(cases)
+    groups = partition(cases, hook=hook)
     if not all(groups.values()):
         print("empty group:", [name for name, group in groups.items() if not group])
         return 1
@@ -226,7 +236,7 @@ def main(hook=False):
             output.append(text)
         return code, "\n".join(output)
 
-    return run(cases, execute)
+    return run(cases, execute, hook=hook)
 
 
 if __name__ == "__main__":
