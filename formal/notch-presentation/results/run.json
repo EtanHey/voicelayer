@@ -37,7 +37,7 @@
     "flow-bar/Sources/VoiceBarUI/VoiceBarPresentation.swift": "824458461ae5d1bb6d86748425673e91a68bb37bcf8177ab433710413e17e40a",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
     "flow-bar/Sources/VoiceBarUI/BarView.swift": "828305a51dc9d8d58d1f09cfc2ec2d4d933700b964d27bcacd6c18c9ebb451f5",
-    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "a5943c153337d244bbabb8fd8852900cf1dbd0130cfafe70b9f95afa625b608b",
+    "flow-bar/Sources/VoiceBar/VoiceBarApp.swift": "30fc571e7196c16871f18268ff91ff3076062c7332cce12102cf091f49d56f40",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
   "mutants": {
@@ -274,8 +274,8 @@
       "kind": "temporal",
       "target": "NoteNeverStuck",
       "status": "EXPECTED_FAIL",
-      "generated": 153242,
-      "distinct": 27526
+      "generated": 147943,
+      "distinct": 26969
     },
     "MutTypedTab": {
       "role": "mutant",
