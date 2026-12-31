@@ -138,6 +138,17 @@ class WorkflowSourceTests(unittest.TestCase):
                                       env=dict(os.environ, RESULT=result, FIRST=first, SECOND=second)).returncode
                 self.assertEqual(code == 0, result == "success" and first == second == good)
 
+    def test_ci_runs_an_imported_test_file_before_its_importer(self):
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / "scripts"))
+        from pre_push_parts import ci_order
+        order = ci_order(str(p) for p in (root / "src/__tests__").glob("*.test.ts"))
+        pairs = [(str(root / "src/__tests__" / (name + ".ts")), p) for p in order
+                 for name in re.findall(r"from [\"']\./([\w-]+\.test)[\"']", Path(p).read_text())]
+        self.assertTrue(pairs)
+        for imported, importer in pairs:
+            self.assertLess(order.index(imported), order.index(importer))
+
     def test_missing_daemon_dependencies_skip_locally_but_fail_when_required(self):
         root = Path(__file__).resolve().parents[1]
         fixtures = root / ".build.noindex"

@@ -258,9 +258,14 @@ def run(directory):
     return 128 + cancelled[0] if cancelled else code
 
 
+def ci_order(files):
+    # x.test.ts before x-more.test.ts: an importer that loads first takes over the tests of the file it imports.
+    return sorted(files, key=lambda name: name.replace("-", "~"))
+
+
 def ci_part(number):
     require(number in (1, 2), "unexpected CI part")
-    files = sorted(discover())
+    files = ci_order(discover())
     parts = partition(files)
     check(files, parts)
     names = parts[number - 1]
