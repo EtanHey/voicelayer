@@ -5,6 +5,7 @@ import {
   __resetWhisperServerStateForTests,
   __setWhisperServerTestHooksForTests,
   ensureServer,
+  stopServer,
   whisperServerLaunchRecord,
 } from "../whisper-server";
 import { readWhisperServerOwnership } from "../whisper-server-ownership";
@@ -78,7 +79,12 @@ test("Whisper retains idle child custody past SIGKILL timeout and retries before
     expect(readWhisperServerOwnership(18891)).toBeNull();
     await ensureServer(18891);
     expect(spawns).toBe(2);
-  } finally { exited.resolve(137); logger.mockRestore(); }
+  } finally {
+    exited.resolve(137);
+    // Stop the replacement before resetting state so its launch record and ownership go too.
+    stopServer();
+    logger.mockRestore();
+  }
 }, 15_000);
 
 test("polish retains idle child after both waits, retries and publishes stopped only after exit", async () => {
