@@ -112,9 +112,11 @@ export function Features() {
           ))}
         </div>
         <p className="mx-auto mt-6 max-w-[640px] text-center text-sm text-text-secondary">
-          Spoken replies can use a local Qwen3 voice. Preset voices use
-          edge-tts, which sends text to an online service. VoiceLayer can
-          also fall back to edge-tts if a local voice is unavailable.
+          By default, VoiceLayer speaks with edge-tts, Microsoft&apos;s online
+          voice, so the text it speaks goes to Microsoft. A cloned Qwen3 voice
+          is made locally and keeps most of that text on your Mac. Even then,
+          depending on your settings, edge-tts may speak short announcements
+          or step in when the local voice is unavailable.
         </p>
       </div>
     </section>
