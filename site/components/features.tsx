@@ -23,8 +23,8 @@ const CARDS = [
     description: (
       <>
         <code className="font-mono text-xs text-accent">whisper.cpp</code>{" "}
-        large-v3-turbo runs entirely on your Mac. Sub-1.5s transcription, Hebrew
-        + English in the same sentence. No cloud, no API key, no latency.
+        and Parakeet run locally. Parakeet can fall back to Whisper.
+        If configured, Wispr Flow can send audio to the cloud for transcription.
       </>
     ),
   },
@@ -111,6 +111,11 @@ export function Features() {
             </motion.div>
           ))}
         </div>
+        <p className="mx-auto mt-6 max-w-[640px] text-center text-sm text-text-secondary">
+          Spoken replies can use a local Qwen3 voice. Preset voices use
+          edge-tts, which sends text to an online service. VoiceLayer can
+          also fall back to edge-tts if a local voice is unavailable.
+        </p>
       </div>
     </section>
   );
