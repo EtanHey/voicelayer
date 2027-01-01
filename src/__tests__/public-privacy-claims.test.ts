@@ -6,8 +6,8 @@ const root = new URL("../../", import.meta.url).pathname;
 const read = (path: string) => readFileSync(root + path, "utf8");
 const SITE = [...new Bun.Glob("site/**/*.tsx").scanSync({ cwd: root })].filter(page => !/\/(?:node_modules|\.next)\//.test(page));
 const PAGES = ["README.md", "package.json", "server.json", "landing/index.html", ...SITE, ...new Bun.Glob("docs/**/*.md").scanSync({ cwd: root })];
-// Markup wraps a sentence over several lines, so a claim is matched on its words, not its line breaks.
-const words = (text: string) => text.replace(/\{"\s*"\}|&nbsp;/g, " ").replace(/\s+/g, " ");
+// Markup wraps a sentence over several lines or splits it with inline tags, so a claim is matched on its words.
+const words = (text: string) => text.replace(/<[^<>]*>|\{"\s*"\}|&nbsp;/g, " ").replace(/\s+/g, " ");
 const LOCAL_ONLY =
   /no data leaves|nothing leaves|\bno cloud\b|100% local|everything stays local|all (?:voice )?processing (?:on|runs)|fully local|local tts/i;
 
@@ -26,6 +26,8 @@ test.skipIf(TTS_DEFAULTS.engine !== "edge")("no public page promises local-only 
 test("a claim wrapped over two lines of markup would be found", () => {
   expect(words('Hebrew + English. No\n        cloud, no API key.')).toMatch(LOCAL_ONLY);
   expect(words('No{" "}\n        cloud')).toMatch(LOCAL_ONLY);
+  expect(words("No <strong>cloud</strong>")).toMatch(LOCAL_ONLY);
+  expect(words("No <em>latency</em>")).toMatch(/\bno latency\b/i);
 });
 
 test("no public page promises speech without latency", () => {
