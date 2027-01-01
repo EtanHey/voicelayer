@@ -49,6 +49,14 @@ import pathlib, subprocess, sys, time
 tick = pathlib.Path("tick")
 time.monotonic = lambda: int(tick.read_text())
 time.sleep = lambda seconds: tick.write_text(str(time.monotonic() + seconds))
+# Validate the remaining virtual budget without applying it to real process
+# startup. The enclosing Bash run still has a wall-clock hang guard.
+real_run = subprocess.run
+def run_probe(*args, timeout, **kwargs):
+    if timeout != 5 - time.monotonic():
+        raise AssertionError(f"unexpected probe timeout {timeout}")
+    return real_run(*args, **kwargs)
+subprocess.run = run_probe
 exec(sys.stdin.read())
 ' "$2"`,
   open: 'echo opened; [[ "$MODE" != failed ]]',
