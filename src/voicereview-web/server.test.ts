@@ -2052,28 +2052,28 @@ describe("VoiceReview web server helpers", () => {
       childPath,
       [
         'const { writeFileSync } = await import("node:fs");',
-        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
         'process.on("SIGTERM", () => {',
         "  setTimeout(() => {",
         `    writeFileSync(${JSON.stringify(markerPath)}, "done");`,
         "    process.exit(0);",
         "  }, 25);",
         "});",
+        `writeFileSync(${JSON.stringify(readyPath)}, "ready");`,
         "setInterval(() => {}, 1000);",
       ].join("\n"),
     );
     const abort = new AbortController();
 
+    const command = runShellCommand({
+      args: [process.execPath, childPath],
+      cwd: root,
+      env: { ...process.env, PATH: process.env.PATH || "" },
+      signal: abort.signal,
+    });
     try {
-      const command = runShellCommand({
-        args: [process.execPath, childPath],
-        cwd: root,
-        env: { ...process.env, PATH: process.env.PATH || "" },
-        signal: abort.signal,
-      });
-      const readyDeadline = Date.now() + 2_000;
+      const readyDeadline = performance.now() + 10_000;
       let ready = false;
-      while (Date.now() < readyDeadline) {
+      while (performance.now() < readyDeadline) {
         const readyText = await readFile(readyPath, "utf8").catch((error) => {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
           throw error;
@@ -2097,9 +2097,11 @@ describe("VoiceReview web server helpers", () => {
 
       expect(await readFile(markerPath, "utf8")).toBe("done");
     } finally {
+      abort.abort();
+      await command.catch(() => {});
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 15_000);
 
   it("does not classify non-AbortError failures containing aborted as client aborts", async () => {
     const root = await mkdtemp(join(tmpdir(), "voicereview-tts-nonabort-"));
