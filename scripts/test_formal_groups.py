@@ -1,14 +1,102 @@
-"""Exercise the Actions commands against temporary stand-ins only."""
+"""Exercise the Actions commands against temporary stand-ins only: no Java.
+
+The side-by-side tests run the real wrapper and the real check-model.py on a toy model with a fake
+TLC. The default run also plants each of FAULTS in a copy and requires the named tests to fail.
+"""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
+import formal_groups as groups
 from formal_groups import matrix
 
 SCRIPT = Path(__file__).resolve().with_name("formal_groups.py")
+ROOT = SCRIPT.parents[1]
+SCRATCH = ROOT / ".build.noindex/side-by-side-tests"
+MODEL = "press-recorder"
+
+FAKE_TLC = '''#!PYTHON
+"""Stands in for java. HANG, BREAK and SLOW name configs, separated by commas."""
+import os, sys, time
+from pathlib import Path
+config = Path(sys.argv[sys.argv.index("-config") + 1]).stem
+control = Path(os.environ["CONTROL"])
+listed = lambda key: config in os.environ.get(key, "").split(",")
+with (control / "started").open("a") as journal:
+    journal.write(config + "\\n")
+here = control / f"running-{config}"
+here.write_text(str(os.getpid()))
+while listed("HANG"):
+    time.sleep(0.02)
+if listed("SLOW"):
+    time.sleep(0.7)
+with (control / "together").open("a") as journal:
+    journal.write(f"{len(list(control.glob('running-*')))}\\n")
+here.unlink()
+if config.startswith("Mut") != listed("BREAK"):
+    print("Error: Invariant Safe is violated.\\n3 states generated, 2 distinct states found")
+    sys.exit(12)
+print("Model checking completed. No error has been found.\\n3 states generated, 2 distinct states found")
+'''
+
+# A runner that exits 0 whatever it did. SAYS maps a config to the lines it prints instead.
+FAKE_RUNNER = '''import json, os, sys
+from pathlib import Path
+name = sys.argv[sys.argv.index("--only") + 1]
+verdict = "EXPECTED_FAIL Safe" if name.startswith("Mut") else "PASS "
+for said in json.loads(os.environ.get("SAYS", "{}")).get(name, [f"{name}: {verdict}"]):
+    print(f"press-recorder/{said} (2 states)")
+if os.environ.get("TOUCH") == name:
+    with Path("formal/press-recorder/Toy.tla").open("a") as file:
+        file.write("changed")
+'''
+
+# Manifest order. The table makes Long the longest, and has no number for New.
+NAMES = ["Short", "MutSafe", "Long", "New", "Middle"]
+SECONDS = {"Long": 50, "Middle": 20, "MutSafe": 2, "Short": 1}
+
+WRAPPER = "scripts/formal_groups.py"
+# name: (file, text, replacement, the tests it must break)
+FAULTS = {
+    "print-as-started": (WRAPPER, "= {}, {}, list(names)", "= {}, {}, list(waiting)",
+                         ["test_every_check_runs_once_and_prints_in_manifest_order"]),
+    "longest-last": (WRAPPER, "-seconds.get(name, math.inf)", "seconds.get(name, 0)",
+                     ["test_longest_first_and_unknown_counts_as_long"]),
+    "no-limit": (WRAPPER, "len(running) < limit and ", "", ["test_never_more_together_than_allowed"]),
+    "trust-exit-0": (WRAPPER, "if verdicts != expected:", "if False:",
+                     ["test_missing_doubled_unknown_or_wrong_verdict"]),
+    "only-look-for-missing": (WRAPPER, "if verdicts != expected:", "if expected - verdicts:",
+                              ["test_missing_doubled_unknown_or_wrong_verdict"]),
+    "only-look-for-extra": (WRAPPER, "if verdicts != expected:", "if verdicts - expected:",
+                            ["test_missing_doubled_unknown_or_wrong_verdict"]),
+    "overlook-failure": (WRAPPER, "                if child.returncode:", "                if False:",
+                         ["test_failing_check_is_named_and_stops_the_rest",
+                          "test_hanging_check_ends_at_its_own_limit"]),
+    "leave-children": (WRAPPER, "        stop([child for child, _, _ in running.values()])\n", "",
+                       ["test_failing_check_is_named_and_stops_the_rest",
+                        "test_cancelled_run_leaves_nothing_behind"]),
+    "cancelled-is-green": (WRAPPER, "SystemExit(1 if failed else 128 + stopped[0])", "SystemExit(0)",
+                           ["test_cancelled_run_leaves_nothing_behind"]),
+    "leave-orphaned-java": (WRAPPER, "os.killpg(child.pid, signal.SIGKILL)", "pass",
+                            ["test_java_of_a_killed_runner_is_ended"]),
+    "ignore-changed-input": (WRAPPER, "if changed:", "if False:", ["test_input_changed_between_checks"]),
+    "accept-no-checks": (WRAPPER, "if not names:", "if False:", ["test_empty_or_repeating_manifest"]),
+    "accept-repeated-name": (WRAPPER, ", object_pairs_hook=unique", "", ["test_empty_or_repeating_manifest"]),
+    "skip-more-of-check-sh": (WRAPPER, "!= WHOLE_RUN.format(model=model)", "== None",
+                              ["test_check_sh_that_does_more"]),
+    "runner-without-limit": ("formal/check-model.py", "timeout=timeout, ", "",
+                             ["test_hanging_check_ends_at_its_own_limit"]),
+}
 
 
 class Groups(unittest.TestCase):
@@ -93,6 +181,221 @@ class Groups(unittest.TestCase):
         self.assertIn("Failed or missing checks: bad", result.stdout)
         result = self.step("verify", MODELS=json.dumps(models[::2]), STEP_RESULTS=json.dumps(steps))
         self.assertEqual(result.returncode, 0, result.stderr)
+
+
+class SideBySide(unittest.TestCase):
+    fault = None
+
+    def setUp(self):
+        SCRATCH.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=SCRATCH, ignore_cleanup_errors=True)
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name) / "worktree"
+        self.control = Path(temporary.name) / "control"
+        self.control.mkdir()
+        self.model = self.root / "formal" / MODEL
+        self.model.mkdir(parents=True)
+        for path in (ROOT / "formal").glob("*.py"):
+            shutil.copyfile(path, self.root / "formal" / path.name)
+        (self.root / "scripts").mkdir()
+        shutil.copyfile(SCRIPT, self.root / WRAPPER)
+        (self.root / "scripts/press-recorder-seconds.json").write_text(json.dumps(SECONDS))
+        if self.fault:
+            file, before, after, _ = FAULTS[self.fault]
+            source = (self.root / file).read_text()
+            assert source.count(before) == 1, f"Fault anchor drift: {self.fault}"
+            (self.root / file).write_text(source.replace(before, after))
+        (self.root / "formal/tla.jar").write_bytes(b"fake jar")
+        (self.root / "formal/tlc.lock.json").write_text(json.dumps(dict(
+            version="fake", path="tla.jar", sha256=hashlib.sha256(b"fake jar").hexdigest())))
+        (self.model / "Toy.tla").write_text("toy")
+        # The real script, so the wrapper's idea of it cannot drift.
+        shutil.copyfile(ROOT / "formal" / MODEL / "check.sh", self.model / "check.sh")
+        for name in NAMES:
+            (self.model / f"{name}.cfg").write_text("INVARIANTS Safe\n")
+        self.manifest({name: dict(role="mutant", kind="invariant", target="Safe") if name.startswith("Mut")
+                       else dict(role="positive", kind="pass", target=None) for name in NAMES})
+        java = Path(temporary.name) / "bin/java"
+        java.parent.mkdir()
+        java.write_text(FAKE_TLC.replace("PYTHON", sys.executable, 1))
+        java.chmod(0o755)
+        self.env = {**os.environ, "HOME": temporary.name, "CONTROL": str(self.control),
+                    "PATH": f"{java.parent}{os.pathsep}{os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE": "1",
+                    "GITHUB_OUTPUT": str(self.control / "out"), "GITHUB_STEP_SUMMARY": str(self.control / "summary")}
+
+    def manifest(self, checks):
+        (self.model / "checks.json").write_text(json.dumps(dict(
+            module="Toy", sources=[], acceptance=["Safe"], checks=checks)))
+
+    def fake_runner(self):
+        (self.root / "formal/check-model.py").write_text(FAKE_RUNNER)
+
+    def start(self, limit=4, **env):
+        code = ("import sys; sys.path.insert(0, 'scripts'); import formal_groups as groups; "
+                f"groups.at_once = lambda model: {limit}; groups.check('{MODEL}')")
+        child = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=self.root, env={**self.env, **env},
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(self.end, child)
+        return child
+
+    def end(self, child):
+        child.kill()
+        child.wait()
+        child.stdout.close()
+        for pid in self.javas():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+    def finish(self, child, green=False):
+        try:
+            output = child.communicate(timeout=15)[0]
+        except subprocess.TimeoutExpired:
+            self.fail("the wrapper did not end")
+        out = self.control / "out"
+        written = out.read_text() if out.exists() else ""
+        self.assertEqual(written, f"checked={MODEL}\n" if green else "", output)
+        self.assertEqual(child.returncode == 0, green, output)
+        return output
+
+    def started(self):
+        journal = self.control / "started"
+        return journal.read_text().split() if journal.exists() else []
+
+    def javas(self):
+        return [int(text) for text in (path.read_text() for path in self.control.glob("running-*")) if text]
+
+    def wait_for(self, count):
+        deadline = time.monotonic() + 15
+        while len(self.javas()) != count:
+            self.assertLess(time.monotonic(), deadline, f"never {count} checks running")
+            time.sleep(0.02)
+        return self.javas()
+
+    def nothing_left(self, pids):
+        for pid in pids:
+            with self.subTest(pid=pid), self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+
+    def test_every_check_runs_once_and_prints_in_manifest_order(self):
+        output = self.finish(self.start(SLOW="Short"), green=True)
+        self.assertEqual(sorted(self.started()), sorted(NAMES))
+        self.assertEqual(re.findall(r"^--- (\w+), [0-9.]+ s$", output, re.M), NAMES)
+        self.assertEqual(re.findall(rf"^{MODEL}/(\w+): ", output, re.M), NAMES)
+        self.assertIn(f"all {len(NAMES)} checks ran, 4 at a time", output)
+
+    def test_longest_first_and_unknown_counts_as_long(self):
+        self.finish(self.start(limit=1), green=True)
+        self.assertEqual(self.started(), ["New", "Long", "Middle", "MutSafe", "Short"])
+
+    def test_never_more_together_than_allowed(self):
+        self.finish(self.start(limit=2, SLOW=",".join(NAMES)), green=True)
+        self.assertEqual(max(map(int, (self.control / "together").read_text().split())), 2)
+
+    def test_missing_doubled_unknown_or_wrong_verdict(self):
+        self.fake_runner()
+        for said, expected in (([], "missing verdicts: Long PASS; doubled or unknown: none"),
+                               (["Long: PASS", "Long: PASS"], "missing verdicts: none; doubled or unknown: Long PASS"),
+                               (["Long: PASS", "Other: PASS"], "missing verdicts: none; doubled or unknown: Other PASS"),
+                               (["Long: EXPECTED_FAIL"], "missing verdicts: Long PASS; doubled or unknown: Long EXPECTED")):
+            with self.subTest(said=said):
+                self.assertIn(expected, self.finish(self.start(SAYS=json.dumps({"Long": said}))))
+        self.finish(self.start(), green=True)
+
+    def test_failing_check_is_named_and_stops_the_rest(self):
+        child = self.start(limit=2, HANG="New", SLOW="Long", BREAK="Long")
+        left = self.wait_for(2)
+        output = self.finish(child)
+        self.assertIn(f"{MODEL}: failed: Long", output)
+        self.assertIn(f"{MODEL}: stopped while running: New", output)
+        self.assertIn("Unexpected result for Long", output)
+        self.assertEqual(sorted(self.started()), ["Long", "New"])
+        self.nothing_left(left)
+
+    def test_hanging_check_ends_at_its_own_limit(self):
+        runner = self.root / "formal/check-model.py"
+        source = runner.read_text()
+        self.assertEqual(source.count(f'"{MODEL}": 600'), 1)
+        runner.write_text(source.replace(f'"{MODEL}": 600', f'"{MODEL}": 2'))
+        output = self.finish(self.start(HANG="Middle"))
+        self.assertIn(f"{MODEL}: failed: Middle", output)
+        self.assertIn("timed out after 2 seconds", output)
+        self.assertEqual(len(self.javas()), 1)
+        self.nothing_left(self.javas())
+
+    def test_cancelled_run_leaves_nothing_behind(self):
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=number):
+                child = self.start(limit=3, HANG="New,Long,Middle")
+                left = self.wait_for(3)
+                child.send_signal(number)
+                output = self.finish(child)
+                self.assertEqual(child.returncode, 128 + number)
+                self.assertIn("stopped while running: New, Long, Middle", output)
+                self.nothing_left(left)
+                for path in self.control.glob("running-*"):
+                    path.unlink()
+
+    def test_java_of_a_killed_runner_is_ended(self):
+        child = self.start(limit=1, HANG="New")
+        java, = self.wait_for(1)
+        os.kill(int(subprocess.check_output(["ps", "-o", "ppid=", "-p", str(java)])), signal.SIGKILL)
+        self.assertIn(f"{MODEL}: failed: New", self.finish(child))
+        # An orphan is reaped by the system, a moment after its death.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            try:
+                os.kill(java, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        self.fail("java is still running")
+
+    def test_input_changed_between_checks(self):
+        self.fake_runner()
+        output = self.finish(self.start(limit=1, TOUCH="New"))
+        self.assertIn(f"Files changed during checking: formal/{MODEL}/Toy.tla", output)
+
+    def test_empty_or_repeating_manifest(self):
+        self.fake_runner()
+        whole = (self.model / "checks.json").read_text()
+        row = '"Short": {"role": "positive", "kind": "pass", "target": null}, '
+        self.assertEqual(whole.count(row), 1)
+        (self.model / "checks.json").write_text(whole.replace(row, row + row))
+        self.assertIn("Repeated in checks.json: Short", self.finish(self.start()))
+        self.manifest({})
+        self.assertIn(f"{MODEL} has no checks", self.finish(self.start()))
+
+    def test_check_sh_that_does_more(self):
+        with (self.model / "check.sh").open("a") as script:
+            script.write(f"python3 -B formal/{MODEL}/conformance.py\n")
+        self.assertIn("check.sh does more than run check-model.py", self.finish(self.start()))
+        self.assertEqual(self.started(), [])
+
+    def test_only_this_model_on_linux(self):
+        self.assertEqual([groups.at_once(MODEL, "linux", cores) for cores in (None, 1, 2, 4, 64)], [1, 1, 2, 4, 4])
+        self.assertEqual(groups.at_once(MODEL, "darwin", 14), 0)
+        for path in (ROOT / "formal").glob("*/check.sh"):
+            if path.parent.name != MODEL:
+                self.assertEqual(groups.at_once(path.parent.name, "linux", 4), 0)
+
+
+class PlantedFaults(unittest.TestCase):
+    def test_each_is_caught(self):
+        def plant(pair):
+            case, result = SideBySide(pair[1]), unittest.TestResult()
+            case.fault = pair[0]
+            case.run(result)
+            return result
+
+        pairs = [(fault, test) for fault, row in FAULTS.items() for test in row[3]]
+        with ThreadPoolExecutor(4) as pool:  # Each case has its own folder, and mostly waits.
+            for (fault, test), result in zip(pairs, pool.map(plant, pairs)):
+                with self.subTest(fault=fault, test=test):
+                    self.assertEqual(result.errors, [])
+                    self.assertTrue(result.failures, "not caught")
+                    print(f"caught {fault}: {result.failures[0][1].strip().splitlines()[-1][:150]}", flush=True)
 
 
 if __name__ == "__main__":
