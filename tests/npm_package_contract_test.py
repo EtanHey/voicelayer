@@ -106,12 +106,48 @@ class WorkflowSourceTests(unittest.TestCase):
                 workflow = (root / ".github/workflows" / name).read_text()
                 self.assertRegex(
                     workflow,
-                    r"- name: Run tests\n        env:\n"
+                    r"- name: Run tests\n" + ("        id: suite\n" if name == "ci.yml" else "") +
+                    r"        env:\n"
                     r"(?: {10}[^\n]+\n)*"
                     r" {10}VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: ['\"]1['\"]\n"
                     r"(?: {10}[^\n]+\n)*"
-                    r" {8}run: bun test",
+                    r" {8}run: " + (re.escape("python3 -B scripts/pre_push_parts.py ci ${{ matrix.part }}")
+                                    if name == "ci.yml" else "bun test"),
                 )
+
+    def test_ci_requires_both_bun_parts(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = (root / ".github/workflows/ci.yml").read_text()
+        parts, gate = workflow.split("\n  bun:\n")[1].split("\n  swift:\n")[0].split("\n  test:\n")
+        self.assertIn("part: [1, 2]", parts)
+        self.assertIn("needs: [changes, bun]\n", gate)
+        self.assertIn("\n    if: ${{ always() }}\n", gate)
+        self.assertEqual(re.findall(r"bun-version: '([^']+)'", parts),
+                         re.findall(r"bun-version: '([^']+)'", gate))
+        for key in ("plan1", "plan2"):
+            self.assertIn("steps.suite.outputs." + key, parts)
+            self.assertIn("needs.bun.outputs." + key, gate)
+        command = gate.split("      - name: Require both validated Bun parts")[1].split("run: |\n")[1].splitlines()[0]
+        good = "a" * 64
+        for result, first, second in [("success", good, good), ("success", "", ""),
+                                      ("success", good, ""), ("success", "", good),
+                                      ("success", good, "b" * 64), ("skipped", good, good),
+                                      ("cancelled", good, good), ("failure", good, good)]:
+            with self.subTest(result=result, first=first, second=second):
+                code = subprocess.run(["bash", "-c", command],
+                                      env=dict(os.environ, RESULT=result, FIRST=first, SECOND=second)).returncode
+                self.assertEqual(code == 0, result == "success" and first == second == good)
+
+    def test_ci_runs_an_imported_test_file_before_its_importer(self):
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / "scripts"))
+        from pre_push_parts import ci_order
+        order = ci_order(str(p) for p in (root / "src/__tests__").glob("*.test.ts"))
+        pairs = [(str(root / "src/__tests__" / (name + ".ts")), p) for p in order
+                 for name in re.findall(r"from [\"']\./([\w-]+\.test)[\"']", Path(p).read_text())]
+        self.assertTrue(pairs)
+        for imported, importer in pairs:
+            self.assertLess(order.index(imported), order.index(importer))
 
     def test_missing_daemon_dependencies_skip_locally_but_fail_when_required(self):
         root = Path(__file__).resolve().parents[1]
