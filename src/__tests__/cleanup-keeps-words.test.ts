@@ -31,8 +31,8 @@ const literals = {
   "text edit": ["a small text edit", "that text edit"],
   quill: ["the quill", "a blue quill"],
   lantern: ["that lantern", "a brass lantern"],
-  symbol: ["a stray slash", "an extra semicolon", "the semicolon is wrong", "the missing hyphen",
-    "a leading underscore", "the trailing dot is blue", "a missing backslash", "the final asterisk"],
+  symbol: ["a stray slash here", "an extra semicolon", "the semicolon is wrong", "the missing hyphen",
+    "a leading underscore", "the trailing dot is blue", "a missing backslash there", "the final asterisk"],
 };
 
 function generate() {
@@ -86,6 +86,13 @@ const controls = [
   ["a dash b.", "A - b."],
   ["a hyphen b.", "A - b."],
   ["Use dash dash help.", "Use - - help."],
+  ["Add the final dash dash help flag.", "Add the final - - help flag."],
+  ["My test period Then stop.", "My test. Then stop."],
+  ["I ran the test period It passed.", "I ran the test. It passed."],
+  ["We had a long period Then stopped.", "We had a long. Then stopped."],
+  ["Use the same slash lantern again.", "Use the same /lantern again."],
+  ["The first slash quill failed.", "The first /quill failed."],
+  ["The last slash lantern.", "The last /lantern."],
   ['The word "twenty one" arrived.', 'The word "21" arrived.'],
   ["Amber dash violet.", "Amber - violet."],
   ["Colors colon violet.", "Colors: violet."],
@@ -126,6 +133,8 @@ for (const [raw, expected] of controls) {
 }
 
 for (const raw of [
+  "Remove a stray slash.", "The last slash is wrong.", "The missing backslash here matters.",
+  "It was my first time period I liked it.", "Trial period Ends today.", "Keep the period Then stop.",
   "The, comma, is wrong.", "The missing, dash, is wrong.", "We saw a, period, of rain.",
   "It took a period I remember.", "I saw a comma I missed.", "The missing dot moves.",
   "We waited for a period of time.", "The trial period ends today.", "Put a comma after it.",
@@ -133,6 +142,14 @@ for (const raw of [
 ]) {
   test("literal / " + raw, () => expect(applyRules(raw)).toBe(raw));
 }
+
+test("slash commands before dictionary lookup", () => {
+  expect(applyRules("Use the same slash lantern again.")).toBe("Use the same / lantern again.");
+  expect(applyRules("The first slash quill failed.")).toBe("The first / quill failed.");
+  expect(applyRules("the last slash lantern")).toBe("The last / lantern");
+  expect(applyRules("the last slash lantern", { aliases })).toBe("The last /lantern");
+  expect(applyRules("Use the same backslash folder again.")).toBe("Use the same \\ folder again.");
+});
 
 const vocabulary = testTmp("cleanup-vocabulary.json");
 writeFileSync(vocabulary, JSON.stringify({

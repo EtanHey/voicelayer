@@ -458,6 +458,11 @@ const NOUN_DETERMINERS_BEFORE = new Set([
 const MARK_STATE = /^(?:is|was|has|had|ends|starts|matters|begins|lasts|remains|seems|looks)$/u;
 const PERIOD_COMPOUND = /^(?:time|trial|grace|notice|waiting|reporting|rest|cooling|transition|billing|test)$/u;
 const MARK_MODIFIER = /^(?:missing|extra|stray|final|last|first|single|double|trailing|leading|em|en|longer|long|short|whole|same|quiet|certain|given|brief)$/u;
+function slashHasArgument(next: string): boolean {
+  return next !== "" && !MARK_STATE.test(next) && !NOUN_FOLLOWERS_AFTER.has(next) &&
+    !/^(?:and|or|that|which|here|there|before|after|by|as|but|without)$/u.test(next);
+}
+
 const MARK_PREPOSITION = /^(?:in|during|for|over|after|before|since|from|of)$/u;
 
 // A preposition or auxiliary verb immediately after means the same thing the
@@ -512,6 +517,11 @@ const COMMAND_REPLACEMENTS: Map<string, string> = new Map(
 const AMBIGUOUS_COMMAND_PHRASES: Set<string> = new Set(
   AMBIGUOUS_PUNCTUATION_MAP.map(([pattern]) => spokenPhraseOf(pattern)),
 );
+
+const SINGLE_MARK_NAMES = new Set([
+  ...[...COMMAND_REPLACEMENTS.keys()].filter(phrase => !phrase.includes(" ")),
+  ...ARITHMETIC_ONLY, "dot",
+]);
 
 // Longest first so "new paragraph" is not matched as "new" would be, and
 // "question mark" wins over any shorter overlap.
@@ -833,11 +843,22 @@ function isMetaMention(text: string, start: number, end: number): boolean {
     if (before === "a" && (BINARY_OPERATOR_COMMANDS.has(mark) ||
         /^(?:hyphen|underscore|asterisk|ampersand|caret|backslash)$/u.test(mark)) &&
         (isOperandToken(after) || BINARY_OPERATOR_COMMANDS.has(after))) return false;
+    const next = wordAfter(text, end);
+    if (SINGLE_MARK_NAMES.has(next)) return false;
     if (mark === "period" && /^[ \t\u2008-\u200A,]+of\b/iu.test(text.slice(end))) return true;
     const head = text.slice(0, start).replace(/[,\t \u2008-\u200A]+$/u, "");
     if (before && !/[.\r\n]$/u.test(head)) {
-      if (mark === "period" && PERIOD_COMPOUND.test(before)) return true;
       if (MARK_DETERMINERS.has(before)) return true;
+      // A capital after a compound or modifier can begin a new sentence.
+      // Leave sentence-initial compounds and the always-capitalized pronoun alone.
+      if (mark === "period" && (PERIOD_COMPOUND.test(before) || MARK_MODIFIER.test(before))) {
+        if (next !== "i" && /^\s+\p{Lu}/u.test(text.slice(end)) &&
+            /[\p{L}\p{N}][ \t\u2008-\u200A]+[a-z]+$/iu.test(head)) return false;
+        if (PERIOD_COMPOUND.test(before)) return true;
+      }
+      // A bare name after a described slash usually names a command or path.
+      if ((mark === "slash" || mark === "backslash") && MARK_MODIFIER.test(before) &&
+          slashHasArgument(next)) return false;
       if (before === "this" || before === "that" || MARK_MODIFIER.test(before)) {
         // Up to two modifiers, plus a preposition for "during that long period".
         const context = head.match(/(?:\b[a-z]+[, \t\u2008-\u200A]+){0,3}\b[a-z]+$/iu)?.[0]
@@ -975,6 +996,10 @@ function isSpokenAsNoun(text: string, start: number, end: number): boolean {
     if (ARITHMETIC_ONLY.has(command)) return true;
   }
 
+  // The legacy determiner list includes "last". It cannot shield a flag
+  // or the start of a path in "the last slash lantern".
+  if (before === "last" && SINGLE_MARK_NAMES.has(command) && SINGLE_MARK_NAMES.has(after)) return false;
+  if (before === "last" && command === "slash" && slashHasArgument(after)) return false;
   if (NOUN_DETERMINERS_BEFORE.has(before)) return true;
   if (NOUN_FOLLOWERS_AFTER.has(after)) return true;
   return false;
