@@ -10,15 +10,20 @@ import { testTmp } from "./setup/test-tmp";
 // stated written form. All other slots are literal, including marked fragments.
 const literals = {
   one: ["this one", "the other one", "the one I chose", "another one"],
-  two: ['the word "two"', "the two-tone cover"],
+  two: ['the word "two"', "the two-tone cover", 'the words "one" and "two"', "the word 'seven'",
+    'he said "two" twice', "the word two", "the words seven", "the word “three”"],
   first: ["the first draft", "our first sketch"],
   second: ["a second draft", "that second sketch"],
   "new line": ["its final new line", "an extra new line", "a trailing new line"],
   "new paragraph": ["the new paragraph", "an unwanted new paragraph"],
-  comma: ["the comma", "that comma", "a stray comma"],
-  period: ["that period", "the period", "a stray period"],
-  dash: ["our dash", "a dash", "a stray dash"],
-  colon: ["this colon", "the colon", "a stray colon"],
+  comma: ["the comma", "that comma is wrong", "a stray comma", "a comma separated list",
+    "a missing comma", "the last comma", "an extra comma", "a comma after", "another comma"],
+  period: ["in that period", "the period", "a stray period", "that period was quiet",
+    "a period of time", "the trial period", "a longer period", "the grace period is over",
+    "this period was brief", "each period has ended", "a quiet period for us", "the reporting period matters",
+    "the final period", "a very short period", "every period", "during this long period"],
+  dash: ["our dash", "a dash", "a stray dash", "a missing dash", "the em dash", "a single dash"],
+  colon: ["this colon", "the colon", "a stray colon", "a double colon"],
   quote: ["that quote", "the final quote"],
   uh: ['the syllable "uh"', "the UH logo", "the fragment uh…"],
   er: ['the syllable "er"', "the ER sign", "the fragment er…"],
@@ -26,6 +31,8 @@ const literals = {
   "text edit": ["a small text edit", "that text edit"],
   quill: ["the quill", "a blue quill"],
   lantern: ["that lantern", "a brass lantern"],
+  symbol: ["a stray slash", "an extra semicolon", "the semicolon is wrong", "the missing hyphen",
+    "a leading underscore", "the trailing dot is blue", "a missing backslash", "the final asterisk"],
 };
 
 function generate() {
@@ -69,6 +76,17 @@ const controls = [
   ["Amber new paragraph violet.", "Amber\n\nViolet."],
   ["Amber comma violet.", "Amber, violet."],
   ["Amber period violet.", "Amber. Violet."],
+  ["I want to do that period Then we stop.", "I want to do that. Then we stop."],
+  ["I like that comma but not now.", "I like that, but not now."],
+  ["Pick the number two now.", "Pick the number 2 now."],
+  ["Check a missing um comma here.", "Check a missing comma here."],
+  ["Check the um period again.", "Check the period again."],
+  ["The, um, missing comma stays.", "The missing comma stays."],
+  ["The, um, period ends.", "The period ends."],
+  ["a dash b.", "A - b."],
+  ["a hyphen b.", "A - b."],
+  ["Use dash dash help.", "Use - - help."],
+  ['The word "twenty one" arrived.', 'The word "21" arrived.'],
   ["Amber dash violet.", "Amber - violet."],
   ["Colors colon violet.", "Colors: violet."],
   ["Write double quote violet double quote now.", 'Write "violet" now.'],
@@ -87,27 +105,6 @@ const aliases = { "slash quill": "/quill", "slash lantern": "/lantern" };
 const words = (text: string) => text.toLowerCase().match(/[^\s\p{P}]+/gu) ?? [];
 
 function check(raw: string, expected: string, output: string) {
-  // Known losses on 890cfff60. Pin the entire broken result so both a repair
-  // and a second dropped word fail. These apply only to literal examples.
-  const known = [
-    ['the word "two"', 'the word "2"'],
-    ["the comma ", "the, "],
-    ["that comma ", "that, "],
-    ["a stray comma ", "a stray, "],
-    ["that period ", "that. "],
-    ["the period ", "the. "],
-    ["a stray period ", "a stray. "],
-    ["a stray dash ", "a stray - "],
-    ["a stray colon ", "a stray: "],
-  ] as const;
-  if (raw === expected) {
-    for (const [phrase, broken] of known) {
-      if (!raw.includes(phrase)) continue;
-      const observed = raw.replace(phrase, broken);
-      expect(output.toLowerCase(), "Known loss changed: " + raw).toBe(observed.toLowerCase());
-      return;
-    }
-  }
   const want = words(expected);
   const got = words(output);
   const i = want.findIndex((word, index) => word !== got[index]);
@@ -126,6 +123,15 @@ for (const { risk, raw } of rows) {
 }
 for (const [raw, expected] of controls) {
   test("control / " + raw, () => check(raw, expected, applyRules(raw, { aliases })));
+}
+
+for (const raw of [
+  "The, comma, is wrong.", "The missing, dash, is wrong.", "We saw a, period, of rain.",
+  "It took a period I remember.", "I saw a comma I missed.", "The missing dot moves.",
+  "We waited for a period of time.", "The trial period ends today.", "Put a comma after it.",
+  "Period of service matters.", "Reporting period ends today.", "That very long period was quiet.",
+]) {
+  test("literal / " + raw, () => expect(applyRules(raw)).toBe(raw));
 }
 
 const vocabulary = testTmp("cleanup-vocabulary.json");
