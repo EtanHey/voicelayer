@@ -23,8 +23,8 @@ const CARDS = [
     description: (
       <>
         <code className="font-mono text-xs text-accent">whisper.cpp</code>{" "}
-        large-v3-turbo runs entirely on your Mac. Sub-1.5s transcription, Hebrew
-        + English in the same sentence. No cloud, no API key, no latency.
+        and Parakeet run locally. Parakeet can fall back to Whisper.
+        If configured, Wispr Flow can send audio to the cloud for transcription.
       </>
     ),
   },
@@ -111,6 +111,13 @@ export function Features() {
             </motion.div>
           ))}
         </div>
+        <p className="mx-auto mt-6 max-w-[640px] text-center text-pretty text-sm text-text-secondary">
+          By default, VoiceLayer speaks with edge-tts, Microsoft&apos;s online
+          voice, so the text it speaks goes to Microsoft. A cloned Qwen3 voice
+          is made locally and keeps most of that text on your Mac. Even then,
+          depending on your settings, edge-tts may speak short announcements
+          or step in when the local voice is unavailable.
+        </p>
       </div>
     </section>
   );
