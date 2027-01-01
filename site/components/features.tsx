@@ -111,7 +111,7 @@ export function Features() {
             </motion.div>
           ))}
         </div>
-        <p className="mx-auto mt-6 max-w-[640px] text-center text-sm text-text-secondary">
+        <p className="mx-auto mt-6 max-w-[640px] text-center text-pretty text-sm text-text-secondary">
           By default, VoiceLayer speaks with edge-tts, Microsoft&apos;s online
           voice, so the text it speaks goes to Microsoft. A cloned Qwen3 voice
           is made locally and keeps most of that text on your Mac. Even then,

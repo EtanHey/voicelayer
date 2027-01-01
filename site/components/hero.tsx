@@ -51,7 +51,7 @@ export function Hero() {
           Claude Code, Cursor, and every MCP client. Press F6. Speak. Ship.
         </p>
 
-        <p className="text-[13px] text-text-dim tracking-[0.06em] uppercase mb-10 hero-fade hero-fade-d1">
+        <p className="text-[13px] text-text-dim tracking-[0.06em] uppercase text-balance mb-10 hero-fade hero-fade-d1">
           open source &middot; local and cloud voice options
         </p>
 
