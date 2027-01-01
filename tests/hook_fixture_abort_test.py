@@ -375,6 +375,19 @@ class SupervisorCompletion(unittest.TestCase):
                         self.assertIsNone(child.poll())
                         self.assertAlmostEqual(elapsed, 2, delta=0.05)
 
+    def assert_live_canary(self, read, seconds=5):
+        # The exec error pipe can close before Linux fills in mm->env_end.
+        self.assertTrue(wait(lambda: b'HOOK_EXIT_CANARY=1' in read().split(b'\0'), seconds),
+                        f'live child did not expose HOOK_EXIT_CANARY=1 within {seconds}s')
+
+    def test_live_canary_waits_for_exec(self):
+        samples = iter([b'', b'HOOK_EXIT_CANARY=1\0'])
+        self.assert_live_canary(lambda: next(samples))
+
+    def test_live_canary_requires_exact_entry_before_deadline(self):
+        with self.assertRaisesRegex(AssertionError, 'live child did not expose'):
+            self.assert_live_canary(lambda: b'HOOK_EXIT_CANARY=10\0', seconds=.01)
+
     @unittest.skipUnless(sys.platform.startswith('linux'), 'requires native /proc exit semantics')
     def test_linux_native_zombie_environ_is_unavailable_identity(self):
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
@@ -390,7 +403,7 @@ class SupervisorCompletion(unittest.TestCase):
                 os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
             return data
         try:
-            self.assertIn(b'HOOK_EXIT_CANARY=1', read_bytes(Path('/proc') / str(child.pid) / 'environ'))
+            self.assert_live_canary((Path('/proc') / str(child.pid) / 'environ').read_bytes)
             with patch.object(Path, 'read_bytes', exit_after_cmdline):
                 self.assertIsNone(supervisor.process_identity(child.pid))
         finally:

@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { TTS_DEFAULTS } from "../tts-settings";
+import { sourceFiles } from "./setup/source-files";
 
 const root = new URL("../../", import.meta.url).pathname;
 const read = (path: string) => readFileSync(root + path, "utf8");
-const SITE = [...new Bun.Glob("site/**/*.tsx").scanSync({ cwd: root })].filter(page => !/\/(?:node_modules|\.next)\//.test(page));
-const PAGES = ["README.md", "package.json", "server.json", "landing/index.html", ...SITE, ...new Bun.Glob("docs/**/*.md").scanSync({ cwd: root })];
+const SITE = [...sourceFiles(root, "site", false)].filter(page => page.endsWith(".tsx"));
+const DOCS = [...sourceFiles(root, "docs", false)].filter(page => page.endsWith(".md"));
+const PAGES = ["README.md", "package.json", "server.json", "landing/index.html", ...SITE, ...DOCS];
 // Markup wraps a sentence over several lines or splits it with inline tags, so a claim is matched on its words.
 const words = (text: string) => text.replace(/<[^<>]*>|\{"\s*"\}|&nbsp;/g, " ").replace(/\s+/g, " ");
 const LOCAL_ONLY =

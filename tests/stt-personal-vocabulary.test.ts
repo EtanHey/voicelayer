@@ -26,6 +26,7 @@ describe("personal vocabulary boundary", () => {
     function visit(root: string) {
       const files = /\.(swift|sh|md)$/.test(root) ? [{ name: "", isDirectory: () => false, isFile: () => true }] : readdirSync(root, { withFileTypes: true });
       for (const file of files) {
+        if (file.isDirectory() && file.name === "node_modules") continue;
         const path = file.name ? join(root, file.name) : root;
         if (file.isDirectory()) visit(path);
         else if (file.isFile() && /\.(ts|py|sh|json|jsonl|swift|md|plist)$/.test(path)) {
