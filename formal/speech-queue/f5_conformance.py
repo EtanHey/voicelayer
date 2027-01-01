@@ -88,15 +88,42 @@ def capture_cases(run):
     return path
 
 
+def replay_daemon():
+    """Each Bun preload owns its sockets and scratch files. Join only complete, ordered wires."""
+    import os
+    import subprocess
+    import tempfile
+    command = ["bun", "test", "src/__tests__/tts-long-read-runtime.test.ts"]
+    output = Path(os.environ["VOICELAYER_F5_DAEMON_WIRE"])
+    count = len(json.loads(Path(os.environ["VOICELAYER_F5_CASES"]).read_text()))
+    with tempfile.TemporaryDirectory(dir=output.parent) as directory:
+        paths = [Path(directory) / half for half in ("first", "second")]
+        def launch(path, args):
+            return subprocess.Popen(args, env={**os.environ, "VOICELAYER_F5_HALF": path.name,
+                                               "VOICELAYER_F5_DAEMON_WIRE": str(path)})
+        # Stay in the supervisor's process group. Only the first Bun runs the other tests.
+        with launch(paths[0], command) as first, launch(paths[1], [*command, "-t", "TLC F5 native command projection"]) as second:
+            codes = [first.wait(), second.wait()]
+            if any(codes):
+                raise SystemExit(f"F5 daemon replay failed: {codes}")
+        parts = [path.read_bytes() for path in paths]
+        rows = [row for part in parts for row in json.loads(part)]
+        if [row["requestID"] for row in rows] != [f"owner-{i}" for i in range(count)]:
+            raise ValueError("Incomplete or unordered F5 daemon replay")
+        output.write_bytes(b"[" + b",".join(part[1:-1] for part in parts if part != b"[]") + b"]")
+        print(f"Replayed {count} TLC F5 native command scenarios across two isolated processes", flush=True)
+
+
 def check_f5_runtime(run, runner):
     import os
+    import sys
     root = Path(__file__).resolve().parents[2]
     cases = capture_cases(run)
     env = {**os.environ, "VOICELAYER_F5_CASES": str(cases), "VOICELAYER_F5_WIRE": str(run / "f5-wire.json")}
     daemon_wire = run / "f5-daemon-wire.json"
     commands = [
         (["swift", "test", "--package-path", "flow-bar", "--scratch-path", ".build.noindex/swift", "--filter", "F5PauseConformanceTests|VoiceBarCommandRouterTests.testRealGestureStartsN6AfterALockedTakeBeginsTranscribing|PlaybackPauseTests.testPreparingPauseOwnerIsControllableBeforeAFirstChunkExists"], "f5-swift.log"),
-        (["bun", "test", "src/__tests__/tts-long-read-runtime.test.ts"], "f5-daemon.log"),
+        ([sys.executable, "-B", __file__], "f5-daemon.log"),
         (["bun", "test", "src/__tests__/tts-pause.test.ts"], "f5-settlement.log"),
         (["bun", "test", "src/__tests__/socket-handlers-idempotency.test.ts", "src/__tests__/socket-residency.test.ts", "src/__tests__/whisper-residency.test.ts", "src/__tests__/update-gate-round1.test.ts", "src/__tests__/error-recovery.test.ts", "src/__tests__/click2-groundwork.test.ts", "src/__tests__/recording-review-regressions.test.ts", "src/__tests__/test-safety-lifecycle.test.ts", "src/__tests__/mcp-handler.test.ts", "src/__tests__/pause-ask.test.ts", "src/__tests__/update-gate-installer-participant.test.ts", "src/__tests__/update-gate-installer-short-holder.test.ts"], "f5-socket-idempotency.log"),
     ]
@@ -219,3 +246,7 @@ def check_clone_resume_runtime(run, runner):
     (run / "f5-clone-mutants.json").write_text(json.dumps(dict(clone_scenarios=len(rows),
         expected_resumes=sum(row["resumes"] for row in rows), mutants=results), indent=2) + "\n")
     print("PASS: 48 clone scenarios (16 gap/window, 32 interior/boundary); 30 native resumes; two daemon/native mutants and next-player native mutant FAIL", flush=True)
+
+
+if __name__ == "__main__":
+    replay_daemon()

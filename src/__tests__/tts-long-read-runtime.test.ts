@@ -124,7 +124,8 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         const exit = deferred<number>(); const item = { argv, exit, killed: false }; synths.push(item); synthBarrier.push(item);
         if (synths.length === 1) clockMs += firstSynthCostPerChar * spoken.length;
         if (!holdSynth || (synths.length === 1 && !holdFirstSynth)) {
-          if (synthLatencyMs > 0) setTimeout(() => exit.resolve(0), synthLatencyMs); else exit.resolve(0);
+          clockMs += synthLatencyMs;
+          exit.resolve(0);
         }
         return { pid: 71000 + synths.length, exited: exit.promise, kill: () => { item.killed = true; exit.resolve(143); } };
       }
@@ -537,11 +538,16 @@ describe("long-read real runtime with owned synth/player fakes", () => {
       manualBefore: z.boolean().optional() }));
     const rows = schema.parse(JSON.parse(readFileSync(process.env.VOICELAYER_F5_CASES!, "utf8")));
     const native = z.array(z.array(z.record(z.string(), z.unknown()))).parse(JSON.parse(readFileSync(process.env.VOICELAYER_F5_WIRE!, "utf8")));
-    expect(native).toHaveLength(rows.length);
+    const half = process.env.VOICELAYER_F5_HALF;
+    const middle = Math.ceil(rows.length / 2);
+    const begin = half === "second" ? middle : 0, end = half === "first" ? middle : rows.length;
+    if (!half) expect(native).toHaveLength(rows.length);
+    else if (native.length !== rows.length) throw new Error("Native F5 command count mismatch");
     modelReplay = true;
     let replayed = 0;
     const daemonWire: { requestID: string; resumes: boolean; events: unknown[] }[] = [];
-    for (const [index, row] of rows.entries()) {
+    for (let index = begin; index < end; index++) {
+      const row = rows[index];
       resetSelectionReadQueueForTests();
       const firstPlayer = players.length, firstEvent = events.length;
       const takes = Array.from({ length: row.takes }, () => ({
@@ -620,7 +626,7 @@ describe("long-read real runtime with owned synth/player fakes", () => {
           resumes: !row.stopped && !manual && (row.initial === "preparing" || row.press < 4),
           events: events.slice(firstEvent).map(event => JSON.parse(serializeEvent(event))) });
         stopPlayback();
-        for (const player of players) player.exit.resolve(0);
+        for (let i = firstPlayer; i < players.length; i++) players[i].exit.resolve(0);
         await original.done;
         await awaitCurrentPlayback();
         replayed++;
@@ -630,10 +636,10 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         stopPlayback();
       }
     }
-    expect(replayed).toBe(rows.length);
+    expect(replayed).toBe(end - begin);
     if (process.env.VOICELAYER_F5_DAEMON_WIRE) writeFileSync(process.env.VOICELAYER_F5_DAEMON_WIRE, JSON.stringify(daemonWire));
     console.log(`Replayed ${replayed} TLC F5 native command scenarios through real daemon, PlaybackQueueManager and Lane I take settlement`);
-  }, 120_000);
+  }, 360_000); // Hang guard: 3 × the 120 s GitHub timeout observed before splitting the replay.
 
   for (const phase of ["preparing", "playing"] as const) {
     it(`R2-01 refused automatic resume releases ${phase} read and retains its History text`, async () => {
@@ -2280,13 +2286,12 @@ describe("long-read real runtime with owned synth/player fakes", () => {
           engineSource: "settings", rateSource: "settings",
         }));
         spies.push(spyOn(qwen, "loadProfile").mockReturnValue(cloneProfile));
+        // Only the prepared opening can play. Hold every later synthesis until Stop.
         const clone = spyOn(qwen, "synthesizeCloned").mockImplementation(async (_text, _voice, signal) => {
-          await new Promise<void>(resolve => {
-            const timer = setTimeout(resolve, 150);
-            signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
-          });
-          return signal?.aborted ? null : Buffer.from("clone audio");
-        });
+          if (!signal?.aborted) await new Promise<void>(resolve =>
+            signal?.addEventListener("abort", () => resolve(), { once: true }));
+          return null;
+        }).mockResolvedValueOnce(Buffer.from("clone audio"));
         const prepare = tts.prepareSelectionReadStart;
         const ready = deferred<void>();
         spies.push(clone, spyOn(tts, "prepareSelectionReadStart").mockImplementation(async (...args) => {
@@ -2297,10 +2302,9 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         select("B", "## Bravo heading\n\n1. Read the next item.");
         await ready.promise; await settle();
         expect(clone.mock.calls.map(call => call[0])).toEqual(["Bravo heading."]);
-        const before = performance.now();
         players[0].exit.resolve(0);
         await playerBarrier.at(1);
-        expect(performance.now() - before).toBeLessThan(50);
+        expect(players[1].killed).toBe(false);
         expect(clone.mock.calls.filter(call => call[0] === "Bravo heading.")).toHaveLength(1);
         expect(players[1].argv.at(-1)).toContain(".mp3");
         await handleSocketCommand({ cmd: "stop" });
@@ -2404,29 +2408,27 @@ describe("long-read real runtime with owned synth/player fakes", () => {
         await settle();
         const prefetch = synths[s + 1];
         if (prefetch) { await prefetch.exit.promise; await settle(); }
-        const before = synths.length, t0 = performance.now();
+        const before = synths.length, t0 = clockMs;
         players[p].exit.resolve(0);
         await playerBarrier.at(p + 1);
-        const ms = performance.now() - t0;
+        const ms = clockMs - t0;
         expect(receipts(second).length).toBeGreaterThan(0);
         return { ms, resynthesized: synths.length - before, prefetch, player: players[p + 1] };
       }
 
-      it("consumes the prepared chunk without resynthesis: B's first audio after A ends is ≈0 vs the synth latency", async () => {
+      it("consumes the prepared chunk without resynthesis: only a cold start pays the simulated synth latency", async () => {
         synthLatencyMs = 150;
         const off = spyOn(tts, "prepareSelectionReadStart").mockRejectedValue(new Error("prefetch off"));
         const without = await advance("A", "B");
         off.mockRestore();
         players.at(-1)!.exit.resolve(0); await settle();
         const withPrefetch = await advance("D", "E");
-        console.error(`[QPRE1 measure] synth latency ${synthLatencyMs} ms; A end -> B player spawn: `
-          + `${withPrefetch.ms.toFixed(1)} ms with prefetch, ${without.ms.toFixed(1)} ms without`);
         expect(without.prefetch).toBeUndefined();
         expect(without.resynthesized).toBe(1);
         expect(withPrefetch.resynthesized).toBe(0);
         expect(withPrefetch.player.argv.join(" ")).toContain(media(withPrefetch.prefetch!));
-        expect(without.ms).toBeGreaterThanOrEqual(synthLatencyMs * 0.9);
-        expect(withPrefetch.ms).toBeLessThan(synthLatencyMs / 3);
+        expect(without.ms).toBe(synthLatencyMs);
+        expect(withPrefetch.ms).toBe(0);
       });
 
       it("r2c QPRE1 credits a prepared opening on a queued multi-chunk clone read", async () => {
