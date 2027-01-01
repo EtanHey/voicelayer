@@ -128,7 +128,8 @@ test("guard discovery follows package roots and includes colocated tests plus he
   try {
     writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "bun test ./src ./tests ./site ./extra" } }));
     const files = ["src/feature.test.ts", "src/feature.spec.tsx", "site/view.test.js", "extra/new.spec.mjs",
-      "src/__tests__/setup/helper.ts", "tests/helper.ts", "src/runtime.ts", "site/app.js", "unlisted/hidden.test.ts"];
+      "src/__tests__/setup/helper.ts", "tests/helper.ts", "src/runtime.ts", "site/app.js", "unlisted/hidden.test.ts",
+      "site/node_modules/x/y.test.js", "tests/nested/node_modules/x/helper.ts"];
     for (const file of files) {
       mkdirSync(join(root, file, ".."), { recursive: true });
       writeFileSync(join(root, file), "");
