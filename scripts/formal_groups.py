@@ -250,21 +250,25 @@ def side_by_side(model, limit):
                 raise SystemExit(1 if failed else 128 + stopped[0])
             show()
             time.sleep(0.05)
-        if stopped:
-            raise SystemExit(128 + stopped[0])
     finally:
         stop([child for child, _, _ in running.values()])
+        # Held back meanwhile, a signal is either noted in `stopped` or ends this process afterwards.
+        signal.pthread_sigmask(signal.SIG_BLOCK, previous)
         for number, handler in previous.items():
             signal.signal(number, handler)
-    # Count what the runner itself said, not what was started here.
-    verdicts = Counter(found for _, text in outputs.values()
-                       for found in re.findall(rf"^{re.escape(model)}/(\S+): (PASS|EXPECTED_FAIL)\b", text, re.M))
-    expected = Counter((name, "EXPECTED_FAIL" if row["target"] else "PASS")
-                       for name, row in manifest["checks"].items())
-    if verdicts != expected:
-        listed = lambda rows: ", ".join(f"{name} {verdict}" for name, verdict in rows.elements()) or "none"
-        raise ValueError(f"{model}: missing verdicts: {listed(expected - verdicts)}; "
-                         f"doubled or unknown: {listed(verdicts - expected)}")
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, previous)
+    if stopped:
+        raise SystemExit(128 + stopped[0])
+    # Each call must itself have printed its own verdict, and nothing else.
+    said = {name: re.findall(r"^([\w-]+/\S+): (PASS|EXPECTED_FAIL)\b", text, re.M)
+            for name, (_, text) in outputs.items()}
+    expected = {name: [(f"{model}/{name}", "EXPECTED_FAIL" if row["target"] else "PASS")]
+                for name, row in manifest["checks"].items()}
+    if said != expected:
+        listed = lambda rows: ", ".join(" ".join(row) for row in rows or []) or "nothing"
+        raise ValueError("Wrong verdicts: " + "; ".join(
+            f"call {name} printed {listed(said.get(name))}, expected {listed(expected.get(name))}"
+            for name in {**expected, **said} if said.get(name) != expected.get(name)))
     after = inputs(directory)
     changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
     if changed:

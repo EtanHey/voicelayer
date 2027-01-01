@@ -66,36 +66,46 @@ NAMES = ["Short", "MutSafe", "Long", "New", "Middle"]
 SECONDS = {"Long": 50, "Middle": 20, "MutSafe": 2, "Short": 1}
 
 WRAPPER = "scripts/formal_groups.py"
-# name: (file, text, replacement, the tests it must break)
+GREEN = r"'checked=press-recorder\\n' != ''"
+# name: (file, text, replacement, the tests it must break, what each failure must say)
 FAULTS = {
     "print-as-started": (WRAPPER, "= {}, {}, list(names)", "= {}, {}, list(waiting)",
-                         ["test_every_check_runs_once_and_prints_in_manifest_order"]),
+                         ["test_every_check_runs_once_and_prints_in_manifest_order"], "Lists differ: .'New'"),
     "longest-last": (WRAPPER, "-seconds.get(name, math.inf)", "seconds.get(name, 0)",
-                     ["test_longest_first_and_unknown_counts_as_long"]),
-    "no-limit": (WRAPPER, "len(running) < limit and ", "", ["test_never_more_together_than_allowed"]),
-    "trust-exit-0": (WRAPPER, "if verdicts != expected:", "if False:",
-                     ["test_missing_doubled_unknown_or_wrong_verdict"]),
-    "only-look-for-missing": (WRAPPER, "if verdicts != expected:", "if expected - verdicts:",
-                              ["test_missing_doubled_unknown_or_wrong_verdict"]),
-    "only-look-for-extra": (WRAPPER, "if verdicts != expected:", "if verdicts - expected:",
-                            ["test_missing_doubled_unknown_or_wrong_verdict"]),
+                     ["test_longest_first_and_unknown_counts_as_long"], "Lists differ: .'New', 'Short'"),
+    "no-limit": (WRAPPER, "len(running) < limit and ", "", ["test_never_more_together_than_allowed"], "[345] != 2"),
+    "trust-exit-0": (WRAPPER, "if said != expected:", "if False:",
+                     ["test_missing_doubled_unknown_or_wrong_verdict", "test_verdict_from_another_call"], GREEN),
+    "only-look-for-missing": (WRAPPER, "if said != expected:",
+                              "if any(row[0] not in said[name] for name, row in expected.items()):",
+                              ["test_missing_doubled_unknown_or_wrong_verdict"], GREEN),
+    "only-look-for-extra": (WRAPPER, "if said != expected:",
+                            "if any(set(rows) - set(expected[name]) for name, rows in said.items()):",
+                            ["test_missing_doubled_unknown_or_wrong_verdict"], GREEN),
+    "forget-the-caller": (WRAPPER, "if said != expected:",
+                          "if sorted(sum(said.values(), [])) != sorted(sum(expected.values(), [])):",
+                          ["test_verdict_from_another_call"], GREEN),
     "overlook-failure": (WRAPPER, "                if child.returncode:", "                if False:",
                          ["test_failing_check_is_named_and_stops_the_rest",
-                          "test_hanging_check_ends_at_its_own_limit"]),
+                          "test_hanging_check_ends_at_its_own_limit"], "did not end|'press-recorder: failed: Middle' not found"),
     "leave-children": (WRAPPER, "        stop([child for child, _, _ in running.values()])\n", "",
                        ["test_failing_check_is_named_and_stops_the_rest",
-                        "test_cancelled_run_leaves_nothing_behind"]),
+                        "test_cancelled_run_leaves_nothing_behind"], "ProcessLookupError not raised"),
     "cancelled-is-green": (WRAPPER, "SystemExit(1 if failed else 128 + stopped[0])", "SystemExit(0)",
-                           ["test_cancelled_run_leaves_nothing_behind"]),
+                           ["test_cancelled_run_leaves_nothing_behind"], "True != False"),
+    "swallow-late-cancel": (WRAPPER, "    if stopped:\n        raise", "    if False:\n        raise",
+                            ["test_cancelled_during_the_last_cleanup"], GREEN),
     "leave-orphaned-java": (WRAPPER, "os.killpg(child.pid, signal.SIGKILL)", "pass",
-                            ["test_java_of_a_killed_runner_is_ended"]),
-    "ignore-changed-input": (WRAPPER, "if changed:", "if False:", ["test_input_changed_between_checks"]),
-    "accept-no-checks": (WRAPPER, "if not names:", "if False:", ["test_empty_or_repeating_manifest"]),
-    "accept-repeated-name": (WRAPPER, ", object_pairs_hook=unique", "", ["test_empty_or_repeating_manifest"]),
+                            ["test_java_of_a_killed_runner_is_ended"], "java is still running"),
+    "ignore-changed-input": (WRAPPER, "if changed:", "if False:", ["test_input_changed_between_checks"], GREEN),
+    "accept-no-checks": (WRAPPER, "if not names:", "if False:", ["test_empty_or_repeating_manifest"], GREEN),
+    "accept-repeated-name": (WRAPPER, ", object_pairs_hook=unique", "", ["test_empty_or_repeating_manifest"], GREEN),
     "skip-more-of-check-sh": (WRAPPER, "!= WHOLE_RUN.format(model=model)", "== None",
-                              ["test_check_sh_that_does_more"]),
+                              ["test_check_sh_that_does_more"], GREEN),
+    "not-wired-in": (WRAPPER, "limit = at_once(model)", "limit = 0", ["test_check_chooses_by_platform_and_cores"],
+                     "checks ran, 2 at a time' not found"),
     "runner-without-limit": ("formal/check-model.py", "timeout=timeout, ", "",
-                             ["test_hanging_check_ends_at_its_own_limit"]),
+                             ["test_hanging_check_ends_at_its_own_limit"], "did not end"),
 }
 
 
@@ -201,7 +211,7 @@ class SideBySide(unittest.TestCase):
         shutil.copyfile(SCRIPT, self.root / WRAPPER)
         (self.root / "scripts/press-recorder-seconds.json").write_text(json.dumps(SECONDS))
         if self.fault:
-            file, before, after, _ = FAULTS[self.fault]
+            file, before, after = FAULTS[self.fault][:3]
             source = (self.root / file).read_text()
             assert source.count(before) == 1, f"Fault anchor drift: {self.fault}"
             (self.root / file).write_text(source.replace(before, after))
@@ -230,9 +240,12 @@ class SideBySide(unittest.TestCase):
     def fake_runner(self):
         (self.root / "formal/check-model.py").write_text(FAKE_RUNNER)
 
-    def start(self, limit=4, **env):
-        code = ("import sys; sys.path.insert(0, 'scripts'); import formal_groups as groups; "
-                f"groups.at_once = lambda model: {limit}; groups.check('{MODEL}')")
+    def start(self, limit=4, platform=None, **env):
+        # With a platform, check() chooses by itself. The modules it needs are loaded as on this one.
+        code = ("import os, subprocess, sys, tempfile; sys.path.insert(0, 'scripts'); "
+                + (f"sys.platform = '{platform}'; os.cpu_count = lambda: 2; import formal_groups as groups; " if platform
+                   else f"import formal_groups as groups; groups.at_once = lambda model: {limit}; ")
+                + f"groups.check('{MODEL}')")
         child = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=self.root, env={**self.env, **env},
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         self.addCleanup(self.end, child)
@@ -295,13 +308,24 @@ class SideBySide(unittest.TestCase):
 
     def test_missing_doubled_unknown_or_wrong_verdict(self):
         self.fake_runner()
-        for said, expected in (([], "missing verdicts: Long PASS; doubled or unknown: none"),
-                               (["Long: PASS", "Long: PASS"], "missing verdicts: none; doubled or unknown: Long PASS"),
-                               (["Long: PASS", "Other: PASS"], "missing verdicts: none; doubled or unknown: Other PASS"),
-                               (["Long: EXPECTED_FAIL"], "missing verdicts: Long PASS; doubled or unknown: Long EXPECTED")):
+        long = f"{MODEL}/Long PASS"
+        for said, printed in (([], "nothing"), (["Long: PASS", "Long: PASS"], f"{long}, {long}"),
+                              (["Long: PASS", "Other: PASS"], f"{long}, {MODEL}/Other PASS"),
+                              (["Long: EXPECTED_FAIL"], f"{MODEL}/Long EXPECTED_FAIL")):
             with self.subTest(said=said):
-                self.assertIn(expected, self.finish(self.start(SAYS=json.dumps({"Long": said}))))
+                self.assertIn(f"Wrong verdicts: call Long printed {printed}, expected {long}\n",
+                              self.finish(self.start(SAYS=json.dumps({"Long": said}))))
         self.finish(self.start(), green=True)
+
+    def test_verdict_from_another_call(self):
+        self.fake_runner()
+        new, long = f"{MODEL}/New PASS", f"{MODEL}/Long PASS"
+        for said, in_long, in_new in (({"Long": ["New: PASS"], "New": ["Long: PASS"]}, new, long),
+                                      ({"Long": ["Long: PASS", "New: PASS"], "New": []}, f"{long}, {new}", "nothing")):
+            with self.subTest(said=said):
+                self.assertIn(f"Wrong verdicts: call Long printed {in_long}, expected {long}; "
+                              f"call New printed {in_new}, expected {new}\n",
+                              self.finish(self.start(SAYS=json.dumps(said))))
 
     def test_failing_check_is_named_and_stops_the_rest(self):
         child = self.start(limit=2, HANG="New", SLOW="Long", BREAK="Long")
@@ -336,6 +360,27 @@ class SideBySide(unittest.TestCase):
                 self.nothing_left(left)
                 for path in self.control.glob("running-*"):
                     path.unlink()
+
+    def test_cancelled_during_the_last_cleanup(self):
+        """Every check has finished, and the signal comes just before the handlers are put back."""
+        self.fake_runner()
+        wrapper = self.root / WRAPPER
+        source, moment = wrapper.read_text(), "        signal.pthread_sigmask(signal.SIG_BLOCK, previous)\n"
+        self.assertEqual(source.count(moment), 1)
+        for number in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=number):
+                wrapper.write_text(source.replace(moment, f"        os.kill(os.getpid(), {int(number)})\n" + moment))
+                child = self.start()
+                output = self.finish(child)
+                self.assertEqual(child.returncode, 128 + number)
+                self.assertEqual(re.findall(r"^--- (\w+)", output, re.M), NAMES)
+
+    def test_check_chooses_by_platform_and_cores(self):
+        self.assertIn("checks ran, 2 at a time", self.finish(self.start(platform="linux"), green=True))
+        (self.control / "out").unlink()
+        output = self.finish(self.start(platform="darwin"), green=True)
+        self.assertNotIn("at a time", output)
+        self.assertEqual(self.started()[len(NAMES):], NAMES)
 
     def test_java_of_a_killed_runner_is_ended(self):
         child = self.start(limit=1, HANG="New")
@@ -395,6 +440,7 @@ class PlantedFaults(unittest.TestCase):
                 with self.subTest(fault=fault, test=test):
                     self.assertEqual(result.errors, [])
                     self.assertTrue(result.failures, "not caught")
+                    self.assertRegex(result.failures[0][1], FAULTS[fault][4])
                     print(f"caught {fault}: {result.failures[0][1].strip().splitlines()[-1][:150]}", flush=True)
 
 
