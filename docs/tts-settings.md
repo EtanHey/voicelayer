@@ -1,5 +1,10 @@
 # Speech settings (daemon core)
 
+Edge is Microsoft's online speech service. VoiceLayer sends the text to Microsoft
+when Edge speaks it. A cloned voice synthesizes speech locally, but a missing
+profile or synthesis failure can still trigger an Edge fallback. Set
+`QA_VOICE_TTS_REQUIRE_CLONE=1` to require local clone synthesis.
+
 Personal pronunciations live only in
 `~/.local/state/voicelayer/tts-pronunciations.json`, a JSON map of exact terms to
 spoken text. `VOICELAYER_STATE_DIR` replaces the state directory, including in

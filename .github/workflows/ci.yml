@@ -54,9 +54,9 @@ jobs:
     # GitHub writes it, not our code. After the merge, the same job on main looks up that PR run
     # (scripts/main_tree_proven.py, taken from main BEFORE the merge) and answers proven=true only
     # if it tested exactly the files now on main, green, with this same workflow file. No answer
-    # means everything runs. On a PR it decides nothing. Same text in ci, formal and e2e-2.4.
+    # means everything runs. On a PR it decides nothing. Main needs the current Mac image.
     name: Tested commit ${{ github.sha }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event_name == 'push' && 'macos-26' || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -78,6 +78,23 @@ jobs:
           ref: ${{ github.event.before }}
           path: .trusted
           persist-credentials: false
+      - name: Identify main toolchain
+        id: tools
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        shell: bash
+        run: |
+          : "${ImageOS:?}" "${ImageVersion:?}"
+          {
+            printf '%s\n' "$ImageOS" "$ImageVersion"
+            uname -m
+            sw_vers
+            xcode-select -p
+            xcodebuild -version
+            xcrun --sdk macosx --show-sdk-build-version
+            swift --version
+          } > "$RUNNER_TEMP/release-tools"
+          shasum -a 256 "$RUNNER_TEMP/release-tools" | awk '{print "digest=" $1}' >> "$GITHUB_OUTPUT"
       - name: Did the PR's own run test exactly these files?
         id: decide
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -85,6 +102,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BEFORE_SHA: ${{ github.event.before }}
+          SWIFT_TOOLCHAIN_DIGEST: ${{ steps.tools.outcome == 'success' && steps.tools.outputs.digest || '' }}
         run: python3 -I -B .trusted/scripts/main_tree_proven.py --before "$BEFORE_SHA" --github-output "$GITHUB_OUTPUT"
 
   docs-local-guard:

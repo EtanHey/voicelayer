@@ -167,7 +167,14 @@ def main(argv: list[str]) -> int:
         prefix, workflow = f"{os.environ['GITHUB_REPOSITORY']}/", os.environ["GITHUB_WORKFLOW_REF"].split("@")[0]
         if not workflow.startswith(prefix):
             raise Refuse(f"unexpected workflow {workflow}")
-        reason = prove(workflow[len(prefix):], os.environ["GITHUB_SHA"], args.before)
+        path = workflow[len(prefix):]
+        steps = ()
+        if path == ".github/workflows/ci.yml":
+            digest = os.environ.get("SWIFT_TOOLCHAIN_DIGEST", "")
+            if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise Refuse("unknown Swift toolchain on main")
+            steps = (f"Release toolchain {digest}",)
+        reason = prove(path, os.environ["GITHUB_SHA"], args.before, swift_steps=steps)
     except Exception as why:  # noqa: BLE001 - whatever went wrong, the answer is "run the tests"
         print(f"::notice title=FULL RUN ON MAIN::{type(why).__name__}: {why}")
         return 1

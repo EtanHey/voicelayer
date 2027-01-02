@@ -1,8 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { closeSync, openSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, copyFileSync, rmdirSync, unlinkSync } from "node:fs";
+import { dlopen, FFIType } from "bun:ffi";
 import { join, resolve } from "node:path";
 import { homedir, loadavg } from "node:os";
 import { execFileSync } from "node:child_process";
 import { corpus, type Clip } from "./dictation-corpus";
+import { benchHomes } from "./bench-homes";
 import type { Probe } from "./dictation-prefix-probe";
 import { readRound, report } from "./dictation-report";
 import { buildReceipt, groupOf, identityDigest, modelIdentity, passLoads, passPlan, passesNeeded, readPass, ROW, type RealtimeSettings } from "./dictation-realtime";
@@ -10,6 +12,7 @@ import { buildReceipt, groupOf, identityDigest, modelIdentity, passLoads, passPl
 const project = resolve(import.meta.dir, "..");
 const root = join(project, ".build.noindex");
 const reports = join(project, "docs.local/p1-bench/results");
+let homes: ReturnType<typeof benchHomes>;
 
 function health() {
   const status = execFileSync("curl", ["-q", "-s", "-o", "/dev/null", "-w", "%{http_code}", "http://127.0.0.1:8880/health"]).toString();
@@ -48,13 +51,13 @@ export function isolatedWorker(prefix: string, extra: Record<string, string> = {
 }
 
 async function measure(clips: Clip[], directory: string, round: number, start: number, prefix: boolean, probe?: Probe) {
-  const { home, env } = isolatedWorker("dictation-pass-");
+  const { home, env } = isolatedWorker("dictation-pass-", {}, { createHome: homes.create });
   writeFileSync(join(home, "task.json"), JSON.stringify({ clips, directory, round, start, prefix, probe }));
   // Allowlist only. No user tokens, live paths, dotenv, personal vocabulary or commands.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e", 'import {arm} from "./scripts/dictation-arm"; await arm()'], {
-    cwd: project, stdout: "inherit", stderr: "inherit", env,
+    cwd: project, stdin: homes.writer(home), stdout: "inherit", stderr: "inherit", env,
   });
-  await supervise(child);
+  try { await supervise(child); } finally { homes.cleanup(); }
 }
 
 export async function supervise(child: ReturnType<typeof Bun.spawn>) {
@@ -104,7 +107,7 @@ function closureState() {
 // is marked incomplete and the row never counts it. `--receipt` copies a complete receipt from
 // a clean checkout into ratchet/receipts/m1/ for committing. `--preflight` only loads the
 // recognizer in a private worker and transcribes the shortest clip; no clip is timed.
-async function realtimeMain(name: string, flags: string[]) {
+async function realtimeMain(name: string, flags: string[], lock: number) {
   const smoke = flags.indexOf("--clips");
   const limit = smoke >= 0 ? Number(flags[smoke + 1]) : undefined;
   const publish = flags.includes("--receipt");
@@ -114,7 +117,7 @@ async function realtimeMain(name: string, flags: string[]) {
   }
   if (flags.includes("--preflight")) {
     health();
-    try { await realtimeWorker(await corpus(root), join(reports, name), 0, 0, true); } finally { health(); }
+    try { await realtimeWorker(lock, await corpus(root), join(reports, name), 0, 0, true); } finally { health(); }
     return;
   }
   const cpu = execFileSync("sysctl", ["-n", "machdep.cpu.brand_string"]).toString().trim();
@@ -153,7 +156,7 @@ async function realtimeMain(name: string, flags: string[]) {
       const plan = passPlan(selected, pass);
       let start = readPass(directory, selected, pass, expected()).length;
       while (start < plan.length) {
-        await realtimeWorker(selected, directory, pass, start);
+        await realtimeWorker(lock, selected, directory, pass, start);
         const saved = readPass(directory, selected, pass, expected()).length;
         if (saved <= start) throw new Error("No observations saved");
         measured = true;
@@ -206,12 +209,12 @@ async function realtimeMain(name: string, flags: string[]) {
   } finally { health(); }
 }
 
-async function realtimeWorker(clips: Clip[], directory: string, pass: number, start: number, preflightOnly = false) {
+async function realtimeWorker(lock: number, clips: Clip[], directory: string, pass: number, start: number, preflightOnly = false) {
   // A Unix socket path must stay under 104 bytes, and worktree paths are long.
   const parent = join(homedir(), ".vlv");
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const sockets = mkdtempSync(join(parent, "rt-"));
-  const { home, env } = isolatedWorker("dictation-rt-", {}, { processing: false });
+  const { home, env } = isolatedWorker("dictation-rt-", {}, { processing: false, createHome: homes.create });
   const python = Bun.which("python3");
   if (!python) throw new Error("python3 required for the paced recorder");
   const rec = join(home, "rec");
@@ -235,7 +238,7 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   // Allowlist only, as in measure(): no user tokens, live paths, dotenv or personal vocabulary.
   const child = Bun.spawn([process.execPath, "--no-env-file", "-e",
     'import {realtimeArm} from "./scripts/dictation-realtime"; await realtimeArm()'],
-    { cwd: project, stdout: "inherit", stderr: "pipe", env });
+    { cwd: project, stdin: lock, stdout: "inherit", stderr: "pipe", env });
   // Product logs can carry transcript text: no stderr line is saved or shown. Only fixed codes and counts.
   const codes: Record<string, number> = { lines: 0, timeout: 0, exited: 0, refused: 0, failed: 0, error: 0 };
   const errors = (async () => {
@@ -257,12 +260,31 @@ async function realtimeWorker(clips: Clip[], directory: string, pass: number, st
   finally {
     for (const name of ["v.sock", "m.sock", "p.sock"]) { try { unlinkSync(join(sockets, name)); } catch {} }
     try { rmdirSync(sockets); } catch {}
+    homes.cleanup();
   }
 }
 
 async function main() {
   const [name, pass, ...rest] = process.argv.slice(2);
-  if (pass === "realtime" && /^[a-z0-9-]{1,48}$/.test(name ?? "")) return realtimeMain(name, rest);
+  if (pass === "realtime" && /^[a-z0-9-]{1,48}$/.test(name ?? "")) {
+    const directory = join(reports, name);
+    mkdirSync(directory, { recursive: true, mode: 0o700 });
+    // Keep the inode across restarts. The worker inherits it on unused stdin.
+    const lock = openSync(join(directory, "run.lock"), "a+", 0o600);
+    try {
+      const libc = dlopen(process.platform === "darwin" ? "/usr/lib/libSystem.B.dylib" : "libc.so.6", {
+        flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
+      });
+      try {
+        if (libc.symbols.flock(lock, 2 | 4) !== 0) { // LOCK_EX | LOCK_NB
+          console.error("Another benchmark is running in this folder.");
+          process.exitCode = 1;
+          return;
+        }
+      } finally { libc.close(); }
+      return await realtimeMain(name, rest, lock);
+    } finally { closeSync(lock); }
+  }
   if (rest.length > 1) throw new Error("Unknown comparison");
   const flag = rest[0];
   if (flag && flag !== "--prefix") throw new Error("Unknown comparison");
@@ -322,4 +344,8 @@ async function main() {
   } finally { health(); }
 }
 
-if (import.meta.main) await main();
+if (import.meta.main) {
+  // Both arms write their rows directly to the report directory before exit.
+  homes = benchHomes(root, ["dictation-pass-", "dictation-rt-"]);
+  try { await main(); } finally { homes.cleanup(); }
+}
