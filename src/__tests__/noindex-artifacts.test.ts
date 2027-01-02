@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { bundleFixtureRoot } from "./setup/bundle-fixtures";
+import { sourceFiles } from "./setup/source-files";
 
 const root = resolve(import.meta.dir, "../..");
 const buildRoot = join(root, ".build.noindex");
@@ -55,11 +56,13 @@ function violations(source: string): string[] {
   return errors;
 }
 
-test("bundle writers and DerivedData stay outside Spotlight", async () => {
+test("bundle writers and DerivedData stay outside Spotlight", () => {
   const failures: string[] = [];
-  const glob = new Bun.Glob("**/*");
+  const paths = ["scripts", "docs", "src/__tests__", "tests"].flatMap(dir => [...sourceFiles(root, dir, false)]);
+  paths.push(...readdirSync(join(root, "flow-bar")).map(name => join("flow-bar", name)));
+  paths.push(...["AGENTS.md", "CLAUDE.details.md", "flow-bar/UIE2E/README.md"].filter(path => existsSync(join(root, path))));
   let scanned = 0;
-  for await (const path of glob.scan({ cwd: root })) {
+  for (const path of paths) {
     if (!/^(scripts\/.*\.(sh|py|ts)|flow-bar\/[^/]+\.sh|(?:AGENTS|CLAUDE.details)\.md|docs\/.*\.md|flow-bar\/UIE2E\/README\.md|(?:src\/__tests__|tests)\/.*\.test\.ts)$/.test(path)) continue;
     if (path.endsWith("noindex-artifacts.test.ts")) continue;
     scanned++;

@@ -90,8 +90,6 @@ export function VoiceDemo() {
   const isInView = useInView(ref, { once: false, margin: "-15%" });
   const termRef = useRef<HTMLDivElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const cancelledRef = useRef(false);
-  const startedRef = useRef(false);
 
   const [eqActive, setEqActive] = useState(false);
   const [voiceLabel, setVoiceLabel] = useState("Idle");
@@ -110,21 +108,26 @@ export function VoiceDemo() {
     termRef.current.scrollTop = termRef.current.scrollHeight;
   }, []);
 
-  const typeTranscript = useCallback(async (text: string, speed: number) => {
-    if (!transcriptRef.current) return;
-    const cursor =
-      '<span class="inline-block w-0.5 h-[1em] bg-accent ml-px align-text-bottom" style="animation:blink 1s step-end infinite"></span>';
-    for (let i = 0; i <= text.length; i++) {
-      if (cancelledRef.current) return;
-      transcriptRef.current.innerHTML = esc(text.slice(0, i)) + cursor;
-      await sleep(speed + Math.random() * speed * 0.5);
-    }
-    await sleep(200);
-    if (transcriptRef.current) transcriptRef.current.innerHTML = esc(text);
-  }, []);
+  const typeTranscript = useCallback(
+    async (text: string, speed: number, signal: AbortSignal) => {
+      if (!transcriptRef.current) return;
+      const cursor =
+        '<span class="inline-block w-0.5 h-[1em] bg-accent ml-px align-text-bottom" style="animation:blink 1s step-end infinite"></span>';
+      for (let i = 0; i <= text.length; i++) {
+        if (signal.aborted) return;
+        transcriptRef.current.innerHTML = esc(text.slice(0, i)) + cursor;
+        await sleep(speed + Math.random() * speed * 0.5);
+      }
+      await sleep(200);
+      if (!signal.aborted && transcriptRef.current) {
+        transcriptRef.current.innerHTML = esc(text);
+      }
+    },
+    [],
+  );
 
   const runCycle = useCallback(
-    async (s: Scenario) => {
+    async (s: Scenario, signal: AbortSignal) => {
       if (!termRef.current || !transcriptRef.current) return;
 
       // Reset
@@ -140,7 +143,7 @@ export function VoiceDemo() {
       setEqActive(false);
 
       await sleep(600);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 1: User prompt
       appendTerm(
@@ -156,15 +159,15 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(1500);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 2: User responds by voice
       setVoiceLabel("\u{1F3A4} Recording");
       setTts("idle");
       setStt("listening");
-      await typeTranscript(s.userResponse, 35);
+      await typeTranscript(s.userResponse, 35, signal);
       await sleep(300);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 3: Transcription
       setEqActive(false);
@@ -173,7 +176,7 @@ export function VoiceDemo() {
       setLang(s.lang);
       setMeta(`whisper.cpp \u00b7 large-v3-turbo \u00b7 ${s.sttTime}`);
       await sleep(1200);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 4: voice_ask result
       setVoiceLabel("Transcribed");
@@ -187,12 +190,12 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(800);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 5: Agent processes
       appendTerm(`<span class="dt-body">${esc(s.agentReply)}</span>`, true);
       await sleep(1500);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 6: voice_speak
       setTts("edge-tts");
@@ -209,7 +212,7 @@ export function VoiceDemo() {
       );
       appendTerm(`<span class="dt-dim">\u2514\u2500</span>`);
       await sleep(2500);
-      if (cancelledRef.current) return;
+      if (signal.aborted) return;
 
       // Phase 7: Done
       setEqActive(false);
@@ -226,9 +229,9 @@ export function VoiceDemo() {
   );
 
   useEffect(() => {
-    if (!isInView || startedRef.current) return;
-    startedRef.current = true;
-    cancelledRef.current = false;
+    if (!isInView) return;
+    const controller = new AbortController();
+    const { signal } = controller;
 
     const prefersReduced = window.matchMedia(
       "(prefers-reduced-motion: reduce)",
@@ -236,18 +239,15 @@ export function VoiceDemo() {
 
     (async () => {
       let i = 0;
-      while (!cancelledRef.current) {
-        await runCycle(SCENARIOS[i % SCENARIOS.length]);
-        if (prefersReduced || cancelledRef.current) break;
+      while (!signal.aborted) {
+        await runCycle(SCENARIOS[i % SCENARIOS.length], signal);
+        if (prefersReduced || signal.aborted) break;
         i = (i + 1) % SCENARIOS.length;
         await sleep(1000);
       }
     })();
 
-    return () => {
-      cancelledRef.current = true;
-      startedRef.current = false;
-    };
+    return () => controller.abort();
   }, [isInView, runCycle]);
 
   return (

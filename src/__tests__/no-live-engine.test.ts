@@ -4,7 +4,8 @@
  * is exercised on its canary port, which carries the same rule.
  */
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { sourceFiles } from "./setup/source-files";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { DEFAULT_POLISH_ENDPOINT } from "../stt-polish";
 import { getDaemonAuthTokenFilePath } from "../tts/qwen3";
@@ -142,7 +143,7 @@ test.skipIf(!fenced)("an inherited policy without the port rules is not accepted
 
 test("the fence names every fixed loopback port that product TypeScript requests", () => {
   const src = join(import.meta.dir, "..");
-  const files = (readdirSync(src, { recursive: true }) as string[])
+  const files = [...sourceFiles(src)]
     .filter(name => name.endsWith(".ts") && !name.includes("__tests__") && !name.endsWith(".test.ts"));
   const ports = new Set<number>([Number(new URL(DEFAULT_POLISH_ENDPOINT).port)]);
   for (const name of files) {

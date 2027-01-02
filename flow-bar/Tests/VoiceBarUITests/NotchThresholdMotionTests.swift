@@ -293,10 +293,18 @@ final class NotchThresholdMotionTests: XCTestCase {
         }
         harness.frames.reset()
         try send(.leftMouseUp, at: NSPoint(x: start.x, y: start.y - 140), to: harness.panel)
-        drain(0.8)
+        // The nested host mirrors the drawer key on a later update. One busy turn can consume a fixed delay.
+        wait {
+            updates(harness, .leaving, NotchDrawerMotion.easeOut(NotchDrawerMotion.contentOutDuration)) > 0
+                && updates(harness, .resting, NotchDrawerMotion.easeOut(NotchDrawerMotion.contentInDuration)) > 0
+        }
         XCTAssertEqual(harness.surface.drawer, .settings(.general), "the release opened Settings")
         assertAnimatedSwitch(harness, in: NotchDrawerMotion.contentInDuration, out: NotchDrawerMotion.contentOutDuration,
                              "History -> Settings")
+        wait {
+            let ids = visible(harness)
+            return !ids.contains(firstRow) && ids.contains("pane-general")
+        }
         let after = visible(harness)
         XCTAssertFalse(after.contains(firstRow), "the crossfade finishes")
         XCTAssertTrue(after.contains("pane-general"))

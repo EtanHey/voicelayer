@@ -36,7 +36,8 @@ final class SettingsPolishS5Tests: XCTestCase {
             context: .init(updates: updates, pane: { tab, _ in AnyView(pane(tab).notchDrawerPane(tab)) }), onSelectTab: { _ in })
     }
     static func render(_ view: some View, width: CGFloat = 420, height: CGFloat = 1100,
-                       light: Bool = false, name: String? = nil, scrollOffset: CGFloat? = nil) throws -> NSBitmapImageRep {
+                       light: Bool = false, name: String? = nil, scrollOffset: CGFloat? = nil,
+                       auditEntries: (() -> [SettingsTextAuditEntry])? = nil) throws -> NSBitmapImageRep {
         let framed = VStack(spacing: 0) {
             view.frame(width: width, height: height)
             Color.clear.frame(width: width, height: 24)
@@ -60,7 +61,16 @@ final class SettingsPolishS5Tests: XCTestCase {
         defer { window.contentView = nil; window.close() }
         VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        if let auditEntries, name == nil, scrollOffset == nil {
+            // Only unnamed layout audits opt in. Use every published frame, before
+            // filtering for helper text or deciding whether any sentence fits.
+            waitForHostedLayout(host, "Settings pane audit") {
+                let entries = auditEntries()
+                return entries.isEmpty ? nil : entries
+            }
+        } else {
+            RunLoop.main.run(until: Date().addingTimeInterval(1.0))
+        }
         if let offset = scrollOffset, let scroll = SettingsDrawerLaneSSnapshotTests.scrollViews(in: host).first,
            let document = scroll.documentView {
             let end = max(0, document.bounds.height - scroll.contentView.bounds.height)
@@ -192,7 +202,8 @@ final class SettingsPolishS5Tests: XCTestCase {
                 let view = surface == "drawer" ? drawer : window
                 _ = try Self.render(view.onPreferenceChange(SettingsTextAuditKey.self) { entries = $0 },
                                     width: width, height: 1500,
-                                    name: pane == "General (permissions off)" ? "general-permissions-\(surface)-dark" : nil)
+                                    name: pane == "General (permissions off)" ? "general-permissions-\(surface)-dark" : nil,
+                                    auditEntries: { entries })
                 let helpers = entries.filter { $0.font == SettingsRowLabel.descriptionFont }
                 XCTAssertFalse(helpers.isEmpty, "The real pane must publish its helper frames")
                 for entry in helpers {

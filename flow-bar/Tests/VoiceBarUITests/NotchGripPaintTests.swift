@@ -44,7 +44,10 @@ import XCTest
         window.isReleasedWhenClosed = false; window.contentView = host
         VLOrderTestWindow(window)
         defer { window.contentView = nil; window.close() }
-        host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.3)); host.layoutSubtreeIfNeeded()
+        host.layoutSubtreeIfNeeded()
+        // Each fixture mounts a fixed progress value. No hover or spring runs here.
+        // Wait for the production frame probe, then take the same single bitmap.
+        waitForHostedLayout(host, "Grip at \(progress)", timeout: .milliseconds(300)) { observed }
         let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
         return (try XCTUnwrap(observed, "the actual capsule must report its laid-out frame"), bitmap, fade, bottom)
     }

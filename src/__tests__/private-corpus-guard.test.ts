@@ -203,7 +203,7 @@ function unexpected(file: string, source: string): string[] {
 function* files(dir: string): Generator<string> {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
-    if (entry.isDirectory() && entry.name !== "__pycache__") yield* files(path);
+    if (entry.isDirectory() && entry.name !== "__pycache__" && entry.name !== "node_modules") yield* files(path);
     else if (entry.isFile() && !/\.py[co]$/.test(entry.name)) yield path;
   }
 }
@@ -286,12 +286,14 @@ test("allowlist budgets reject duplicate and modified exceptions", () => {
 });
 
 
-test("source scanning excludes only Python cache paths, regardless of bytes", () => {
+test("source scanning skips dependencies and Python caches, regardless of bytes", () => {
   const root = mkdtempSync(join(tmpdir(), "private-corpus-guard-"));
   const homePath = '"/Users/private/archive"';
   const expected: string[] = [];
   try {
     mkdirSync(join(root, "__pycache__"));
+    mkdirSync(join(root, "nested/node_modules/x"), { recursive: true });
+    writeFileSync(join(root, "nested/node_modules/x/y.test.js"), homePath);
     writeFileSync(join(root, "__pycache__", "cached.py"), homePath);
     for (const name of ["cached.pyc", "cached.pyo"]) {
       writeFileSync(join(root, name), Buffer.concat([Buffer.from([0, 0xff]), Buffer.from(homePath)]));

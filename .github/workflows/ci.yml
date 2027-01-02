@@ -115,17 +115,18 @@ jobs:
           bash scripts/guard-no-docslocal.sh
           bash scripts/guard-no-personal-device-names.sh
 
-  test:
+  bun:
     needs: changes
-    # Run even if the classifier job failed: no answer means everything runs.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.release_only != 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    outputs:
+      plan1: ${{ steps.suite.outputs.plan1 }}
+      plan2: ${{ steps.suite.outputs.plan2 }}
     runs-on: ubuntu-latest
     steps:
-      - name: Release-only PR, required job passes without running
-        if: needs.changes.outputs.release_only == 'true'
-        run: |
-          echo "::notice title=RELEASE-ONLY PR::this diff touches only release-proofs/ (the release gate's allow-list); test is reported green WITHOUT running its steps. Branch protection is unchanged."
-
       - uses: actions/checkout@v4
         with:
           # docs/control-availability/test_c5_inventory.py reads sources at a pinned earlier commit
@@ -156,11 +157,11 @@ jobs:
 
       - name: Verify VoiceBar release compile reuse
         run: python3 -B tests/test_release_compiles.py
-        if: needs.changes.outputs.release_only != 'true'
+        if: matrix.part == 1
 
       - name: Verify Swift test group accounting
         run: python3 -B tests/test_swift_groups.py
-        if: needs.changes.outputs.release_only != 'true'
+        if: matrix.part == 1
 
       - name: Install daemon test dependencies
         run: python3 -m pip install -r tests/requirements-tts-daemon.txt
@@ -168,17 +169,46 @@ jobs:
 
       - name: Test TTS daemon
         run: python3 -m pytest -q tests/test_tts_daemon_cancel.py tests/test_tts_daemon.py tests/test_tts_daemon_security.py tests/test_model_residency.py tests/test_tts_high_water.py tests/test_tts_stream.py
-        if: needs.changes.outputs.release_only != 'true'
+        if: matrix.part == 1
 
       - name: Install narration detector test dependencies
         run: python3 -m pip install numpy==2.2.6 scipy==1.16.2
         if: needs.changes.outputs.release_only != 'true'
 
       - name: Run tests
+        id: suite
         env:
           VOICELAYER_TEST_REQUIRE_GLITCH_DEPS: '1'
           VOICELAYER_REQUIRE_TTS_DAEMON_DEPS: '1'
-        run: bun test
+        run: python3 -B scripts/pre_push_parts.py ci ${{ matrix.part }}
+
+  test:
+    needs: [changes, bun]
+    # Always report: GitHub accepts a skipped required check.
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Release-only PR, required job passes without running
+        if: needs.changes.outputs.release_only == 'true'
+        run: |
+          echo "::notice title=RELEASE-ONLY PR::this diff touches only release-proofs/ (the release gate's allow-list); test is reported green WITHOUT running its steps. Branch protection is unchanged."
+
+      - name: Require both validated Bun parts
+        if: needs.changes.outputs.release_only != 'true'
+        env:
+          RESULT: ${{ needs.bun.result }}
+          FIRST: ${{ needs.bun.outputs.plan1 }}
+          SECOND: ${{ needs.bun.outputs.plan2 }}
+        run: |
+          [[ "$RESULT" == success && "$FIRST" =~ ^[0-9a-f]{64}$ && "$FIRST" == "$SECOND" ]]
+
+      - uses: actions/checkout@v4
+        if: needs.changes.outputs.release_only != 'true'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+        if: needs.changes.outputs.release_only != 'true'
+      - run: bun install --frozen-lockfile
         if: needs.changes.outputs.release_only != 'true'
 
       - name: Type check
@@ -211,7 +241,8 @@ jobs:
       - uses: actions/checkout@v4
         if: needs.changes.outputs.release_only != 'true'
         with:
-          fetch-depth: 3
+          # Candidate, four main pushes and the oldest merge's parents.
+          fetch-depth: 6
           persist-credentials: false
 
       # No PR scripts before the decision or the release builds. The runner records
