@@ -197,7 +197,8 @@ export function preserveCodeTokens(text: string): string {
     // An article alone is also common before a file name ("the dot env file").
     const next = token.toLowerCase();
     const noun = NOUN_FOLLOWERS_AFTER.has(next) || /^(?:and|or|that|which|has|had|will|can|product)$/.test(next);
-    if (noun && NOUN_DETERMINERS_BEFORE.has(wordBefore(text, start))) return match;
+    if ((noun || MARK_STATE.test(next) || MARK_MODIFIER.test(wordBefore(text, start))) &&
+        (NOUN_DETERMINERS_BEFORE.has(wordBefore(text, start)) || isMetaMention(text, start, start + 3))) return match;
     return "." + token;
   });
   for (const [pattern, replacement] of CODE_TOKEN_PATTERNS) {
@@ -448,10 +449,21 @@ const AMBIGUOUS_PUNCTUATION_MAP: [RegExp, string][] = [
 
 // A determiner or adjective immediately before an ambiguous word means the
 // speaker said a noun: "a new line", "the dash", "some space", "that hash".
-const NOUN_DETERMINERS_BEFORE = new Set([
-  "a", "an", "the", "some", "this", "that", "my", "your", "our", "their",
-  "no", "any", "every", "big", "little", "new", "next", "last",
+const MARK_DETERMINERS = new Set([
+  "a", "an", "the", "my", "your", "our", "their", "no", "any", "each", "every", "another",
 ]);
+const NOUN_DETERMINERS_BEFORE = new Set([
+  ...MARK_DETERMINERS, "some", "this", "that", "big", "little", "new", "next", "last",
+]);
+const MARK_STATE = /^(?:is|was|has|had|ends|starts|matters|begins|lasts|remains|seems|looks)$/u;
+const PERIOD_COMPOUND = /^(?:time|trial|grace|notice|waiting|reporting|rest|cooling|transition|billing|test)$/u;
+const MARK_MODIFIER = /^(?:missing|extra|stray|final|last|first|single|double|trailing|leading|em|en|longer|long|short|whole|same|quiet|certain|given|brief)$/u;
+function slashHasArgument(next: string): boolean {
+  return next !== "" && !MARK_STATE.test(next) && !NOUN_FOLLOWERS_AFTER.has(next) &&
+    !/^(?:and|or|that|which|here|there|before|after|by|as|but|without)$/u.test(next);
+}
+
+const MARK_PREPOSITION = /^(?:in|during|for|over|after|before|since|from|of)$/u;
 
 // A preposition or auxiliary verb immediately after means the same thing the
 // other way round: "space to think", "the pipe was leaking", "hash is not".
@@ -505,6 +517,11 @@ const COMMAND_REPLACEMENTS: Map<string, string> = new Map(
 const AMBIGUOUS_COMMAND_PHRASES: Set<string> = new Set(
   AMBIGUOUS_PUNCTUATION_MAP.map(([pattern]) => spokenPhraseOf(pattern)),
 );
+
+const SINGLE_MARK_NAMES = new Set([
+  ...[...COMMAND_REPLACEMENTS.keys()].filter(phrase => !phrase.includes(" ")),
+  ...ARITHMETIC_ONLY, "dot",
+]);
 
 // Longest first so "new paragraph" is not matched as "new" would be, and
 // "question mark" wins over any shorter overlap.
@@ -817,6 +834,43 @@ function isMetaMention(text: string, start: number, end: number): boolean {
     }
   }
   const after = wordAfterDelimiters(text, end);
+  // Both maps and the decoder-delimited pass consult this before substitution.
+  const mark = text.slice(start, end).toLowerCase();
+  if ((mark === "dot" || COMMAND_REPLACEMENTS.has(mark)) && !mark.includes(" ") &&
+      !MARK_PHRASE_COMMANDS.has(mark)) {
+    // Keep the explicit placement command and operands (including "a, colon, dash, b").
+    if (before === "a" && mark === "comma" && after === "here") return false;
+    if (before === "a" && (BINARY_OPERATOR_COMMANDS.has(mark) ||
+        /^(?:hyphen|underscore|asterisk|ampersand|caret|backslash)$/u.test(mark)) &&
+        (isOperandToken(after) || BINARY_OPERATOR_COMMANDS.has(after))) return false;
+    const next = wordAfter(text, end);
+    if (SINGLE_MARK_NAMES.has(next)) return false;
+    if (mark === "period" && /^[ \t\u2008-\u200A,]+of\b/iu.test(text.slice(end))) return true;
+    const head = text.slice(0, start).replace(/[,\t \u2008-\u200A]+$/u, "");
+    if (before && !/[.\r\n]$/u.test(head)) {
+      if (MARK_DETERMINERS.has(before)) return true;
+      // A capital after a compound or modifier can begin a new sentence.
+      // Leave sentence-initial compounds and the always-capitalized pronoun alone.
+      if (mark === "period" && (PERIOD_COMPOUND.test(before) || MARK_MODIFIER.test(before))) {
+        if (next !== "i" && /^\s+\p{Lu}/u.test(text.slice(end)) &&
+            /[\p{L}\p{N}][ \t\u2008-\u200A]+[a-z]+$/iu.test(head)) return false;
+        if (PERIOD_COMPOUND.test(before)) return true;
+      }
+      // A bare name after a described slash usually names a command or path.
+      if ((mark === "slash" || mark === "backslash") && MARK_MODIFIER.test(before) &&
+          slashHasArgument(next)) return false;
+      if (before === "this" || before === "that" || MARK_MODIFIER.test(before)) {
+        // Up to two modifiers, plus a preposition for "during that long period".
+        const context = head.match(/(?:\b[a-z]+[, \t\u2008-\u200A]+){0,3}\b[a-z]+$/iu)?.[0]
+          .toLowerCase().split(/[,\s]+/u) ?? [];
+        const last = context.length - 1;
+        const determined = (i: number) => MARK_DETERMINERS.has(context[i]) ||
+          ((context[i] === "this" || context[i] === "that") &&
+            (MARK_PREPOSITION.test(context[i - 1]) || MARK_STATE.test(after)));
+        if (MARK_MODIFIER.test(before) ? determined(last - 1) || determined(last - 2) : determined(last)) return true;
+      }
+    }
+  }
   const inList =
     before === "and" || before === "or" || after === "and" || after === "or";
   return inList && hasAdjacentCommandInList(text, start, end);
@@ -942,6 +996,10 @@ function isSpokenAsNoun(text: string, start: number, end: number): boolean {
     if (ARITHMETIC_ONLY.has(command)) return true;
   }
 
+  // The legacy determiner list includes "last". It cannot shield a flag
+  // or the start of a path in "the last slash lantern".
+  if (before === "last" && SINGLE_MARK_NAMES.has(command) && SINGLE_MARK_NAMES.has(after)) return false;
+  if (before === "last" && command === "slash" && slashHasArgument(after)) return false;
   if (NOUN_DETERMINERS_BEFORE.has(before)) return true;
   if (NOUN_FOLLOWERS_AFTER.has(after)) return true;
   return false;
@@ -1601,6 +1659,7 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
   // still has its prose context while "six um boxes" cannot match "6 boxes".
   const spaces = text.includes(FILLER_GAP) ? text.match(/[^\S\n]+/g) : null;
   const gaps = spaces ? new Set<number>() : null;
+  let mentions: Set<number> | undefined;
   let attachLeft: Set<number> | undefined;
   let hyphenated: Map<number, string> | undefined;
   let inCode = false;
@@ -1621,6 +1680,12 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
     const prefix = numericBase && wrapped ? wrapped[1] : "";
     const trailing = numericBase && wrapped ? wrapped[3] : "";
     const closing = /[)\]"']/u.test(trailing);
+    // A quoted single word is a mention. Quoted multiword counts still fold.
+    if (numericBase && ((/["']$/u.test(prefix) && trailing.replace(/^[,.;:!?]/u, "")[0] === prefix.at(-1)) ||
+        (!prefix && /^words?$/iu.test(tokens[index - 1]) && /^the$/iu.test(tokens[index - 2])))) {
+      (mentions ??= new Set()).add(expanded++);
+      return [token];
+    }
     if (inCode && (prefix || closing)) {
       expanded++;
       return [token];
@@ -1644,6 +1709,7 @@ function formatNumbersInLine(text: string, options: { years?: boolean } = {}): s
   });
   const result: string[] = [];
   const lower = words.map(word => word.toLowerCase());
+  mentions?.forEach(index => { lower[index] = ""; });
   const fractionAt = (point: number) => {
     if (!points?.has(point)) return;
     let end = point + 1;
