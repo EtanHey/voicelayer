@@ -191,7 +191,7 @@ async function slowMap(overlap: boolean) {
       "bun:ffi": ffi,
       "node:fs": fs, bun: { sleep }, "./dictation-manifest.json": [{ id: "clip", seconds: 6 }],
       "./bench-homes": { benchHomes: () => ({
-        create: () => fs.mkdtempSync(path.join(root, "worker-")), cleanup: noop, retain: noop,
+        create: () => fs.mkdtempSync(path.join(root, "worker-")), cleanup: noop, retain: noop, writer: () => "ignore", trackGroup: noop,
       }) },
       "./bench-run": { bindRun, cutTornLine, sourceTree: () => "same", sha256: () => "same",
         settingsHash: () => "same", yieldToDictation: async () => sleep },
