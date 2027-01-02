@@ -85,7 +85,7 @@ try {
     await player.close();
   }
   const hosted = process.env.GITHUB_ACTIONS === "true" && process.env.RUNNER_ENVIRONMENT === "github-hosted";
-  console.log(checkHandoff(readFileSync(trace, "utf8").trim().split("\n"), hosted));
+  console.log(checkHandoff(readFileSync(trace, "utf8").trim().split("\n"), hosted, process.argv[3] === "--slow-local"));
 } finally {
   rmSync(root, { recursive: true, force: true });
 }

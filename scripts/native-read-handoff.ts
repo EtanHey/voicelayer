@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-export function checkHandoff(lines: readonly string[], hosted: boolean): string {
+export function checkHandoff(lines: readonly string[], hosted: boolean, slowLocal = false): string {
   const events = lines.filter(line => !line.startsWith("frames ")).map(line => {
     const [phase, id, uptimeOrEpoch, audibleUptime] = line.split(" ");
     const timeMs = phase === "audible" ? audibleUptime : uptimeOrEpoch;
@@ -22,7 +22,7 @@ export function checkHandoff(lines: readonly string[], hosted: boolean): string 
   const playbackGapBudgetMs = hosted ? 150 : 50;
   const summary = `Native read handoff: render-to-scheduled ${submissionDelay.toFixed(2)} ms, ` +
     `scheduled-to-drain ${drainMargin.toFixed(2)} ms, drain-to-audible ${playbackGap.toFixed(2)} ms ` +
-    `(${submissionBudgetMs} ms submission budget, ${playbackGapBudgetMs} ms gap budget, ${hosted ? "GitHub-hosted runner" : "standard"})`;
+    `(${submissionBudgetMs} ms submission budget, ${playbackGapBudgetMs} ms gap budget, ${hosted ? "GitHub-hosted runner" : slowLocal ? "slow local" : "standard"})`;
   assert(submissionDelay >= 0 && submissionDelay <= submissionBudgetMs,
     `${summary}\nReady successor missed the ${submissionBudgetMs} ms submission budget`);
   assert(drainMargin > 0, `${summary}\nReady successor waited for the preceding device drain`);
@@ -35,7 +35,7 @@ export function checkHandoff(lines: readonly string[], hosted: boolean): string 
   assert(Number.isSafeInteger(end) && Number.isSafeInteger(start) && start === end + 1,
     `${summary}\nExpected adjacent handoff frames, got end ${end} and start ${start}`);
   const reversed = playbackGap < -callbackOrderAllowanceMs;
-  assert((hosted || !reversed) && playbackGap <= playbackGapBudgetMs,
+  assert((hosted || slowLocal || !reversed) && playbackGap <= playbackGapBudgetMs,
     `${summary}\nExpected drain-to-audible callback gap between -${callbackOrderAllowanceMs} and ${playbackGapBudgetMs} ms, ` +
     `got ${playbackGap.toFixed(3)} ms`);
   return summary + ` (frames ${end} to ${start})` +

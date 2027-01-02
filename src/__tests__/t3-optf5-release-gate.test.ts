@@ -434,6 +434,7 @@ if [[ "$1 $2" == "release upload" ]]; then
 fi
 if [[ "$1 $2" == "release download" ]]; then cat "${store}/VoiceBar.zip"; exit 0; fi
 if [[ "$1 $2" == "pr list" ]]; then
+  [[ "$*" == *" --json url --jq .[0].url // empty" ]] || exit 64
   if [[ -f "${store}/pr" ]]; then cat "${store}/pr"; fi
   exit 0
 fi

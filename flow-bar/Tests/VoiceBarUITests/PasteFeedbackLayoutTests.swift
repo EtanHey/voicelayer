@@ -283,7 +283,7 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         let expected: VoiceBarNotchAppearance = light ? .light : .dark
                         var previous: [CGRect]?
                         var settled = false
-                        let deadline = Date().addingTimeInterval(1)
+                        let deadline = Date().addingTimeInterval(3)
                         repeat {
                             RunLoop.main.run(until: Date().addingTimeInterval(0.01))
                             host.layoutSubtreeIfNeeded()

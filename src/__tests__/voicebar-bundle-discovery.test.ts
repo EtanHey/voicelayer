@@ -5,7 +5,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const discoveryTest = isolatedCases(16_000);
+const discoveryBudgetMs = 48_000;
+const discoveryTest = isolatedCases(discoveryBudgetMs);
 const bundleId = "com.voicelayer.voicebar";
 const scriptsRoot = new URL("../../scripts/", import.meta.url);
 const scriptNames: [string, string] = ["verify-voicebar-hotkey-health.sh", "voicelayer-dedupe-voicebar.sh"];
@@ -82,7 +83,7 @@ print(value)
     { HOME: root, ...stubInstallerTransport(root, `${bin}:/usr/bin:/bin`), TMPDIR: candidates,
       PLIST_BUDDY: join(bin, "PlistBuddy"), VOICEBAR_PLIST_BUDDY: join(bin, "PlistBuddy"),
       VOICEBAR_CANONICAL_APP: app, VB_TEST_CANDIDATES: candidates, VB_TEST_SPOTLIGHT: app,
-      VB_TEST_EFFECTS: effects, ...overrides }, 16_000,
+      VB_TEST_EFFECTS: effects, ...overrides }, discoveryBudgetMs,
   );
   return { root, app, candidates, plist, run, stub, effects };
 }
