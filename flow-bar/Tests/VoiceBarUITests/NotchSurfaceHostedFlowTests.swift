@@ -323,7 +323,8 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
 
     private func makeHarness(
         entries: Int = 20, usesPresentationModel: Bool = true,
-        historyArchive: NotchHistoryArchiveStore? = nil, pane: ((SettingsTab) -> AnyView)? = nil
+        historyArchive: NotchHistoryArchiveStore? = nil, pane: ((SettingsTab) -> AnyView)? = nil,
+        batchLauncher: Bool = false
     ) -> Harness {
         let state = VoiceState(
             recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
@@ -369,7 +370,7 @@ final class NotchSurfaceHostedFlowTests: XCTestCase {
         panel.setContentSize(launcher.panelSize)
         host.frame = NSRect(origin: .zero, size: launcher.panelSize)
         host.layoutSubtreeIfNeeded()
-        drain(0.3)
+        if !batchLauncher { drain(0.3) }
         let rects = VoiceBarNotchHitRegion(
             geometry: launcher.presentation.geometry,
             configuration: VoiceBarNotchInteractionConfiguration(leadingControlCount: 2, trailingControlCountFromCore: 2)
@@ -520,7 +521,7 @@ extension NotchSurfaceHostedFlowTests {
     enum Activity: String, CaseIterable { case launcher, recording, transcribing, typed }
 
     /// Puts the notch in `activity` the way the app feeds it (VoiceState plus the presentation model's envelope).
-    private func enter(_ activity: Activity, _ harness: Harness) {
+    private func enter(_ activity: Activity, _ harness: Harness, batchRecording: Bool = false) {
         let fixed = VoiceBarNotchContract.fixedWingWidth
         // Owner r2: the app sends the launcher's left wing for transcribing and an idle notice (VoiceBarPresentation).
         let left = VoiceBarNotchContract.launcherLeadingWingWidth
@@ -545,7 +546,7 @@ extension NotchSurfaceHostedFlowTests {
                 compactStatusLeadingWingWidth: left, compactStatusTrailingWingWidth: 60)
         }
         resize(harness)
-        drain(0.6)
+        if !batchRecording { drain(0.6) }
     }
 
     /// 0510 N7 (R3): History pulls down from the notch while recording, transcribing and on Typed, not only from
@@ -774,18 +775,40 @@ extension NotchSurfaceHostedFlowTests {
         try terminalShot("vb009-immediate-hover", h)
     }
 
-    private func recordingHarness(_ mode: String, drawerOpen: Bool = false) -> Harness {
-        let h = makeHarness()
-        h.state.handleEvent(["type": "state", "state": "recording", "mode": mode, "capture_id": 73])
-        h.state.handleEvent(["type": "audio_level", "rms": 0.0])
-        enter(.recording, h)
-        if drawerOpen {
-            h.surface.send(.openHistory)
-            drain(1)
-            resize(h)
+    /// Give each gesture its own panel, state and router. Start each full wait
+    /// after the last panel begins its transition. Deliver mouse events serially.
+    private func recordingPanels(_ mode: String, count: Int, drawerOpen: Bool = false) -> [Harness] {
+        let panels = (0 ..< count).map { _ in makeHarness(batchLauncher: true) }
+        drain(0.3)
+        for h in panels {
+            h.state.handleEvent(["type": "state", "state": "recording", "mode": mode, "capture_id": 73])
+            h.state.handleEvent(["type": "audio_level", "rms": 0.0])
+            enter(.recording, h, batchRecording: true)
         }
-        h.router.actions.removeAll()
-        h.router.commands.removeAll()
+        drain(0.6)
+        for h in panels {
+            h.router.actions.removeAll()
+            h.router.commands.removeAll()
+        }
+        if drawerOpen {
+            for h in panels {
+                XCTAssertNil(h.surface.drawer)
+                assertTakeUnchanged(h, mode: mode)
+                h.surface.send(.openHistory)
+            }
+            drain(1)
+            for h in panels { resize(h) }
+        }
+        return panels
+    }
+
+    private func recordingHarness(_ mode: String, drawerOpen: Bool = false, panel: Harness? = nil) -> Harness {
+        let h = panel ?? recordingPanels(mode, count: 1, drawerOpen: drawerOpen)[0]
+        // A gesture in an earlier panel must not have reached this one.
+        XCTAssertTrue(h.host.window === h.panel)
+        XCTAssertEqual(h.surface.drawer, drawerOpen ? .history(.collapsed) : nil)
+        XCTAssertEqual(h.model.isHistoryPanelOpen, drawerOpen)
+        assertTakeUnchanged(h, mode: mode)
         return h
     }
 
@@ -815,8 +838,10 @@ extension NotchSurfaceHostedFlowTests {
         for mode in ["ptt", "vad"] {
             for open in [false, true] {
                 let extra = mode == "ptt" ? "Mute microphone" : "Lock recording"
-                for label in ["Stop recording", extra, "Cancel recording"] {
-                    let h = recordingHarness(mode, drawerOpen: open)
+                let labels = ["Stop recording", extra, "Cancel recording"]
+                let panels = recordingPanels(mode, count: labels.count, drawerOpen: open)
+                for (index, label) in labels.enumerated() {
+                    let h = recordingHarness(mode, drawerOpen: open, panel: panels[index])
                     let drawer = h.surface.drawer
                     let journalCount = h.surface.journal.count
                     try click(drawnControl(label, h), in: h.panel)
@@ -850,8 +875,10 @@ extension NotchSurfaceHostedFlowTests {
     func testC7WNonControlClicksDabsAndBurstNeverMutateTheTake() throws {
         for mode in ["ptt", "vad"] {
             for open in [false, true] {
-                for travel: CGFloat in [0, 3, 6, 10] {
-                    let h = recordingHarness(mode, drawerOpen: open)
+                let travels: [CGFloat] = [0, 3, 6, 10]
+                let panels = recordingPanels(mode, count: travels.count + 1, drawerOpen: open)
+                for (index, travel) in travels.enumerated() {
+                    let h = recordingHarness(mode, drawerOpen: open, panel: panels[index])
                     let start = wingPoint(h)
                     try send(.leftMouseDown, at: start, to: h.panel)
                     if travel > 0 {
@@ -863,7 +890,7 @@ extension NotchSurfaceHostedFlowTests {
                     assertTakeUnchanged(h, mode: mode)
                     h.panel.orderOut(nil)
                 }
-                let h = recordingHarness(mode, drawerOpen: open)
+                let h = recordingHarness(mode, drawerOpen: open, panel: panels[travels.count])
                 for index in 1 ... 5 {
                     resize(h)
                     let point = wingPoint(h)
@@ -899,8 +926,11 @@ extension NotchSurfaceHostedFlowTests {
     }
 
     func testC7WSampledWingFlickAndSettingsPullKeepTheirRoutes() throws {
-        for (dy, expected): (CGFloat, NotchDrawer?) in [(-30, .history(.collapsed)), (-400, .settings(.general)), (30, nil)] {
-            let h = recordingHarness("ptt")
+        let routes: [(CGFloat, NotchDrawer?)] = [(-30, .history(.collapsed)), (-400, .settings(.general)), (30, nil)]
+        let panels = recordingPanels("ptt", count: routes.count)
+        for (index, route) in routes.enumerated() {
+            let (dy, expected) = route
+            let h = recordingHarness("ptt", panel: panels[index])
             try send(.leftMouseDown, at: wingPoint(h), to: h.panel)
             for step in 1 ... 2 {
                 resize(h)

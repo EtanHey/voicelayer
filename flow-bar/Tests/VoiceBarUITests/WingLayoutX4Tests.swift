@@ -96,7 +96,8 @@ final class WingLayoutX4Tests: XCTestCase {
 
     // MARK: Mounting
 
-    private func mount(_ view: some View, size: CGSize, panel: Bool = true) -> NSHostingView<AnyView> {
+    private func mount(_ view: some View, size: CGSize, panel: Bool = true,
+                       isolatedWing: Bool = false) -> NSHostingView<AnyView> {
         let host = NSHostingView(rootView: AnyView(view
             .frame(width: size.width, height: size.height, alignment: .top)
             .environment(\.colorScheme, .dark)
@@ -116,8 +117,14 @@ final class WingLayoutX4Tests: XCTestCase {
         XCTAssertTrue(VLOffscreenPolicyInstalled())
         VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
-        // Wing content fades in after a short delay; let it land.
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        // Only paintRightWing mounts the slot without the notch's delayed fade.
+        // Its time labels are constant and visualRenderTime freezes its waveform.
+        if isolatedWing {
+            host.displayIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        } else {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        }
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(window.backingScaleFactor, Self.scale, "layout and raster use the same reference scale")
         XCTAssertEqual(host.convertToBacking(CGSize(width: 1, height: 1)).width, Self.scale,
@@ -224,7 +231,7 @@ final class WingLayoutX4Tests: XCTestCase {
                                                                     visibleCoreOcclusionInset: inset)
         let size = CGSize(width: width, height: VoiceBarNotchContract.topHeight)
         let host = mount(content.modifier(VoiceBarNotchWingSlot(slot: slot)).background(Color.black), size: size,
-                         panel: false)
+                         panel: false, isolatedWing: true)
         let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host, scale: Self.scale)
         if let directory = ProcessInfo.processInfo.environment["VOICEBAR_X4_CANDIDATES"] {
             try bitmap.representation(using: .png, properties: [:])?

@@ -114,14 +114,7 @@ final class LogRotationAnswer: @unchecked Sendable {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
-    let voiceState = VoiceState(
-        transcriptionVocabularyLoader: {
-            STTVocabularySnapshotLoader.load().promptTerms
-        },
-        transcriptionVocabularyAliasLoader: {
-            STTVocabularySnapshotLoader.load().aliases
-        }
-    )
+    let voiceState: VoiceState
     lazy var commandRouter = VoiceBarCommandRouter(
         voiceState: voiceState,
         resetHotkeyState: { [weak self] in self?.resetHotkeyTracking() },
@@ -458,7 +451,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     /// Retired local copy of the effort (E2): the daemon's model status is the only source.
     private static let retiredPerformanceEffortKey = "voicebar.performanceEffort"
 
-    override init() {
+    override convenience init() {
+        self.init(voiceState: VoiceState(
+            transcriptionVocabularyLoader: { STTVocabularySnapshotLoader.load().promptTerms },
+            transcriptionVocabularyAliasLoader: { STTVocabularySnapshotLoader.load().aliases }
+        ))
+    }
+
+    init(voiceState: VoiceState) {
+        self.voiceState = voiceState
         super.init()
         #if VOICEBAR_QA
         configureQAFixtureMeter()

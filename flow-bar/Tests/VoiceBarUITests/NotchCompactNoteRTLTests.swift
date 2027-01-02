@@ -58,7 +58,7 @@ final class NotchCompactNoteRTLTests: XCTestCase {
     private struct Mounted {
         let host: NSHostingView<AnyView>
         let window: NSWindow
-        let presentation: VoiceBarNotchPresentation
+        let model: VoiceBarNotchPresentationModel
         let layout: VoiceBarPanelLayout
         let text: String
     }
@@ -119,9 +119,7 @@ final class NotchCompactNoteRTLTests: XCTestCase {
         window.contentView = host
         VLOrderTestWindow(window)
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.5))
-        host.layoutSubtreeIfNeeded()
-        return Mounted(host: host, window: window, presentation: model.presentation, layout: layout, text: text)
+        return Mounted(host: host, window: window, model: model, layout: layout, text: text)
     }
 
     private func mountedText(_ view: NSView, matching text: String) -> NSView? {
@@ -144,12 +142,24 @@ final class NotchCompactNoteRTLTests: XCTestCase {
         var checked = 0
         for screen in screens {
             for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+                // Keep each note in its own window. Start the half-second settling
+                // interval after the last mount for this geometry and direction.
+                var notes: [(Case, Mounted)] = []
+                defer {
+                    for (_, mounted) in notes {
+                        mounted.window.contentView = nil
+                        mounted.window.close()
+                    }
+                }
                 for kind in Case.allCases {
-                    let mounted = try mount(kind, screen: screen, direction: direction)
-                    defer { mounted.window.contentView = nil; mounted.window.close() }
+                    notes.append((kind, try mount(kind, screen: screen, direction: direction)))
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.5))
+                for (kind, mounted) in notes {
+                    mounted.host.layoutSubtreeIfNeeded()
                     let label = "\(screen.name) / \(direction) / \(kind)"
-                    let feedback = try XCTUnwrap(mounted.presentation.feedback, "\(label): wrapped text is feedback")
-                    let geometry = mounted.presentation.geometry
+                    let feedback = try XCTUnwrap(mounted.model.presentation.feedback, "\(label): wrapped text is feedback")
+                    let geometry = mounted.model.presentation.geometry
                     let shell = mounted.layout.visibleContentRect
                     // The tab, in window coordinates: the lower body, under the top row.
                     let tab = CGRect(x: shell.minX + geometry.bodyOriginX, y: shell.minY,

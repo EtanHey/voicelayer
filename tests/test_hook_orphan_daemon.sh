@@ -265,6 +265,7 @@ if "--show-bin-path" in sys.argv:
 elif "list" in sys.argv:
     print("VoiceBarUITests.NotchSurfaceHostedFlowTests/testA")
     print("VoiceBarUITests.SettingsPolishS5Tests/testB")
+    print("VoiceBarUITests.NotchHistoryCategoriesTests/testD")
     print("VoiceBarTests.NewTests/testC")
 ''')
 executable("xcrun", "#!" + sys.executable + "\n" + '''

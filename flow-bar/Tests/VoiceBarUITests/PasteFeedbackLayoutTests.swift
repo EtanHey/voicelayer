@@ -266,6 +266,11 @@ final class PasteFeedbackLayoutTests: XCTestCase {
                         window.contentView = host
                         VLOrderTestWindow(window)
                         host.layoutSubtreeIfNeeded()
+                        // Geometry and synthetic skip checks already wait for two matching
+                        // layouts below. Retain the extra lead time for Vision and saved shots.
+                        if checksOCR || VisualArtifactTestPolicy.isRegenerationEnabled() {
+                            RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+                        }
                         // Selectable SwiftUI Text uses a native interaction view on macOS 27;
                         // older renderers use NSTextView or NSTextField. Match the complete string.
                         func feedbackText(_ view: NSView) -> NSView? {

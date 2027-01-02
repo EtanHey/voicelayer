@@ -249,14 +249,23 @@ final class SettingsHistoryNoticeTests: XCTestCase {
             window.orderOut(nil)
             window.contentView = nil
         }
-        host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.6))
-        host.layoutSubtreeIfNeeded()
-
         func scopeControl(_ view: NSView) -> NSSegmentedControl? {
             if let control = view as? NSSegmentedControl, control.segmentCount == 3 { return control }
             return view.subviews.compactMap { scopeControl($0) }.first
         }
+        host.layoutSubtreeIfNeeded()
+        if VisualArtifactTestPolicy.isRegenerationEnabled() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.6))
+        } else {
+            // Mount the native picker before allowing the full 150 ms notice transition.
+            // The banner, its position and the list below it are measured only afterwards.
+            waitForHostedLayout(host, "History picker", timeout: .milliseconds(600)) { () -> CGRect? in
+                guard let picker = scopeControl(host), !picker.bounds.isEmpty else { return nil }
+                return picker.convert(picker.bounds, to: host)
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        }
+        host.layoutSubtreeIfNeeded()
         let control = try XCTUnwrap(scopeControl(host))
         renderedPickerMinX = control.convert(control.bounds, to: host).minX * scale
 

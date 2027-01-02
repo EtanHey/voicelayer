@@ -189,6 +189,35 @@ class ReleaseProof(unittest.TestCase):
         with self.assertRaisesRegex(evidence.Refuse, "without running"):
             self.prove()
 
+    def test_reuse_requires_a_real_build_at_the_end(self):
+        prior = dict(self.run, id=3, head_sha=self.before)
+        pr = dict(self.run, id=2, event="pull_request", head_sha=self.pr, run_number=2)
+        skipped = [dict(green(n), conclusion="skipped") for n in rule.BUILDS]
+        steps = skipped + self.steps[2:] + [green("Did main compile these release inputs?")]
+        tested = {"parents": [{"sha": self.before}, {"sha": self.pr}],
+                  "tree": {"sha": git("rev-parse", self.base + "^{tree}")}}
+        self.answers = [
+            self.answers[0], listing("jobs", dict(name=rule.SWIFT, conclusion="skipped")),
+            listing("workflow_runs", pr),
+            listing("jobs", green("Tested commit " + self.base), dict(self.swift, steps=steps)),
+            tested, listing("workflow_runs", prior), self.jobs, prior, pr, self.run,
+        ]
+        self.assertIn("main push 3", self.prove())
+        for obj, change in [(prior, dict(conclusion="failure")), (pr, dict(conclusion="failure")),
+                            (steps[2], dict(name="Release toolchain " + "b" * 64)),
+                            (steps[0], dict(name="missing")), (self.steps[1], dict(conclusion="skipped")),
+                            (tested["parents"][0], dict(sha=self.base))]:
+            with patch.dict(obj, change), self.assertRaises(evidence.Refuse):
+                self.prove()
+        original = rule.inputs
+        with patch.object(rule, "inputs", lambda sha: "changed" if sha == self.pr else original(sha)), \
+                self.assertRaises(evidence.Refuse):
+            self.prove()
+        with patch.object(rule, "MAX_PUSHES", 1), self.assertRaises(evidence.Refuse):
+            self.prove()
+        with self.assertRaises(evidence.Refuse):
+            rule.prove_push(self.base, DIGEST, {self.base})
+
     def test_unreadable_writes_no_skip(self):
         output = Path("answer")
         with patch.dict(os.environ, BASE=self.base, HEAD_SHA=self.head, GITHUB_SHA=self.merge,

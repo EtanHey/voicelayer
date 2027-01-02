@@ -76,18 +76,38 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
                     with contextlib.suppress(ProcessLookupError):
                         os.killpg(child.pid, signal.SIGKILL)
                     child.wait(timeout=2)
-            for group, case in zip(("notch", "settings", "rest"), self.cases):
+            for group, case in zip(("notch", "settings", "render", "recorder", "rest"), self.cases):
                 self.assertIn(f"[{group}] frame=17 t=0.283Test Case '-[{case.replace('/', ' ')}]' started.", log.getvalue())
                 self.assertIn(f"[{group}] silent for 0.5s, last started: {case}", log.getvalue())
             self.assertNotIn("passed (10 seconds)", log.getvalue())
 
-    cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
-             "VoiceBarUITests.SettingsPolishS5Tests/testB",
-             "VoiceBarTests.NewTests/testC"]
+    hook_cases = ["VoiceBarUITests.NotchSurfaceHostedFlowTests/testA",
+                  "VoiceBarUITests.SettingsPolishS5Tests/testB",
+                  "VoiceBarUITests.NotchHistoryCategoriesTests/testD",
+                  "VoiceBarTests.PressRecorderTests/testC"]
+    cases = hook_cases + ["VoiceBarTests.NewTests/testE"]
+
+    def test_only_reviewed_classes_leave_rest(self):
+        self.assertEqual(runner.RECORDER, {"PressRecorderTests", "PressCaptureTests"})
+        groups = [runner.NOTCH, runner.SETTINGS, runner.RENDER, runner.RECORDER]
+        self.assertEqual(len(set.union(*groups)), sum(map(len, groups)))
+        cases = ["VoiceBarTests.NotchHistoryCategoriesTests/testA", "VoiceBarUITests.NewTests/testB",
+                 "VoiceBarTests.AppDelegateHistoryTests/testC", "VoiceBarUITests.PressRecorderTests/testE",
+                 "VoiceBarUITests.PressCaptureTests/testF"]
+        self.assertEqual(runner.partition(cases)["rest"], cases)
+        capture = "VoiceBarTests.PressCaptureTests/testC"
+        self.assertEqual(runner.partition(self.cases + [capture])["recorder"], [self.cases[3], capture])
+
+    def test_hook_keeps_four_processes_and_all_cases(self):
+        cases = self.cases + ["VoiceBarTests.PressCaptureTests/testC"]
+        groups = runner.partition(cases, hook=True)
+        self.assertEqual(set(groups), {"notch", "settings", "render", "rest"})
+        self.assertEqual(groups["rest"], cases[3:])
+        self.assertCountEqual(sum(groups.values(), []), cases)
 
     def run_groups(self, change="", cases=None):
         finished = []
-        barrier = threading.Barrier(3, timeout=5)
+        barrier = threading.Barrier(5, timeout=5)
 
         def execute(name, group):
             barrier.wait()
@@ -139,9 +159,12 @@ print("Test Case '-[{case}]' passed (10 seconds)", flush=True)
         self.assertIn("extra " + self.cases[0], log)
 
     def test_empty_group(self):
-        code, log = self.run_groups(cases=self.cases[:2])
-        self.assertNotEqual(code, 0)
-        self.assertIn("empty", log)
+        for index, name in enumerate(("notch", "settings", "render", "recorder", "rest")):
+            with self.subTest(name=name):
+                cases = self.cases[:index] + self.cases[index + 1:]
+                with contextlib.redirect_stdout(io.StringIO()) as log:
+                    self.assertNotEqual(runner.run(cases, lambda *_: self.fail("started XCTest")), 0)
+                self.assertIn(f"empty group: ['{name}']", log.getvalue())
 
     def test_failed_case_named_after_all_finish(self):
         code, log = self.run_groups("failure")
@@ -201,7 +224,7 @@ if Path(__file__).name == "swift":
     if "--show-bin-path" in args:
         print(root)
     elif "list" in args:
-        for case in """ + repr(SwiftGroups.cases) + """:
+        for case in """ + repr(SwiftGroups.hook_cases) + """:
             print(case)
     sys.exit(0)
 assert args[:2] == ["xctest", "-XCTest"]
@@ -241,7 +264,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
             self.assertEqual(child.returncode, 0, output)
             self.assertEqual((self.root / "calls").read_text().splitlines(),
                              ["build --build-tests", "test list --skip-build", "build --show-bin-path"])
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_one_bundle_per_target(self):
         (self.root / "VoiceBarPackageTests.xctest").rmdir()
@@ -250,7 +273,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         with self.launch("pass") as child:
             output = child.communicate(timeout=10)[0]
             self.assertEqual(child.returncode, 0, output)
-            self.assertIn("Swift XCTest summary (3 listed)", output)
+            self.assertIn("Swift XCTest summary (4 listed)", output)
 
     def test_bundle_choice(self):
         mixed = ["VoiceBarTests.A/a", "VoiceBarUITests.B/b", "VoiceBarTests.A/c"]
@@ -271,7 +294,7 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
                          [(unit, [mixed[0], mixed[2]]), (ui, [mixed[1]])])
 
     def test_each_failure_and_missing(self):
-        for mode in ("testA", "testB", "testC", "missing"):
+        for mode in ("testA", "testB", "testC", "testD", "missing"):
             with self.subTest(mode=mode), self.launch(mode) as child:
                 output = child.communicate(timeout=10)[0]
                 self.assertNotEqual(child.returncode, 0, output)
@@ -302,13 +325,13 @@ print(f"Test Case '-[{case}]' {outcome} (0.01 seconds)")
         for sig in (signal.SIGTERM, signal.SIGKILL):
             with self.subTest(sig=sig), self.launch("abort") as child:
                 for _ in range(100):
-                    if child.poll() is not None or len(list(self.root.glob("test?"))) == 3:
+                    if child.poll() is not None or len(list(self.root.glob("test?"))) == 4:
                         break
                     time.sleep(.02)
                 child.send_signal(sig)
                 output = child.communicate(timeout=5)[0]
                 self.assertEqual(child.returncode, 143 if sig == signal.SIGTERM else -9, output)
-                self.assert_gone(6)
+                self.assert_gone(8)
                 for path in self.root.glob("test?"):
                     path.unlink()
 

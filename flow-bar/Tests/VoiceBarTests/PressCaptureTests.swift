@@ -3,6 +3,31 @@ import AppKit
 @testable import VoiceBarUI
 import XCTest
 
+/// Stays in the serial defaults group. Exercise the same initializer as the app.
+@MainActor final class AppDelegateHistoryTests: XCTestCase {
+    func testStandardHistorySurvivesAnUpdate() throws {
+        let defaults = UserDefaults.standard
+        let texts = "VoiceBar.recentTranscriptions"
+        let entries = "VoiceBar.recentTranscriptionEntries.v1"
+        let oldTexts = defaults.object(forKey: texts)
+        let oldEntries = defaults.object(forKey: entries)
+        defer {
+            defaults.set(oldTexts, forKey: texts)
+            defaults.set(oldEntries, forKey: entries)
+        }
+        defaults.removeObject(forKey: entries)
+        defaults.set(["legacy fixture"], forKey: texts)
+        let app = AppDelegate()
+        XCTAssertEqual(app.voiceState.recentTranscriptions, ["legacy fixture"])
+        app.voiceState.handleEvent(["type": "transcription", "text": "new fixture", "recording_path": "fixture.wav"])
+        XCTAssertEqual(defaults.stringArray(forKey: texts)?.first, "new fixture")
+        let data = try XCTUnwrap(defaults.data(forKey: entries))
+        XCTAssertEqual(try JSONDecoder().decode([RecentTranscriptionEntry].self, from: data).first?.recordingPath, "fixture.wav")
+        defaults.removeObject(forKey: texts)
+        XCTAssertEqual(AppDelegate().voiceState.recentTranscriptionEntries.first?.recordingPath, "fixture.wav")
+    }
+}
+
 /// w99 through the real path: the event tap's callback on its own thread, the app's gestures and router, the recorder
 /// and its socket. Only the microphone is a paced fake.
 @MainActor final class PressCaptureTests: XCTestCase {
@@ -10,12 +35,34 @@ import XCTest
     private var runner = HotkeyTapRunLoop()
     private var daemons: [RecorderReader] = [] // Connections that stay open for the whole test.
 
+    private func isolatedApp() throws -> AppDelegate {
+        let board = NSPasteboard.withUniqueName()
+        addTeardownBlock { await MainActor.run { board.releaseGlobally() } }
+        let state = VoiceState(
+            recentTranscriptionsLoader: { [] }, recentTranscriptionsSaver: { _ in },
+            recentTranscriptionEntriesLoader: { [] }, recentTranscriptionEntriesSaver: { _ in },
+            pasteboard: board
+        )
+        let app = AppDelegate(voiceState: state)
+        let suite = "PressCaptureTests." + UUID().uuidString
+        app.hotkeyBindingsStore = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        return app
+    }
+
+    func testHistoryIsLocalToOneCaptureFixture() throws {
+        let first = try isolatedApp()
+        first.voiceState.handleEvent(["type": "transcription", "text": "capture fixture"])
+        XCTAssertEqual(first.voiceState.recentTranscriptions, ["capture fixture"])
+        XCTAssertTrue(try isolatedApp().voiceState.recentTranscriptionEntries.isEmpty)
+    }
+
     private func makeApp(microphone: PacedMicrophone, connected: Bool = true, limits: PressRecorder.Limits = .init(),
                          mayOpen: @escaping () -> Bool = { true }) throws -> (AppDelegate, TapContext) {
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let app = AppDelegate()
+        let app = try isolatedApp()
         app.externalStartCommandGraceDeadline = nil
         app.hotkeyEnabled = true
         app.voiceState.isConnected = connected
@@ -721,7 +768,8 @@ import XCTest
                 let label = "\(way), \(opening ? "opening" : "accepted")"
                 sent = []
                 var limits = PressRecorder.Limits()
-                limits.ownerless = 1.5
+                // Allow the 200 ms overlap and the 400 ms F5 gesture before the unfetched take expires.
+                limits.ownerless = 1
                 let microphone = PacedMicrophone(), (app, context) = try makeApp(microphone: microphone, limits: limits)
                 showJobs(app, "idle", microphone: nil)
                 if opening {
@@ -1128,8 +1176,10 @@ import XCTest
         app.voiceState.sendCommand = { [weak server] in server?.sendCommandToOwner(command: $0) }
         server.start()
         addTeardownBlock { await MainActor.run { app.voiceState.sendCommand = nil; server.stop() } }
-        runMain { FileManager.default.fileExists(atPath: path) }
-        let daemon = try XCTUnwrap(CommandClient(path: path, pid: 111))
+        // The file is there from bind on, but only listen lets a client in.
+        var client: CommandClient?
+        runMain { client = client ?? CommandClient(path: path, pid: 111); return client != nil }
+        let daemon = try XCTUnwrap(client)
         runMain { app.voiceState.isConnected && app.voiceState.readsPressRecorder }
         XCTAssertTrue(app.voiceState.isConnected)
         runMain(0.05)
@@ -1316,7 +1366,7 @@ import XCTest
         setenv("VOICELAYER_RECORDER", "sox", 1)
         defer { unsetenv("VOICELAYER_RECORDER") }
         _ = NSApplication.shared
-        let app = AppDelegate(), microphone = PacedMicrophone()
+        let app = try isolatedApp(), microphone = PacedMicrophone()
         app.voiceState.isConnected = true
         app.voiceState.frontmostAppProvider = { nil }
         app.voiceState.sendCommand = { [weak self] in self?.sent.append($0) }
@@ -1358,7 +1408,7 @@ import XCTest
         _ = NSApplication.shared
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(String(UUID().uuidString.prefix(8)))
         let directory = root.appendingPathComponent("state/vl")
-        let app = AppDelegate()
+        let app = try isolatedApp()
         app.startPressRecorder(device: PacedMicrophone(), directory: directory.path)
         addTeardownBlock { await MainActor.run { app.pressCapture.recorder?.shutdown() }; try? FileManager.default.removeItem(at: root) }
         XCTAssertNotNil(app.pressCapture.recorder, "the recorder works at once, not after the next start")

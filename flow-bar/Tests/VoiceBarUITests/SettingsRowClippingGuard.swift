@@ -53,9 +53,11 @@ enum SettingsRowClippingGuard {
     static func violations(in view: some View, width: CGFloat) -> [String] {
         let box = AuditBox()
         let root = view.frame(width: width).fixedSize(horizontal: false, vertical: true)
-            .onPreferenceChange(SettingsTextAuditKey.self) { box.entries = $0 }
         let size = CGSize(width: width, height: ceil(NSHostingView(rootView: root).fittingSize.height))
-        guard let actual = try? render(root, size: size, appearance: NSAppearance(named: .aqua)!) else {
+        // Only the mounted row may publish the frames used to crop its bitmap.
+        let audited = root.onPreferenceChange(SettingsTextAuditKey.self) { box.entries = $0 }
+        guard let actual = try? render(audited, size: size, appearance: NSAppearance(named: .aqua)!,
+                                       capture: .row(box)) else {
             return ["render failed"]
         }
         guard !box.entries.isEmpty else { return ["no audited text found"] }
@@ -73,7 +75,8 @@ enum SettingsRowClippingGuard {
             if abs(referenceHeight - entry.frame.height) > 1.5 {
                 return "\(label) is \(Int(entry.frame.height)) pt tall; full copy needs \(Int(referenceHeight)) pt"
             }
-            guard let drawn = try? render(reference, size: entry.frame.size, appearance: NSAppearance(named: .aqua)!)
+            guard let drawn = try? render(reference, size: entry.frame.size, appearance: NSAppearance(named: .aqua)!,
+                                          capture: .reference)
             else { return "\(label) reference render failed" }
             let mine = InkMask(actual, frame: entry.frame, scale: scale)
             let theirs = InkMask(drawn, frame: CGRect(origin: .zero, size: entry.frame.size),
@@ -136,7 +139,12 @@ enum SettingsRowClippingGuard {
 
     // MARK: - Frames
 
-    static func render(_ view: some View, size: CGSize, appearance: NSAppearance) throws -> NSBitmapImageRep {
+    private enum Capture {
+        case row(AuditBox), reference, pane
+    }
+
+    private static func render(_ view: some View, size: CGSize, appearance: NSAppearance,
+                               capture: Capture = .pane) throws -> NSBitmapImageRep {
         let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
             .background(Color(nsColor: .windowBackgroundColor)))
         host.appearance = appearance
@@ -147,8 +155,19 @@ enum SettingsRowClippingGuard {
         window.setFrameOrigin(NSPoint(x: -20000, y: -20000))
         defer { window.orderOut(nil); window.contentView = nil }
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
-        host.layoutSubtreeIfNeeded()
+        switch capture {
+        case .pane:
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            host.layoutSubtreeIfNeeded()
+        case .reference:
+            // A fixed Text has no preference callbacks or animated state.
+            host.displayIfNeeded()
+        case .row(let box):
+            // Sample layout only. Compare ink once, after the audit frames stop changing.
+            waitForHostedLayout(host, "Row audit") {
+                box.entries.isEmpty ? nil : box.entries
+            }
+        }
         let bitmap = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
         return bitmap

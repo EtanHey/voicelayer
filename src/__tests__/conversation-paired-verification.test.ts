@@ -1,5 +1,6 @@
 import { afterEach, expect, test, spyOn } from "bun:test";
 import * as fs from "fs";
+import { sourceFiles } from "./setup/source-files";
 import { basename, dirname, join } from "path";
 import { createHash } from "crypto";
 import { archiveVoiceAskCapture, createWavBuffer, finalizeVoiceAskArchive } from "../input";
@@ -58,7 +59,7 @@ test("real producer's captured-only files produce truthful capture evidence; no 
     expect(result.artifacts[name]).toEqual({ bytes: bytes.length, sha256: hash(bytes) });
   }
   expect(f.snapshot()).toEqual(before);
-  for (const path of fs.readdirSync("src", { recursive: true }).map(String)
+  for (const path of [...sourceFiles("src")]
     .filter(path => path.endsWith(".ts") && !path.includes("__tests__") && path !== "conversation-paired-verification.ts")) {
     expect(fs.readFileSync(join("src", path), "utf8")).not.toContain("conversation-paired-verification");
   }

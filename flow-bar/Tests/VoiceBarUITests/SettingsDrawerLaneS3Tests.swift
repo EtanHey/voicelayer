@@ -115,14 +115,76 @@ final class SettingsDrawerLaneS3Tests: XCTestCase {
         return worst
     }
 
+    // The pager mounts all panes. Locate the visible Speech Form by its threshold draft
+    // before scrolling it offscreen. The first scroll view may belong to a different tab.
+    private func speechForm(in host: NSView) throws -> NSScrollView {
+        func hasThreshold(_ view: NSView) -> Bool {
+            if let field = view as? NSTextField, field.stringValue == "400",
+               !field.isHiddenOrHasHiddenAncestor, !field.visibleRect.isEmpty,
+               field.convert(field.bounds, to: host).intersects(host.bounds) { return true }
+            return view.subviews.contains(where: hasThreshold)
+        }
+        let forms = SettingsDrawerLaneSSnapshotTests.scrollViews(in: host).filter(hasThreshold)
+        XCTAssertEqual(forms.count, 1, "Expected one visible Speech threshold")
+        return try XCTUnwrap(forms.first)
+    }
+
+    private func scrollSpeech(_ scroll: NSScrollView, document: NSView, to offset: CGFloat) {
+        let clip = scroll.contentView
+        let end = document.bounds.height - clip.bounds.height
+        let wanted = min(offset, max(0, end))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: document.isFlipped ? wanted : end - wanted))
+        scroll.reflectScrolledClipView(clip)
+
+        // Direct clip scrolling has no animator. Let layout finish without consulting
+        // the target offset or any pixels, then check what was actually presented.
+        waitForHostedLayout(scroll, "Speech at \(offset)", timeout: .milliseconds(600)) {
+            [clip.bounds, document.bounds]
+        }
+        let limit = document.bounds.height - clip.bounds.height
+        let actual = document.isFlipped ? clip.bounds.minY : limit - clip.bounds.minY
+        print("[S3-scroll] requested=\(offset) actual=\(actual) end=\(limit)")
+        XCTAssertTrue(scroll.documentView === document && !document.visibleRect.isEmpty)
+        XCTAssertGreaterThan(limit, 0, "Speech must overflow its viewport")
+        XCTAssertEqual(actual, min(offset, limit), accuracy: 0.5, "Speech scroll at \(offset), end \(limit)")
+    }
+
     /// Etan's video (303.8 s): scrolling Speech cut the previous card's labels straight through under the tab bar.
     /// Sweep the real-height drawer through its scroll range: the first points under the tab bar never show content
     /// at more than a trace, so nothing is cut mid-line there. Fails on 87ded366 (hard edge).
     func testScrolledContentNeverCutsUnderTheTabBar() throws {
+        // One continuous sweep. Keep independent scenario and golden renders in their own windows.
+        let size = CGSize(width: SettingsDrawerLaneSSnapshotTests.drawerWidth,
+                          height: NotchSettingsDrawerPresentation.lowerSurfaceHeight)
+        let host = NSHostingView(rootView: Self.drawer(.speech)
+            .frame(width: size.width, height: size.height)
+            .background(Color(white: 0.16))
+            .environment(\.colorScheme, .dark)
+            .environment(\.glassTabSolidPill, true))
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .darkAqua)
+        host.appearance = window.appearance
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        VLOrderTestWindow(window)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        let scroll = try speechForm(in: host)
+        let document = try XCTUnwrap(scroll.documentView)
         let paneTop = NotchSettingsDrawerPresentation.topInset + NotchSettingsDrawerPresentation.tabBarHeight
         var worst: (offset: CGFloat, contrast: CGFloat) = (0, 0)
         for offset in stride(from: CGFloat(0), through: 420, by: 14) {
-            let bitmap = try Self.renderScrolled(Self.drawer(.speech), offset: offset, name: "s3-sweep-scratch")
+            scrollSpeech(scroll, document: document, to: offset)
+            let bitmap = try EtanQA0510Tests.fixedScaleBitmap(host)
+            if let dir = ProcessInfo.processInfo.environment["VOICEBAR_LANE_S_PNG_DIR"], !dir.isEmpty {
+                let url = URL(fileURLWithPath: dir).appendingPathComponent("s3-sweep-scratch.png")
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: url)
+            }
+            let body = stride(from: paneTop + 24, to: size.height - 8, by: 4)
+            XCTAssertTrue(body.contains { Self.rowContrast(bitmap, atY: $0) > 0.12 },
+                          "No visible Speech content below the fade at \(offset)")
             for dy in [0.5, 1.5] as [CGFloat] {
                 let contrast = Self.rowContrast(bitmap, atY: paneTop + dy)
                 if contrast > worst.contrast { worst = (offset, contrast) }

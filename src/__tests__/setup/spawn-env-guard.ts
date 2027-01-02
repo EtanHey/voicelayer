@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { sourceFiles } from "./source-files";
+import { join } from "node:path";
 import ts from "typescript";
 
 const APIs = new Set(["spawn", "spawnSync", "exec", "execSync", "execFile", "execFileSync", "fork"]);
@@ -122,20 +123,14 @@ export function missingSpawnEnvs(source: string, file = "fixture.ts"): string[] 
 
 /** Match the declared Bun test roots, plus helper sources in the two test trees. */
 export function testSourceFiles(root: string): string[] {
-  function walk(dir: string): string[] {
-    if (!existsSync(dir)) return [];
-    return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
-      const path = join(dir, entry.name);
-      return entry.isDirectory() ? walk(path) : /\.[cm]?[jt]sx?$/.test(path) ? [path] : [];
-    });
-  }
   const command = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.test;
   const [binary, action, ...roots] = command.trim().split(/\s+/) as string[];
   if (binary !== "bun" || action !== "test" || roots.length === 0 || roots.some(dir => !/^\.\/[\w/-]+$/.test(dir))) {
     throw new Error("Spawn guard requires explicit package.json Bun test roots");
   }
-  return roots.flatMap(dir => walk(join(root, dir))).filter(file => {
-    const name = relative(root, file);
+  return roots.flatMap(dir => dir.split("/").includes("node_modules") || !existsSync(join(root, dir))
+    ? [] : [...sourceFiles(root, dir)]).filter(name => {
+    if (!/\.[cm]?[jt]sx?$/.test(name)) return false;
     return name.startsWith("src/__tests__/") || name.startsWith("tests/") || /[._](?:test|spec)\.[cm]?[jt]sx?$/.test(name);
-  });
+  }).map(name => join(root, name));
 }
