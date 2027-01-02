@@ -451,9 +451,12 @@ final class NotchHistoryCategoriesTests: XCTestCase {
         let point = window.convertPoint(fromScreen: NSPoint(x: copy.midX, y: copy.midY))
         let monitor = try XCTUnwrap(swipeMonitor(host))
         let listPoint = monitor.convert(NSPoint(x: monitor.bounds.midX, y: monitor.bounds.midY), to: nil)
+        // One time for every step: a slow machine must not turn these 24 points into a flick to the next category.
+        let swipedAt = UInt64(CACurrentMediaTime() * 1_000_000_000)
         for (phase, dx) in [(Int64(1), 0)] + Array(repeating: (Int64(2), -3), count: 8) + [(Int64(4), 0)] {
             let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
                                            wheel1: 0, wheel2: Int32(dx), wheel3: 0))
+            cg.timestamp = swipedAt
             cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
             cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
             _ = monitor.route(try XCTUnwrap(NSEvent(cgEvent: cg)), in: window, at: listPoint)
