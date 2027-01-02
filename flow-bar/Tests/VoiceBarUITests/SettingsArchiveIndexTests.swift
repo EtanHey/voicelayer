@@ -282,17 +282,12 @@ final class SettingsArchiveIndexTests: XCTestCase {
         let root = try XCTUnwrap(root)
         let prewarm = Task { await index.prewarmSearchText(from: root, chunkSize: 1) }
 
-        var started = false
-        for _ in 0 ..< 1_000_000 where !started {
-            started = await index.cachedSearchTextCount() > 0
-        }
-        XCTAssertTrue(started, "the prewarm began")
-        let reached = await countAndRelease(index)
+        let reached = await releaseAtTheFirstText(index)
         let visited = await prewarm.value
-        // On a slow Mac the release can come after the last entry. That says nothing, so try again.
-        tries += 1
+        tries += 1 // A release after the last entry (a slow Mac) says nothing: again.
         if reached == 400, tries < 20 { return try await testReleaseDuringAPrewarmLeavesNothingBehind() }
 
+        XCTAssertGreaterThan(reached, 0, "the prewarm began")
         XCTAssertLessThan(visited, 400, "the prewarm stopped at the release instead of walking on")
         let roots = await index.cachedRootCount()
         let cached = await index.cachedSearchTextCount()
@@ -379,8 +374,9 @@ final class SettingsArchiveIndexTests: XCTestCase {
     }
 }
 
-/// One turn of the index, so the count says how far the prewarm was at the release.
-private func countAndRelease(_ index: isolated SettingsArchiveIndex) -> Int {
+/// Waits inside the index, where it takes turns with the prewarm. Returns how many texts were there at the release.
+private func releaseAtTheFirstText(_ index: isolated SettingsArchiveIndex) async -> Int {
+    for _ in 0 ..< 1_000_000 where index.cachedSearchTextCount() == 0 { await Task.yield() }
     defer { index.release() }
     return index.cachedSearchTextCount()
 }
