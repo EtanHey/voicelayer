@@ -1,16 +1,28 @@
 """Schedule measured model checks and audit the results of their individual Actions steps."""
+from collections import Counter
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 
 REPLAYS = {"record-while-processing", "notch-presentation"}
 SWIFT = REPLAYS | {"speech-queue"}
 SPEECH = "speech-queue"
+# Models whose checks may run side by side on Linux, with each check's measured seconds on GitHub.
+SIDE_BY_SIDE = {"press-recorder": Path(__file__).with_name("press-recorder-seconds.json")}
+# The whole of such a model's check.sh. Anything more there would be skipped by `side_by_side`.
+WHOLE_RUN = """#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+exec python3 -B formal/check-model.py formal/{model}
+"""
 
 
 def speech_budgets():
@@ -85,7 +97,7 @@ def check_builds(root):
 
 def affected(paths):
     shared = {".github/workflows/formal.yml", "scripts/formal_groups.py",
-              "scripts/formal-groups.json", "scripts/test_formal_groups.py",
+              "scripts/formal-groups.json", "scripts/press-recorder-seconds.json", "scripts/test_formal_groups.py",
               "scripts/test_formal_routing.py", "src/input.ts"}
     if any(path in shared or path.startswith(("src/parakeet", "src/recognizer", "src/stt", "src/whisper", "formal/vendor/"))
            or Path(path).parent == Path("formal") for path in paths):
@@ -137,6 +149,133 @@ def identity(model):
     return group
 
 
+def at_once(model, platform=sys.platform, cores=os.cpu_count()):
+    """How many checks of this model may run together. 0: one ordinary whole run."""
+    return min(4, cores or 1) if model in SIDE_BY_SIDE and platform == "linux" else 0
+
+
+def inputs(directory):
+    """Hash every file that decides a result. Listed again each time, so a new config counts too."""
+    sys.path.insert(0, str(Path("formal").resolve()))
+    from receipt_support import tracked_files
+    root = Path.cwd()
+    manifest = json.loads((directory / "checks.json").read_text())
+    files = {*tracked_files(root / directory, root, manifest), *root.glob("formal/*.py"),
+             root / "formal/tlc.lock.json", root / directory / "check.sh"}
+    return {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+
+
+def unique(pairs):
+    repeated = [key for key, count in Counter(key for key, _ in pairs).items() if count > 1]
+    if repeated:
+        raise ValueError(f"Repeated in checks.json: {', '.join(repeated)}")
+    return dict(pairs)
+
+
+def stop(children, patience=5):
+    """End check runners and their java. Each runner gets time to delete its graphs first."""
+    for child in children:
+        if child.poll() is None:
+            child.terminate()
+    limit = time.monotonic() + patience
+    for child in children:
+        try:
+            child.wait(max(0, limit - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            pass
+        # The group is the runner and its java. It can outlive a runner that died abruptly.
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):  # macOS answers EPERM for a group of zombies.
+            pass
+        child.wait()
+
+
+def side_by_side(model, limit):
+    """Run each check of a model as its own `check-model.py --only`, and lose nothing of a whole run.
+
+    One call makes every assertion of a whole run except two, which are made here: every check in
+    checks.json ran exactly once with the verdict its role demands, and no input changed meanwhile.
+    The calls overwrite each other's incomplete run.json. Nothing reads it for these models.
+    """
+    directory = Path("formal") / model
+    if (directory / "check.sh").read_text() != WHOLE_RUN.format(model=model):
+        raise ValueError(f"{directory}/check.sh does more than run check-model.py, and that would be skipped")
+    before = inputs(directory)
+    manifest = json.loads((directory / "checks.json").read_text(), object_pairs_hook=unique)
+    names = list(manifest["checks"])
+    if not names:
+        raise ValueError(f"{model} has no checks")
+    seconds = json.loads(SIDE_BY_SIDE[model].read_text())
+    waiting = sorted(names, key=lambda name: -seconds.get(name, math.inf))
+    running, outputs, unprinted = {}, {}, list(names)
+    stopped = []
+
+    def show(everything=False):
+        while unprinted and (everything or unprinted[0] in outputs):
+            name = unprinted.pop(0)
+            if name in outputs:
+                took, text = outputs[name]
+                print(f"--- {name}, {took:.1f} s\n{text.rstrip()}", flush=True)
+
+    # Signals only leave a note, so none can arrive between starting a child and remembering it.
+    previous = {number: signal.signal(number, lambda number, _: stopped.append(number))
+                for number in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        while waiting or running:
+            while waiting and len(running) < limit and not stopped:
+                name = waiting.pop(0)
+                output = tempfile.TemporaryFile()
+                child = subprocess.Popen(
+                    [sys.executable, "-B", "formal/check-model.py", str(directory), "--only", name],
+                    stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
+                running[name] = child, output, time.monotonic()
+            failed = []
+            for name, (child, output, start) in list(running.items()):
+                if child.poll() is None:
+                    continue
+                del running[name]
+                stop([child])
+                output.seek(0)
+                outputs[name] = time.monotonic() - start, output.read().decode(errors="replace")
+                output.close()
+                if child.returncode:
+                    failed.append(name)
+            if stopped or failed:
+                show(everything=True)
+                if running:
+                    report(f"{model}: stopped while running: {', '.join(running)}")
+                if failed:
+                    report(f"{model}: failed: {', '.join(failed)}")
+                raise SystemExit(1 if failed else 128 + stopped[0])
+            show()
+            time.sleep(0.05)
+    finally:
+        stop([child for child, _, _ in running.values()])
+        # Held back meanwhile, a signal is either noted in `stopped` or ends this process afterwards.
+        signal.pthread_sigmask(signal.SIG_BLOCK, previous)
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, previous)
+    if stopped:
+        raise SystemExit(128 + stopped[0])
+    # Each call must itself have printed its own verdict, and nothing else.
+    said = {name: re.findall(r"^([\w-]+/\S+): (PASS|EXPECTED_FAIL)\b", text, re.M)
+            for name, (_, text) in outputs.items()}
+    expected = {name: [(f"{model}/{name}", "EXPECTED_FAIL" if row["target"] else "PASS")]
+                for name, row in manifest["checks"].items()}
+    if said != expected:
+        listed = lambda rows: ", ".join(" ".join(row) for row in rows or []) or "nothing"
+        raise ValueError("Wrong verdicts: " + "; ".join(
+            f"call {name} printed {listed(said.get(name))}, expected {listed(expected.get(name))}"
+            for name in {**expected, **said} if said.get(name) != expected.get(name)))
+    after = inputs(directory)
+    changed = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+    if changed:
+        raise ValueError(f"Files changed during checking: {', '.join(changed)}")
+    report(f"{model}: all {len(names)} checks ran, {limit} at a time")
+
+
 def check(model):
     key = identity(model)
     args = []
@@ -146,8 +285,12 @@ def check(model):
     start = time.monotonic()
     passed = False
     try:
-        for script in (["check.sh", "conformance.sh"] if model in REPLAYS else ["check.sh"]):
-            subprocess.run(["bash", f"formal/{model}/{script}", *args], check=True)
+        limit = at_once(model)
+        if limit:
+            side_by_side(model, limit)
+        else:
+            for script in (["check.sh", "conformance.sh"] if model in REPLAYS else ["check.sh"]):
+                subprocess.run(["bash", f"formal/{model}/{script}", *args], check=True)
         passed = True
     finally:
         report(f"{key}: {'PASS' if passed else 'FAIL'} in {time.monotonic() - start:.2f} s")
