@@ -270,8 +270,6 @@ final class SettingsArchiveIndexTests: XCTestCase {
         XCTAssertEqual(cached, 0)
     }
 
-    private var tries = 0
-
     /// Settings closed mid-prewarm: the prewarm must stop, not refill the released index.
     func testReleaseDuringAPrewarmLeavesNothingBehind() async throws {
         for index in 0 ..< 400 {
@@ -282,12 +280,15 @@ final class SettingsArchiveIndexTests: XCTestCase {
         let root = try XCTUnwrap(root)
         let prewarm = Task { await index.prewarmSearchText(from: root, chunkSize: 1) }
 
-        let reached = await releaseAtTheFirstText(index)
+        var started = false
+        for _ in 0 ..< 500 where !started {
+            started = await index.cachedSearchTextCount() > 0
+            if !started { try await Task.sleep(for: .milliseconds(2)) }
+        }
+        XCTAssertTrue(started, "the prewarm began")
+        await index.release()
         let visited = await prewarm.value
-        tries += 1 // A release after the last entry (a slow Mac) says nothing: again.
-        if reached == 400, tries < 20 { return try await testReleaseDuringAPrewarmLeavesNothingBehind() }
 
-        XCTAssertGreaterThan(reached, 0, "the prewarm began")
         XCTAssertLessThan(visited, 400, "the prewarm stopped at the release instead of walking on")
         let roots = await index.cachedRootCount()
         let cached = await index.cachedSearchTextCount()
@@ -372,11 +373,4 @@ final class SettingsArchiveIndexTests: XCTestCase {
         try #"{"id": "\#(id)", "created_at": "\#(createdAt)", "source": "\#(SettingsArchiveSchema.askSourceValue)"}"#
             .write(to: dir.appendingPathComponent("metadata.json"), atomically: true, encoding: .utf8)
     }
-}
-
-/// Waits inside the index, where it takes turns with the prewarm. Returns how many texts were there at the release.
-private func releaseAtTheFirstText(_ index: isolated SettingsArchiveIndex) async -> Int {
-    for _ in 0 ..< 1_000_000 where index.cachedSearchTextCount() == 0 { await Task.yield() }
-    defer { index.release() }
-    return index.cachedSearchTextCount()
 }
