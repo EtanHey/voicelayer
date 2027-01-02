@@ -17,7 +17,7 @@
     "src/__tests__/speech-words.test.ts": "945a5407f50caa275ec04087cf0eead1364d7e2cf7f15a342ded075ff2e06430",
     "src/socket-protocol.ts": "f4656dd85aac3e87df718646d2e97882be990ebef38675a1ffd3dac7a7b2fc2f",
     "src/socket-handlers.ts": "465a6b364bfb3c24a0adb2c47ab6a91aae9e3bf3439d6e95ec4c7de30183ccd9",
-    "src/__tests__/tts-long-read-runtime.test.ts": "6148b420318f5c77ac24db60388a9ebdd9fcc5ddee4fd94a75d4040ba9567e95",
+    "src/__tests__/tts-long-read-runtime.test.ts": "5f0370a0026f19e0ab28bbd8d5518c5a2014256ece5bbb2678dc04965ae6d028",
     "flow-bar/Sources/VoiceBarUI/VoiceState.swift": "ea79e01160255130b79ae1a7489224e74318d7e929eee49d319ac8fb114af721",
     "formal/receipt_support.py": "86169c3df5f68bde2345c16540b2f1d7679993910934466bfeed866867d515db"
   },
