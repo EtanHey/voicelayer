@@ -270,6 +270,8 @@ final class SettingsArchiveIndexTests: XCTestCase {
         XCTAssertEqual(cached, 0)
     }
 
+    private var tries = 0
+
     /// Settings closed mid-prewarm: the prewarm must stop, not refill the released index.
     func testReleaseDuringAPrewarmLeavesNothingBehind() async throws {
         for index in 0 ..< 400 {
@@ -278,18 +280,18 @@ final class SettingsArchiveIndexTests: XCTestCase {
         }
         let index = SettingsArchiveIndex()
         let root = try XCTUnwrap(root)
-        /// Runs inside the index, so every pause of the prewarm gives it a turn, however slow the Mac is.
-        func releaseAtTheFirstText(_ index: isolated SettingsArchiveIndex) async -> Bool {
-            let limit = Date().addingTimeInterval(30)
-            while index.cachedSearchTextCount() == 0, Date() < limit { await Task.yield() }
-            defer { index.release() }
-            return index.cachedSearchTextCount() > 0
-        }
-        let released = Task { await releaseAtTheFirstText(index) }
         let prewarm = Task { await index.prewarmSearchText(from: root, chunkSize: 1) }
-        let started = await released.value
+
+        var started = false
+        for _ in 0 ..< 1_000_000 where !started {
+            started = await index.cachedSearchTextCount() > 0
+        }
         XCTAssertTrue(started, "the prewarm began")
+        let reached = await countAndRelease(index)
         let visited = await prewarm.value
+        // On a slow Mac the release can come after the last entry. That says nothing, so try again.
+        tries += 1
+        if reached == 400, tries < 20 { return try await testReleaseDuringAPrewarmLeavesNothingBehind() }
 
         XCTAssertLessThan(visited, 400, "the prewarm stopped at the release instead of walking on")
         let roots = await index.cachedRootCount()
@@ -375,4 +377,10 @@ final class SettingsArchiveIndexTests: XCTestCase {
         try #"{"id": "\#(id)", "created_at": "\#(createdAt)", "source": "\#(SettingsArchiveSchema.askSourceValue)"}"#
             .write(to: dir.appendingPathComponent("metadata.json"), atomically: true, encoding: .utf8)
     }
+}
+
+/// One turn of the index, so the count says how far the prewarm was at the release.
+private func countAndRelease(_ index: isolated SettingsArchiveIndex) -> Int {
+    defer { index.release() }
+    return index.cachedSearchTextCount()
 }

@@ -315,8 +315,8 @@ final class PressRecorderTests: XCTestCase {
                 XCTAssertEqual(reader.samples, Array(sound.pcm.prefix(reader.samples.count)))
                 tails.append(try XCTUnwrap(reader.tailMs))
             }
-            // A busy Mac hands the last sound over late, which makes a tail look shorter. The short wait makes all three short.
-            XCTAssertGreaterThanOrEqual(try XCTUnwrap(tails.max()), 230, "speaks on: \(speaksOn)")
+            // A busy Mac can hand the last sound of one take over late, which makes that tail look short.
+            XCTAssertGreaterThanOrEqual(tails.sorted()[1], 230, "speaks on: \(speaksOn), tails \(tails)")
             XCTAssertLessThan(try XCTUnwrap(tails.min()), 400, "speaks on: \(speaksOn)")
         }
     }
