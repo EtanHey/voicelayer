@@ -278,15 +278,17 @@ final class SettingsArchiveIndexTests: XCTestCase {
         }
         let index = SettingsArchiveIndex()
         let root = try XCTUnwrap(root)
-        let prewarm = Task { await index.prewarmSearchText(from: root, chunkSize: 1) }
-
-        var started = false
-        for _ in 0 ..< 500 where !started {
-            started = await index.cachedSearchTextCount() > 0
-            if !started { try await Task.sleep(for: .milliseconds(2)) }
+        /// Runs inside the index, so every pause of the prewarm gives it a turn, however slow the Mac is.
+        func releaseAtTheFirstText(_ index: isolated SettingsArchiveIndex) async -> Bool {
+            let limit = Date().addingTimeInterval(30)
+            while index.cachedSearchTextCount() == 0, Date() < limit { await Task.yield() }
+            defer { index.release() }
+            return index.cachedSearchTextCount() > 0
         }
+        let released = Task { await releaseAtTheFirstText(index) }
+        let prewarm = Task { await index.prewarmSearchText(from: root, chunkSize: 1) }
+        let started = await released.value
         XCTAssertTrue(started, "the prewarm began")
-        await index.release()
         let visited = await prewarm.value
 
         XCTAssertLessThan(visited, 400, "the prewarm stopped at the release instead of walking on")
